@@ -162,7 +162,7 @@ func runTagPathUpload(t *testing.T, client *s3.Client, cfg aws.Config, bucket, r
 
 	p, err := NewPipeline(pc)
 	require.NoError(t, err)
-	r, err := p.Run(context.Background(), src)
+	r, err := runClosed(context.Background(), p, src)
 	require.NoError(t, err)
 	require.True(t, r.Success, "errors: %v", r.Errors)
 	return prefix
@@ -242,7 +242,7 @@ func TestUpload_PartialManifestCarriesNoChunkTag(t *testing.T) {
 		EnableMultiPrefix: true, ShardCount: 4, WorkersPerPrefix: 2,
 	})
 	require.NoError(t, err)
-	r, err := p.Run(context.Background(), src)
+	r, err := runClosed(context.Background(), p, src)
 	require.NoError(t, err)
 	require.Positive(t, transport.failed.Load(), "the injected failure must have fired")
 	require.False(t, r.Success)

@@ -148,6 +148,37 @@ last writer won
 ([#3138](https://github.com/scttfrdmn/cargoship/issues/3138)). There is no
 setting to turn this off. Use a store that supports conditional writes.
 
+The store, or the endpoint in front of it, must also give each manifest's
+`ETag` when it is read: a rewrite of the manifest is stored with `If-Match`
+that ETag. Since v0.58.0, a rewrite whose read got none is refused before
+anything is written, and the command exits `1` with `… the store gave no ETag
+for …`: `balance --execute` that moves files and `balance --repair --execute`
+that changes something, a `dataset prune` that compacts or stamps a version, a
+`delete` that stamps one, and the stage annotations of `upload --dvc-auto`. A
+dry run says it would be refused. A run that would store no manifest, as a
+balance of a balanced upload, isn't refused. Before, the rewrite was a plain
+`PutObject`, with a warning, and the last writer won
+([#3150](https://github.com/scttfrdmn/cargoship/issues/3150)). So is a
+`dataset prune` that deletes versions while a version it keeps was listed with
+no ETag, as whether its manifest changed meanwhile can't be told, and its dry
+run says the same. Two reads are of one object only when the store gave both
+an ETag and the ETags are equal, and of two objects only when it gave both and
+they differ: with none, on a HEAD of either, nothing tells. An ETag of only
+quotes is none, and one ETag quoted in one answer and bare in another is the
+same ETag. So a version's pre-v0.44.0 copy, which on a store that folds `//`
+into `/` is the manifest itself, is kept: `balance` keeps it, and the chunks
+it may name, and exits `1`, `balance --repair` and a `dataset prune` that
+compacts the version keep it and exit `1`, deleting nothing, and a rerun of
+`balance --repair` keeps it with a warning and exits `0`, as it stores
+nothing. A dry run of each says so, and exits as the run does, as far as a
+HEAD shows it before anything is stored. A write that
+puts a manifest back, should a later step take it, is on condition of the ETag
+of the manifest the command stored: when the response to that write gave none,
+the command stops before the step and says so, as `balance` does before it
+removes a version's pre-v0.44.0 copy, and an undo of a compaction that can't
+be sent names the backup and the command that puts it back. AWS S3 gives an
+ETag for every read and write.
+
 ## Resume
 
 An interrupted upload can be resumed from its saved state. In a terminal,
@@ -155,6 +186,10 @@ An interrupted upload can be resumed from its saved state. In a terminal,
 least 1% done**; otherwise it starts a new upload. `--resume` resumes a matching
 upload whatever its age or progress. See
 [resuming](/guides/resuming).
+
+The lock that keeps a second run of an upload, or a delete, out while one runs
+is per machine, and doesn't see a run whose `~/.cargoship/state` was moved or
+removed while it ran.
 
 ## Budget store
 

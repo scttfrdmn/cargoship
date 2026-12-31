@@ -192,7 +192,7 @@ func TestInterrupt_TakesTwoSaveBoundsAtMost(t *testing.T) {
 		finished := make(chan struct{})
 		go func() {
 			defer close(finished)
-			_, _ = p.Run(ctx, src)
+			_, _ = runClosed(ctx, p, src)
 		}()
 		select {
 		case <-held.sent:

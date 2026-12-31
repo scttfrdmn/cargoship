@@ -105,7 +105,7 @@ func TestArchiveAllowance_BoundsWhatAChunkedUploadStores(t *testing.T) {
 			RequireChunkedUpload(cfg)
 			p, err := NewPipeline(cfg)
 			require.NoError(t, err)
-			r, err := p.Run(f.ctx, src)
+			r, err := runClosed(f.ctx, p, src)
 			require.NoError(t, err)
 			require.True(t, r.Success, "errors: %v", r.Errors)
 

@@ -821,6 +821,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	if err != nil {
 		return nil, fmt.Errorf("create pipeline: %w", err)
 	}
+	// #3155 review, round 3: the lock of the cycle's upload's runs (#3137)
+	// is held past a refused version's handling (refusedCycleVersion), and
+	// released as the cycle returns, so an agent's later cycles hold none of
+	// it.
+	defer func() { _ = pipe.Close() }()
 	// #1773: as `cargoship sync` saves it, so a `cargoship resume` of an
 	// interrupted cycle compares the version it builds on with how the cycle
 	// found it. #1848: a snapshot that couldn't be saved matters only to that
@@ -836,13 +841,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// it; once the run stored data, it stays until the cycle's record
 	// counts it. The writer's later cycles of this watch path keep it
 	// counted (round 3): what it stored stays in S3, an upload of its own.
-	var writingNote strings.Builder
-	nameBudgetHold(&writingNote, budgetHold, pc.UploadID)
-	builtOnNote = joinWarnings(builtOnNote, noteText(writingNote.String()))
+	builtOnNote = joinWarnings(builtOnNote, noteOf(func(w io.Writer) { nameBudgetHold(w, budgetHold, pc.UploadID) }))
 	result, runErr := pipe.Run(ctx, p.sourcePath)
-	writingNote.Reset()
-	ranBudgetHold(&writingNote, budgetHold, result, cost.UploadLocation(p.bucket, p.prefix)) // #2880 review: by what the run stored
-	builtOnNote = joinWarnings(builtOnNote, noteText(writingNote.String()))
+	builtOnNote = joinWarnings(builtOnNote, noteOf(func(w io.Writer) { // #2880 review: by what the run stored
+		ranBudgetHold(w, budgetHold, result, cost.UploadLocation(p.bucket, p.prefix))
+	}))
 	// #1965 review I1: a cycle that completed left nothing to resume, even
 	// when it could neither delete its state nor mark it completed (#1438),
 	// as when Windows AV holds the file, or it is immutable.
@@ -2019,6 +2022,14 @@ func noteText(line string) string {
 	return strings.TrimSpace(strings.TrimPrefix(line, "⚠️  "))
 }
 
+// noteOf is the note of what write writes, a warning line, as noteText
+// makes it.
+func noteOf(write func(io.Writer)) string {
+	var b strings.Builder
+	write(&b)
+	return noteText(b.String())
+}
+
 // noteLines is each of lines, warning lines, as noteText makes it, joined
 // as joinWarnings joins them (#2111).
 func noteLines(lines string) string {
@@ -2237,7 +2248,9 @@ func markRefused(uploadID string, changed *parentChangedError, counted bool) str
 // the agent retires it as a failed cycle's (#1907), with the upload listed
 // as unfinished. #2055: it is marked refused (markRefused), with what the
 // check found (changed), as the cycle's is, so a later resume refuses it
-// before it writes anything.
+// before it writes anything. #3155 review, round 3: what it leaves is
+// deleted, with a role that may, as the reservation its budget hold leaves
+// says, the delete's dry run first (refusedDeleteWay).
 func refusedCycleResume(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string,
 	changed *parentChangedError, refused error, record func([]rootObject) bool) error {
 	root := "s3://" + bucket + "/" + manifest.UploadKey(prefix, uploadID, "")
@@ -2246,8 +2259,9 @@ func refusedCycleResume(ctx context.Context, client s3ListObjectsAPI, bucket, pr
 	left, err := uploadRootHeld(ctx, client, bucket, prefix, uploadID)
 	if err != nil {
 		return fmt.Errorf("%w. This writer's role can't delete, by design, what this upload stored under %s, and it "+
-			"couldn't be listed (%v): any object there stays billed, and the budget doesn't count it. %s%s",
-			refused, root, err, kept, markRefused(uploadID, changed, false))
+			"couldn't be listed (%v): any object there stays billed, and the budget doesn't count it. With a role that "+
+			"may list and delete it, %s. %s%s", refused, root, err, refusedDeleteWay(bucket, prefix, uploadID), kept,
+			markRefused(uploadID, changed, false))
 	}
 	if len(left) == 0 {
 		nothingLeft(record) // #2880 review: nothing it stored is left
@@ -2261,8 +2275,8 @@ func refusedCycleResume(ctx context.Context, client s3ListObjectsAPI, bucket, pr
 			counted = false
 		}
 	}
-	return fmt.Errorf("%w. %s. %s%s", refused, heldLeft(bucket, root, "this upload", left, counts), kept,
-		markRefused(uploadID, changed, counted))
+	return fmt.Errorf("%w. %s. With such a role, %s. %s%s", refused, heldLeft(bucket, root, "this upload", left, counts),
+		refusedDeleteWay(bucket, prefix, uploadID), kept, markRefused(uploadID, changed, counted))
 }
 
 // heldLeft is what a refused version's failure says of left, the objects

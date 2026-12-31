@@ -63,7 +63,7 @@ func TestResume_SaysTheStateAndS3DisagreeOnAStrayEncryptedPartial(t *testing.T) 
 			})
 			p, err := NewPipeline(plaintext(resumeConfig2364(bucket, prefix, region, uploadID, src, flaky, nil, "", false)))
 			require.NoError(t, err)
-			r, err := p.Run(ctx, src)
+			r, err := runClosed(ctx, p, src)
 			require.NoError(t, err)
 			require.False(t, r.Success)
 			st, err := resume.LoadState(uploadID)
@@ -83,7 +83,7 @@ func TestResume_SaysTheStateAndS3DisagreeOnAStrayEncryptedPartial(t *testing.T) 
 
 			p, err = NewPipeline(plaintext(resumeConfig2364(bucket, prefix, region, uploadID, src, plain, nil, "", true)))
 			if err == nil {
-				r, err = p.Run(ctx, src)
+				r, err = runClosed(ctx, p, src)
 				if err == nil && !r.Success {
 					err = fmt.Errorf("resume failed: %v", r.Errors)
 				}

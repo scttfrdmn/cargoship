@@ -54,7 +54,7 @@ func TestDirectUpload_AutoTierSelectsPerFile(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	r, err := p.Run(context.Background(), src)
+	r, err := runClosed(context.Background(), p, src)
 	require.NoError(t, err)
 	require.True(t, r.Success, "errors: %v", r.Errors)
 

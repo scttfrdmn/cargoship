@@ -75,7 +75,7 @@ func TestUpload_InterruptedStateRecordsTotals(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = p.Run(runCtx, src)
+		_, _ = runClosed(runCtx, p, src)
 	}()
 	require.Eventually(t, func() bool { return hold.heldRequests() > 0 }, 15*time.Second, 10*time.Millisecond,
 		"the test needs a second chunk to hold, or the run just finishes")

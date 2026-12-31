@@ -272,7 +272,7 @@ func newDatasetPruneCmd() *cobra.Command {
 					"time of the version it continues, which this prune removes.\n", id,
 					plan.NotBefore[id].UTC().Format(time.RFC3339))
 			}
-			if err := checkStamps(ctx, s3Client, bucket, prefix, datasetID, plan, members, sources); err != nil {
+			if err := checkPruneRewrites(ctx, s3Client, bucket, prefix, datasetID, plan, members, sources); err != nil {
 				return err
 			}
 			// #1713 review: compaction bakes a chain's roots into one
@@ -376,8 +376,7 @@ func newDatasetPruneCmd() *cobra.Command {
 					plan.CompactIDs, all, nil); err != nil {
 					return err
 				}
-				_, _ = fmt.Fprintln(out, "\n🔍 Dry run — nothing deleted.")
-				return keptByBackup()
+				return endPruneDryRun(ctx, out, s3Client, bucket, prefix, plan.CompactIDs, sources, keptByBackup())
 			}
 			// #1454: confirm, delete and count the objects that exist, as
 			// delete does (#1310). Most deletion keys are names a version may
@@ -1272,20 +1271,11 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 		return false, fmt.Errorf("compaction of %s: %w", uploadID, err)
 	}
 	src := reads[uploadID]
-	// #1852: a store that gave no ETag leaves nothing to check against: the
-	// write is a plain one, and the ancestor isn't checked again.
-	var unchecked []string
-	if !src.GuardsWriteOf(merged, false) {
-		unchecked = append(unchecked, uploadID)
-	}
-	for _, a := range chain[1:] {
-		if reads[a.UploadID].ETag == "" {
-			unchecked = append(unchecked, a.UploadID)
-		}
-	}
-	if len(unchecked) > 0 {
-		_, _ = fmt.Fprintf(warn, "Warning: S3 gave no ETag for the manifest of %s, so compacting upload %s can't check "+
-			"that no other command, such as balance, changed it meanwhile\n", strings.Join(unchecked, ", "), uploadID)
+	// #3150: a store that gave no ETag leaves nothing to check against, so
+	// the compaction is refused, as the prune's check before it wrote
+	// anything refused it of the versions as listed (checkPruneRewrites).
+	if err := compactionUnguarded(chain, reads, bucket, prefix); err != nil {
+		return false, err
 	}
 
 	origKey, origSSE, err := compactionSource(ctx, s3Client, bucket, prefix, uploadID)
@@ -1361,12 +1351,15 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 		// SSE-KMS bucket gives it another ETag, and the errors below gave
 		// the first's, which no object has then.
 		var again manifest.SentObject
+		// The #3184 review, round 1: the restore is on condition of the
+		// compaction's ETag, so with none for it nothing is deleted that it
+		// would put back.
 		if _, err := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, prefix, uploadID, current,
 			func(ctx context.Context) error {
 				restoring = true
 				return merged.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(stored), manifest.RecordSent(&again),
 					storedUnder)
-			}); err != nil {
+			}, pipeline.UnlessRestorable(unrestorableWrite(stored, "the compaction of "+uploadID))); err != nil {
 			cause := fmt.Errorf("remove the manifest of %s a release before v0.44.0 stored at s3://%s/%s: %w",
 				uploadID, bucket, origKey, err)
 			if restoring {
@@ -1418,6 +1411,69 @@ func unrecordableCompaction(merged *manifest.Manifest, uploadID string) error {
 		return fmt.Errorf("compaction of %s: %d file(s) an older version stored before v0.52.0 under the "+
 			"prefix with its // or . or .. collapsed, such as %s, are at keys a compacted manifest can't name, so it "+
 			"isn't compacted", uploadID, len(paths), paths[0])
+	}
+	return nil
+}
+
+// endPruneDryRun ends a prune --dry-run of the compactions of ids, the
+// versions as listed (listed, by upload ID), under prefix in bucket, whose
+// result so far is result (keptByBackup). Of each version read at another
+// key than the one its compaction is stored at, as a release before v0.44.0
+// stored one at "<prefix>//uploads/", it says the pre-#1012 keys the prune
+// keeps once it has stored the compaction, as a HEAD gives no ETag to tell
+// them from it, and that the prune then exits 1, deleting nothing
+// (sayKeptOnExecute; compactVersion's compactionUnchecked). The #3184
+// review, round 5: the prune made that check only after it stored the
+// compaction, and its dry run, which made none, exited 0. Then it says
+// nothing is deleted, and returns result, or ErrSilent, exit 1, for such a
+// key.
+func endPruneDryRun(ctx context.Context, out io.Writer, s3Client *s3.Client, bucket, prefix string, ids []string,
+	listed map[string]manifest.ManifestSource, result error) error {
+	keeps := false
+	for _, id := range ids {
+		if listed[id].Key == manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ) {
+			continue // stored in place: nothing to remove (compactVersion)
+		}
+		k, err := sayKeptOnExecute(ctx, out, s3Client, bucket, &manifest.Manifest{Prefix: prefix, UploadID: id},
+			"the prune without --dry-run", "the compaction of "+id, ", deleting nothing")
+		if err != nil {
+			return fmt.Errorf("check the pre-#1012 copies of the manifest of %s: %w", id, err)
+		}
+		keeps = keeps || k
+	}
+	_, _ = fmt.Fprintln(out, "\n🔍 Dry run — nothing deleted.")
+	if result == nil && keeps {
+		return ErrSilent
+	}
+	return result
+}
+
+// compactionUnguarded returns the refusal of the compaction of chain[0], a
+// version under prefix in bucket, of chain, its versions as read (reads, by
+// upload ID), when one was read with no ETag (#3150). The compaction is
+// stored on condition that the version's manifest is still the one read
+// (manifest.IfUnchanged), and each version it merges is checked again once
+// it is stored (undoIfAncestorChanged), both by their ETags. With none,
+// there was nothing to check against: prune warned, stored the compaction
+// with a plain write, over what another command, such as balance, stored
+// meanwhile, and didn't check the version it merged again. A prune checks
+// it before it writes anything, in a dry run too (checkPruneRewrites), and the
+// compaction again of the versions as it reads them.
+func compactionUnguarded(chain []*manifest.Manifest, reads map[string]manifest.ManifestSource, bucket,
+	prefix string) error {
+	id := chain[0].UploadID
+	at := &manifest.Manifest{Bucket: bucket, Prefix: prefix, UploadID: id} // where it is stored (asCompaction)
+	err := reads[id].CheckRewrite(at, false)
+	for _, a := range chain[1:] {
+		if src := reads[a.UploadID]; err == nil && !manifest.ETagGiven(src.ETag) {
+			err = fmt.Errorf("the store gave no ETag for s3://%s/%s, the manifest of version %s, which the compaction "+
+				"merges, when it was read, so whether another command, such as balance, stored it again meanwhile "+
+				"can't be checked. S3 gives an ETag for every read; an endpoint in front of it that drops the ETag "+
+				"header, as a proxy or an S3-compatible store may, has to pass it on", bucket, src.Key, a.UploadID)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("compacting upload %s is refused, so nothing of it is stored: %w", id, err)
 	}
 	return nil
 }
@@ -1492,7 +1548,7 @@ func storeCompactionBackup(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 		ContentType:       aws.String("application/json"),
 		ContentEncoding:   aws.String("gzip"),
 	}
-	if origKey == src.Key && src.ETag != "" {
+	if origKey == src.Key && manifest.ETagGiven(src.ETag) {
 		backup.CopySourceIfMatch = aws.String(src.ETag)
 	}
 	if err := setBackupSSE(ctx, s3Client, bucket, origKey, sse, backup); err != nil {
@@ -1524,7 +1580,7 @@ func storeCompactionBackup(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 	if backup.CopySourceIfMatch != nil {
 		head, herr := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(origKey)})
 		switch {
-		case manifest.IsNotFound(herr) || (herr == nil && aws.ToString(head.ETag) != src.ETag):
+		case manifest.IsNotFound(herr) || (herr == nil && !manifest.SameETag(aws.ToString(head.ETag), src.ETag)):
 			// #1948 review round 2: an attempt of the copy may have been
 			// stored before the manifest changed, its answer lost, so the
 			// retry's 412 is for this run's own backup, which stays beside
@@ -1643,8 +1699,8 @@ func ownBackupUnknownWarning(bucket, bakKey, run string, err error) string {
 // (listed, by upload ID), which its checks, #2432's misbalanced guard among
 // them, judged (#2470). A balance --execute between the two re-keys an entry
 // of a version the guard accepted, and the compaction was built from, and
-// stored, a manifest state no check saw. A version read or listed with no
-// ETag isn't compared: compactVersion warns that it can't check it. One read
+// stored, a manifest state no check saw. A version listed with no ETag isn't
+// compared, and one read with none is refused (compactionUnguarded). One read
 // at another key than it was listed at changed (#2525 review, G1): the
 // listing and the compaction read each version's keys in the same order
 // (manifestReadOrder), going on past one only when nothing is there, and a
@@ -1655,7 +1711,8 @@ func changedSinceListed(id string, chain []*manifest.Manifest, reads, listed map
 	for _, m := range chain {
 		was, ok := listed[m.UploadID]
 		now := reads[m.UploadID]
-		if !ok || (was.Key == now.Key && (was.ETag == "" || now.ETag == "" || was.ETag == now.ETag)) {
+		if !ok || (was.Key == now.Key && (!manifest.ETagGiven(was.ETag) || !manifest.ETagGiven(now.ETag) ||
+			manifest.SameETag(was.ETag, now.ETag))) {
 			continue
 		}
 		how := fmt.Sprintf("ETag %s when listed, %s now", was.ETag, now.ETag)
@@ -1799,7 +1856,7 @@ func (j judgedChain) sameAs(chain []*manifest.Manifest, srcs map[string]manifest
 	}
 	for i, m := range chain {
 		now, was := srcs[m.UploadID], j.srcs[i]
-		if m.UploadID != j.ids[i] || now.Key != was.Key || now.ETag == "" || now.ETag != was.ETag {
+		if m.UploadID != j.ids[i] || now.Key != was.Key || !manifest.SameETag(now.ETag, was.ETag) {
 			return false
 		}
 	}
@@ -2324,7 +2381,7 @@ func manifestStoredAs(ctx context.Context, s3Client *s3.Client, bucket, id, orig
 		return manifest.StoredSSE{}, fmt.Errorf("compaction of %s: read how its manifest s3://%s/%s is stored: %w", id,
 			bucket, origKey, err)
 	}
-	if origKey == src.Key && src.ETag != "" && aws.ToString(head.ETag) != src.ETag {
+	if origKey == src.Key && manifest.ETagGiven(src.ETag) && !manifest.SameETag(aws.ToString(head.ETag), src.ETag) {
 		return manifest.StoredSSE{}, compactionChanged(id, fmt.Errorf("s3://%s/%s is not the object read", bucket,
 			origKey))
 	}
@@ -2479,7 +2536,7 @@ func compactedWriteState(ctx context.Context, s3Client *s3.Client, bucket, bakKe
 	case getNone:
 		return fmt.Sprintf("Reading s3://%s/%s again, prune found no object there, and then one: another command, such "+
 			"as balance, stored it meanwhile", bucket, key), rule
-	case src.Key == key && src.ETag != "" && aws.ToString(head.ETag) == src.ETag:
+	case src.Key == key && manifest.SameETag(aws.ToString(head.ETag), src.ETag):
 		return fmt.Sprintf("When prune read it again, s3://%s/%s was still the manifest it read (ETag %s)", bucket,
 			key, src.ETag), rule
 	}
@@ -2548,18 +2605,19 @@ func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 	var why, unknown error
 	for _, a := range ancestors {
 		src := reads[a.UploadID]
-		if src.ETag == "" {
-			continue // nothing to check against; compactVersion warned
-		}
 		head, err := headManifestAgain(ctx, s3Client, bucket, src.Key)
 		switch {
+		case err == nil && !manifest.ETagGiven(src.ETag):
+			// #3150: nothing to check against, which compactVersion refuses
+			// before anything is written (compactionUnguarded).
+			unknown = errors.Join(unknown, fmt.Errorf("s3://%s/%s was read with no ETag", bucket, src.Key))
 		case manifest.IsNotFound(err):
 			if removed == "" {
 				removed = a.UploadID
 			}
 		case err != nil:
 			unknown = errors.Join(unknown, fmt.Errorf("check s3://%s/%s again: %w", bucket, src.Key, err))
-		case aws.ToString(head.ETag) != src.ETag:
+		case !manifest.SameETag(aws.ToString(head.ETag), src.ETag):
 			if rewritten == "" {
 				rewritten, why = a.UploadID, fmt.Errorf("s3://%s/%s is not the object read", bucket, src.Key)
 			}
@@ -2583,7 +2641,7 @@ func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 	var undo manifest.SentObject
 	var other bool // another command's manifest is there
 	undoErr := func() error {
-		ours, ok, err := sent.Source(ctx, s3Client)
+		ours, ok, err := compactionThere(ctx, s3Client, sent)
 		if err != nil {
 			return err
 		}
@@ -2664,6 +2722,22 @@ func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 		"run prune again to plan against the versions as they are now: %w", undone, id, why)
 }
 
+// compactionThere reads the compaction sent stored back, as its undo is on
+// condition that it is still the manifest there (SentObject.Source), and
+// reports whether it is. The #3184 review, round 1: the undo is on
+// condition of an ETag this run holds. The read-back is of the compaction's
+// bytes, so the object there is the one its write stored, whose ETag the
+// write's response gave, which it takes when the read gave none: a store
+// that gives none on a GET refused the undo, once the compaction stood.
+func compactionThere(ctx context.Context, s3Client *s3.Client, sent *manifest.SentObject) (manifest.ManifestSource,
+	bool, error) {
+	ours, ok, err := sent.Source(ctx, s3Client)
+	if ok && !manifest.ETagGiven(ours.ETag) {
+		ours.ETag = sent.ETag
+	}
+	return ours, ok, err
+}
+
 // compactAgain stores compacted, the compaction of its upload, again over
 // undo, the undo of it, once a version the undo builds on again is found
 // removed (#1905), when every object compacted names is stored: then it
@@ -2673,7 +2747,7 @@ func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 // reports whether it stored it, or why not.
 func compactAgain(ctx context.Context, s3Client *s3.Client, bucket, prefix string, compacted *manifest.Manifest,
 	undo *manifest.SentObject, sse manifest.StoredSSE) (bool, string) {
-	if undo.ETag == "" {
+	if !manifest.ETagGiven(undo.ETag) {
 		return false, "S3 gave no ETag for the undo, so a write over it can't be on condition that it is still there"
 	}
 	missing, err := keptObjectsMissing(ctx, s3Client, bucket, prefix, []*manifest.Manifest{compacted},
@@ -2851,7 +2925,7 @@ func compactionUnchecked(id, run, bucket, bakKey string, sent *manifest.SentObje
 // and the advice says to stop when the download fails, and to compare only
 // a file this download wrote.
 func compactionCheck(bucket, key, id, run string, sent *manifest.SentObject) string {
-	if sent.ETag != "" {
+	if manifest.ETagGiven(sent.ETag) {
 		return fmt.Sprintf("its ETag is %s (`aws s3api head-object --bucket %s --key %s`)", sent.ETag,
 			shellArg(bucket), shellArg(key))
 	}
@@ -2916,6 +2990,19 @@ func undoFailed(id, run, rewritten, bucket, bakKey string, sent *manifest.SentOb
 			"https://github.com/scttfrdmn/cargoship/issues/1940: %w", failed, id, bucket, key, bucket, bakKey,
 			shellArg("s3://"+bucket+"/"+strings.TrimSuffix(key, "/"+manifest.ManifestFileNameGZ)),
 			backupRule(bucket, key, bakKey, seenUnknown, ""), cause)
+	case errors.Is(cause, manifest.ErrConditionNotApplicable):
+		// The #3184 review, round 1: the store gave no ETag for the
+		// compaction, so the undo, on condition that it is still there,
+		// isn't sent. It was a plain write.
+		return fmt.Errorf("%s The undo's write can't be on condition that the compaction is still the manifest there, "+
+			"as the store gave no ETag for it, so it isn't sent: the compaction stands at s3://%s/%s, and it may name "+
+			"chunks that are gone. The version's manifest from before the compaction is kept at s3://%s/%s. First "+
+			"check that the manifest at s3://%s/%s is still this compaction: %s. If it is, put the backup back: %s. "+
+			"The version is then as it was before the compaction: its manifest is a copy of the backup, which builds on "+
+			"the version before it, so the backup marks no compaction: delete it (`aws s3api delete-object --bucket %s "+
+			"--key %s`), and run prune again: until then a prune keeps the versions it builds on: %w", failed, bucket,
+			key, bucket, bakKey, bucket, key, compactionCheck(bucket, key, id, run, sent),
+			putBackupBackCommand(bucket, bakKey, key), shellArg(bucket), shellArg(bakKey), cause)
 	}
 	return fmt.Errorf("%s First check that the manifest at s3://%s/%s is still this compaction: %s. Only then store "+
 		"the backup s3://%s/%s there again: another command, such as a balance of upload %s, may have stored its "+

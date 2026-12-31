@@ -145,7 +145,7 @@ func runDedupResume2310(t *testing.T, direct, refused bool) {
 
 	// Run 1: a chunk, or a direct file, isn't stored, so the run stops with
 	// a partial manifest.
-	r1, err := newPipe(flaky, false).Run(ctx, src)
+	r1, err := runClosed(ctx, newPipe(flaky, false), src)
 	require.NoError(t, err)
 	require.False(t, r1.Success)
 	partial, err := manifest.DownloadPartialManifestFromS3(ctx, plain, bucket, prefix, uploadID)
@@ -174,7 +174,7 @@ func runDedupResume2310(t *testing.T, direct, refused bool) {
 		denied := s3.NewFromConfig(cfg, pathStyle, func(o *s3.Options) {
 			o.HTTPClient = &http.Client{Transport: &refuseFinalManifest{next: http.DefaultTransport}}
 		})
-		rr, err := newPipe(denied, true).Run(ctx, src)
+		rr, err := runClosed(ctx, newPipe(denied, true), src)
 		require.NoError(t, err)
 		require.False(t, rr.Success, "the first resume's final manifest write is refused")
 		kept, err := manifest.DownloadPartialManifestFromS3(ctx, plain, bucket, prefix, uploadID)
@@ -186,7 +186,7 @@ func runDedupResume2310(t *testing.T, direct, refused bool) {
 		}
 	}
 
-	r2, err := newPipe(plain, true).Run(ctx, src)
+	r2, err := runClosed(ctx, newPipe(plain, true), src)
 	require.NoError(t, err)
 	require.True(t, r2.Success, "resume errors: %v", r2.Errors)
 	var deleted int64

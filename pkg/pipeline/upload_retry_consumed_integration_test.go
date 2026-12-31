@@ -90,7 +90,7 @@ func TestUpload_RetryAfterConsumedStreamFailsInsteadOfStoringEmptyChunk(t *testi
 		WorkersPerPrefix:     2,
 	})
 	require.NoError(t, err)
-	result, runErr := p.Run(ctx, src)
+	result, runErr := runClosed(ctx, p, src)
 	require.GreaterOrEqual(t, transport.failed.Load(), int64(3), "the injected failures must have fired")
 
 	// The run must not report success...

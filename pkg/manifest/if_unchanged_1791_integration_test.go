@@ -90,14 +90,17 @@ func TestIfUnchanged(t *testing.T) {
 		assert.Equal(t, "v2", stored(t, id))
 	})
 
-	t.Run("a source with no ETag is a plain write", func(t *testing.T) {
+	// #3150: it was a plain write, which replaced the other writer's
+	// manifest. It is refused now, and nothing is sent.
+	t.Run("a source with no ETag is refused", func(t *testing.T) {
 		const id = "u-noetag"
 		require.NoError(t, version(id, "v1").UploadToS3(ctx, client, true))
 		_, src, err := DownloadFromS3WithOptions(ctx, client, nil, bucket, prefix, id, DownloadOptions{})
 		require.NoError(t, err)
 		assert.Empty(t, src.ETag, "a read without DownloadOptions.ETag leaves it empty")
 		require.NoError(t, version(id, "other").UploadToS3(ctx, client, true))
-		require.NoError(t, version(id, "v2").UploadToS3(ctx, client, true, IfUnchanged(src)))
-		assert.Equal(t, "v2", stored(t, id))
+		err = version(id, "v2").UploadToS3(ctx, client, true, IfUnchanged(src))
+		require.ErrorIs(t, err, ErrConditionNotApplicable)
+		assert.Equal(t, "other", stored(t, id))
 	})
 }

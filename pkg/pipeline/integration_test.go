@@ -41,7 +41,7 @@ func TestPipeline_EndToEnd(t *testing.T) {
 
 	// Run pipeline
 	ctx := context.Background()
-	result, err := pipeline.Run(ctx, tmpDir)
+	result, err := runClosed(ctx, pipeline, tmpDir)
 
 	// Assertions
 	assert.NoError(t, err)
@@ -76,7 +76,7 @@ func TestPipeline_ContextCancellation(t *testing.T) {
 	defer cancel()
 
 	// Run pipeline (should be cancelled)
-	result, err := pipeline.Run(ctx, tmpDir)
+	result, err := runClosed(ctx, pipeline, tmpDir)
 
 	// Pipeline should be cancelled
 	if err != nil {
@@ -119,7 +119,7 @@ func TestPipeline_ProgressTracking(t *testing.T) {
 	})
 
 	ctx := context.Background()
-	result, err := pipeline.Run(ctx, tmpDir)
+	result, err := runClosed(ctx, pipeline, tmpDir)
 
 	assert.NoError(t, err)
 	assert.NotNil(t, result)
@@ -154,7 +154,7 @@ func TestPipeline_ErrorHandling(t *testing.T) {
 	require.NoError(t, err)
 
 	ctx := context.Background()
-	result, err := pipeline.Run(ctx, "/nonexistent/path")
+	result, err := runClosed(ctx, pipeline, "/nonexistent/path")
 
 	// Should have error OR failed result (depending on timing/race conditions)
 	hasError := err != nil
@@ -181,7 +181,7 @@ func TestPipeline_Statistics(t *testing.T) {
 	require.NoError(t, err)
 
 	ctx := context.Background()
-	_, err = pipeline.Run(ctx, tmpDir)
+	_, err = runClosed(ctx, pipeline, tmpDir)
 	require.NoError(t, err)
 
 	// Get statistics
@@ -225,7 +225,7 @@ func TestPipeline_TimeBreakdown(t *testing.T) {
 
 	ctx := context.Background()
 	startTime := time.Now()
-	result, err := pipeline.Run(ctx, tmpDir)
+	result, err := runClosed(ctx, pipeline, tmpDir)
 	totalTime := time.Since(startTime)
 
 	require.NoError(t, err)
@@ -328,7 +328,7 @@ func BenchmarkPipeline_SmallFiles(b *testing.B) {
 		}
 
 		ctx := context.Background()
-		_, err = pipeline.Run(ctx, tmpDir)
+		_, err = runClosed(ctx, pipeline, tmpDir)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -369,7 +369,7 @@ func BenchmarkPipeline_LargeFiles(b *testing.B) {
 		}
 
 		ctx := context.Background()
-		_, err = pipeline.Run(ctx, tmpDir)
+		_, err = runClosed(ctx, pipeline, tmpDir)
 		if err != nil {
 			b.Fatal(err)
 		}

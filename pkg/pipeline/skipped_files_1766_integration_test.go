@@ -146,7 +146,7 @@ func upload1766(t *testing.T, client *s3.Client, bucket, region, prefix, src str
 	require.NoError(t, err)
 	p.SetScanVisited(visited)
 	p.archiveReadHook = read
-	result, err := p.Run(context.Background(), src)
+	result, err := runClosed(context.Background(), p, src)
 	require.NoError(t, err)
 	return result
 }

@@ -80,7 +80,7 @@ func runRebalanceScenario(t *testing.T, basePrefix string, nFiles int, wantDelet
 		EnableMultiPrefix: true, ShardCount: shards, WorkersPerPrefix: 2,
 	})
 	require.NoError(t, err)
-	r, err := p.Run(ctx, src)
+	r, err := runClosed(ctx, p, src)
 	require.NoError(t, err)
 	require.True(t, r.Success, "errors: %v", r.Errors)
 

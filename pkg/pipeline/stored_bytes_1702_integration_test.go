@@ -169,7 +169,7 @@ func TestUpload_StoredBytesAreWhatS3Stores(t *testing.T) {
 			}
 			p, err := NewPipeline(cfg)
 			require.NoError(t, err)
-			r, err := p.Run(f.ctx, src)
+			r, err := runClosed(f.ctx, p, src)
 			require.NoError(t, err)
 			require.True(t, r.Success, "errors: %v", r.Errors)
 			if tc.autoTier {
@@ -222,7 +222,7 @@ func TestResume_StoredBytesCountTheChunksItSkipped(t *testing.T) {
 	cfg.S3Client = f.plain
 	p, err = NewPipeline(cfg)
 	require.NoError(t, err)
-	r, err := p.Run(f.ctx, src)
+	r, err := runClosed(f.ctx, p, src)
 	require.NoError(t, err)
 	require.True(t, r.Success, "errors: %v", r.Errors)
 	require.Positive(t, r.ChunksSkipped, "the resume skips the chunk the interrupted run stored, or the case tests nothing")

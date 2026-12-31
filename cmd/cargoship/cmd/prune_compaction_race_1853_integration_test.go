@@ -308,16 +308,17 @@ func readAfterTheFinalWrite() func(*http.Request) bool {
 	}
 }
 
-// etagStrippingProxy fronts the emulator for the commands this test runs, and
-// drops the ETag from its answers to reads of a manifest, as a store or proxy
-// that doesn't give one would.
+// etagStrippingProxy fronts the emulator for the commands a test runs, and
+// drops the ETag from its answers to each GET and HEAD of a manifest, as a
+// store or proxy that doesn't give one would (#3150).
 func etagStrippingProxy(t *testing.T) {
 	t.Helper()
 	target, err := url.Parse(substrateURL)
 	require.NoError(t, err)
 	rp := httputil.NewSingleHostReverseProxy(target)
 	rp.ModifyResponse = func(resp *http.Response) error {
-		if r := resp.Request; r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/manifest") {
+		if r := resp.Request; (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+			strings.Contains(r.URL.Path, "/manifest") {
 			resp.Header.Del("ETag")
 		}
 		return nil
@@ -325,47 +326,6 @@ func etagStrippingProxy(t *testing.T) {
 	srv := httptest.NewServer(rp)
 	t.Cleanup(srv.Close)
 	t.Setenv("AWS_ENDPOINT_URL", srv.URL)
-}
-
-// TestRewrites_SayWhenTheReadGaveNoETag pins #1852's first nit: a manifest
-// read with no ETag leaves a rewrite nothing to condition on, so it is a
-// plain one, and it said nothing. Balance and prune say so now, and go on.
-func TestRewrites_SayWhenTheReadGaveNoETag(t *testing.T) {
-	t.Run("balance --execute", func(t *testing.T) {
-		e := newUploadEmulator(t)
-		prefix, id := balanceUpload(t, e, "no-etag-balance", 2, 16*1024, 4, "STANDARD")
-		etagStrippingProxy(t)
-		out, err := e.balance(t, prefix, id, nil, "--execute", "--yes")
-		require.NoError(t, err, out)
-		assert.Contains(t, out, "Warning: S3 gave no ETag for the manifest")
-		assert.Contains(t, out, "can't check that no other command")
-		e.requireChunksStored(t, prefix, id)
-	})
-	t.Run("dataset prune", func(t *testing.T) {
-		e := newUploadEmulator(t)
-		const prefix = "no-etag-prune"
-		want, kept, pruned, dataset := compactionRaceDataset(t, e, prefix, 1)
-		etagStrippingProxy(t)
-		out, err := runOut(t, NewDatasetCmd(), "prune", "s3://"+e.bucket+"/"+prefix,
-			"--dataset-id", dataset, "--keep-last", "1", "--force", "--region", testRegion)
-		require.NoError(t, err, out)
-		assert.Contains(t, out, "Warning: S3 gave no ETag for the manifest of "+kept+", "+pruned)
-		restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
-	})
-	// #1858 review round 2: and --dvc-auto's rewrite, as they do.
-	t.Run("upload --dvc-auto", func(t *testing.T) {
-		e := newUploadEmulator(t)
-		const prefix = "no-etag-dvc"
-		want := map[string]string{"dvc.yaml": "stages:\n  prepare:\n    cmd: echo prepare\n    outs:\n      - data\n",
-			"data/f0.dat": "cargoship-test 1858 dvc no etag\n"}
-		src := writeSourceTree(t, want)
-		etagStrippingProxy(t)
-		out, err := e.upload(t, src, prefix, "--direct-upload=false", "--dvc-auto")
-		require.NoError(t, err, out)
-		assert.Contains(t, out, "Warning: S3 gave no ETag for the manifest s3://"+e.bucket+"/"+prefix+"/uploads/")
-		assert.Contains(t, out, "so the --dvc-auto rewrite can't check that no other command")
-		assert.NotContains(t, out, "DVC annotation manifest re-upload failed", "the rewrite goes on")
-	})
 }
 
 // TestUndoIfAncestorChanged_SaysWhenItCantUndo pins the loud end of #1853's

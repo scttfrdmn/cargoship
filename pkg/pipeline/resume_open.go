@@ -1,0 +1,182 @@
+package pipeline
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/aws/aws-sdk-go-v2/service/kms"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
+
+// errNoSavedProgress is loadResumePartial's error when the upload a resume
+// continues saved no partial manifest in S3 (#119).
+var errNoSavedProgress = errors.New("no saved progress")
+
+// openUpload takes the lock of the upload's runs on this machine (#3137)
+// and, for a resume (Issue #157), returns the builder of the partial
+// manifest the interrupted run saved: nil when it saved none, and the run
+// starts a fresh upload (startFresh). The lock is the resumed upload's, or
+// the fresh run's own. It holds no lock when it returns an error.
+func (p *Pipeline) openUpload(ctx context.Context, config *PipelineConfig) (*manifest.Builder, error) {
+	resuming := config.ResumeMode && config.ResumeUploadID != ""
+	id := config.UploadID
+	if resuming {
+		id = config.ResumeUploadID
+	}
+	if err := p.lockUpload(id); err != nil {
+		return nil, err
+	}
+	if !resuming {
+		return nil, nil
+	}
+	builder, err := p.resumeBuilder(ctx, config)
+	if err != nil {
+		p.releaseUploadLocks()
+		return nil, err
+	}
+	return builder, nil
+}
+
+// resumeBuilder is openUpload's resume, under the upload's lock.
+func (p *Pipeline) resumeBuilder(ctx context.Context, config *PipelineConfig) (*manifest.Builder, error) {
+	// #904: a completed upload has nothing to resume. Resuming one used to
+	// fall through to a fresh upload under the SAME ID, overwriting the
+	// finished archive's chunks and manifest.
+	if err := refuseCompletedResume(ctx, config.S3Client.(*s3.Client), config.S3Bucket,
+		config.S3Prefix, config.ResumeUploadID); err != nil {
+		return nil, err
+	}
+	if err := refuseOtherSpelling(ctx, config); err != nil { // #2381
+		return nil, err
+	}
+	p.names = resumeNames(config) // #2381 review: read once, for the check below, deleteReplaced and the sweep
+	partialManifest, err := loadResumePartial(ctx, config)
+	switch {
+	case errors.Is(err, errNoSavedProgress):
+		return nil, p.startFresh(ctx, config)
+	case err != nil:
+		return nil, err
+	}
+	// #1435: only an upload of this source to this destination. Any
+	// other one used to be finished with this source's files.
+	if err := refuseOtherTarget(partialManifest, config); err != nil {
+		return nil, err
+	}
+	// #2381 review: a pruned upload whose partial manifest was left.
+	if err := refuseNamedResume(ctx, config, p.names, true); err != nil {
+		return nil, err
+	}
+	p.resumeSource = partialManifest.SourcePath
+	p.partialStored.Store(true) // #2392 review: an earlier run's
+	// Create builder from existing manifest
+	builder, err := manifest.NewBuilderFromExisting(partialManifest)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create builder from existing manifest: %w", err)
+	}
+	// Override UploadID with the resumed upload ID
+	config.UploadID = config.ResumeUploadID
+	// #1959 review round 2: the deletions a resume worked out again
+	// replace the interrupted run's, which the partial records.
+	if config.ResumeReplanned {
+		builder.SetDeletedPaths(config.DeletedPaths)
+	}
+	keepStoredTransferMode(config, partialManifest) // #1338
+	keepStoredShardCount(config, partialManifest)   // #1439
+	// #1359: with no mode recorded and nothing stored, the objects say.
+	keepListedTransferMode(ctx, config.S3Client.(*s3.Client), config, config.ResumeUploadID)
+	// #1318: count the stored files; a direct upload's partial manifest
+	// also lists the files it scanned but hadn't stored.
+	termsafe.Printf("📦 Resuming upload %s (%d files, %d chunks already uploaded)\n",
+		config.ResumeUploadID, builder.StoredFileCount(), len(partialManifest.Chunks))
+	return builder, nil
+}
+
+// loadResumePartial downloads the partial manifest of the upload config
+// resumes, or returns errNoSavedProgress when there is none in S3 (#119):
+// the run was interrupted before its first partial-manifest save, or the
+// upload already completed. #913: an --encrypt-manifest upload's partial is
+// encrypted, so it is read with the KMS client. #2364: and only one sealed
+// under the upload's key is trusted. A partial manifest whose encryption
+// contradicts the resume's is refused.
+func loadResumePartial(ctx context.Context, config *PipelineConfig) (*manifest.Manifest, error) {
+	client := config.S3Client.(*s3.Client)
+	var partialManifest *manifest.Manifest
+	var downloadErr error
+	if config.EncryptManifest {
+		kmsClient, ok := config.KMSClient.(*kms.Client)
+		if !ok || kmsClient == nil || config.KMSKeyID == "" {
+			return nil, fmt.Errorf("resuming an --encrypt-manifest upload needs its KMS key and client")
+		}
+		partialManifest, downloadErr = manifest.DownloadPartialManifestSealedUnder(ctx, client,
+			kmsClient, config.S3Bucket, config.S3Prefix, config.ResumeUploadID, config.KMSKeyID)
+	} else {
+		partialManifest, downloadErr = manifest.DownloadPartialManifestFromS3(ctx, client, config.S3Bucket,
+			config.S3Prefix, config.ResumeUploadID)
+		if err := refuseSealedPartial(ctx, client, config, downloadErr); err != nil {
+			return nil, err
+		}
+	}
+	switch {
+	case isNoSuchKeyErr(downloadErr):
+		return nil, errNoSavedProgress
+	case downloadErr != nil:
+		return nil, fmt.Errorf("failed to download partial manifest for resume: %w", downloadErr)
+	case partialManifest.Encryption != nil && partialManifest.Encryption.ManifestEncrypted && !config.EncryptManifest:
+		// The upload was started with --encrypt-manifest; resuming it
+		// without would write its manifest in plaintext.
+		return nil, fmt.Errorf("upload %s was started with --encrypt-manifest; resume it with the same KMS settings "+
+			"(refusing to write its manifest in plaintext)", config.ResumeUploadID)
+	}
+	return partialManifest, nil
+}
+
+// refuseSealedPartial refuses a resume without the KMS settings of an upload
+// that has an encrypted partial manifest, downloadErr being the error of the
+// download of its plaintext one. Without the KMS settings an encrypted
+// partial is invisible here, and the resume would restart the upload in
+// plaintext under the same ID. #2403 review item 1: and it was looked for
+// only when there was no plaintext partial, so one planted beside it,
+// recording no encryption, resumed the upload in plaintext.
+func refuseSealedPartial(ctx context.Context, client headObjectAPI, config *PipelineConfig, downloadErr error) error {
+	if downloadErr != nil && !isNoSuchKeyErr(downloadErr) {
+		return nil
+	}
+	sealed := encryptedPartialKey(ctx, client, config.S3Bucket, config.S3Prefix, config.ResumeUploadID)
+	if sealed == "" {
+		return nil
+	}
+	// #2403 review round 2, item 2: the local state can say the upload
+	// wasn't started so, and then the two disagree. Resuming with the KMS
+	// settings, as this said to, was refused too.
+	if stateRecordsPlaintext(config) {
+		return StrayEncryptedPartial(config.ResumeUploadID, config.S3Bucket, sealed)
+	}
+	beside := ""
+	if downloadErr == nil {
+		beside = fmt.Sprintf(". Its partial manifest is encrypted, s3://%s/%s; the plaintext one "+
+			"beside it (%s) is not read: nothing authenticates it, and anyone who may write to the "+
+			"bucket can store one", config.S3Bucket, sealed, manifest.PartialManifestFileNameGZ)
+	}
+	return fmt.Errorf("upload %s was started with --encrypt-manifest%s; resume it with the same "+
+		"KMS settings (refusing to write its manifest in plaintext)", config.ResumeUploadID, beside)
+}
+
+// startFresh makes a resume that found no saved progress in S3 a fresh
+// upload under the resume ID (#119), under the lock openUpload took. #1359:
+// an object the interrupted run's first PUT stored, which no partial
+// manifest records (none is saved before something is stored), is
+// overwritten by this run only in the same mode.
+func (p *Pipeline) startFresh(ctx context.Context, config *PipelineConfig) error {
+	if err := refuseNamedResume(ctx, config, p.names, false); err != nil { // #2381
+		return err
+	}
+	termsafe.Printf("📦 No saved progress for %s in S3 — starting a fresh upload.\n", config.ResumeUploadID)
+	config.UploadID = config.ResumeUploadID
+	config.ResumeMode = false
+	keepListedTransferMode(ctx, config.S3Client.(*s3.Client), config, config.ResumeUploadID)
+	return nil
+}

@@ -67,7 +67,7 @@ func TestDirectUpload_DotDotNamedDirsKeepTheirOwnKeys(t *testing.T) {
 				EnableMultiPrefix: true, ShardCount: 4, WorkersPerPrefix: 1,
 			})
 			require.NoError(t, err)
-			r, err := p.Run(ctx, src)
+			r, err := runClosed(ctx, p, src)
 			require.NoError(t, err)
 			require.True(t, r.Success, "errors: %v", r.Errors)
 

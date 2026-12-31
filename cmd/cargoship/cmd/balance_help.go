@@ -148,8 +148,8 @@ manifest as the first run stored it, and exits 1, saying another balance
 changed the manifest and to run balance again. When another command, such as a
 prune of the version or a delete, removed the upload meanwhile, it says so, and
 that there is nothing to run again. When the store gave no ETag for the
-manifest, there is nothing to condition the write on: it is a plain one, and
-balance warns that it can't check for another run.
+manifest, there is nothing to condition the write on, so a balance that moves
+files is refused before anything is written, exit 1, as its dry run says.
 
 --repair repairs what a balance of a release from v0.31.0 to v0.51.1 did to
 a version prune had compacted (#1940). Such a balance could read a file it

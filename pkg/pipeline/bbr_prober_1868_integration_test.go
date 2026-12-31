@@ -136,7 +136,7 @@ func TestRun_StopsItsBBRProberHoweverItEnds(t *testing.T) {
 
 			p, err := NewPipeline(pc)
 			require.NoError(t, err)
-			r, err := p.Run(ctx, src)
+			r, err := runClosed(ctx, p, src)
 			tc.check(t, r, err)
 			if tc.tr != nil {
 				select {

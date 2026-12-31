@@ -75,7 +75,7 @@ func TestUpload_StorageClassAppliesOnEveryTransporter(t *testing.T) {
 
 			p, err := NewPipeline(pc)
 			require.NoError(t, err)
-			r, err := p.Run(ctx, src)
+			r, err := runClosed(ctx, p, src)
 			require.NoError(t, err)
 			require.True(t, r.Success, "errors: %v", r.Errors)
 

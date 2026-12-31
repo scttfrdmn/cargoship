@@ -55,6 +55,8 @@ func TestCleanupPartialUpload_CountsWhatS3Held(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/xml")
 		switch {
+		case r.Method == http.MethodHead: // #3137: cleanup asks first whether a final manifest is stored
+			w.WriteHeader(http.StatusNotFound)
 		case r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2":
 			var b strings.Builder
 			b.WriteString(`<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated>`)

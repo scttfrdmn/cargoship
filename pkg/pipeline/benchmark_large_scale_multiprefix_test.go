@@ -180,7 +180,7 @@ func BenchmarkPipeline_LargeScale_MultiPrefix(b *testing.B) {
 
 				b.Logf("Starting pipeline run...")
 				ctx := context.Background()
-				result, err := pipeline.Run(ctx, tmpDir)
+				result, err := runClosed(ctx, pipeline, tmpDir)
 				if err != nil {
 					b.Fatal(err)
 				}

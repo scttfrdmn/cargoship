@@ -82,8 +82,10 @@ func TestResume_AFailedRunWithCleanupOffKeepsItsState(t *testing.T) {
 	pipeline.RequireChunkedUpload(cfg)
 	p, err := pipeline.NewPipeline(cfg)
 	require.NoError(t, err)
+	defer func() { _ = p.Close() }() // #3155 review, round 3: the lock of its upload's runs
 	result, err := p.Run(context.Background(), src)
 	require.NoError(t, err)
+	require.NoError(t, p.Close(), "the run is done, and the resume below takes the lock it held")
 	require.False(t, result.Success, "every chunk was refused")
 	require.False(t, result.Interrupted, "the run failed; it wasn't interrupted")
 	require.Positive(t, refused.n.Load(), "the run sent its chunks")

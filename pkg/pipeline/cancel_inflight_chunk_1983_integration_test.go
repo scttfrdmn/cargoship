@@ -123,7 +123,7 @@ func TestRun_CancelEndsItsInFlightChunkWrites(t *testing.T) {
 				defer cancel()
 				done := make(chan *Result, 1)
 				go func() {
-					r, _ := p.Run(runCtx, src)
+					r, _ := runClosed(runCtx, p, src)
 					done <- r
 				}()
 

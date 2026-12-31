@@ -215,7 +215,7 @@ func TestResume_AWriteOnlyWriterResumesChunks(t *testing.T) {
 			finished := make(chan struct{})
 			go func() {
 				defer close(finished)
-				_, _ = p.Run(ctx, src)
+				_, _ = runClosed(ctx, p, src)
 			}()
 			require.Eventually(t, func() bool { return hold.heldRequests() > 0 }, 30*time.Second, 10*time.Millisecond,
 				"the test needs a second chunk to hold, or the run just finishes")
@@ -256,7 +256,7 @@ func TestResume_AWriteOnlyWriterResumesChunks(t *testing.T) {
 			}
 			p, err = NewPipeline(cfg)
 			require.NoError(t, err)
-			r, err := p.Run(f.ctx, src)
+			r, err := runClosed(f.ctx, p, src)
 			puts, denied := deny.state()
 			t.Logf("data reads the role refused: %v", denied)
 			require.NoError(t, err, "a write-only writer's resume (data reads refused: %v)", denied)
@@ -327,7 +327,7 @@ func resumeWriteOnlyDirect(t *testing.T, listFailsOnce bool) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		_, _ = p.Run(ctx, src)
+		_, _ = runClosed(ctx, p, src)
 	}()
 	require.Eventually(t, func() bool {
 		_, done, held := gate.state()
@@ -375,7 +375,7 @@ func resumeWriteOnlyDirect(t *testing.T, listFailsOnce bool) {
 	}
 	p, err = NewPipeline(cfg)
 	require.NoError(t, err)
-	r, err := p.Run(f.ctx, src)
+	r, err := runClosed(f.ctx, p, src)
 	puts, denied := deny.state()
 	t.Logf("data reads the role refused: %v", denied)
 	require.NoError(t, err, "a write-only writer's resume (data reads refused: %v)", denied)

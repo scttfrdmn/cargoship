@@ -147,7 +147,7 @@ func resumeAfterADirectRunBefore1020(t *testing.T, mode string, class types.Stor
 	require.NoError(t, err)
 	var r *Result
 	stderr := captureStderr(t, func() {
-		r, err = p.Run(f.ctx, src)
+		r, err = runClosed(f.ctx, p, src)
 	})
 	require.NoError(t, err)
 	require.True(t, r.Success, "errors: %v", r.Errors)
@@ -306,7 +306,7 @@ func TestResume_KeepsTheCopiesADirectRunBefore1020StoredUnderFilesOrShard(t *tes
 			p := resumeBefore1020(t, f, mode, prefix, uploadID, src, len(copies))
 			var r *Result
 			var err error
-			stderr := captureStderr(t, func() { r, err = p.Run(f.ctx, src) })
+			stderr := captureStderr(t, func() { r, err = runClosed(f.ctx, p, src) })
 			require.NoError(t, err)
 			require.True(t, r.Success, "errors: %v", r.Errors)
 
@@ -358,7 +358,7 @@ func TestResume_RefusesToStoreOverACopyADirectRunBefore1020Stored(t *testing.T) 
 					types.StorageClassStandard)
 			}
 			p := resumeBefore1020(t, f, tc.mode, prefix, uploadID, src, len(copies))
-			_, err := p.Run(f.ctx, src)
+			_, err := runClosed(f.ctx, p, src)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "refusing to resume upload "+uploadID+" (#2312): 1 object is a copy a "+
 				"direct upload before v0.44.0 stored of a file, which may be the only copy of that file, at a key "+

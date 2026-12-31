@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -90,7 +91,7 @@ func (f *lostManifestFixture) runWith(t *testing.T, u lostManifestUpload, rt htt
 	})
 	p, err := NewPipeline(f.config(u, client))
 	require.NoError(t, err)
-	r, err := p.Run(f.ctx, u.src)
+	r, err := runClosed(f.ctx, p, u.src)
 	require.NoError(t, err)
 	require.NotNil(t, r)
 	return r
@@ -102,6 +103,12 @@ func (f *lostManifestFixture) runWith(t *testing.T, u lostManifestUpload, rt htt
 // stored, as before #1622. The read-back is skipped: it can only be refused
 // too, as a GET of a missing key is 403 without s3:ListBucket, and treating
 // that as "can't be told" kept every chunk, billed, with no manifest (#1563).
+//
+// #3137: the cleanup HEADs the key first, as another run of the upload may
+// have stored its manifest there, and deletes only once S3 says none is: the
+// HEAD is answered as for a principal with s3:ListBucket. Without it the HEAD
+// is refused, and the cleanup deletes nothing
+// (TestCleanup_DeletesNothingWhenTheFinalManifestCantBeChecked).
 func TestUpload_RejectedManifestWriteIsCleanedUp(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -117,18 +124,27 @@ func TestUpload_RejectedManifestWriteIsCleanedUp(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newLostManifestFixture(t, false)
 			u := newLostManifestUpload(t, "rejected", c.direct)
+			var heads atomic.Int64
 			hook := &manifestKeyHook{next: http.DefaultTransport, key: f.manifestKey(u),
 				put: func(_ int, r *http.Request) (*http.Response, error) {
 					return s3ErrorResponse(r, c.status, c.code), nil
 				},
 				// What S3 answers a GET of a missing key without s3:ListBucket.
+				// #3137: the cleanup's HEAD goes to S3, which says no manifest is
+				// stored, as it does with s3:ListBucket.
 				read: func(_ int, r *http.Request) (*http.Response, error) {
+					if r.Method == http.MethodHead {
+						heads.Add(1)
+						return nil, nil
+					}
 					return s3ErrorResponse(r, http.StatusForbidden, "AccessDenied"), nil
 				}}
 
 			r := f.runWith(t, u, hook)
 			puts, reads := hook.counts()
 			require.Positive(t, puts, "the run must have written its final manifest")
+			require.Positive(t, heads.Load(), "the cleanup checks no final manifest is stored first (#3137)")
+			reads -= int(heads.Load())
 
 			assert.False(t, r.Success)
 			assert.False(t, r.Interrupted, "S3 refused the write, so the manifest is not stored: the run failed")

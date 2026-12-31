@@ -144,7 +144,7 @@ func TestPeriodicSave_ASaveSlowerThanTheBoundIsStored(t *testing.T) {
 	slow := newSlowPartialSaves(http.DefaultTransport, 8*bound, false)
 	p, src := periodicSavePipeline(t, f, slow, 4, bound)
 
-	result, err := p.Run(context.Background(), src)
+	result, err := runClosed(context.Background(), p, src)
 	require.NoError(t, err)
 	require.True(t, result.Success, "%v", result.Errors)
 	assert.Zero(t, slow.abandoned.Load(), "no save is abandoned while the run is live")
@@ -190,7 +190,7 @@ func TestInterrupt_ASaveAbandonedAtTheBoundIsWarned(t *testing.T) {
 				finished := make(chan struct{})
 				go func() {
 					defer close(finished)
-					_, _ = p.Run(ctx, src)
+					_, _ = runClosed(ctx, p, src)
 				}()
 				select {
 				case <-slow.sent:

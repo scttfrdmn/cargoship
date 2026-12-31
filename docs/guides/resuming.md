@@ -926,7 +926,9 @@ S3 held; before, it also counted a chunk whose upload never landed
 refuses to delete is still named. One that the upload's listing didn't show,
 such as a chunk whose upload landed after it, is counted apart: `S3 refused to
 delete <n> more that its listing didn't show, which a PUT that landed since
-may have stored`.
+may have stored`. Since v0.58.0 the cleanup deletes nothing when a final
+manifest of the upload is stored, or when S3 won't say whether one is (see
+[One run of an upload at a time](#one-run-of-an-upload-at-a-time)).
 :::
 
 ### What a resume keeps
@@ -1612,6 +1614,145 @@ Before v0.52.0, `cargoship resume` and `create upload --resume` recorded the
 version chained to one that was gone, or numbered as another version already
 was, and exited 0. Neither judged the chain. `upload --resume` took a new
 snapshot of the version, so it missed a change made before the resume.
+
+## One run of an upload at a time
+
+Two runs of one upload store at the same keys, so one's failure cleanup could
+delete chunks the other's manifest names: the other run reported success, and
+its upload couldn't be restored. Since v0.58.0 two rules keep that from
+happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
+
+- **A lock on each upload, per machine.** A run of an upload holds a lock on
+  it, `~/.cargoship/state/<upload-id>.lock`, until its command is done with
+  the upload: past the run, through the delete a refused version makes, as
+  every delete of what the upload stored holds it. A second
+  run of the same upload on this machine, an `upload --resume` or a
+  `cargoship resume` started while the first still runs, is refused, exit
+  `1`, before it reads or stores anything:
+  `upload <upload-id> is already running on this machine: another process (pid <n> on host <host>, started <time>) holds its lock, <path>. …`.
+  Let that run finish, or stop it, and run the command again. A run that
+  crashed or was killed holds no lock, since the system releases it as the
+  process exits. It may leave the lock file, which is a few bytes and is
+  taken by the next run of that upload. If the message names a process that
+  isn't running, the state directory is on a file system that keeps a lock
+  past its process, as some network file systems do: remove the file, as the
+  message says, and run the command again. A refusal that names no process
+  may mean a run is taking the lock right now: run the command again in a
+  moment. Every run takes the lock, or is refused, exit `1`, before it
+  stores anything: a new upload, a resume (`cargoship resume`,
+  `upload --resume`, `create upload --resume`), and one that finds no saved
+  progress and starts the upload over under its ID. So when the lock can't
+  be taken, as when the state directory can't be searched, written or made
+  (a run under `sudo` made it root's, or this user can't write the home
+  directory), or there is no home directory to find it in (`HOME` unset, as
+  for a systemd system service), the run is refused:
+  `refusing to run upload <upload-id>, so nothing was stored: the lock that keeps a second run of it on this machine out (#3137) can't be taken: …`.
+  A run without the lock would leave no lock file, so a delete that took
+  the lock once the directory was fixed could delete what the run was
+  still storing. `cargoship delete` of the upload takes the lock too,
+  so it doesn't delete what a run of the upload here is storing: while a
+  run holds it, the delete is refused, and its dry run says it would be,
+  exit `1`, naming that run's process and host:
+  `refusing to delete upload <upload-id>, so nothing was deleted: a run of it on this machine is going, as another process (pid <n> on host <host>, started <time>) holds the lock of its runs, …`.
+  With `--allow-nested-uploads` it also takes the lock of each upload
+  stored in a root nested in its own, whose objects it deletes with its
+  own. A delete takes the lock or is refused, exit `1`, whatever the reason
+  it can't take it: a state directory that can't be searched, written or
+  made, one that is there but isn't a directory (as a symbolic link to
+  nothing), no home directory, or any other fault:
+  `refusing to delete upload <upload-id>, so nothing was deleted: the lock of the runs of it on this machine can't be taken, so whether one is going can't be told: … Check that no cargoship process of upload <upload-id> is running, as any user, and run the delete again once that is fixed`.
+  The run's refusal and the delete's name the directory and its fix at its
+  own path (for `~/.cargoship/state`: `sudo mkdir -p ~/.cargoship/state`,
+  then `sudo chown -R "$USER" ~/.cargoship`, then
+  `chmod 700 ~/.cargoship ~/.cargoship/state`), or say to set `HOME`. A
+  lock file that is there but can't be opened, as one left by a run of the
+  upload as root under `sudo`, refuses the run, the resume or the delete,
+  because such a run may still be going. Check that no cargoship process of
+  the upload is running, as any user, then remove the file, as the message
+  says. A lock file that this user can't open, and that is gone when it
+  looks again, or whose create is denied and that is gone when it is opened
+  to read, is one a run released as it looked: the run or the delete tries
+  the lock once more, and when that finds the same, it is refused. A dry
+  run of the delete takes each lock as the delete does, and releases it at
+  once, so the two reach the same verdict, with one difference: the dry run
+  makes no state directory, as one it made under `sudo` with `HOME` kept
+  would be root's, and refuse every later run of the user. Where the state
+  directory isn't there, and the delete could make it, the dry run says
+  `ℹ️  No lock file of upload <upload-id>'s runs was found on this machine: ~/.cargoship/state doesn't exist. The delete would create it, then create the lock file there and take the lock. A run of the upload whose state directory was moved or removed while it runs isn't detected`
+  and goes on; the delete makes the directory and takes the lock there.
+  Where the delete couldn't make it, the dry run is refused as the delete
+  is, with its message: under a home directory that isn't there, in one
+  this user can't write (as `HOME=/nonexistent`), in a home directory or
+  `~/.cargoship` this user can't write, or under a `~/.cargoship` that isn't
+  a directory. On Windows the dry run can't tell an access control list
+  that keeps this user from making the directory, so there the delete may
+  still be refused. A dry run leaves no lock file: a lock
+  file that a run left when it crashed, which no process holds, it takes
+  and removes, as a run takes it. A run of the upload that starts as the
+  dry run holds the lock is refused, naming the dry run's process: run it
+  again.
+- **A failed run's cleanup checks for a final manifest first.** Before it
+  deletes anything, a failed upload's cleanup checks whether a final
+  manifest of the upload is stored. If one is, another run of the upload,
+  from any host, completed it while this one ran, and its objects are at
+  this run's keys: the cleanup deletes nothing, and says
+  `cleanup skipped: a final manifest of upload <upload-id> is stored, …`.
+  That run may be a resume on another host, or one that found no saved
+  progress and started the upload again under its ID while the interrupted
+  run still went on. The check looks at every key a final manifest may
+  have, compressed or not, plaintext or encrypted, at the current and the
+  legacy location, as a resume's check of a completed upload does. If S3
+  refuses or fails the check, the cleanup deletes nothing either. S3 refuses
+  a `HeadObject` with 403 to a role without `s3:GetObject`, or one a bucket
+  policy denies it, and one of a missing key to a role without
+  `s3:ListBucket`. The cleanup keeps the partial manifest and the local
+  state, and says
+  `cleanup skipped: whether a final manifest of upload <upload-id> is stored can't be told (…)`.
+  A resume makes the same check before it writes anything, and is refused
+  while it can't tell either, so for a 403 the message names `s3:GetObject`
+  and `s3:ListBucket` on the bucket: grant them, or run from a role that
+  has them, and the `cargoship resume <upload-id>` it names continues the
+  upload. For a throttle, a 5xx or a timeout it says to wait until S3
+  answers; for any other answer, to fix what S3 says first. It names that
+  resume only when the run held the upload's lock and its local state is
+  saved. Without them, as with no home directory to find the state
+  directory in, it says what is left under `uploads/<upload-id>/`, that the
+  state directory must be fixed first, and the
+  `cargoship delete s3://<bucket>/<prefix>/uploads/<upload-id> --dry-run`
+  that tells whether another run completed the upload. If it says
+  `Will delete upload: <upload-id>`, the upload is completed, by another
+  run: don't delete it, since `cargoship delete` deletes a completed upload
+  at once. Delete only one it says is interrupted
+  (`Will delete interrupted upload: <upload-id>` or
+  `Will delete upload with no manifest: <upload-id>`). A run of the upload
+  on another host can still complete it between the dry run and the delete;
+  [#3112](https://github.com/scttfrdmn/cargoship/issues/3112) closes that
+  window. The same rule holds
+  when the check just before an incremental resume's manifest refuses its
+  version, as when the version it builds on was deleted while it ran: what
+  it stored is deleted only once S3 answers that no final manifest of the
+  upload is stored. Otherwise it says
+  `Nothing was deleted: a final manifest of upload <upload-id> is stored, …`,
+  or `Nothing was deleted: whether a final manifest of upload <upload-id> is stored can't be told (…)`,
+  With a final manifest stored, it names the `cargoship resume <upload-id>`
+  its kept local state takes up, which finds the upload completed, and its
+  budget reservation names the same resume; with no local state, the
+  delete's dry run, as the reservation then does. When it can't tell, it
+  counts what it keeps in the budget, as a delete that fails counts what it
+  leaves, marks its kept local state refused, so no resume completes the
+  upload, and names the delete's dry run, as a reservation left then does.
+
+The lock is per machine: it doesn't stop a run of the same upload on another
+host. Nor does it see a run whose state directory was moved aside or removed
+while the run went on: that run holds the lock on its open file, so a delete
+makes a new lock file, takes it, and deletes what the run stores. Don't move
+or remove `~/.cargoship/state` while a run uses it.
+Don't run one upload from two hosts at once. Runs on two hosts are
+fenced in S3 from v0.59.0
+([#3112](https://github.com/scttfrdmn/cargoship/issues/3112)). Until then,
+the final-manifest check above keeps a failed run on one host from deleting
+what a completed run on another stored, except when the other completes
+between the check and the cleanup's deletes.
 
 ## Managing saved states
 

@@ -86,7 +86,7 @@ func TestUpload_FileChangedBetweenScanAndReadRestoresAndVerifies(t *testing.T) {
 					assert.NoError(t, os.WriteFile(path, want[name], 0o600))
 				}
 			}
-			result, err := p.Run(ctx, src)
+			result, err := runClosed(ctx, p, src)
 			require.NoError(t, err)
 			require.True(t, result.Success, "errors: %v", result.Errors)
 			require.True(t, changed["a.dat"] && changed["b.dat"], "the walk visits both: %v", changed)

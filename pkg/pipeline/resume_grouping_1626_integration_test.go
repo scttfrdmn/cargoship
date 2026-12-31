@@ -133,7 +133,7 @@ func TestUpload_ResumeOfSeveralDirectoriesSkipsTheStoredChunks(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = newPipeline(held, false).Run(runCtx, src)
+		_, _ = runClosed(runCtx, newPipeline(held, false), src)
 	}()
 	require.Eventually(t, pass.ready, 15*time.Second, 10*time.Millisecond,
 		"the test needs %d chunks stored and one to hold, or the run just finishes", pass.n)
@@ -152,7 +152,7 @@ func TestUpload_ResumeOfSeveralDirectoriesSkipsTheStoredChunks(t *testing.T) {
 		stored = append(stored, objectKeyFor(prefix, c.S3Key))
 	}
 
-	r, err := newPipeline(plain, true).Run(ctx, src)
+	r, err := runClosed(ctx, newPipeline(plain, true), src)
 	require.NoError(t, err)
 	require.True(t, r.Success, "resume errors: %v", r.Errors)
 	assert.Equal(t, len(pm.Chunks), r.ChunksSkipped,

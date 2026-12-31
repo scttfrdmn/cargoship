@@ -193,125 +193,12 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 
 	// Initialize manifest builder if enabled and using real S3
 	if config.EnableManifest && config.UseRealS3 {
-		var builder *manifest.Builder
-		var err error
-
-		// Issue #157: Resume mode - load existing partial manifest
-		if config.ResumeMode && config.ResumeUploadID != "" {
-			// #904: a completed upload has nothing to resume. Resuming one used to
-			// fall through to a fresh upload under the SAME ID, overwriting the
-			// finished archive's chunks and manifest.
-			if err := refuseCompletedResume(ctx, config.S3Client.(*s3.Client), config.S3Bucket,
-				config.S3Prefix, config.ResumeUploadID); err != nil {
-				return nil, err
-			}
-			if err := refuseOtherSpelling(ctx, config); err != nil { // #2381
-				return nil, err
-			}
-			p.names = resumeNames(config) // #2381 review: read once, for the check below, deleteReplaced and the sweep
-			// Download partial manifest from S3. #913: an --encrypt-manifest
-			// upload's partial is encrypted, so read it with the KMS client.
-			// #2364: and only one sealed under the upload's key is trusted.
-			var partialManifest *manifest.Manifest
-			var downloadErr error
-			if config.EncryptManifest {
-				kmsClient, ok := config.KMSClient.(*kms.Client)
-				if !ok || kmsClient == nil || config.KMSKeyID == "" {
-					return nil, fmt.Errorf("resuming an --encrypt-manifest upload needs its KMS key and client")
-				}
-				partialManifest, downloadErr = manifest.DownloadPartialManifestSealedUnder(ctx, config.S3Client.(*s3.Client),
-					kmsClient, config.S3Bucket, config.S3Prefix, config.ResumeUploadID, config.KMSKeyID)
-			} else {
-				partialManifest, downloadErr = manifest.DownloadPartialManifestFromS3(
-					ctx,
-					config.S3Client.(*s3.Client),
-					config.S3Bucket,
-					config.S3Prefix,
-					config.ResumeUploadID,
-				)
-				// Without the KMS settings an encrypted partial is invisible here,
-				// and the resume would restart the upload in plaintext under the
-				// same ID. #2403 review item 1: and it was looked for only when
-				// there was no plaintext partial, so one planted beside it,
-				// recording no encryption, resumed the upload in plaintext.
-				if downloadErr == nil || isNoSuchKeyErr(downloadErr) {
-					if sealed := encryptedPartialKey(ctx, config.S3Client.(*s3.Client), config.S3Bucket, config.S3Prefix,
-						config.ResumeUploadID); sealed != "" {
-						// #2403 review round 2, item 2: the local state can
-						// say the upload wasn't started so, and then the two
-						// disagree. Resuming with the KMS settings, as this
-						// said to, was refused too.
-						if stateRecordsPlaintext(config) {
-							return nil, StrayEncryptedPartial(config.ResumeUploadID, config.S3Bucket, sealed)
-						}
-						beside := ""
-						if downloadErr == nil {
-							beside = fmt.Sprintf(". Its partial manifest is encrypted, s3://%s/%s; the plaintext one "+
-								"beside it (%s) is not read: nothing authenticates it, and anyone who may write to the "+
-								"bucket can store one", config.S3Bucket, sealed, manifest.PartialManifestFileNameGZ)
-						}
-						return nil, fmt.Errorf("upload %s was started with --encrypt-manifest%s; resume it with the same "+
-							"KMS settings (refusing to write its manifest in plaintext)", config.ResumeUploadID, beside)
-					}
-				}
-			}
-			if downloadErr == nil && partialManifest.Encryption != nil &&
-				partialManifest.Encryption.ManifestEncrypted && !config.EncryptManifest {
-				// The upload was started with --encrypt-manifest; resuming it
-				// without would write its manifest in plaintext.
-				return nil, fmt.Errorf("upload %s was started with --encrypt-manifest; resume it with the same KMS settings "+
-					"(refusing to write its manifest in plaintext)", config.ResumeUploadID)
-			}
-			switch {
-			case downloadErr == nil:
-				// #1435: only an upload of this source to this destination. Any
-				// other one used to be finished with this source's files.
-				if err := refuseOtherTarget(partialManifest, config); err != nil {
-					return nil, err
-				}
-				// #2381 review: a pruned upload whose partial manifest was left.
-				if err := refuseNamedResume(ctx, config, p.names, true); err != nil {
-					return nil, err
-				}
-				p.resumeSource = partialManifest.SourcePath
-				p.partialStored.Store(true) // #2392 review: an earlier run's
-				// Create builder from existing manifest
-				builder, err = manifest.NewBuilderFromExisting(partialManifest)
-				if err != nil {
-					return nil, fmt.Errorf("failed to create builder from existing manifest: %w", err)
-				}
-				// Override UploadID with the resumed upload ID
-				config.UploadID = config.ResumeUploadID
-				// #1959 review round 2: the deletions a resume worked out again
-				// replace the interrupted run's, which the partial records.
-				if config.ResumeReplanned {
-					builder.SetDeletedPaths(config.DeletedPaths)
-				}
-				keepStoredTransferMode(config, partialManifest) // #1338
-				keepStoredShardCount(config, partialManifest)   // #1439
-				// #1359: with no mode recorded and nothing stored, the objects say.
-				keepListedTransferMode(ctx, config.S3Client.(*s3.Client), config, config.ResumeUploadID)
-				// #1318: count the stored files; a direct upload's partial manifest
-				// also lists the files it scanned but hadn't stored.
-				termsafe.Printf("📦 Resuming upload %s (%d files, %d chunks already uploaded)\n",
-					config.ResumeUploadID, builder.StoredFileCount(), len(partialManifest.Chunks))
-			case isNoSuchKeyErr(downloadErr):
-				// #119: no saved progress in S3 — the run was interrupted before
-				// the first partial-manifest save, or already completed. Resume as
-				// a fresh upload under the resume ID rather than failing hard.
-				if err := refuseNamedResume(ctx, config, p.names, false); err != nil { // #2381
-					return nil, err
-				}
-				termsafe.Printf("📦 No saved progress for %s in S3 — starting a fresh upload.\n", config.ResumeUploadID)
-				config.UploadID = config.ResumeUploadID
-				config.ResumeMode = false
-				// #1359: an object the interrupted run's first PUT stored, which no
-				// partial manifest records (none is saved before something is
-				// stored), is overwritten by this run only in the same mode.
-				keepListedTransferMode(ctx, config.S3Client.(*s3.Client), config, config.ResumeUploadID)
-			default:
-				return nil, fmt.Errorf("failed to download partial manifest for resume: %w", downloadErr)
-			}
+		// Issue #157: a resume loads the partial manifest its upload saved.
+		// #3137: under the lock of the upload's runs on this machine, which
+		// a fresh run takes too.
+		builder, err := p.openUpload(ctx, config)
+		if err != nil {
+			return nil, err
 		}
 
 		if builder == nil {
@@ -324,6 +211,7 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				config.S3Region,
 			)
 			if err != nil {
+				p.releaseUploadLocks()
 				return nil, fmt.Errorf("failed to create manifest builder: %w", err)
 			}
 
@@ -469,7 +357,8 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 	// #2004: the sweep of a resumed upload leaves what S3 dates from here on.
 	p.runStarted = time.Now()
 	// #1991: a staging or adaptive transporter's background goroutines end
-	// with the run, however it returns.
+	// with the run, however it returns. #3155 review, round 3: the lock of
+	// the upload's runs (#3137) is held until Close.
 	defer p.closeTransporter()
 
 	// #1435: a resume scans the source its upload records, whatever SourcePath
@@ -2988,6 +2877,11 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 	}
 
 	s3Client := p.config.S3Client.(*s3.Client)
+	// #3137: nothing is deleted while a final manifest of the upload is
+	// stored, by any run, or whether one is can't be told.
+	if err := p.refuseCleanupOverManifest(ctx, s3Client); err != nil {
+		return err
+	}
 
 	// #906: the tracked keys are the prefix-relative job keys. Deleting them raw
 	// missed every chunk of an upload under a prefix (while reporting them
@@ -3063,12 +2957,7 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		files++
 	}
 
-	if kept > 0 {
-		termsafe.Printf("\nKeeping the %d chunks this resumed run stored: the partial manifest records them for the next --resume\n", kept)
-	}
-	if keptFiles > 0 {
-		termsafe.Printf("\nKeeping the %d files this resumed run stored: the partial manifest records them for the next --resume\n", keptFiles)
-	}
+	printKept(kept, keptFiles)
 
 	// #2880 review, round 3: no key to delete isn't a cleanup confirmed:
 	// a run that stored data whose keys it didn't track, and its partial

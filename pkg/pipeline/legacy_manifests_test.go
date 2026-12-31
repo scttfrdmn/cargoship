@@ -3,6 +3,8 @@ package pipeline
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -176,6 +178,50 @@ func TestRemoveLegacyManifests(t *testing.T) {
 	})
 }
 
+// TestRemoveLegacyManifests_UnlessRestorable pins the #3184 review, round
+// 1: with UnlessRestorable(err), a legacy copy is kept, and err returned,
+// naming it, before anything is deleted, as the restore that stores the
+// manifest again, should the delete take it too, can't run. On a store that
+// shares the bodies the delete took it, and the restore, on condition of an
+// ETag the caller didn't hold, failed after: the version had no manifest.
+// With no legacy copy, nothing is deleted anyway, and err isn't returned.
+func TestRemoveLegacyManifests_UnlessRestorable(t *testing.T) {
+	const (
+		current = "backups/uploads/u1/manifest.json.gz"
+		legacy  = "backups//uploads/u1/manifest.json.gz"
+	)
+	why := errors.New("the write's response gave no ETag")
+	for _, copied := range []bool{true, false} {
+		t.Run(fmt.Sprintf("a legacy copy %v", copied), func(t *testing.T) {
+			f := &foldingStore{etags: map[string]string{}, bodies: map[string][]byte{}, foldBodies: true}
+			if copied {
+				f.put(legacy, "old", []byte("the old manifest"))
+			}
+			f.put(current, "new", []byte("the rebalanced manifest"))
+			removed, err := RemoveLegacyManifests(context.Background(), f, "b", "backups/", "u1", current,
+				func(context.Context) error { t.Error("restore called"); return nil }, UnlessRestorable(why))
+			if len(removed) != 0 || len(f.deleted) != 0 {
+				t.Errorf("removed %v, deleted %v", removed, f.deleted)
+			}
+			if !copied {
+				if err != nil {
+					t.Errorf("err = %v, want nil: there is nothing to delete", err)
+				}
+				return
+			}
+			if !errors.Is(err, why) {
+				t.Fatalf("err = %v, want one wrapping %v", err, why)
+			}
+			if want := "the legacy manifest " + legacy + " isn't deleted"; !strings.Contains(err.Error(), want) {
+				t.Errorf("err = %v, want it to say %q", err, want)
+			}
+			if string(f.bodies[f.bodyKey(current)]) != "the rebalanced manifest" {
+				t.Error("the manifest isn't as it was stored")
+			}
+		})
+	}
+}
+
 // TestRemoveLegacyManifests_KeepsACopyStoredAfterTheManifest pins #2063
 // review round 2, R4: with KeepLegacyCopiesStoredAfter, a legacy copy S3
 // stored after the current manifest, or gave no LastModified for, is kept,
@@ -273,5 +319,108 @@ func TestRemoveLegacyManifests_RecordsHowTheManifestWasStored(t *testing.T) {
 	}
 	if atRestore != "new" {
 		t.Errorf("the restore found the HEAD before the removal recorded as %q, want the manifest's ETag", atRestore)
+	}
+}
+
+// TestRemoveLegacyManifests_AnEmptyETagProvesNothing pins the #3184 review,
+// rounds 2 and 3. A legacy copy whose HEAD reports current's ETag is
+// current, on a store that keeps both keys as one object, and is left
+// alone. When a HEAD gave no ETag, "" matched "", so a copy was taken for
+// current and left, unsaid (round 2), and then every such key was a copy to
+// delete: on a store that folds the keys, and gives no ETag on a HEAD, the
+// delete took current, and the restore's If-Match found nothing (round 3).
+// An empty ETag proves nothing either way now: a key whose HEAD, or
+// current's, gave none is kept, and the error says why, whether or not the
+// store keeps the keys apart. With UnlessRestorable it is refused as before.
+func TestRemoveLegacyManifests_AnEmptyETagProvesNothing(t *testing.T) {
+	const (
+		current = "backups/uploads/u1/manifest.json.gz"
+		legacy  = "backups//uploads/u1/manifest.json.gz"
+	)
+	why := errors.New("cargoship-test 3184: the write's response gave no ETag")
+	for _, tc := range []struct {
+		name               string
+		foldKeys           bool
+		currentTag, oldTag string // what each HEAD gives
+		unrestorable       error
+	}{
+		{"one object, no ETag, unrestorable", true, "", "", why},
+		{"two objects, no ETag, unrestorable", false, "", "", why},
+		{"one object, no ETag", true, "", "", nil},
+		{"two objects, no ETag", false, "", "", nil},
+		{"two objects, none for current", false, "", "old", nil},
+		{"two objects, none for the copy", false, "new", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &foldingStore{etags: map[string]string{}, bodies: map[string][]byte{}, foldKeys: tc.foldKeys}
+			if !tc.foldKeys {
+				f.put(legacy, tc.oldTag, []byte("the old manifest"))
+			}
+			f.put(current, tc.currentTag, []byte("the rebalanced manifest"))
+			restored := false
+			removed, err := RemoveLegacyManifests(context.Background(), f, "b", "backups/", "u1", current,
+				func(context.Context) error { restored = true; return nil }, UnlessRestorable(tc.unrestorable))
+			switch {
+			case tc.unrestorable != nil && !errors.Is(err, why):
+				t.Errorf("err = %v, want the copy refused, wrapping %v", err, why)
+			case tc.unrestorable == nil && (err == nil || !strings.Contains(err.Error(), "the store gave no ETag")):
+				t.Errorf("err = %v, want the key kept, as the store gave no ETag to tell it from %s", err, current)
+			}
+			if len(removed) != 0 || len(f.deleted) != 0 || restored {
+				t.Errorf("removed %v, deleted %v, restored %v: nothing is deleted", removed, f.deleted, restored)
+			}
+			if _, ok := f.etags[f.metaKey(current)]; !ok {
+				t.Error("the current manifest is gone")
+			}
+		})
+	}
+}
+
+// TestLegacyManifestCopies_DeletesNothing pins the #3184 review, round 2,
+// 3: LegacyManifestCopies names the copies RemoveLegacyManifests would
+// delete, by the same rules, and deletes none, so a dry run can say what a
+// run keeps. A copy that is current, by ETags given and equal, isn't one; a
+// copy S3 stored after current, with KeepLegacyCopiesStoredAfter, is kept.
+func TestLegacyManifestCopies_DeletesNothing(t *testing.T) {
+	const (
+		current = "backups/uploads/u1/manifest.json.gz"
+		legacy  = "backups//uploads/u1/manifest.json.gz"
+	)
+	stored := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name       string
+		etag       string // the copy's, current's is "cur"
+		foldKeys   bool
+		copyStored time.Time
+		want, kept int
+	}{
+		{"another object", "old", false, stored.Add(-time.Hour), 1, 0},
+		{"one object", "cur", true, stored, 0, 0},
+		{"no ETag", "", false, stored.Add(-time.Hour), 1, 0},
+		{"stored after current", "old", false, stored.Add(time.Hour), 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &foldingStore{etags: map[string]string{}, bodies: map[string][]byte{}, foldKeys: tc.foldKeys,
+				modified: map[string]time.Time{}}
+			f.put(legacy, tc.etag, []byte("the old manifest"))
+			f.modified[f.metaKey(legacy)] = tc.copyStored
+			f.put(current, "cur", []byte("the rebalanced manifest"))
+			f.modified[f.metaKey(current)] = stored
+			if tc.etag == "" {
+				f.etags[f.metaKey(current)] = ""
+			}
+			var kept []KeptLegacyManifest
+			copies, err := LegacyManifestCopies(context.Background(), f, "b", "backups/", "u1", current,
+				KeepLegacyCopiesStoredAfter(&kept))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(copies) != tc.want || len(kept) != tc.kept {
+				t.Errorf("copies %v, kept %v; want %d and %d", copies, kept, tc.want, tc.kept)
+			}
+			if len(f.deleted) != 0 {
+				t.Errorf("deleted %v", f.deleted)
+			}
+		})
 	}
 }

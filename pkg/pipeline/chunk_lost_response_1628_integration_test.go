@@ -71,7 +71,7 @@ func TestCleanupOnFailure_DeletesAChunkWhoseResponseWasLost(t *testing.T) {
 	})
 	p, err := NewPipeline(f.config(u, client))
 	require.NoError(t, err)
-	r, err := p.Run(f.ctx, u.src)
+	r, err := runClosed(f.ctx, p, u.src)
 	require.NoError(t, err)
 	require.NotNil(t, r)
 	lose.mu.Lock()

@@ -3,16 +3,12 @@ package fleet
 import (
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
 	"os"
-	"strconv"
 	"strings"
 	"time"
-)
 
-// errLockHeld is what lockFile returns when another open file holds the lock.
-var errLockHeld = errors.New("lock held")
+	"github.com/scttfrdmn/cargoship/internal/filelock"
+)
 
 // ErrBaselineDirUnwritable means Lock could neither find nor create the lock
 // file: the baseline directory can't be written. Save can't write a baseline
@@ -25,8 +21,8 @@ var ErrBaselineDirUnwritable = errors.New("the fleet config baseline directory c
 // (a regular file with another name, #1719 follow-up), or on
 // Windows a reparse point (review round 2 of #1614). The agent truncates and
 // writes its lock file, so Lock refuses to open one that could name another
-// file, and leaves it as it is.
-var ErrBaselineLockNotRegular = errors.New("not a regular file")
+// file, and leaves it as it is. It is filelock.ErrNotRegular.
+var ErrBaselineLockNotRegular = filelock.ErrNotRegular
 
 // BaselineLockedError means another process holds a writer's baseline lock
 // (#1614): an agent for the same writer and control location is running.
@@ -63,7 +59,7 @@ func (e *BaselineLockedError) Error() string {
 // BaselineLock is a held lock on one writer's baseline (#1614). The operating
 // system releases it when the process exits, however it exits.
 type BaselineLock struct {
-	f *os.File
+	l *filelock.Lock
 }
 
 // LockPath returns the lock file for writerID at control, next to its
@@ -96,233 +92,26 @@ func (s *BaselineStore) Lock(control, writerID string) (*BaselineLock, error) {
 		return nil, fmt.Errorf("%w: create %s: %w", ErrBaselineDirUnwritable, s.dir, err)
 	}
 	path := s.LockPath(control, writerID)
-	f, readOnly, err := openLockFile(path)
-	if err != nil {
+	l, err := filelock.TryLock(path, filelock.Options{
+		Name: "fleet config baseline lock", Owner: "the agent", Again: "start the agent again",
+		Unwritable: ErrBaselineDirUnwritable, BeforeLock: s.beforeLock,
+	})
+	var held *filelock.HeldError
+	switch {
+	case errors.As(err, &held):
+		h := held.Holder
+		return nil, &BaselineLockedError{Path: path, WriterID: writerID, Control: control, Host: h.Host, PID: h.PID,
+			Started: h.Started}
+	case err != nil:
 		return nil, err
 	}
-	if s.beforeLock != nil {
-		s.beforeLock(path)
-	}
-	if err := lockFile(f); err != nil {
-		defer func() { _ = f.Close() }()
-		if !errors.Is(err, errLockHeld) {
-			return nil, fmt.Errorf("lock fleet config baseline %s: %w", path, err)
-		}
-		held := &BaselineLockedError{Path: path, WriterID: writerID, Control: control}
-		// A lock file this process can't write, its holder couldn't write
-		// either. The record is read from the file this process opened, so
-		// a link put at the path since isn't followed.
-		if r := readLockRecord(f); r != nil && !readOnly {
-			held.Host, held.PID, held.Started = r.Host, r.PID, r.Started
-		}
-		return nil, held
-	}
-	// #1769 review: checked again now the lock is held. A name made for the
-	// file since the open, or the file's removal, would otherwise go unseen.
-	if err := checkLockLinks(f, path); err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	// The record is only for the refusal a second agent prints; the lock is
-	// held whether or not it was written. Between the lock and the write the
-	// file still holds the previous holder's record, whose start time then
-	// gives it away.
-	if !readOnly && f.Truncate(0) == nil {
-		_, _ = f.WriteAt(lockRecord(time.Now()), 0)
-	}
-	return &BaselineLock{f: f}, nil
-}
-
-// openLockFile opens the lock file at path for reading and writing, creating
-// it, or, when it can't be written, for reading only (readOnly). It refuses,
-// with an error wrapping ErrBaselineLockNotRegular, anything at path that
-// isn't a regular file (review round 2 of #1614): the open doesn't follow a
-// symbolic link (openLock), and what it opened must be a regular file, so the
-// agent can't be made to truncate and write another file, or to create one.
-func openLockFile(path string) (f *os.File, readOnly bool, err error) {
-	f, err = openLock(path, true)
-	if err != nil {
-		// Checked before the read-only open, which would wait on a named
-		// pipe for a writer.
-		if fi, lErr := os.Lstat(path); lErr == nil && !fi.Mode().IsRegular() {
-			return nil, false, lockNotRegular(path, fi.Mode())
-		}
-		rf, rErr := openLock(path, false)
-		switch {
-		case errors.Is(rErr, fs.ErrNotExist):
-			return nil, false, fmt.Errorf("%w: create %s: %w", ErrBaselineDirUnwritable, path, err)
-		case rErr != nil:
-			return nil, false, fmt.Errorf("open fleet config baseline lock %s: %w", path, err)
-		}
-		f, readOnly = rf, true
-	}
-	fi, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, false, fmt.Errorf("stat fleet config baseline lock %s: %w", path, err)
-	}
-	if !fi.Mode().IsRegular() {
-		_ = f.Close()
-		return nil, false, lockNotRegular(path, fi.Mode())
-	}
-	if err := checkLockLinks(f, path); err != nil {
-		_ = f.Close()
-		return nil, false, err
-	}
-	return f, readOnly, nil
-}
-
-// checkLockLinks refuses the open lock file f, at path, unless path is its
-// one name (#1719 follow-up): a hard link is a regular file, and the open,
-// which doesn't follow a symbolic link, opens it all the same, so the agent
-// truncated and wrote the file's other name. A file with no name left, one
-// removed since it was opened, is refused too: a lock on it excludes no agent
-// that creates the file afresh. Lock checks again once it holds the lock
-// (#1769 review), so a name made or removed in between is seen.
-func checkLockLinks(f *os.File, path string) error {
-	n, err := linkCount(f)
-	if err != nil {
-		return fmt.Errorf("stat fleet config baseline lock %s: %w", path, err)
-	}
-	switch {
-	case n == 0:
-		return fmt.Errorf("fleet config baseline lock %s was removed as it was opened; start the agent again", path)
-	case n != 1:
-		return lockHardLinked(path, n)
-	}
-	return nil
-}
-
-// lockHardLinked is the refusal of a lock file with n names.
-func lockHardLinked(path string, n uint64) error {
-	return fmt.Errorf("fleet config baseline lock %s is a hard link (one of %d names of one file), %w of its own (#1614): the agent "+
-		"writes its lock file, so it won't open one that could name another file. Remove it, and check what put it "+
-		"there; the agent creates the lock file afresh", path, n, ErrBaselineLockNotRegular)
-}
-
-// lockNotRegular is the refusal of a lock path that holds mode's kind of file.
-func lockNotRegular(path string, mode fs.FileMode) error {
-	what := "something else"
-	switch {
-	case mode&fs.ModeSymlink != 0:
-		what = "a symbolic link"
-	case mode.IsDir():
-		what = "a directory"
-	case mode&fs.ModeNamedPipe != 0:
-		what = "a named pipe"
-	case mode&fs.ModeSocket != 0:
-		what = "a socket"
-	case mode&fs.ModeDevice != 0:
-		what = "a device"
-	case mode&fs.ModeIrregular != 0:
-		what = "a reparse point"
-	}
-	return fmt.Errorf("fleet config baseline lock %s is %s, %w (#1614): the agent writes its lock file, so it won't "+
-		"open one that could name another file. Remove it, and check what put it there; the agent creates the lock "+
-		"file afresh", path, what, ErrBaselineLockNotRegular)
+	return &BaselineLock{l: l}, nil
 }
 
 // Close releases the lock.
 func (l *BaselineLock) Close() error {
-	if l == nil || l.f == nil {
+	if l == nil {
 		return nil
 	}
-	uErr := unlockFile(l.f)
-	cErr := l.f.Close()
-	l.f = nil
-	if uErr != nil {
-		return fmt.Errorf("unlock fleet config baseline: %w", uErr)
-	}
-	return cErr
-}
-
-// maxLockRecord bounds the lock record read back: a whole one is under 300
-// bytes.
-const maxLockRecord = 512
-
-// lockHolderRecord is the holder a lock file records (review round 2 of
-// #1614): host=<hostname> pid=<n> started=<RFC3339>, the host left out when
-// the holder has no hostname a record can carry.
-type lockHolderRecord struct {
-	Host    string
-	PID     int
-	Started time.Time
-}
-
-// lockRecord is this process's lock record, taken at now.
-func lockRecord(now time.Time) []byte {
-	rec := fmt.Sprintf("pid=%d started=%s\n", os.Getpid(), now.UTC().Format(time.RFC3339))
-	if host, err := os.Hostname(); err == nil && validLockHost(host) {
-		rec = "host=" + host + " " + rec
-	}
-	return []byte(rec)
-}
-
-// readLockRecord reads the record at the start of f, nil when there is no
-// whole one: the holder may not have written it yet.
-func readLockRecord(f *os.File) *lockHolderRecord {
-	buf := make([]byte, maxLockRecord+1)
-	n, err := f.ReadAt(buf, 0)
-	if (err != nil && !errors.Is(err, io.EOF)) || n > maxLockRecord {
-		return nil
-	}
-	return parseLockRecord(buf[:n])
-}
-
-// parseLockRecord parses one record line, nil unless it is a whole one: a
-// positive pid, an RFC 3339 start time, an optional hostname of the
-// characters a hostname has, and nothing else. A refusal quotes the record,
-// so nothing else a damaged or planted file says gets into it.
-func parseLockRecord(data []byte) *lockHolderRecord {
-	line, ok := strings.CutSuffix(string(data), "\n")
-	if !ok || strings.ContainsAny(line, "\r\n") {
-		return nil
-	}
-	var r lockHolderRecord
-	seen := map[string]bool{}
-	for _, field := range strings.Split(line, " ") {
-		k, v, ok := strings.Cut(field, "=")
-		if !ok || seen[k] {
-			return nil
-		}
-		seen[k] = true
-		var err error
-		switch k {
-		case "host":
-			if !validLockHost(v) {
-				return nil
-			}
-			r.Host = v
-		case "pid":
-			if r.PID, err = strconv.Atoi(v); err != nil || r.PID <= 0 {
-				return nil
-			}
-		case "started":
-			if r.Started, err = time.Parse(time.RFC3339, v); err != nil {
-				return nil
-			}
-		default:
-			return nil
-		}
-	}
-	if r.PID == 0 || r.Started.IsZero() {
-		return nil
-	}
-	return &r
-}
-
-// validLockHost reports whether host is a hostname a lock record carries: 1
-// to 253 letters, digits, dots, hyphens and underscores.
-func validLockHost(host string) bool {
-	if host == "" || len(host) > 253 {
-		return false
-	}
-	for _, c := range []byte(host) {
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '.', c == '-', c == '_':
-		default:
-			return false
-		}
-	}
-	return true
+	return l.l.Close()
 }

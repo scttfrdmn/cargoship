@@ -65,7 +65,7 @@ func TestRestore_EmptyChunkObjectFailsLoudly(t *testing.T) {
 		WorkersPerPrefix:  2,
 	})
 	require.NoError(t, err)
-	result, err := p.Run(ctx, src)
+	result, err := runClosed(ctx, p, src)
 	require.NoError(t, err)
 	require.True(t, result.Success)
 

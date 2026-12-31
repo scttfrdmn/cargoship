@@ -93,7 +93,7 @@ func (e *resumeMediumsEnv) interruptAfterFirstChunk(t *testing.T, p *Pipeline, h
 	var result *Result
 	go func() {
 		defer close(done)
-		result, _ = p.Run(runCtx, src)
+		result, _ = runClosed(runCtx, p, src)
 	}()
 	require.Eventually(t, func() bool { return hold.heldRequests() > 0 }, 15*time.Second, 10*time.Millisecond,
 		"the test needs a second chunk to hold, or the run just finishes")
@@ -141,7 +141,7 @@ func TestResume_KeepsTheUploadsShardCount(t *testing.T) {
 	cfg.ResumeMode, cfg.ResumeUploadID = true, uploadID
 	p, err = NewPipeline(cfg)
 	require.NoError(t, err)
-	r, err := p.Run(ctx, src)
+	r, err := runClosed(ctx, p, src)
 	require.NoError(t, err)
 	require.True(t, r.Success, "resume errors: %v", r.Errors)
 	require.Positive(t, r.ChunksUploaded, "the resumed run must store new chunks")
@@ -206,7 +206,7 @@ func TestUpload_SignalDuringFinalManifestIsAnInterrupt(t *testing.T) {
 
 	p, err := NewPipeline(e.pipelineConfig(e.client(rt), src, prefix, uploadID, 4))
 	require.NoError(t, err)
-	r, _ := p.Run(runCtx, src)
+	r, _ := runClosed(runCtx, p, src)
 	require.NotNil(t, r)
 	require.Positive(t, rt.hit.Load(), "the run must have reached the final manifest write")
 
@@ -229,7 +229,7 @@ func TestUpload_SignalDuringFinalManifestIsAnInterrupt(t *testing.T) {
 	cfg.ResumeMode, cfg.ResumeUploadID = true, uploadID
 	p, err = NewPipeline(cfg)
 	require.NoError(t, err)
-	r, err = p.Run(ctx, src)
+	r, err = runClosed(ctx, p, src)
 	require.NoError(t, err)
 	require.True(t, r.Success, "resume errors: %v", r.Errors)
 	m, err := manifest.DownloadFromS3(ctx, e.plain, e.bucket, prefix, uploadID)
@@ -255,7 +255,7 @@ func TestUpload_SignalAfterFinalManifestStoredCompletes(t *testing.T) {
 
 	p, err := NewPipeline(e.pipelineConfig(e.client(rt), src, prefix, uploadID, 4))
 	require.NoError(t, err)
-	r, _ := p.Run(runCtx, src)
+	r, _ := runClosed(runCtx, p, src)
 	require.NotNil(t, r)
 	require.Positive(t, rt.hit.Load())
 
@@ -288,7 +288,7 @@ func TestResume_NoSavedProgressRemovesTheState(t *testing.T) {
 	cfg.ResumeMode, cfg.ResumeUploadID = true, uploadID
 	p, err := NewPipeline(cfg)
 	require.NoError(t, err)
-	r, err := p.Run(ctx, src)
+	r, err := runClosed(ctx, p, src)
 	require.NoError(t, err)
 	require.True(t, r.Success, "errors: %v", r.Errors)
 	require.True(t, e.exists(t, manifest.UploadKey(prefix, uploadID, manifest.ManifestFileNameGZ)))

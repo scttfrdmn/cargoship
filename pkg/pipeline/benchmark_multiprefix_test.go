@@ -170,7 +170,7 @@ func BenchmarkPipeline_MultiPrefixComparison(b *testing.B) {
 				}
 
 				ctx := context.Background()
-				result, err := pipeline.Run(ctx, tmpDir)
+				result, err := runClosed(ctx, pipeline, tmpDir)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -418,7 +418,7 @@ func BenchmarkPipeline_MultiPrefixScaling(b *testing.B) {
 				}
 
 				ctx := context.Background()
-				result, err := pipeline.Run(ctx, tmpDir)
+				result, err := runClosed(ctx, pipeline, tmpDir)
 				if err != nil {
 					b.Fatal(err)
 				}

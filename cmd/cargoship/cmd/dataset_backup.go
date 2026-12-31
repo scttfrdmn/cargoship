@@ -14,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -94,7 +95,7 @@ func markCompactionChecked(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 		ContentType:       aws.String("application/json"),
 		ContentEncoding:   aws.String("gzip"),
 	}
-	if etag != "" {
+	if manifest.ETagGiven(etag) {
 		in.CopySourceIfMatch = aws.String(etag)
 	}
 	err := setBackupSSE(ctx, s3Client, bucket, bakKey, sse, in)
@@ -117,17 +118,38 @@ func markCompactionChecked(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 // recognize for wholly its own, and deleted chunks a merged version names
 // (manifest.NoteCompactionBackup).
 func markCheckedAdvice(bucket, bakKey string) string {
-	segments := strings.Split(bakKey, "/")
-	for i, seg := range segments {
-		segments[i] = url.PathEscape(seg)
-	}
 	return fmt.Sprintf("record on the backup that its compaction is checked, as prune does once its check passes, and "+
 		"keep it where it is: balance reads it to tell that the version is a compaction, which lists other versions' "+
 		"entries (`aws s3api copy-object --bucket %s --key %s --copy-source %s --metadata-directive REPLACE "+
 		"--metadata %s=%s --content-type application/json --content-encoding gzip`, adding the "+
 		"--server-side-encryption, --ssekms-key-id and --bucket-key-enabled that `aws s3api head-object --bucket %s "+
-		"--key %s` shows, so the copy keeps the backup's encryption)", shellArg(bucket), shellArg(bakKey), shellArg(bucket+"/"+strings.Join(segments, "/")),
-		compactionMetaKey, compactionChecked, shellArg(bucket), shellArg(bakKey))
+		"--key %s` shows, so the copy keeps the backup's encryption)", shellArg(bucket), shellArg(bakKey),
+		shellArg(copyObjectSource(bucket, bakKey)), compactionMetaKey, compactionChecked, shellArg(bucket), shellArg(bakKey))
+}
+
+// copyObjectSource is the --copy-source of `aws s3api copy-object` for key
+// in bucket: each segment of the key escaped, as S3 reads it as a URL path.
+func copyObjectSource(bucket, key string) string {
+	segments := strings.Split(key, "/")
+	for i, seg := range segments {
+		segments[i] = url.PathEscape(seg)
+	}
+	return bucket + "/" + strings.Join(segments, "/")
+}
+
+// putBackupBackCommand is the command that stores the backup at bakKey, the
+// version's manifest from before its compaction, at key, the version's
+// manifest, again, as the undo of the compaction does, and what to add to
+// it (the #3184 review, round 1): one plain command, each argument quoted
+// for the platform's shell (shellArg), as #3146's are. It replaces the
+// backup's metadata, which marks it a backup, and is to keep the backup's
+// encryption, as markCheckedAdvice's copy is.
+func putBackupBackCommand(bucket, bakKey, key string) string {
+	return fmt.Sprintf("`aws s3api copy-object --bucket %s --key %s --copy-source %s --metadata-directive REPLACE "+
+		"--content-type application/json --content-encoding gzip`, adding the --server-side-encryption, "+
+		"--ssekms-key-id and --bucket-key-enabled that `aws s3api head-object --bucket %s --key %s` shows, so the "+
+		"copy keeps the backup's encryption", shellArg(bucket), shellArg(key), shellArg(copyObjectSource(bucket, bakKey)),
+		shellArg(bucket), shellArg(bakKey))
 }
 
 // manifestSeen is what prune read of a version's manifest, which says
@@ -493,6 +515,25 @@ func byUploadID(ms []*manifest.Manifest) map[string]*manifest.Manifest {
 	return out
 }
 
+// keptListedWithNoETag returns the refusal of a prune to delete anything
+// when a self-contained version of keep, which it keeps, was listed with no
+// ETag (sources, by upload ID), or nil. The #3184 review, round 1: nothing
+// to compare is no answer. keptChainsRefusal skipped such a version, and a
+// prune deleted the versions an undo had made it build on again since it
+// was listed. Round 2: a dry run refuses it too (checkPruneRewrites), as
+// --execute does.
+func keptListedWithNoETag(keep []*manifest.Manifest, sources map[string]manifest.ManifestSource, bucket string) error {
+	for _, m := range keep {
+		if src := sources[m.UploadID]; m.PreviousManifestID == "" && !manifest.ETagGiven(src.ETag) {
+			return fmt.Errorf("refusing to delete anything: the store gave no ETag for the manifest of version %s, "+
+				"which this prune keeps, s3://%s/%s, when prune listed it, so whether another command stored another "+
+				"manifest of it while prune checked it, such as the undo of a compaction, can't be told, and nothing "+
+				"was deleted: %w", m.UploadID, bucket, termsafe.Line(src.Key), manifest.ErrConditionNotApplicable)
+		}
+	}
+	return nil
+}
+
 // keptChainsRefusal returns the refusal of a prune of plan to delete
 // anything once it has listed the manifests again, after, read from
 // sources, or nil (#1858 review round 3). own are the versions the prune
@@ -508,7 +549,9 @@ func byUploadID(ms []*manifest.Manifest) map[string]*manifest.Manifest {
 //     still undo the compaction.
 //   - A kept self-contained version's manifest isn't the object listed: an
 //     undo between the listing and the backup's read removes the backup,
-//     and only the manifest says then what the version builds on.
+//     and only the manifest says then what the version builds on. Or it
+//     can't be told, as the store gave no ETag for it (the #3184 review,
+//     round 1).
 func keptChainsRefusal(ctx context.Context, s3Client *s3.Client, bucket, prefix string, plan *manifest.PrunePlan,
 	after []*manifest.Manifest, sources map[string]manifest.ManifestSource, own map[string]bool) error {
 	byID := byUploadID(after)
@@ -546,17 +589,17 @@ func keptChainsRefusal(ctx context.Context, s3Client *s3.Client, bucket, prefix 
 			"version it compacts until it has checked the compaction, builds on it. Nothing was deleted. Run prune "+
 			"again once that prune is done. %s", p.UploadID, pin.of, pin.String(bucket), interruptedCompactionAdvice(bucket, pin))
 	}
+	if err := keptListedWithNoETag(self, sources, bucket); err != nil {
+		return err
+	}
 	for _, m := range self {
 		src := sources[m.UploadID]
-		if src.ETag == "" {
-			continue // a store that gives no ETag leaves nothing to compare
-		}
 		head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(src.Key)})
 		if err != nil && !manifest.IsNotFound(err) {
 			return fmt.Errorf("refusing to delete anything: whether the manifest of version %s, which this prune keeps, is "+
 				"still the one listed can't be told, so nothing was deleted: %w", m.UploadID, err)
 		}
-		if err != nil || aws.ToString(head.ETag) != src.ETag {
+		if err != nil || !manifest.SameETag(aws.ToString(head.ETag), src.ETag) {
 			return fmt.Errorf("refusing to delete anything: the manifest of version %s, which this prune keeps, changed while "+
 				"prune checked it (another command stored another manifest of it, such as the undo of a compaction), so "+
 				"nothing was deleted; run prune again to plan against the versions as they are now", m.UploadID)

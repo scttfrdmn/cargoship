@@ -185,7 +185,7 @@ func runWith1991(t *testing.T, ctx context.Context, client *s3.Client, tr s3tran
 	defer cancel()
 	done := make(chan *Result, 1)
 	go func() {
-		r, _ := p.Run(runCtx, src)
+		r, _ := runClosed(runCtx, p, src)
 		done <- r
 	}()
 	if hold != nil {

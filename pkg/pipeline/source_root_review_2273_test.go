@@ -189,6 +189,7 @@ func TestNewPipeline_ProbesCaseThroughTheRootItHolds(t *testing.T) {
 				S3Bucket: "b", S3Client: client, UseRealS3: true, EnableManifest: true, UploadID: "u",
 				SourcePath: docs, SourceRoot: m.root})
 			require.NoError(t, err)
+			t.Cleanup(func() { _ = p.Close() }) // #3137: the upload's lock, as the pipeline isn't run
 			mb, ok := p.manifestBuilder.(*manifest.Builder)
 			require.True(t, ok)
 			assert.Nil(t, mb.Build().SourceFoldsCase, "the probe reads the root the run holds, whose names tell nothing")

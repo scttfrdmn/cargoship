@@ -10,6 +10,15 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
+// freshUpload reports whether config's run is a fresh upload: one that
+// neither resumes an upload nor starts one over under its ID, as a resume
+// that found no saved progress does (startFresh, which clears ResumeMode
+// but keeps ResumeUploadID). Its ID is one NewPipeline drew, or one Run
+// refuses when it is already in use (checkUploadIDUnused, #1436).
+func freshUpload(config *PipelineConfig) bool {
+	return !config.ResumeMode && config.ResumeUploadID == ""
+}
+
 // checkUploadIDUnused refuses a fresh upload to S3 whose upload ID is already
 // in use (manifest.RefuseUsedUploadID, #1436). A resume continues its own
 // upload, so it is exempt, as is a resume that found no saved progress and
@@ -19,7 +28,7 @@ import (
 // S3 stores late may name bytes it doesn't hold. A resume says so of none it
 // didn't write (ManifestStoredWhileResumingError).
 func (p *Pipeline) checkUploadIDUnused(ctx context.Context) error {
-	if !p.config.UseRealS3 || p.config.ResumeMode || p.config.ResumeUploadID != "" {
+	if !p.config.UseRealS3 || !freshUpload(p.config) {
 		return nil
 	}
 	client, ok := p.config.S3Client.(*s3.Client)

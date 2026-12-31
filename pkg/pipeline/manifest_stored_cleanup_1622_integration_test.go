@@ -168,7 +168,7 @@ func (f *lostManifestFixture) run(t *testing.T, u lostManifestUpload, fault *man
 	if err != nil {
 		return nil, err
 	}
-	return p.Run(f.ctx, u.src)
+	return runClosed(f.ctx, p, u.src)
 }
 
 // manifestKey is the key of upload u's final manifest.

@@ -28,7 +28,12 @@ one the upload stored. When another command changed it first, such as a
 failed`, and the manifest is left as that command stored it, without the stage
 names. Before, the rewrite replaced it, and named the chunks the balance had
 deleted. A store that gives no ETag for the manifest leaves nothing to check
-against, so the rewrite is a plain one, and the upload warns that it can't check.
+against, so since v0.58.0 the rewrite is refused, and the upload exits `1` with
+`DVC annotation manifest re-upload failed: … the store gave no ETag for it when
+it was read …`, the manifest left as the upload stored it, without the stage
+names ([#3150](https://github.com/scttfrdmn/cargoship/issues/3150)). Before,
+the rewrite was a plain one, with a warning. Have the store, or the endpoint in
+front of it, pass the `ETag` header on.
 
 `--dvc-stage <name>` records one stage's command, deps, outs and params from
 `dvc.yaml` and `dvc.lock` in the manifest. `--git-metadata` records the commit,

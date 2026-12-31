@@ -87,7 +87,7 @@ func TestResume_EncryptedUploadStaysEncrypted(t *testing.T) {
 	// Run 1 is interrupted by a failed chunk and saves its partial manifest.
 	p1, err := newPipe(flaky, false, true)
 	require.NoError(t, err)
-	r1, err := p1.Run(ctx, src)
+	r1, err := runClosed(ctx, p1, src)
 	require.NoError(t, err)
 	require.False(t, r1.Success)
 
@@ -110,7 +110,7 @@ func TestResume_EncryptedUploadStaysEncrypted(t *testing.T) {
 	// Run 2 resumes with them and finishes encrypted.
 	p2, err := newPipe(plain, true, true)
 	require.NoError(t, err)
-	r2, err := p2.Run(ctx, src)
+	r2, err := runClosed(ctx, p2, src)
 	require.NoError(t, err)
 	require.True(t, r2.Success, "errors: %v", r2.Errors)
 

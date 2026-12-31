@@ -72,7 +72,7 @@ func TestCleanupOnFailure_DirectUploadDeletesItsObjects(t *testing.T) {
 		EnableMultiPrefix: true, ShardCount: 4, WorkersPerPrefix: 1,
 	})
 	require.NoError(t, err)
-	r, err := p.Run(context.Background(), src)
+	r, err := runClosed(context.Background(), p, src)
 	require.NoError(t, err)
 	require.False(t, r.Success)
 	require.Positive(t, deny.denied.Load(), "the sixth file's PUT must have been refused")
@@ -100,7 +100,7 @@ func interruptDirectAfter(t *testing.T, f *modeFixture, base PipelineConfig, src
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		_, _ = p.Run(ctx, src)
+		_, _ = runClosed(ctx, p, src)
 	}()
 	require.Eventually(t, func() bool {
 		_, done, held := gate.state()
@@ -166,7 +166,7 @@ func TestCleanupOnFailure_ResumedDirectUploadKeepsRecordedFiles(t *testing.T) {
 	cfg.S3Client = f.client(deny)
 	p, err := NewPipeline(cfg)
 	require.NoError(t, err)
-	r, err := p.Run(f.ctx, src)
+	r, err := runClosed(f.ctx, p, src)
 	require.NoError(t, err)
 	require.False(t, r.Success)
 	require.Positive(t, deny.denied.Load())
@@ -192,7 +192,7 @@ func TestCleanupOnFailure_ResumedDirectUploadKeepsRecordedFiles(t *testing.T) {
 	cfg.S3Client = f.plain
 	p, err = NewPipeline(cfg)
 	require.NoError(t, err)
-	r, err = p.Run(f.ctx, src)
+	r, err = runClosed(f.ctx, p, src)
 	require.NoError(t, err)
 	require.True(t, r.Success, "errors: %v", r.Errors)
 	assertSingleModeNoOrphans(t, f, prefix, uploadID, true)
@@ -210,7 +210,7 @@ func interruptAfterFirstRecorded(t *testing.T, p *Pipeline, hold *holdAfterFirst
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = p.Run(ctx, src)
+		_, _ = runClosed(ctx, p, src)
 	}()
 	require.Eventually(t, func() bool { return hold.heldRequests() > 0 }, 30*time.Second, 10*time.Millisecond,
 		"the first run must store one object and be holding the next")
@@ -277,7 +277,7 @@ func TestResume_LegacyStateKeepsDirectMode(t *testing.T) {
 	cfg.S3Client = f.plain
 	p, err = NewPipeline(cfg)
 	require.NoError(t, err)
-	r, err := p.Run(f.ctx, src)
+	r, err := runClosed(f.ctx, p, src)
 	require.NoError(t, err)
 	require.True(t, r.Success, "errors: %v", r.Errors)
 	assertSingleModeNoOrphans(t, f, prefix, uploadID, true)
@@ -319,7 +319,7 @@ func TestResume_LegacyStateKeepsChunkedMode(t *testing.T) {
 	cfg.S3Client = f.plain
 	p, err = NewPipeline(cfg)
 	require.NoError(t, err)
-	r, err := p.Run(f.ctx, src)
+	r, err := runClosed(f.ctx, p, src)
 	require.NoError(t, err)
 	require.True(t, r.Success, "errors: %v", r.Errors)
 	assertSingleModeNoOrphans(t, f, prefix, uploadID, false)
@@ -393,7 +393,7 @@ func interruptWithFirstPutInFlight(t *testing.T, f *modeFixture, p *Pipeline, ho
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = p.Run(ctx, src)
+		_, _ = runClosed(ctx, p, src)
 	}()
 	select {
 	case <-hold.landed:
@@ -454,7 +454,7 @@ func TestResume_LegacyStateFirstPutInFlightKeepsDirectMode(t *testing.T) {
 	cfg.S3Client = f.plain
 	p, err = NewPipeline(cfg)
 	require.NoError(t, err)
-	r, err := p.Run(f.ctx, src)
+	r, err := runClosed(f.ctx, p, src)
 	require.NoError(t, err)
 	require.True(t, r.Success, "errors: %v", r.Errors)
 	assertSingleModeNoOrphans(t, f, prefix, uploadID, true)
@@ -496,7 +496,7 @@ func TestResume_LegacyStateFirstPutInFlightKeepsChunkedMode(t *testing.T) {
 	cfg.S3Client = f.plain
 	p, err = NewPipeline(cfg)
 	require.NoError(t, err)
-	r, err := p.Run(f.ctx, src)
+	r, err := runClosed(f.ctx, p, src)
 	require.NoError(t, err)
 	require.True(t, r.Success, "errors: %v", r.Errors)
 	assertSingleModeNoOrphans(t, f, prefix, uploadID, false)
