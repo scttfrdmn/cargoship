@@ -1999,7 +1999,10 @@ func rebalancedManifestWriteFailed(ctx context.Context, s3Client *s3.Client, kms
 // says to wait first, until nothing under the manifest's root has been
 // written for orphanQuietPeriod, when the write has landed or never will.
 // Round 3, 2: the chunks it vacated are those the delete after a stored
-// manifest would remove (settleVacated).
+// manifest would remove (settleVacated). #3150: balance makes no plain
+// write now: a read with no ETag refuses it before anything is written
+// (balanceRefused), so the wait is for a write that isn't conditional,
+// should one be sent.
 func keptNewChunks(werr error, bucket string, left rebalanceLeft, why string) error {
 	urls := make([]string, len(left.newKeys))
 	for i, key := range left.newKeys {
