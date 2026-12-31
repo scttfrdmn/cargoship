@@ -933,10 +933,10 @@ held to the same promise; one built on any other records neither, as before.`,
 			//    Nothing closes the window from these checks to the deletes
 			//    below: an upload that starts on a pruned version, or saves its
 			//    first partial manifest, in it isn't seen. It is the same window
-			//    relistUnchanged leaves for a new final version. #3139: a final
-			//    version stored in it that needs what the deletes removed is
-			//    named after them (checkRemovedUnneeded); the fence that keeps
-			//    it out is #3112's.
+			//    relistUnchanged leaves for a new final version. #3139: a
+			//    version or an interrupted upload stored in it that needs what
+			//    the deletes removed is named after them (removal.checked); the
+			//    fence that keeps it out is #3112's.
 			// 4. Delete the pruned objects that no kept version references and
 			//    no other manifest here names (#1022): a version compacted by an
 			//    earlier aborted prune, or a legacy dataset that one split in two.
@@ -1014,13 +1014,13 @@ held to the same promise; one built on any other records neither, as before.`,
 			if allowNested {
 				nested.touched.printDeleted(out, bucket, "  ") // #2935
 			}
-			// #3139: and no version stored after the checks above needs what
-			// it removed, by a listing made now: one that builds on a version
-			// it removed, as `upload --incremental` of one or a fork does.
-			needed := checkRemovedUnneeded(ctx, s3Client, kmsClient, bucket, prefix, removal{
-				what: "the prune of dataset " + termsafe.LineFor(termsafe.Stderr(), datasetID), by: "this prune",
-				ids: uploadIDsOf(plan.Prune), keys: confirmed})
-			if failed := errors.Join(err, needed); failed != nil {
+			// #3139: and, however the deletes ended, no version or interrupted
+			// upload stored after the checks above needs what S3 confirmed
+			// they removed, by a listing made now: one that builds on a
+			// version they removed, as `upload --incremental` of one or a fork
+			// does.
+			if failed := pruneRemoval(s3Client, kmsClient, bucket, prefix, datasetID, plan).checked(ctx, confirmed,
+				err); failed != nil {
 				return failed
 			}
 			return keptByBackup()

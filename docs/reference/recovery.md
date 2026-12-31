@@ -1495,7 +1495,7 @@ the answer doesn't confirm.
 ### Delete or prune: a version stored while it ran may not restore
 
 ```
-Error: the delete of upload 20260721-a1b2c3d4e5f60718 deleted 12 object(s), but 1 version(s) stored under s3://BUCKET/PREFIX while it ran may not restore now:
+Error: the delete of upload 20260721-a1b2c3d4e5f60718 deleted 12 object(s), but 1 version(s) under s3://BUCKET/PREFIX that its checks before the deletes didn't name need what it removed:
   - 20260721-0f1e2d3c4b5a6978 (s3://BUCKET/PREFIX/uploads/20260721-0f1e2d3c4b5a6978) builds on upload 20260721-a1b2c3d4e5f60718, whose objects this delete removed
 …
 ```
@@ -1506,23 +1506,40 @@ check: S3 has no lock across objects. A cron `sync` that builds on the newest
 version checks that version once, just before it stores its own manifest. So
 when a `delete` of that version runs at the same time, each can pass its check,
 and both go ahead. A prune and an `upload --incremental` or a fork that builds
-on a version the prune removes can do the same. The version stored then builds
-on one that is gone, so it doesn't restore, and the sync or upload that stored
-it exits `0`.
+on a version the prune removes can do the same, and so can a run that saves an
+interrupted upload's partial manifest. The version stored then builds on one
+that is gone, so it doesn't restore, and the sync or upload that stored it
+exits `0`.
 
-Since v0.58.0 `delete` and `dataset prune` list the versions under the prefix
-again once their deletes are done. That costs what each of their checks
-before the deletes costs: a LIST of the prefix's `uploads/` for each 1,000
-objects there, and a GET of each version's manifest
-([#3139](https://github.com/scttfrdmn/cargoship/issues/3139)). When a version
-then builds on one they removed, through its chain, or names an object they
-deleted, they exit `1` and name it, with its URL and why. A manifest that can't
-be read then is named too, since it may be such a version. A version the check
-before the deletes found, which `delete --allow-dependents` let it strand, and
-a manifest `--allow-unreadable` let it go past, aren't named again. When that
-listing fails, the command exits `1` as well, since whether a version needs
-what it removed is unknown: check the newest version of each dataset there
-with `cargoship verify`.
+Since v0.58.0 `delete` and `dataset prune` list the manifests under the
+prefix again once their deletes are done, final and partial, whether every
+delete succeeded or one failed
+([#3139](https://github.com/scttfrdmn/cargoship/issues/3139)). That costs what
+each of their checks before the deletes costs: a LIST of the prefix's
+`uploads/` for each 1,000 objects there, and a GET of each manifest. They exit
+`1` and name, with its URL and why, each version or interrupted upload that
+then needs what they removed:
+
+- one that builds on a version they removed;
+- one whose own entries name an object they deleted, as a compaction names
+  the objects of the versions it merged;
+- one that builds on either of those, however far down the chain.
+
+A version the check before the deletes found, which `delete
+--allow-dependents` let it strand, isn't named again, nor one that check read
+that builds on such a version, nor a manifest `--allow-unreadable` let it go
+past. A version stored later on one of those is.
+
+When that listing fails, or a manifest it lists can't be read (a throttled
+`GET`, a KMS failure, `AccessDenied`), the command exits `1` too, with
+`couldn't confirm that no version needs what it removed`: the manifest it
+can't read may be such a version. Fix what stops the read, then run
+`cargoship verify --deep` on each URL it names, or, for a failed listing, on
+the newest version of each dataset there. Don't resume an interrupted upload
+before its partial manifest can be read. The check doesn't read the manifests
+a release before v0.44.0 stored under `/PREFIX/uploads/`
+([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)), which v0.58.0
+no longer reads ([#3111](https://github.com/scttfrdmn/cargoship/issues/3111)).
 
 This detects the case after the deletes; it doesn't prevent it. A fence that
 keeps a `delete` or a prune from removing a version that a sync or an upload is
@@ -1531,20 +1548,33 @@ building on is planned for v0.59.0
 don't run `delete` or `dataset prune` on a dataset while a sync or an upload
 builds on it.
 
-Every version the error doesn't name restores as before. One it names
-doesn't: a restore reads every version its chain runs through, and one is
-gone. Until a full version is stored, each `sync` of the dataset builds on it
-and is refused (`cannot read the previous sync state`), naming `--force`. To
-back up its files again:
+Every version the error doesn't name restores as before. What to do about
+the ones it names:
 
-1. **Store a full version.** Run `cargoship sync --force` from the version's
-   source, with the sync's usual flags. It uploads every file, and builds on
-   no version. For a version an `upload --incremental` stored, run that upload
-   without `--incremental`.
-2. **Delete the version the error names**, which doesn't restore:
-   `cargoship delete s3://BUCKET/PREFIX/uploads/<id>`. Delete judges its
-   manifest by its own data alone, since the version it builds on is gone, and
-   removes only its own objects.
+1. **Store a full version now.** Run `cargoship sync --force` from the
+   dataset's source, with the sync's usual flags, or, for a version an
+   `upload --incremental` stored, that upload without `--incremental`. It
+   uploads every file, and builds on no version, so later versions don't
+   build on the ones named. `sync` builds on the dataset's newest version.
+   When that version is one named, or builds on one, a `sync` without
+   `--force` is refused until then, and names `--force`: `cannot read the
+   previous sync state` where a version it builds on is gone, and `… of those
+   objects are missing` where objects it reads are gone, though its chain is
+   whole ([#2196](https://github.com/scttfrdmn/cargoship/issues/2196)). When
+   the versions named are a fork off the newest one, syncs go on as before.
+   Don't resume an interrupted upload the error names: its resume would
+   record a version that doesn't restore.
+2. **Keep the versions it names.** Their own objects are still stored under
+   their `uploads/<id>/`, and the full version holds the source as it is now,
+   not as they saw it: a file the source has changed or lost since may be
+   stored only in one of them. For one that only names objects the run
+   deleted, `cargoship verify --deep s3://BUCKET/PREFIX/uploads/<id>` names
+   those objects, and so the files that don't restore from it; the rest of
+   its files do. `restore` and `verify` refuse one that builds on a version
+   that is gone, as its chain can't be read, though its own objects stay
+   stored.
+3. **Removing one is optional cleanup.** Do it only once you have checked
+   that the source, or a newer version, holds every file it stored.
 
 ### `sync` exits non-zero
 
@@ -1666,7 +1696,8 @@ back up its files again:
   `delete` or prune lists the versions again once its deletes are done, and
   exits `1` naming that version
   ([#3139](https://github.com/scttfrdmn/cargoship/issues/3139)); see
-  [a version stored while it ran](#delete-or-prune-a-version-stored-while-it-ran-may-not-restore).
+  [a version stored while it ran](#delete-or-prune-a-version-stored-while-it-ran-may-not-restore)
+  for what to do: run `sync --force` then, and keep the version it names.
   That detects it after the fact. A fence that keeps the two apart is planned
   for v0.59.0 ([#3112](https://github.com/scttfrdmn/cargoship/issues/3112)).
   Until then, don't run `delete` or `dataset prune` on a dataset while a sync

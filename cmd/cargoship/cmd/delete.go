@@ -1417,13 +1417,19 @@ Examples:
 				[]uploadAt{{prefix: prefix, id: uploadID}}, objectKeys, strays.bound(inCleaned, prefix, uploadID), rootedRoots)
 			var confirmed []string
 			defer func() { rec.record(ctx, termsafe.Stdout(), cmd.ErrOrStderr(), confirmed) }()
+			// #3139: however the deletes end, no version stored after the
+			// re-checks may need what S3 confirmed they removed, by a listing
+			// made then. What the re-check found, and --allow-dependents or
+			// --allow-unreadable let it past, isn't named again.
+			removed := deleteRemoval(s3Client, kmsClient, bucket, prefix, uploadID, again)
 
 			progress := func(done int) { termsafe.Printf("   Deleted %d/%d objects...\n", done, len(objectKeys)) }
 			first := append(append([]string(nil), dataKeys...), unlisted...)
 			var failed []types.Error
 			confirmed, failed, err = deleteKeyBatches(ctx, s3Client, bucket, first, 0, progress)
 			if err != nil {
-				return fmt.Errorf("deletion incomplete: %d of %d objects deleted, the manifest was kept: %w", len(confirmed), len(objectKeys), err)
+				return removed.checked(ctx, confirmed, fmt.Errorf("deletion incomplete: %d of %d objects deleted, "+
+					"the manifest was kept: %w", len(confirmed), len(objectKeys), err))
 			}
 			// #2035 review round 3, Low 2: a refusal whose key XML misread
 			// is no key sent; once every key sent is deleted, it is no
@@ -1433,20 +1439,15 @@ Examples:
 				mconfirmed, mfailed, err := deleteKeyBatches(ctx, s3Client, bucket, manifestKeys, len(confirmed), progress)
 				confirmed = append(confirmed, mconfirmed...)
 				if err != nil {
-					return fmt.Errorf("deletion incomplete: %d of %d objects deleted: %w", len(confirmed), len(objectKeys), err)
+					return removed.checked(ctx, confirmed, fmt.Errorf("deletion incomplete: %d of %d objects deleted: %w",
+						len(confirmed), len(objectKeys), err))
 				}
 				failed = append(failed, mfailed...)
 				left = manifest.UnconfirmedCount(objectKeys, confirmed, failed)
 			}
 
 			duration := time.Since(startTime)
-			// #3139: and no version stored after the re-checks needs what it
-			// removed, by a listing made now. What the re-check found, and
-			// --allow-dependents or --allow-unreadable let it past, isn't
-			// named again.
-			needed := checkRemovedUnneeded(ctx, s3Client, kmsClient, bucket, prefix, removal{what: "the delete of upload " +
-				termsafe.LineFor(termsafe.Stderr(), uploadID), by: "this delete", ids: []string{uploadID}, keys: confirmed,
-				stranded: again.dependents(), unread: again.unreadable})
+			needed := removed.checked(ctx, confirmed, nil)
 			printDeleteOutcome(left, failed, needed)
 			termsafe.Printf("   Objects deleted:  %d objects\n", len(confirmed))
 			if aborted > 0 {
