@@ -59,7 +59,7 @@ func planPrune(ctx context.Context, w io.Writer, s3Client *s3.Client, bucket, pr
 	if p.plan, err = manifest.PlanKeepLast(ctx, members, keepLast, fetch, ids...); err != nil {
 		return prunePlanned{}, err
 	}
-	sayBackups(ctx, w, s3Client, bucket, backups, members, sources, p)
+	sayBackups(ctx, w, s3Client, bucket, prefix, backups, members, sources, p)
 	return p, nil
 }
 
@@ -72,9 +72,9 @@ func planPrune(ctx context.Context, w io.Writer, s3Client *s3.Client, bucket, pr
 // beside a version the prune compacts, the one at the key its compaction
 // stores its own at stops it, and says so (leftoverBackupError; its dry
 // run's sayBackupStopsOnExecute), and a compaction is beside one at another
-// key, a release before v0.44.0's, once it is stored; and beside a version
-// it removes, or beside none, a backup is beside no version a reader reads
-// once the prune is done.
+// key, under the legacy uploads prefix (manifest.UploadsPrefixes), once it
+// is stored; and beside a version it removes, or beside none, a backup is
+// beside no version a reader reads once the prune is done.
 //
 // The #3201 review, round 2: a backup was said only where it kept a version
 // or stopped a compaction, so one beside a version that builds on the one
@@ -92,7 +92,15 @@ func planPrune(ctx context.Context, w io.Writer, s3Client *s3.Client, bucket, pr
 // prune exit 1 each run, with nothing the user could do. A note asks for
 // no write, and prune exits as it would without it. Write advice is where
 // a backup stops this prune's own work, as before.
-func backupNotes(ctx context.Context, s3Client *s3.Client, bucket string, backups []listedBackup,
+//
+// Round 4: what a note says of a backup is true of it at its key. Only one
+// at the key a compaction stores its own at, under prefix, stops that
+// compaction (storeCompactionBackup's If-None-Match), and only one there is
+// one a prune stores first, or leaves until it has checked its compaction.
+// Beside a version that builds on its parent, one at another key stops no
+// compaction of it, and its note says none. One beside a compaction keeps
+// the versions it builds on at either key, as pendingBackupsOf reads both.
+func backupNotes(ctx context.Context, s3Client *s3.Client, bucket, prefix string, backups []listedBackup,
 	members []*manifest.Manifest, sources map[string]manifest.ManifestSource, named, skip map[string]bool) []string {
 	byID := byUploadID(members)
 	var notes []string
@@ -108,10 +116,15 @@ func backupNotes(ctx context.Context, s3Client *s3.Client, bucket string, backup
 		at := fmt.Sprintf("s3://%s/%s (LastModified %s)", bucket, b.key, b.stored.UTC().Format(time.RFC3339))
 		version := fmt.Sprintf("version %s, whose manifest s3://%s/%s prune read %s", b.id, bucket, read.Key,
 			prunedReadETag(read.ETag))
+		stores, leaves, stops := "", "", ""
+		if b.key == manifest.UploadKey(prefix, b.id, manifest.ManifestFileNameGZ)+preCompactBackupSuffix {
+			stores = ", which a prune stores first beside a version it compacts,"
+			leaves = ", which a prune leaves beside the version it compacts until it has checked the compaction,"
+			stops = " A prune that compacts this version stops on the backup, and says then what to do with it."
+		}
 		if m.PreviousManifestID != "" {
-			notes = append(notes, fmt.Sprintf("ℹ️  The backup %s, which a prune stores first beside a version it "+
-				"compacts, is beside %s, which builds on the version before it. A prune that compacts this version "+
-				"stops on the backup, and says then what to do with it.", at, version))
+			notes = append(notes, fmt.Sprintf("ℹ️  The backup %s%s is beside %s, which builds on the version before "+
+				"it.%s", at, stores, version, stops))
 			continue
 		}
 		head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(b.key)})
@@ -125,10 +138,9 @@ func backupNotes(ctx context.Context, s3Client *s3.Client, bucket string, backup
 		case head.Metadata[compactionMetaKey] == compactionChecked:
 			continue
 		}
-		notes = append(notes, fmt.Sprintf("ℹ️  The backup %s, which a prune leaves beside the version it compacts "+
-			"until it has checked the compaction, is beside %s, a compaction, and records no check: while it records "+
-			"no check, a prune keeps the versions it builds on (one that would remove such a version says so).", at,
-			version))
+		notes = append(notes, fmt.Sprintf("ℹ️  The backup %s%s is beside %s, a compaction, and records no check: "+
+			"while it records no check, a prune keeps the versions it builds on (one that would remove such a version "+
+			"says so).", at, leaves, version))
 	}
 	return notes
 }
@@ -143,11 +155,11 @@ func prunedReadETag(etag string) string {
 }
 
 // sayBackups says on w what backupNotes says of backups, for a prune of
-// members in bucket as p plans it: past the backups that keep a version,
+// members under prefix in bucket as p plans it: past the backups that keep a version,
 // p.pinned, which printPins says, and those beside a version p.plan
 // compacts, which are said where they stop it, or removes. It asks for no
 // write, and changes nothing prune does (the #3201 review, round 3).
-func sayBackups(ctx context.Context, w io.Writer, s3Client *s3.Client, bucket string, backups []listedBackup,
+func sayBackups(ctx context.Context, w io.Writer, s3Client *s3.Client, bucket, prefix string, backups []listedBackup,
 	members []*manifest.Manifest, sources map[string]manifest.ManifestSource, p prunePlanned) {
 	named := make(map[string]bool, len(p.pinned))
 	for _, m := range p.pinned {
@@ -160,7 +172,7 @@ func sayBackups(ctx context.Context, w io.Writer, s3Client *s3.Client, bucket st
 	for _, m := range p.plan.Prune {
 		skip[m.UploadID] = true
 	}
-	for _, n := range backupNotes(ctx, s3Client, bucket, backups, members, sources, named, skip) {
+	for _, n := range backupNotes(ctx, s3Client, bucket, prefix, backups, members, sources, named, skip) {
 		_, _ = fmt.Fprintln(w, terminalSafe(n))
 	}
 }
