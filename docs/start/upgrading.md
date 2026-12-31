@@ -22,9 +22,11 @@ has the full detail.
 ::: tip Before you upgrade
 - **Read the sections between your version and the new one.** Scripts are what
   usually break: a new refusal, a new exit code, or a flag that now does something.
-- **Archives stay readable.** Every release reads archives written by earlier ones.
-  Going back is the risky direction: some archives written by v0.44.0 and later
-  aren't found by older releases (see [v0.44.0](#v0-44-0)).
+- **Archives stay readable from the
+  [format freeze](/project/maturity#format-freeze) on** (planned for v0.59.0,
+  before beta). Until then, a release may refuse data written by an older one
+  (see the warning above). Going back is risky too: some archives written by
+  v0.44.0 and later aren't found by older releases (see [v0.44.0](#v0-44-0)).
 - **v0.57.0: read its [upgrade notes](#v0-57-0) before you upgrade.** Two
   things come first:
   - **Upgrade every machine that shares a budget store together, before any

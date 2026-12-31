@@ -453,8 +453,11 @@ See the [Manifest schema](/reference/format/manifest) for the JSON structure and
 
 ## Manual extraction with standard tools
 
-Because the format is open, you can recover data with `aws`, `gzip`, `zstd`, and
-`tar` alone. zstd isn't preinstalled on macOS (`brew install zstd`).
+Because the format is open, `aws`, `gzip`, `zstd` and `tar` alone recover an
+upload with an unencrypted manifest and access to its objects and keys; see
+[recovering without CargoShip](/reference/format/#recovery-without-cargoship)
+for what that takes. zstd isn't preinstalled on macOS
+(`brew install zstd`).
 
 ```bash
 # 1. Fetch and read the manifest (gzip, not zstd)
@@ -479,5 +482,11 @@ Some archives need more:
 - **Split files** span chunks as `{path}.part{N}` members; concatenate the parts
   in order. The upload commands don't split files, so their archives have none.
   See [Split files](/reference/format/split-files).
+- **SSE-KMS objects** need `kms:Decrypt` on their key: S3 decrypts them on
+  `GetObject` for a caller with it.
+- **Archived objects** (GLACIER, DEEP_ARCHIVE or an INTELLIGENT_TIERING archive
+  tier) must be restored first (`s3:RestoreObject`), which can take hours;
+  until then `GetObject` refuses them.
 - **Encrypted manifests** (`manifest.encrypted.json.gz`) need `kms:Decrypt` on the
-  upload's key; see [Encryption](/reference/format/encryption).
+  upload's key and an AES-256-GCM decrypt; see
+  [Encryption](/reference/format/encryption).

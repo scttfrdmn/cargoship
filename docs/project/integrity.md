@@ -17,7 +17,9 @@ see the [Security model](/project/security).
 
 > **Every file CargoShip uploads is recorded with enough information to detect,
 > on restore, any deviation from what was uploaded — and you can verify this
-> yourself, with or without CargoShip.**
+> yourself, with CargoShip or, with an unencrypted manifest and access to its
+> objects and keys, without it.** See
+> [recovering without CargoShip](/reference/format/#recovery-without-cargoship).
 
 This is the same trust model that established backup tools (`restic`, `borg`)
 rely on: integrity is not asserted once, it is **continuously and independently
@@ -100,7 +102,7 @@ such digest (an archive from before CargoShip recorded them) restores unchecked.
 Pass `--no-verify` to skip the check when
 throughput matters more than catching corruption.
 
-## 2. The format is open — you don't need CargoShip to recover
+## 2. The format is open
 
 Integrity you can only check with the tool that wrote the data is weak
 integrity. CargoShip's on-disk format is **open, documented, and versioned**:
@@ -126,10 +128,11 @@ This is enforced, not just claimed:
 - **Version fixtures** (`v2.0`, `v2.1`, `v2.2`, `v2.3`) are checked in and must keep parsing and
   validating, so a format-version bump can't silently orphan older archives.
 
-If CargoShip disappeared tomorrow, your data would still come back with common
-tools: `gzip`, `tar` and a JSON parser ship with every Unix system, and `zstd` is
-one package away (`brew install zstd` on macOS). An `--encrypt-manifest` manifest
-also needs AWS KMS to decrypt.
+If CargoShip disappeared tomorrow, an upload with an unencrypted manifest
+would still come back with common tools, given access to its objects and keys:
+`gzip`, `tar` and a JSON parser ship with every Unix system, and `zstd` is one
+package away (`brew install zstd` on macOS). See
+[recovering without CargoShip](/reference/format/#recovery-without-cargoship).
 
 ## 3. The claim is tested continuously
 
@@ -268,8 +271,10 @@ You never have to trust this page. To confirm integrity end to end:
 # 1. Deep-verify a completed upload against its manifest.
 cargoship verify s3://bucket/prefix/uploads/<upload-id> --deep
 
-# 2. Or bypass CargoShip entirely — pull a chunk and extract with standard tools.
-#    (gunzip -c manifest.json.gz | jq shows which chunk holds which file.)
+# 2. Or, with an unencrypted manifest and access to its objects and keys,
+#    bypass CargoShip entirely — pull a chunk and extract with standard tools.
+#    (gunzip -c manifest.json.gz | jq shows which chunk holds which file. What
+#    that takes: /reference/format/#recovery-without-cargoship.)
 aws s3 cp s3://bucket/prefix/uploads/<upload-id>/shard-0/chunk-0.tar.zst .
 zstd -dc chunk-0.tar.zst | tar xf -      # a plain chunk-N.tar needs only tar xf
 
