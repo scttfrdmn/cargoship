@@ -782,7 +782,15 @@ func markRemovedStates(ctx context.Context, hostname func() (string, error), rem
 // error carries the first. A failed resume keeps what it stored and its
 // state, so running it again continues it, with flags, the trust flags it
 // was given (resumeTrust, #2620 review).
+//
+// The #3154 review, round 2: of a final manifest stored at the upload's key
+// as the resume ran, it added that advice, though a resume run again finds
+// that manifest and says the upload completed, which only verify --deep can
+// say. That error is returned as it is (storedWhileResuming).
 func resumeFailure(warn io.Writer, uploadID, flags string, result *pipeline.Result) error {
+	if s := storedWhileResuming(result); s != nil {
+		return s
+	}
 	if len(result.Errors) == 0 {
 		return fmt.Errorf("resume of upload %s did not complete, and reported no error", uploadID)
 	}
@@ -797,6 +805,39 @@ func resumeFailure(warn io.Writer, uploadID, flags string, result *pipeline.Resu
 	return fmt.Errorf("resume of upload %s failed with %d error(s), the first: %w. What it stored and its state are kept: "+
 		"fix the cause and run `cargoship resume %s%s` again", uploadID, len(result.Errors), result.Errors[0],
 		shellArg(uploadID), flags)
+}
+
+// storedWhileResuming returns the error of result's resume whose final
+// manifest's write found a final manifest stored at the upload's key while
+// it ran, nil when it has none (pipeline.ManifestStoredWhileResumingError,
+// #3154). Each command that resumes returns it as it is: it says how to
+// judge that manifest, and a command's own advice to run the resume again
+// would have the resume say the upload completed, unjudged.
+func storedWhileResuming(result *pipeline.Result) error {
+	if result == nil {
+		return nil
+	}
+	for _, err := range result.Errors {
+		var s *pipeline.ManifestStoredWhileResumingError
+		if errors.As(err, &s) {
+			return s
+		}
+	}
+	return nil
+}
+
+// pipelineFailure is the error of an upload or create upload run whose
+// pipeline completed with errors, with what its cleanup left in S3 (#1359),
+// or a resume's of a final manifest stored while it ran, as it is
+// (storedWhileResuming).
+func pipelineFailure(result *pipeline.Result) error {
+	if s := storedWhileResuming(result); s != nil {
+		return s
+	}
+	if cerr := result.CleanupError(); cerr != nil {
+		return fmt.Errorf("pipeline completed with %d errors; %w", len(result.Errors), cerr)
+	}
+	return fmt.Errorf("pipeline completed with %d errors", len(result.Errors))
 }
 
 // resumeInterruptedError is a `cargoship resume` that SIGINT or SIGTERM

@@ -1858,11 +1858,10 @@ Examples:
 				if len(result.Errors) > 5 {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "   ... and %d more errors\n", len(result.Errors)-5)
 				}
-				// #1359: and what the cleanup left in S3, however many errors there are.
-				if cerr := result.CleanupError(); cerr != nil {
-					return fmt.Errorf("pipeline completed with %d errors; %w", len(result.Errors), cerr)
-				}
-				return fmt.Errorf("pipeline completed with %d errors", len(result.Errors))
+				// #1359: and what the cleanup left in S3, however many errors
+				// there are. #3154: a resume's error of a manifest stored while
+				// it ran as it is.
+				return pipelineFailure(result)
 			}
 
 			// #246: record this upload's cost against its project budget so

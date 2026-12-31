@@ -1,108 +1,97 @@
 package pipeline
 
 import (
-	"context"
 	"fmt"
+	"slices"
 	"strings"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
-
-	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
-// landedShown is how many keys a resume's landed-manifest error names of
-// each kind before it says how many more there are.
-const landedShown = 3
-
-// landedManifestError is manifestWriteError's error for a resume whose
-// CreateOnly write of the final manifest found the upload's own stored
-// (#3154): written by an earlier run of the upload, whose write S3 got
-// without answering and stored late (#3136), or by another resume of it.
+// ManifestStoredWhileResumingError is the error of a resume whose
+// create-only write of the final manifest found a final manifest stored at
+// the upload's key while it ran (#3154). That one may be an earlier run's
+// write that S3 got without answering and stored late (#3136), another run
+// of the upload, or another writer's. The run keeps it and deletes nothing,
+// and its local state is kept.
 //
-// The review, round 1: it said the upload is complete as that manifest has
-// it, and that this run's objects are left in place, since it names objects
-// at their keys. Neither holds in general. A resume that found no saved
-// progress starts over under the upload's ID, and stores its objects at
-// that run's keys (checkUploadIDUnused), with other bytes when the files
-// changed, so the manifest names bytes this run replaced; then the resume
-// run again said "already completed", exit 0, and the restore failed its
-// checks. And a resume's new chunks and files have keys of their own, which
-// that manifest doesn't name, and which nothing removed or said. It says
-// only what it checked against the manifest stored (checkLanded):
-//
-//   - What this run stored at a key the manifest names that holds other
-//     bytes than it records, or bytes it can't tell from them, is named:
-//     those files may not restore, and `cargoship verify --deep` checks
-//     the upload. A resume run again would say it completed, so the error
-//     doesn't say to run one.
-//   - What is left under the upload that no manifest names, the objects
-//     this run stored that the manifest doesn't, and the partial manifest,
-//     is counted, with its bytes and first keys: it is billed.
-//   - Only when the first finds nothing does it say the upload is complete
-//     as that manifest has it, and that a resume run again says so.
-func (p *Pipeline) landedManifestError(ctx context.Context, what string, err error) error {
-	head := fmt.Sprintf("%s: upload %s's final manifest was stored while this resume ran, by an earlier run of the "+
-		"upload, whose write S3 stored late, or by another resume of it. It is kept", what, p.config.UploadID)
-	upload := "s3://" + p.config.S3Bucket + "/" + manifest.UploadsPrefix(p.config.S3Prefix) + p.config.UploadID
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
-	defer cancel()
-	sent := p.sentObjectKeys()
-	stored, rerr := p.storedFinalManifest(rctx)
-	if rerr != nil {
-		// Nothing it names can be told apart from what this run stored, so
-		// all of that is said, as objects it may not name.
-		all := checkLanded(sent, p.GetManifest(), nil, p.config.S3Prefix, p.config.S3Bucket)
-		return fmt.Errorf("%s, but it couldn't be read to check it against what this run stored (%v), so whether "+
-			"every file restores can't be told: run `cargoship verify --deep %s` on the upload%s%s: %w", head, rerr,
-			upload, p.landedSent(all), p.landedLeft(rctx, nil, nil), err)
-	}
-	l := checkLanded(sent, p.GetManifest(), stored, p.config.S3Prefix, p.config.S3Bucket)
-	left := p.landedLeft(rctx, l.unnamed, l.unnamedSizes)
-	if len(l.differ) > 0 {
-		return fmt.Errorf("%s, but this run stored %d object(s) it names with other bytes than it records, or bytes "+
-			"that can't be told from them, so those files may not restore: %s. Run `cargoship verify --deep %s` "+
-			"to check the upload%s: %w", head, len(l.differ), p.landedKeys(l.differ), upload, left, err)
-	}
-	return fmt.Errorf("%s, and every object it names that this run stored holds the bytes it records, so the upload "+
-		"is complete as that manifest has it. Run the resume again: it finds that manifest, and says the upload "+
-		"already completed%s: %w", head, left, err)
+// The #3154 review, round 2: a resume never judges a final manifest it
+// didn't write. Round 0 said the upload ID was taken by another upload;
+// round 1 called it the upload's own, read it, and compared what the run
+// stored with what it records, to say the upload was complete. Each part
+// of that judgement fell short: a resume of a changed source, a stored
+// manifest under SSE-KMS, sizes the run didn't record, another writer's
+// manifest, another KMS key. So the error says that one was stored, what
+// this run sent, by its own records, and `cargoship verify --deep` as the
+// way to judge it. Callers return it as it is, with no advice of their own
+// to run the resume again: a resume of a changed source starts a new
+// upload, and one of the same source finds the manifest and says the upload
+// completed, which only verify can say.
+type ManifestStoredWhileResumingError struct {
+	// What is the write, "final manifest".
+	What string
+	// UploadID is the upload's ID, and Upload its s3:// URL.
+	UploadID, Upload string
+	// Roots are the s3:// roots, each up to its uploads/<id>/, that the
+	// objects this run sent a PUT for are under, from their keys.
+	Roots []string
+	// Sent is how many data objects this run sent a PUT for. Bytes is the
+	// size of those whose size the run's records know, and Unknown how many
+	// of them they don't.
+	Sent, Unknown int
+	Bytes         int64
+	// Err is the write's error, which wraps manifest.ErrManifestExists.
+	Err error
 }
 
-// landedSent says, as a sentence, what this run stored, with its bytes and
-// first keys, which a manifest that couldn't be read may not name. "" when
-// it stored nothing.
-func (p *Pipeline) landedSent(l landedCheck) string {
-	if len(l.unnamed) == 0 {
-		return ""
+// Error says a final manifest was stored, that it is kept and the run
+// deletes nothing, what the run sent, and how to judge the upload.
+func (e *ManifestStoredWhileResumingError) Error() string {
+	sent := "This run sent no PUT of a data object."
+	if e.Sent > 0 {
+		unknown := ""
+		if e.Unknown > 0 {
+			unknown = fmt.Sprintf(", plus %d of unknown size", e.Unknown)
+		}
+		sent = fmt.Sprintf("This run sent PUTs for %d data object(s) under %s, %d bytes where its records know the "+
+			"size%s. Those the stored manifest doesn't name stay billed.", e.Sent, strings.Join(e.Roots, " and "),
+			e.Bytes, unknown)
 	}
-	var total int64
-	for _, s := range l.unnamedSizes {
-		total += s
-	}
-	return fmt.Sprintf(". This run stored %d object(s), %d bytes, which that manifest may not name, and which are "+
-		"billed: %s", len(l.unnamed), total, p.landedKeys(l.unnamed))
+	return fmt.Sprintf("%s: a final manifest was stored at upload %s's key while this resume ran: an earlier run's "+
+		"write that S3 stored late, another run of this upload, or another writer. It is kept, and this run deletes "+
+		"nothing. %s Check it with `cargoship verify --deep %s`: if that passes, `cargoship resume %s` records the "+
+		"upload as complete; if it fails, the files it names won't restore from this upload: %v", e.What, e.UploadID,
+		sent, e.Upload, e.UploadID, e.Err)
 }
 
-// storedFinalManifest reads the upload's stored final manifest, with the
-// run's KMS client for one under a KMS key.
-func (p *Pipeline) storedFinalManifest(ctx context.Context) (*manifest.Manifest, error) {
-	client, ok := p.config.S3Client.(*s3.Client)
-	if !ok || client == nil {
-		return nil, fmt.Errorf("the S3 client (%T) can't read it", p.config.S3Client)
+// Unwrap returns the write's error.
+func (e *ManifestStoredWhileResumingError) Unwrap() error { return e.Err }
+
+// storedWhileResuming is manifestWriteError's error for a resume whose
+// write of the final manifest, what, failed with err, as a final manifest
+// was stored at the key (ManifestStoredWhileResumingError).
+func (p *Pipeline) storedWhileResuming(what string, err error) error {
+	e := &ManifestStoredWhileResumingError{What: what, UploadID: p.config.UploadID, Err: err,
+		Upload: "s3://" + p.config.S3Bucket + "/" + manifest.UploadsPrefix(p.config.S3Prefix) + p.config.UploadID}
+	sizes := recordedSizes(p.GetManifest(), p.config.S3Prefix, p.config.S3Bucket)
+	dir := "uploads/" + p.config.UploadID + "/"
+	for _, key := range p.sentObjectKeys() {
+		e.Sent++
+		if size, ok := sizes[key]; ok {
+			e.Bytes += size
+		} else {
+			e.Unknown++
+		}
+		if i := strings.LastIndex(key, dir); i >= 0 {
+			if root := "s3://" + p.config.S3Bucket + "/" + key[:i+len(dir)]; !slices.Contains(e.Roots, root) {
+				e.Roots = append(e.Roots, root)
+			}
+		}
 	}
-	var kmsClient encryption.KMSClient
-	if c, ok := p.config.KMSClient.(*kms.Client); ok && c != nil {
-		kmsClient = c
+	if len(e.Roots) == 0 {
+		e.Roots = []string{e.Upload + "/"}
 	}
-	if p.config.ReadKMSClient != nil {
-		kmsClient = p.config.ReadKMSClient
-	}
-	m, _, err := manifest.DownloadFromS3WithOptions(ctx, client, kmsClient, p.config.S3Bucket, p.config.S3Prefix,
-		p.config.UploadID, manifest.DownloadOptions{})
-	return m, err
+	return e
 }
 
 // sentObjectKeys returns the key of every data object this run sent a PUT
@@ -137,132 +126,27 @@ func (p *Pipeline) sentObjectKeys() []string {
 	return keys
 }
 
-// landedCheck is what checkLanded found.
-type landedCheck struct {
-	differ       []string // keys the stored manifest names that hold other bytes, or bytes that can't be told
-	unnamed      []string // keys this run stored that the stored manifest doesn't name
-	unnamedSizes []int64  // each one's size, as ours records it, 0 when it doesn't
-}
-
-// recordedObject is what a manifest records of an object it names: a
-// chunk's checksum and size, or a direct file's ETag, checksum and size.
-type recordedObject struct {
-	checksum, etag string
-	size           int64
-}
-
-// same reports whether r and o, two manifests' records of one key, record
-// the same bytes. A record with nothing to compare by is told apart.
-func (r recordedObject) same(o recordedObject) bool {
-	switch {
-	case r.etag != "" && o.etag != "":
-		return r.etag == o.etag && r.size == o.size
-	case r.checksum != "" && o.checksum != "":
-		return r.checksum == o.checksum && r.size == o.size
-	}
-	return false
-}
-
-// recordedObjects indexes what m records of each object it names, by its
-// resolved key under prefix in bucket: its chunks, and its direct files.
-func recordedObjects(m *manifest.Manifest, prefix, bucket string) map[string]recordedObject {
-	out := map[string]recordedObject{}
+// recordedSizes indexes the size m, this run's manifest, records of each
+// object it names, by its key resolved under prefix in bucket: a chunk's
+// compressed size, and a direct file's size, which is its object's.
+func recordedSizes(m *manifest.Manifest, prefix, bucket string) map[string]int64 {
+	out := map[string]int64{}
 	if m == nil {
 		return out
 	}
-	resolve := func(k string) string {
-		if m.Prefix != "" {
-			return manifest.ResolveObjectKey(m.Prefix, bucket, k)
-		}
-		return manifest.ResolveObjectKey(prefix, bucket, k)
+	at := prefix
+	if m.Prefix != "" {
+		at = m.Prefix
 	}
 	for _, c := range m.Chunks {
-		out[resolve(c.S3Key)] = recordedObject{checksum: c.Checksum, size: c.CompressedSize}
+		out[manifest.ResolveObjectKey(at, bucket, c.S3Key)] = c.CompressedSize
 	}
 	for _, f := range m.Files {
-		if key := resolve(f.S3Key); f.S3Key != "" {
+		if key := manifest.ResolveObjectKey(at, bucket, f.S3Key); f.S3Key != "" {
 			if _, chunk := out[key]; !chunk {
-				out[key] = recordedObject{checksum: f.Checksum, etag: f.ObjectETag, size: f.Size}
+				out[key] = f.Size
 			}
 		}
 	}
 	return out
-}
-
-// checkLanded compares what this run stored, at sent, which ours, the
-// manifest it sent, records, with what stored, the manifest stored at its
-// key, records of the same keys (#3154 review, round 1). A chunk's record is
-// the SHA-256 and size of its bytes, a direct file's the ETag S3 gave its PUT,
-// or its checksum, and size.
-func checkLanded(sent []string, ours, stored *manifest.Manifest, prefix, bucket string) landedCheck {
-	mine, theirs := recordedObjects(ours, prefix, bucket), recordedObjects(stored, prefix, bucket)
-	var l landedCheck
-	for _, key := range sent {
-		rec, named := theirs[manifest.ResolveObjectKey(prefix, bucket, key)]
-		got := mine[manifest.ResolveObjectKey(prefix, bucket, key)]
-		switch {
-		case !named:
-			l.unnamed = append(l.unnamed, key)
-			l.unnamedSizes = append(l.unnamedSizes, got.size)
-		case !got.same(rec):
-			l.differ = append(l.differ, key)
-		}
-	}
-	return l
-}
-
-// landedLeft says what is left under the upload that no manifest names, as a
-// sentence that ends with its keys, to go before the error's cause: keys,
-// with sizes, this run stored that the stored manifest doesn't name, and the
-// upload's partial manifest, if it is stored. "" when nothing is.
-func (p *Pipeline) landedLeft(ctx context.Context, keys []string, sizes []int64) string {
-	keys, sizes = append([]string(nil), keys...), append([]int64(nil), sizes...)
-	if key, size, ok := p.storedPartial(ctx); ok {
-		keys, sizes = append(keys, key), append(sizes, size)
-	}
-	if len(keys) == 0 {
-		return ""
-	}
-	var total int64
-	for _, s := range sizes {
-		total += s
-	}
-	return fmt.Sprintf(". Left under the upload, named by no manifest and billed: %d object(s), %d bytes: %s",
-		len(keys), total, p.landedKeys(keys))
-}
-
-// storedPartial returns the key and size of the upload's partial manifest,
-// when it is stored.
-func (p *Pipeline) storedPartial(ctx context.Context) (string, int64, bool) {
-	client, ok := p.config.S3Client.(*s3.Client)
-	if !ok || client == nil {
-		return "", 0, false
-	}
-	name := manifest.PartialManifestFileNameGZ
-	if p.config.EncryptManifest {
-		name = manifest.PartialEncryptedManifestFileNameGZ
-	}
-	key := manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, name)
-	head, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(p.config.S3Bucket), Key: aws.String(key)})
-	if err != nil {
-		return "", 0, false
-	}
-	return key, aws.ToInt64(head.ContentLength), true
-}
-
-// landedKeys names the first landedShown of keys, as s3:// URLs, and how
-// many more there are.
-func (p *Pipeline) landedKeys(keys []string) string {
-	shown := make([]string, 0, landedShown)
-	for i, k := range keys {
-		if i == landedShown {
-			break
-		}
-		shown = append(shown, "s3://"+p.config.S3Bucket+"/"+k)
-	}
-	s := strings.Join(shown, ", ")
-	if len(keys) > landedShown {
-		s += fmt.Sprintf(" (and %d more)", len(keys)-landedShown)
-	}
-	return s
 }
