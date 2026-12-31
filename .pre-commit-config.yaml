@@ -37,6 +37,16 @@ repos:
         language: golang
         types: [go]
         args: [--timeout=10m]
+      # #3183: the files behind the integration and e2e tags, which the run
+      # above doesn't build, as CI's Lint job lints them.
+      - id: golangci-lint
+        alias: golangci-lint-tagged
+        name: golangci-lint (integration and e2e builds)
+        description: Run golangci-lint over the integration and e2e builds
+        entry: golangci-lint run
+        language: golang
+        types: [go]
+        args: [--timeout=10m, --build-tags=integration,e2e]
 
   # Security scanning
   - repo: https://github.com/Yelp/detect-secrets

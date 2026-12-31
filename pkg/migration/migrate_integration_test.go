@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/testenv"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 
 	substrate "github.com/scttfrdmn/substrate/emulator"
@@ -64,10 +65,10 @@ func TestMain(m *testing.M) {
 			break
 		}
 	}
-	os.Setenv("AWS_ENDPOINT_URL", url)
-	os.Setenv("AWS_ACCESS_KEY_ID", "test")
-	os.Setenv("AWS_SECRET_ACCESS_KEY", "test")
-	os.Setenv("AWS_REGION", "us-east-1")
+	if err := testenv.UseEmulator(url, "us-east-1"); err != nil {
+		fmt.Fprintf(os.Stderr, "emulator env: %v\n", err)
+		os.Exit(1)
+	}
 	client := s3.NewFromConfig(aws.Config{Region: "us-east-1", BaseEndpoint: aws.String(url),
 		Credentials: credentials.NewStaticCredentialsProvider("test", "test", "")}, func(o *s3.Options) { o.UsePathStyle = true })
 	if _, err := client.CreateBucket(context.Background(), &s3.CreateBucketInput{Bucket: aws.String(migrateBucket)}); err != nil {

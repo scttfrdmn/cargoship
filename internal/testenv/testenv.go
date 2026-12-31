@@ -109,6 +109,23 @@ func Isolate() {
 // HomeDir returns the isolated home directory (empty before Isolate).
 func HomeDir() string { return homeDir }
 
+// UseEmulator points the AWS SDK of every test the binary runs at the S3
+// emulator at url, with test credentials and region, as a TestMain does
+// before m.Run (#3183). Its error names the variable it couldn't set.
+func UseEmulator(url, region string) error {
+	for _, kv := range [][2]string{
+		{"AWS_ENDPOINT_URL", url},
+		{"AWS_ACCESS_KEY_ID", "test"},
+		{"AWS_SECRET_ACCESS_KEY", "test"},
+		{"AWS_REGION", region},
+	} {
+		if err := os.Setenv(kv[0], kv[1]); err != nil {
+			return fmt.Errorf("set %s: %w", kv[0], err)
+		}
+	}
+	return nil
+}
+
 // RealAWS reports whether the run opted into real AWS.
 func RealAWS() bool {
 	for name, want := range realAWSOptIns {

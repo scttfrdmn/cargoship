@@ -21,6 +21,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	substrate "github.com/scttfrdmn/substrate/emulator"
+
+	"github.com/scttfrdmn/cargoship/internal/testenv"
 )
 
 var substrateURL string
@@ -36,10 +38,10 @@ func TestMain(m *testing.M) {
 		}
 		defer cancel()
 		substrateURL = url
-		os.Setenv("AWS_ENDPOINT_URL", url)
-		os.Setenv("AWS_ACCESS_KEY_ID", "test")
-		os.Setenv("AWS_SECRET_ACCESS_KEY", "test")
-		os.Setenv("AWS_REGION", "us-east-1")
+		if err := testenv.UseEmulator(url, "us-east-1"); err != nil {
+			fmt.Fprintf(os.Stderr, "emulator env: %v\n", err)
+			os.Exit(1)
+		}
 		if err := createSubstrateBucket(url, "cargoship-pipeline-test"); err != nil {
 			fmt.Fprintf(os.Stderr, "create bucket: %v\n", err)
 			os.Exit(1)
@@ -193,7 +195,7 @@ func TestS3Integration_RealUpload(t *testing.T) {
 
 	t.Logf("Objects in S3:")
 	for _, obj := range listResult.Contents {
-		t.Logf("  - %s (%d bytes)", *obj.Key, obj.Size)
+		t.Logf("  - %s (%d bytes)", aws.ToString(obj.Key), aws.ToInt64(obj.Size))
 	}
 
 	// Cleanup: Delete test objects

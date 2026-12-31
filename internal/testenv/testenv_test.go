@@ -58,6 +58,28 @@ func TestIsolateClearsAWSUnlessOptedIn(t *testing.T) {
 	}
 }
 
+// TestUseEmulator pins #3183: the TestMains that set these four variables
+// one by one ignored each os.Setenv's error.
+func TestUseEmulator(t *testing.T) {
+	want := map[string]string{
+		"AWS_ENDPOINT_URL":      "http://127.0.0.1:1",
+		"AWS_ACCESS_KEY_ID":     "test",
+		"AWS_SECRET_ACCESS_KEY": "test",
+		"AWS_REGION":            "eu-west-1",
+	}
+	for name := range want {
+		t.Setenv(name, "") // restored when the test ends
+	}
+	if err := UseEmulator(want["AWS_ENDPOINT_URL"], want["AWS_REGION"]); err != nil {
+		t.Fatal(err)
+	}
+	for name, v := range want {
+		if got := os.Getenv(name); got != v {
+			t.Errorf("%s = %q, want %q", name, got, v)
+		}
+	}
+}
+
 func TestRealAWS(t *testing.T) {
 	for name := range realAWSOptIns {
 		t.Setenv(name, "")

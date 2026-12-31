@@ -7,7 +7,8 @@ linters:
   default: none
   # golangci-lint's default set, named so that adding the config changes
   # nothing it already caught. A bare `golangci-lint run` runs these over the
-  # whole tree, as CI's Lint job and the pre-commit hook do.
+  # whole tree, and CI's Lint job and the pre-commit hook run them again with
+  # --build-tags integration,e2e, over the files behind those tags (#3183).
   enable:
     - errcheck
     - govet
