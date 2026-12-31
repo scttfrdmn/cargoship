@@ -153,9 +153,11 @@ func TestRestore_NamesATemporaryFileItCouldntRemove(t *testing.T) {
 			"b/dup.bin's own reason is kept")
 	})
 
-	// When the call that read the member fails, its failure says the
-	// scratch file is left: here b/dup.bin names a/orig.bin's content, but a
-	// checksum that isn't it.
+	// Here b/dup.bin names a/orig.bin's content, but a checksum that isn't
+	// it. Since #3165 it fails alone, and the call that read the member goes
+	// on, and doesn't fail: so, as above, the scratch file is said once, on
+	// the warnings, not in b/dup.bin's failure. It was said in the call's
+	// failure, which ended the chunk.
 	t.Run("a chunk member read for a duplicate it doesn't match", func(t *testing.T) {
 		fx := newDedupFixture(t, false)
 		fx.m.Files[len(fx.m.Files)-1].Checksum = hex.EncodeToString(make([]byte, 32))
@@ -169,9 +171,13 @@ func TestRestore_NamesATemporaryFileItCouldntRemove(t *testing.T) {
 		assert.Equal(t, int64(1), stats.Failed)
 		left := tempsIn2533(t, dest)
 		require.Len(t, left, 1, "the scratch file is left: %v", stats.Errors)
-		assert.Contains(t, strings.Join(stats.Errors, "\n"), fmt.Sprintf("checksum mismatch for %s in chunk %q: stored "+
-			"data does not match manifest; %s", dedupDup, "chunk-0.tar.zst",
-			leftClause2533(filepath.Join(dest, left[0]), reason)))
-		assert.NotContains(t, warned.String(), left[0], "it is said once, in the failure")
+		errs := strings.Join(stats.Errors, "\n")
+		assert.Contains(t, errs, fmt.Sprintf("checksum mismatch for %s in chunk %q: stored data does not match manifest",
+			dedupDup, "chunk-0.tar.zst"))
+		assert.NotContains(t, errs, left[0], "no file's failure is about it")
+		path := filepath.Join(dest, left[0])
+		assert.Equal(t, 1, strings.Count(warned.String(), fmt.Sprintf("⚠️  Couldn't remove %q, a temporary file holding a "+
+			"chunk member the restore read to match a duplicate, so it is left there (%s): %s\n", path, reason,
+			deleteLeftOnce)), "it is said once, on the warnings: %s", warned.String())
 	})
 }

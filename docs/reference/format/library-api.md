@@ -304,11 +304,19 @@ error ([#910](https://github.com/scttfrdmn/cargoship/issues/910),
 frames, too, it reads the whole chunk, and finds the member by the file's
 `Path`, or a duplicate's by content.
 
-On that walk, with verification on, a member whose size isn't *len* stops the
-walk there, as an integrity error. That file fails, and so does each file the
-walk was to restore and hasn't restored yet: those after it in the chunk, and
-those before it still held for the chunk's checksum. They fail with that file's
-error, counted with it. The files restored before it stay restored.
+On that walk, with verification on, a member whose size isn't *len* fails only
+that file, as an integrity error, and so does a member whose bytes don't match
+the file's `Checksum`. The walk reads such a member in full, or skips it by its
+header's size, and goes on to the chunk's other files
+([#3165](https://github.com/scttfrdmn/cargoship/issues/3165)). It stops only
+where the stream itself breaks, as a header that claims more bytes than the
+stream holds ([#985](https://github.com/scttfrdmn/cargoship/issues/985)) breaks
+it at the next member. Each file it hasn't restored by then fails with what
+stopped it, in its own entry of `RestoreStats.Errors`, which starts with the
+file's path: those after that point in the chunk, and those before it still
+held for the chunk's checksum. The files restored before it stay restored.
+Before that fix, such a member stopped the walk, and those files failed with
+its error, counted with it and unnamed.
 `SetVerify(false)` skips the check, and writes the member as the archive holds
 it.
 
