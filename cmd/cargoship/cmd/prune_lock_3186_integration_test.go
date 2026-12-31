@@ -55,9 +55,22 @@ func onAnotherMachine3186(t *testing.T, f func()) {
 // changes nothing under prefix.
 func (e *uploadEmulator) refusedPrune3186(t *testing.T, prefix, ds string, args []string, want ...string) {
 	t.Helper()
+	e.refusedPruneKeeping3186(t, prefix, ds, 1, args, want...)
+}
+
+// refusedPruneKeeping3186 is refusedPrune3186 keeping the newest keep
+// versions. Nothing changed is every key under prefix, and each version's
+// manifest as stored: a compaction or a stamp stores one again at its key.
+func (e *uploadEmulator) refusedPruneKeeping3186(t *testing.T, prefix, ds string, keep int, args []string,
+	want ...string) {
+	t.Helper()
 	before := e.keys(t, prefix)
+	bodies := map[string][]byte{}
+	for _, m := range deletionTestVersions(t, e, prefix) {
+		bodies[m.UploadID] = e.manifestBody(t, prefix, m.UploadID)
+	}
 	for _, dry := range [][]string{{"--dry-run"}, nil} {
-		stdout, stderr, err := e.pruneSplit(t, prefix, ds, 1, append(dry, args...)...)
+		stdout, stderr, err := e.pruneSplit(t, prefix, ds, keep, append(dry, args...)...)
 		t.Logf("%v stdout:\n%s\nstderr:\n%s\nerror: %v", dry, stdout, stderr, err)
 		require.Error(t, err, "%v: the prune must be refused", dry)
 		assert.Equal(t, ExitError, ExitCode(err), "%v: %v", dry, err)
@@ -66,8 +79,53 @@ func (e *uploadEmulator) refusedPrune3186(t *testing.T, prefix, ds string, args 
 			assert.ErrorContains(t, err, w, "%v", dry)
 		}
 		assert.NotContains(t, stdout, "Compacted upload", "%v: it compacts nothing", dry)
+		assert.NotContains(t, stdout, "✅ Stored upload", "%v: it stores no version again", dry)
 		assert.Equal(t, before, e.keys(t, prefix), "%v: a refused prune changes nothing", dry)
+		for id, body := range bodies {
+			assert.Equal(t, body, e.manifestBody(t, prefix, id), "%v: the manifest of %s is as it was", dry, id)
+		}
 	}
+}
+
+// TestPrune_IsRefusedWhileARunOfAVersionItRewritesHoldsItsLock pins #3186,
+// review round 2. Prune stores again the manifest of a version it keeps
+// that it compacts (compactVersion) or stamps (stampVersion, #3005), and
+// took no lock of that version's runs. A resume of kept version K on this
+// machine, holding K's lock, could write its final manifest, naming the
+// pruned version's objects, after the prune compacted K and passed its
+// re-checks, and the prune then deleted those objects, so K couldn't be
+// restored. It takes the lock of every upload whose manifest it rewrites,
+// as of those whose objects it deletes, before the first write, and is
+// refused, its dry run too, while a run holds one.
+func TestPrune_IsRefusedWhileARunOfAVersionItRewritesHoldsItsLock(t *testing.T) {
+	t.Run("a version it compacts", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		prefix := fmt.Sprintf("prune-lock-compact-3186-%d", time.Now().UnixNano())
+		_, v2 := e.datasetOf2662(t, prefix)
+		run := holdLock3186(t, v2.UploadID)
+
+		e.refusedPrune3186(t, prefix, v2.DatasetID, nil, "upload "+v2.UploadID+", a version it keeps, which it compacts,",
+			fmt.Sprintf("pid %d", os.Getpid()))
+
+		require.NoError(t, run.Release())
+		stdout, stderr, err := e.pruneSplit(t, prefix, v2.DatasetID, 1)
+		require.NoError(t, err, "once the run released the lock, the prune goes on:\n%s\n%s", stdout, stderr)
+		assert.Contains(t, stdout, "Compacted upload "+v2.UploadID)
+	})
+	t.Run("a version it stores again", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		prefix := fmt.Sprintf("prune-lock-stamp-3186-%d", time.Now().UnixNano())
+		ids, dataset := e.asOfFullChain3005(t, prefix)
+		run := holdLock3186(t, ids[3])
+
+		e.refusedPruneKeeping3186(t, prefix, dataset, 2, nil,
+			"upload "+ids[3]+", a version it keeps, which it stores again,", fmt.Sprintf("pid %d", os.Getpid()))
+
+		require.NoError(t, run.Release())
+		stdout, stderr, err := e.pruneSplit(t, prefix, dataset, 2)
+		require.NoError(t, err, "once the run released the lock, the prune goes on:\n%s\n%s", stdout, stderr)
+		assert.Contains(t, stdout, "✅ Stored upload "+ids[3]+" again")
+	})
 }
 
 // TestPrune_IsRefusedWhileARunOfAPrunedVersionHoldsItsLock pins #3186:
