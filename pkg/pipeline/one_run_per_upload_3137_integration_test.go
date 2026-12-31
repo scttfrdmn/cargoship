@@ -294,3 +294,85 @@ func TestCleanup_DeletesNothingWhenTheFinalManifestCantBeChecked(t *testing.T) {
 	require.NoError(t, err, "and the partial manifest, which a resume reads")
 	assert.NotEmpty(t, pm.Chunks, "it records the chunk the run stored")
 }
+
+// listBucketDenied answers a HEAD of a key holding match with 403, as S3
+// answers one of a missing key to a role without s3:ListBucket.
+type listBucketDenied struct {
+	next  http.RoundTripper
+	match string
+}
+
+func (d listBucketDenied) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method != http.MethodHead || !strings.Contains(r.URL.Path, d.match) {
+		return d.next.RoundTrip(r)
+	}
+	return &http.Response{
+		StatusCode: http.StatusForbidden, Status: "403 Forbidden",
+		Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: r,
+	}, nil
+}
+
+// cantTellCleanup runs the upload as a role without s3:ListBucket, whose
+// HEAD of its final manifest S3 refuses, and whose later chunk PUTs are
+// refused, so it fails and its cleanup can't tell whether a final manifest
+// is stored (#3137). It returns what the cleanup says.
+func (f *oneRunFixture) cantTellCleanup(t *testing.T) string {
+	t.Helper()
+	fault := &chunkPutFault{next: http.DefaultTransport, pass: 1, headFault: "/uploads/" + f.id + "/manifest"}
+	cfg := f.base
+	cfg.S3Client = f.client(fault)
+	p, err := NewPipeline(&cfg)
+	require.NoError(t, err)
+	res, _ := p.Run(f.ctx, f.src)
+	require.NotNil(t, res)
+	require.False(t, res.Success, "the run's later chunk PUTs are refused, so it fails")
+	for _, err := range res.Errors {
+		if strings.Contains(err.Error(), "cleanup skipped") {
+			return err.Error()
+		}
+	}
+	t.Fatalf("the cleanup didn't say it was skipped: %v", res.Errors)
+	return ""
+}
+
+// TestCleanup_ThatCantTellSaysHowAResumeCan pins #3155's review, finding 1:
+// a cleanup that can't tell whether a final manifest is stored said that
+// `cargoship resume <id>` continues the upload. The resume HEADs the same
+// keys, and is refused on the same 403, as it must be: it can't tell either
+// whether the upload completed. The cleanup names the cause now, and the
+// way on: with s3:ListBucket granted, the resume it names completes the
+// upload.
+func TestCleanup_ThatCantTellSaysHowAResumeCan(t *testing.T) {
+	f := newOneRunFixture(t, "advice")
+	said := f.cantTellCleanup(t)
+	assert.Contains(t, said, "s3:ListBucket", "the cleanup must name the permission the resume needs")
+	assert.Contains(t, said, "`cargoship resume "+f.id+"`")
+
+	denied := f.resumed(t, listBucketDenied{next: http.DefaultTransport, match: "/uploads/" + f.id + "/manifest"})
+	_, err := NewPipeline(denied)
+	require.Error(t, err, "a resume that can't tell whether the upload completed must be refused, as the cleanup "+
+		"says")
+	assert.ErrorContains(t, err, "403")
+
+	p, err := NewPipeline(f.resumed(t, http.DefaultTransport)) // s3:ListBucket granted: a missing key is a 404
+	require.NoError(t, err, "the resume the cleanup names, with the permission it names granted")
+	res, err := p.Run(f.ctx, f.src)
+	require.NoError(t, err)
+	require.True(t, res.Success, "%v", res.Errors)
+	missing, named := f.missingChunks(t, f.id)
+	assert.Positive(t, named)
+	assert.Empty(t, missing)
+}
+
+// TestCleanup_ThatCantTellAdvisesNoDeleteThatIsRefused pins #3155's review,
+// finding 2: a cleanup that can't tell whether a final manifest is stored
+// said that `cargoship delete s3://.../uploads/<id>` removes the upload.
+// That delete refuses an upload whose partial manifest was saved in the
+// last five minutes, as the cleanup has just saved it (keepForResume), and
+// it lists the upload, which a role without s3:ListBucket can't. It names
+// no delete now.
+func TestCleanup_ThatCantTellAdvisesNoDeleteThatIsRefused(t *testing.T) {
+	f := newOneRunFixture(t, "nodelete")
+	said := f.cantTellCleanup(t)
+	assert.NotContains(t, said, "cargoship delete", "a delete copied from the advice as it is would be refused")
+}

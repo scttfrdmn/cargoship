@@ -1606,7 +1606,9 @@ happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
   isn't running, the state directory is on a file system that keeps a lock
   past its process, as some network file systems do: remove the file, as the
   message says, and run the command again. When the state directory can't
-  be written, a new upload runs without the lock, and warns
+  be written, or there is no home directory to find it in (`HOME` unset, as
+  for a systemd system service), a new upload runs without the lock, and
+  warns
   `⚠️  Upload <upload-id> runs without the lock that keeps a second run of it on this machine out (#3137): …`;
   a resume is refused.
 - **A failed run's cleanup checks for a final manifest first.** Before it
@@ -1621,9 +1623,18 @@ happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
   `HeadObject` of a missing key to a role without `s3:ListBucket`, the
   cleanup deletes nothing either. It keeps the partial manifest and the
   local state, and says
-  `cleanup skipped: whether a final manifest of upload <upload-id> is stored can't be told (…)`,
-  naming the `cargoship resume` that continues the upload and the
-  `cargoship delete` that removes it.
+  `cleanup skipped: whether a final manifest of upload <upload-id> is stored can't be told (…)`.
+  A resume makes the same check before it writes anything, and is refused
+  while it can't tell either, so for a 403 the message names `s3:ListBucket`
+  on the bucket: grant it, or run from a role that has it, and the
+  `cargoship resume <upload-id>` it names continues the upload. The same
+  rule holds when the check just before an incremental resume's manifest
+  refuses its version, as when the version it builds on was deleted while
+  it ran: what it stored is deleted only once S3 answers that no final
+  manifest of the upload is stored. Otherwise it says
+  `Nothing was deleted: a final manifest of upload <upload-id> is stored, …`,
+  or `Nothing was deleted: whether a final manifest of upload <upload-id> is stored can't be told (…)`,
+  and keeps the local state for the `cargoship resume <upload-id>` it names.
 
 The lock is per machine: it doesn't stop a run of the same upload on another
 host. Don't run one upload from two hosts at once. Runs on two hosts are

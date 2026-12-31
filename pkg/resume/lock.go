@@ -70,12 +70,15 @@ type UploadLock struct {
 // exits, so a run that crashed holds none; the lock file it leaves is taken
 // by the next run. The lock is per machine: a run of the upload on another
 // host isn't excluded by it. Runs on two hosts are fenced in S3 from v0.59.0
-// (#3112). When the lock file can be neither found nor created, the error
+// (#3112). When the lock file can be neither found nor created, as when
+// there is no home directory to find the state directory in, the error
 // wraps ErrLockUnwritable.
 func LockUpload(uploadID string) (*UploadLock, error) {
 	stateDir, err := GetStateDir()
 	if err != nil {
-		return nil, err
+		// #3155 review: no home directory to find, as for a systemd system
+		// service with HOME unset, is no state directory to write either.
+		return nil, fmt.Errorf("%w: %w", ErrLockUnwritable, err)
 	}
 	path, err := statePath(stateDir, uploadID)
 	if err != nil {

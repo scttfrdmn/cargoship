@@ -205,9 +205,9 @@ pkg/pipeline/archiver.go:ArchiverStage.Process 70 21 190 109
 pkg/pipeline/archiver.go:ArchiverStage.addFileToArchiveWithMetadata 32 - 102 68
 pkg/pipeline/archiver.go:ArchiverStage.addFilesWithParallelIO 106 26 167 86
 pkg/pipeline/compression_detector.go:CompressionDetector.ShouldCompress - 10 - -
-pkg/pipeline/pipeline.go:NewPipeline 122 60 226 117
+pkg/pipeline/pipeline.go:NewPipeline 57 21 151 77
 pkg/pipeline/pipeline.go:Pipeline.Run 40 - 112 78
-pkg/pipeline/pipeline.go:Pipeline.cleanupPartialUpload 48 - 129 84
+pkg/pipeline/pipeline.go:Pipeline.cleanupPartialUpload 47 - 127 83
 pkg/pipeline/pipeline.go:Pipeline.startStages 122 64 301 83
 pkg/pipeline/pipeline.go:Pipeline.uploadManifest - 5 - -
 pkg/pipeline/pipeline.go:Pipeline.waitForCompletion - - - 77

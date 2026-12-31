@@ -4,10 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
-
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
@@ -69,36 +65,38 @@ func (p *Pipeline) endRun() {
 	p.releaseUploadLocks()
 }
 
-// finalManifestNames are the names a final manifest of an upload is stored
-// under: plaintext and encrypted.
-var finalManifestNames = []string{manifest.ManifestFileNameGZ, manifest.EncryptedManifestFileNameGZ}
-
 // refuseCleanupOverManifest returns why a failure cleanup of the run's
 // upload must delete nothing (#3137): a final manifest of the upload is
 // stored, written by another run of it, from any host, whose objects are at
 // this run's keys, or whether one is can't be told, as a HEAD that is denied
-// or fails can't. It returns nil when neither key holds a manifest.
+// or fails can't (manifest.StoredFinalManifest, the rule every delete under
+// the upload's own uploads/<id>/ keeps). It returns nil when neither key
+// holds a manifest.
+//
+// #3155 review: what a cleanup that can't tell says to run works as it is
+// printed. A resume HEADs the same keys before it writes anything, and is
+// refused when it can't tell either whether the upload completed, so the
+// cleanup names what lets it tell (manifest.HeadUntoldRemedy), s3:ListBucket
+// for a 403. It names no delete: one refuses an upload whose partial
+// manifest was saved in the last five minutes, as keepForResume has just
+// saved it, and lists the upload, which a role without s3:ListBucket can't.
 func (p *Pipeline) refuseCleanupOverManifest(ctx context.Context, client headObjectAPI) error {
 	id, bucket := p.config.UploadID, p.config.S3Bucket
-	for _, name := range finalManifestNames {
-		key := manifest.UploadKey(p.config.S3Prefix, id, name)
-		_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
-		switch {
-		case err == nil:
-			return fmt.Errorf("cleanup skipped: a final manifest of upload %s is stored, s3://%s/%s, which another run "+
-				"of the upload wrote while this one ran; its objects are at this run's keys, so nothing was deleted "+
-				"(#3137)", id, bucket, key)
-		case !isNoSuchKeyErr(err):
-			p.keepForResume(ctx)
-			root := "s3://" + bucket + "/" + strings.TrimSuffix(manifest.UploadKey(p.config.S3Prefix, id, ""), "/")
-			return fmt.Errorf("cleanup skipped: whether a final manifest of upload %s is stored can't be told (HEAD "+
-				"s3://%s/%s: %w). A final manifest another run of the upload wrote would name objects at this run's keys, "+
-				"so nothing was deleted (#3137), and its partial manifest and local resume state are kept: `cargoship resume %s` "+
-				"continues the upload, and `cargoship delete %s` removes it", id, bucket, key, err, shellarg.Quote(id),
-				shellarg.Quote(root))
-		}
+	key, err := manifest.StoredFinalManifest(ctx, client, bucket, p.config.S3Prefix, id)
+	switch {
+	case key == "":
+		return nil
+	case err == nil:
+		return fmt.Errorf("cleanup skipped: a final manifest of upload %s is stored, s3://%s/%s, which another run "+
+			"of the upload wrote while this one ran; its objects are at this run's keys, so nothing was deleted "+
+			"(#3137)", id, bucket, key)
 	}
-	return nil
+	p.keepForResume(ctx)
+	return fmt.Errorf("cleanup skipped: whether a final manifest of upload %s is stored can't be told (HEAD "+
+		"s3://%s/%s: %w). A final manifest another run of the upload wrote would name objects at this run's keys, so "+
+		"nothing was deleted (#3137), and its partial manifest and local resume state are kept. A resume HEADs the "+
+		"same keys before it writes anything: %s; then `cargoship resume %s` continues the upload", id, bucket, key,
+		err, manifest.HeadUntoldRemedy(bucket, err), shellarg.Quote(id))
 }
 
 // keepForResume saves what a resume of the upload reads, its partial

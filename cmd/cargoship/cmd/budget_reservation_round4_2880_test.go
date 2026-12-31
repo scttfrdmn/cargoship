@@ -31,7 +31,9 @@ import (
 // deniedRoot is a client of an S3 endpoint whose bucket b holds one object
 // under p/uploads/upload-11/. It answers every delete with AccessDenied, as
 // under a policy without s3:DeleteObject, and every listing with the object,
-// or, when list is false, with AccessDenied too.
+// or, when list is false, with AccessDenied too. It holds no final manifest
+// of the upload: a HEAD of one is a 404, or a 403 when list is false, as S3
+// answers one of a missing key to a role without s3:ListBucket (#3137).
 func deniedRoot(t *testing.T, list bool) *s3.Client {
 	t.Helper()
 	const key = "p/uploads/upload-11/chunk-0001.tar.zst"
@@ -43,6 +45,10 @@ func deniedRoot(t *testing.T, list bool) *s3.Client {
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == http.MethodHead && list: // no final manifest of the upload (#3137)
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodHead: // a missing key, to a role without s3:ListBucket
+			w.WriteHeader(http.StatusForbidden)
 		case r.Method == http.MethodDelete || r.Method == http.MethodPost && r.URL.Query().Has("delete"):
 			denied(w)
 		case r.Method == http.MethodGet && r.URL.Query().Has("list-type") && !list:

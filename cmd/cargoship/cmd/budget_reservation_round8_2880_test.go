@@ -33,7 +33,9 @@ var unansweredRun = &pipeline.Result{StoredData: true, SentUnanswered: true}
 
 // deletingRoot is a client of an S3 endpoint whose bucket b holds one
 // object under p/uploads/upload-11/, or none when held is false. A delete
-// removes it, and a listing after that finds nothing.
+// removes it, and a listing after that finds nothing. It holds no final
+// manifest of the upload: a HEAD of one is a 404, as for a role with
+// s3:ListBucket, so a refused run's delete goes ahead (#3137).
 func deletingRoot(t *testing.T, held bool) *s3.Client {
 	t.Helper()
 	const key = "p/uploads/upload-11/chunk-0001.tar.zst"
@@ -42,6 +44,8 @@ func deletingRoot(t *testing.T, held bool) *s3.Client {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/xml")
 		switch {
+		case r.Method == http.MethodHead:
+			w.WriteHeader(http.StatusNotFound)
 		case r.Method == http.MethodPost && r.URL.Query().Has("delete"):
 			_, _ = io.Copy(io.Discard, r.Body)
 			gone.Store(true)

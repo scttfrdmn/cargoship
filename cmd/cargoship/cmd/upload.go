@@ -3521,6 +3521,13 @@ func refusedRun(ctx context.Context, client *s3.Client, bucket, prefix, uploadID
 // is marked refused, or removed, so a reservation it leaves, as when the
 // delete fails and what is left can't be listed or recorded, names delete
 // and release as the ways on, not the resume that refuses.
+//
+// #3137, #3155 review: the delete keeps the rule the pipeline's failure
+// cleanup keeps (manifest.StoredFinalManifest): nothing is deleted while a
+// final manifest of the upload is stored, or whether one is can't be told
+// (keptForAnotherRun). It runs after Run returns, past the lock of the
+// upload's runs on this machine, and a run on another host is never under
+// it: such a run that completed the upload stored at this run's keys.
 func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
 	role parentRole, record func([]rootObject) bool, hold *cost.BudgetHold) error {
 	var changed *parentChangedError
@@ -3540,6 +3547,9 @@ func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, 
 	if role.cycle == resume.CycleGhostship {
 		return refusedCycleResume(ctx, client, bucket, prefix, uploadID, changed, refused, record)
 	}
+	if kept := keptForAnotherRun(ctx, client, bucket, prefix, uploadID, changed, refused); kept != nil {
+		return kept
+	}
 	if err := deleteUploadRoot(ctx, client, bucket, prefix, uploadID); err != nil {
 		said, counted := leftCounted(ctx, client, bucket, prefix, uploadID, record)
 		return fmt.Errorf("%w. The objects this upload stored are left under s3://%s/%s%s/%s, and nothing names them: %w%s",
@@ -3552,6 +3562,41 @@ func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, 
 		return fmt.Errorf("%w. The objects this upload stored were deleted, but not its local resume state: %w", refused, err)
 	}
 	return fmt.Errorf("%w. The objects this upload stored were deleted%s", refused, unansweredLeft(hold))
+}
+
+// keptForAnotherRun returns refused, the refusal of upload uploadID's
+// version (changed), with why nothing it stored is deleted (#3137, #3155
+// review): a final manifest of the upload is stored, which another run of it
+// wrote while this one ran, from this host or another, and which names
+// objects at this run's keys, or whether one is can't be told. It returns nil
+// when S3 answers that neither final manifest key holds one, and the delete
+// goes ahead.
+//
+// The local resume state is kept either way. With a final manifest stored, a
+// resume finds the upload completed. When it can't be told, the state is
+// marked refused (markRefused): a resume HEADs the same keys before it
+// writes anything, and once it can tell, it finds the upload completed, or
+// refuses it, as this version was refused, with how to delete what it
+// stored. What is left isn't recorded in the budget: another run's upload is
+// that run's to record.
+func keptForAnotherRun(ctx context.Context, client s3.HeadObjectAPIClient, bucket, prefix, uploadID string,
+	changed *parentChangedError, refused error) error {
+	key, err := manifest.StoredFinalManifest(ctx, client, bucket, prefix, uploadID)
+	switch {
+	case key == "":
+		return nil
+	case err == nil:
+		return fmt.Errorf("%w. Nothing was deleted: a final manifest of upload %s is stored, s3://%s/%s, which another "+
+			"run of the upload wrote while this one ran, and it names objects at this run's keys (#3137). Its local "+
+			"resume state is kept: `cargoship resume %s` finds the upload completed, and `cargoship resume clean "+
+			"--completed` then removes the state", refused, uploadID, bucket, key, shellArg(uploadID))
+	}
+	return fmt.Errorf("%w. Nothing was deleted: whether a final manifest of upload %s is stored can't be told (HEAD "+
+		"s3://%s/%s: %v), and one another run of the upload wrote would name objects at this run's keys (#3137). Its "+
+		"local resume state is kept, and a resume HEADs the same keys before it writes anything: %s; then `cargoship "+
+		"resume %s` finds the upload completed if a final manifest of it is stored, and otherwise refuses it, as this "+
+		"version was refused, and says how to delete what it stored%s", refused, uploadID, bucket, key, err,
+		manifest.HeadUntoldRemedy(bucket, err), shellArg(uploadID), markRefused(uploadID, changed, false))
 }
 
 // incrementalParentError is changed, the parent check sync shares (#1506),

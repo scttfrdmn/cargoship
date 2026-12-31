@@ -130,6 +130,26 @@ func TestLockUpload_UnwritableStateDir(t *testing.T) {
 	}
 }
 
+// TestLockUpload_NoHomeDirectory pins #3155's review, finding 3: with no
+// home directory to find (HOME unset, as for a systemd system service, or
+// USERPROFILE on Windows), GetStateDir fails, and LockUpload returned its
+// error bare, which the pipeline doesn't take for ErrLockUnwritable, so a
+// fresh run that saves no state there either was refused. It wraps
+// ErrLockUnwritable now.
+func TestLockUpload_NoHomeDirectory(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	t.Setenv("home", "") // plan9
+	l, err := LockUpload("20261230-00000000000000cc")
+	if err == nil {
+		_ = l.Release()
+		t.Fatal("LockUpload with no home directory took a lock")
+	}
+	if !errors.Is(err, ErrLockUnwritable) {
+		t.Errorf("LockUpload with no home directory = %v, want ErrLockUnwritable", err)
+	}
+}
+
 // TestUploadLockedError_UnknownHolder: a lock file that names no process
 // still gives a refusal, without a pid.
 func TestUploadLockedError_UnknownHolder(t *testing.T) {
