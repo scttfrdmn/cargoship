@@ -272,6 +272,120 @@ restore again later. See
   logoff or shutdown usually ends the process without a signal, unless it
   runs as a service.
 
+::: warning Changed in v0.57.0
+What to do for each change below is in [Upgrading](/start/upgrading#v0-57-0).
+Before you pass a flag a refusal names, or delete or release what it
+names, check that the data it names is genuine, as that row says.
+
+**New exit `1`s.** Each refuses where v0.56.0 went on:
+
+- `balance --execute`, and `balance --dry-run` after it prints its plan, when
+  the manifest names a chunk that may be another upload's: outside the upload's
+  `uploads/<id>/`, read in another upload's root, in or beside a nested upload
+  root, or in the bucket root's `uploads/<id>/` when that root holds anything
+  besides the manifest's chunks; and when a listing of those roots fails
+  ([#3010](https://github.com/scttfrdmn/cargoship/issues/3010),
+  [#3079](https://github.com/scttfrdmn/cargoship/issues/3079)).
+- `dataset prune`, in a dry run too, when it can't store again a kept version
+  with the time `--as-of` counts it from, before it deletes anything
+  ([#3005](https://github.com/scttfrdmn/cargoship/issues/3005)); and `delete`,
+  in a dry run too, when it can't so store a full version that replaced what it
+  deletes, unless `--allow-undated-replacement`
+  ([#3053](https://github.com/scttfrdmn/cargoship/issues/3053)).
+- `upload --incremental` that stores a full version in place of a chain with a
+  version held rooted, when the destination holds a downgrade or an unclaimed
+  seal on `--prev-manifest`'s line, or a plaintext copy of a manifest it
+  records as encrypted, before it uploads anything
+  ([#3053](https://github.com/scttfrdmn/cargoship/issues/3053)).
+- `ghostship run --once`, for a writer that lost its manifest cache, on a
+  plaintext manifest of the watch path not stored as CargoShip stores one, on a
+  check of its prefix that fails, and on `alias/aws/s3` for a writer that can
+  see no version of the path
+  ([#3001](https://github.com/scttfrdmn/cargoship/issues/3001),
+  [#3062](https://github.com/scttfrdmn/cargoship/issues/3062)); and when its
+  budget gate's read of the store isn't answered within 2 minutes
+  ([#2987](https://github.com/scttfrdmn/cargoship/issues/2987)). In loop mode
+  the cycle fails, and the agent goes on.
+- `upload`, `sync`, `resume`, `create upload`, `migrate` and a fleet cycle
+  refused by a volume quota that counts the uploads in flight, or, where only a
+  volume quota applies, whose reservations file can't be read, used or written
+  ([#2947](https://github.com/scttfrdmn/cargoship/issues/2947)).
+- Those commands and the `budget` commands that read the store, for a budget
+  store document over 256 MiB, and `cost history` for an upload history over
+  256 MiB ([#3003](https://github.com/scttfrdmn/cargoship/issues/3003),
+  [#3067](https://github.com/scttfrdmn/cargoship/issues/3067)).
+- `budget status` when the gate's reservations can't be read and a cost budget
+  or volume quota applies; it still prints its `--json`
+  ([#3025](https://github.com/scttfrdmn/cargoship/issues/3025)).
+- `resume clean` when it can't mark the reservations of a state it would
+  remove, keeping every state, and `resume clean ID` of an upload whose
+  reservation a run on this machine holds
+  ([#3004](https://github.com/scttfrdmn/cargoship/issues/3004)).
+- `restore jobs list`, `restore jobs check` and `restore jobs clean` with a job
+  file they can't read
+  ([#3006](https://github.com/scttfrdmn/cargoship/issues/3006)).
+- `profile collect` when a profile it was asked for can't be collected
+  ([#3024](https://github.com/scttfrdmn/cargoship/issues/3024)).
+
+**Interrupted, `130` or `143`.** `ghostship run --once` stopped by a signal
+while its budget gate reads the store, which v0.56.0 waited out
+([#2987](https://github.com/scttfrdmn/cargoship/issues/2987)).
+
+**New exit `2`s.** Each is a usage error, and changes nothing:
+
+- Every command but `config --edit`, and `config --validate`, for a config
+  file with a key directly under `cost_control`, `security` or `storage` that
+  CargoShip doesn't know, a key under `cost_control.pricing` that nothing reads,
+  a safeguard key outside its own section that would set another value than
+  that section reads, a `storage.storage_class` that isn't the class the
+  writers use, or a `magika.batch_size` that isn't a whole number of `0` or
+  more ([#3022](https://github.com/scttfrdmn/cargoship/issues/3022),
+  [#3027](https://github.com/scttfrdmn/cargoship/issues/3027),
+  [#3048](https://github.com/scttfrdmn/cargoship/issues/3048),
+  [#3063](https://github.com/scttfrdmn/cargoship/issues/3063),
+  [#3072](https://github.com/scttfrdmn/cargoship/issues/3072)).
+- `upload`, `create upload`, `sync`, `resume`, `migrate` and `ghostship run`,
+  for a config file whose `cost_control` sets the global budget older docs
+  showed (`enabled`, `max_budget`, `max_volume_gb`, …), unless
+  `--ignore-budget` ([#3063](https://github.com/scttfrdmn/cargoship/issues/3063)).
+- `ghostship run --once`, for a writer that lost its manifest cache, when its
+  config would store a dataset under weaker encryption than an encrypted
+  manifest stored after the versions it can read, or than the path's newest
+  version records, unless `drop_encryption: true`
+  ([#3001](https://github.com/scttfrdmn/cargoship/issues/3001)).
+- `upload --direct-upload-workers N` with `--direct-upload-threshold-mb 0`,
+  unless `--direct-upload`, `--force-direct-upload` or a resume applies
+  ([#3027](https://github.com/scttfrdmn/cargoship/issues/3027)).
+- The bare `cost` with `--json` or `--region`, which printed its help, exit `0`
+  ([#3027](https://github.com/scttfrdmn/cargoship/issues/3027)).
+- `restore --file ""`, which exited `1` after creating the output directory,
+  and an empty `--hash`, `--git-commit` or `--dvc-stage` beside another mode,
+  which was ignored ([#3027](https://github.com/scttfrdmn/cargoship/issues/3027)).
+- `budget release ''`, which exited `1`
+  ([#3027](https://github.com/scttfrdmn/cargoship/issues/3027)).
+- `budget entry close` and `budget entry reattribute` with an `--at` before
+  the snapshot of an entry a reconcile opened dated before it
+  ([#3065](https://github.com/scttfrdmn/cargoship/issues/3065)).
+- A word after the deprecated `--profile` on a command with no AWS `--profile`
+  of its own, such as `download s3://B/P --profile prod`
+  ([#3023](https://github.com/scttfrdmn/cargoship/issues/3023)).
+
+**Now exit `0`.** Each exited `2` or `1`, as it says:
+
+- An explicit `=false` beside its mutually exclusive flag, such as
+  `verify --quick=false --deep`, which exited `2`
+  ([#3026](https://github.com/scttfrdmn/cargoship/issues/3026)).
+- `restore`, `browse` and `dataset diff` with `--version N`, in a forked
+  dataset whose line crosses a full version, for a number both branches hold,
+  which exited `1` ([#3007](https://github.com/scttfrdmn/cargoship/issues/3007)).
+- A gate whose projection is over a cost budget or volume quota by float
+  rounding alone, which exited `1`
+  ([#3066](https://github.com/scttfrdmn/cargoship/issues/3066)).
+- A budget store save that loses to other writers 8 or more times but lands
+  within its time, which exited `1`
+  ([#3096](https://github.com/scttfrdmn/cargoship/issues/3096)).
+:::
+
 ::: warning Changed in v0.56.0
 Each change below links to its group in [Upgrading](/start/upgrading#v0-56-0),
 whose row says what to do. Before you pass a flag a refusal names, or delete
