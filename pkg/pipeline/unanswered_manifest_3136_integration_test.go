@@ -6,10 +6,12 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -217,6 +219,113 @@ func TestUpload_ManifestWriteRefusedAtEachAttemptIsCleanedUp(t *testing.T) {
 			assert.NotContains(t, errorsText(r), "may or may not be stored")
 			assert.Empty(t, f.keys(t, u.prefix), "the failed upload deletes what it stored")
 			assert.True(t, r.Cleaned)
+		})
+	}
+}
+
+// closedAddr is the address of a TCP port nothing listens on, so a dial of
+// it is refused.
+func closedAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := l.Addr().String()
+	require.NoError(t, l.Close())
+	return addr
+}
+
+// refusedDial dials addr, which nothing listens on, for r, and returns the
+// dial's error: a request whose connection was never made.
+func refusedDial(t *testing.T, r *http.Request, addr string) error {
+	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(r.Context(), "tcp", addr)
+	if err == nil {
+		_ = conn.Close()
+		t.Errorf("a dial of %s must be refused", addr)
+		return errLostResponse
+	}
+	return err
+}
+
+// TestUpload_ManifestWriteThatNeverConnectedIsCleanedUp pins the #3136
+// review's first finding. Each attempt of the final manifest's PUT failed to
+// dial, so none of it was sent, and nothing can be stored. #3136 counted
+// such an attempt as one S3 didn't refuse, so the run said the manifest
+// "may yet appear" and kept what it stored, which nothing then cleaned up.
+// The run failed, and its cleanup deletes what it stored, as before #3136,
+// without reading the key back: a network that dropped before the write
+// fails the read too, which made the run "may or may not be stored".
+func TestUpload_ManifestWriteThatNeverConnectedIsCleanedUp(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		readsFail bool // a read of the key can't connect either
+	}{
+		{"the key would read back as absent", false},
+		{"a read of the key can't connect either", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newLostManifestFixture(t, false)
+			u := newLostManifestUpload(t, "never-connected-3136", false)
+			addr := closedAddr(t)
+			hook := &manifestKeyHook{next: http.DefaultTransport, key: f.manifestKey(u),
+				put: func(_ int, r *http.Request) (*http.Response, error) { return nil, refusedDial(t, r, addr) }}
+			if c.readsFail {
+				hook.read = func(_ int, r *http.Request) (*http.Response, error) { return nil, refusedDial(t, r, addr) }
+			}
+
+			r := f.runWith(t, u, hook)
+			puts, reads := hook.counts()
+			require.Equal(t, 3, puts, "the SDK retries a dial that failed")
+			assert.Zero(t, reads, "a write that sent nothing is not read back")
+			assert.False(t, r.Success)
+			assert.False(t, r.Interrupted, "no attempt of the manifest's write was sent: the run failed")
+			assert.Contains(t, errorsText(r), "connection refused")
+			assert.NotContains(t, errorsText(r), "may or may not be stored")
+			assert.Empty(t, f.keys(t, u.prefix), "the failed upload deletes what it stored")
+			assert.True(t, r.Cleaned)
+		})
+	}
+}
+
+// TestUpload_ManifestWriteThatConflictedIsUnconfirmed pins the #3136
+// review's second finding. S3 answered the final manifest's CreateOnly PUT
+// with 409 ConditionalRequestConflict, another conditional write to the key
+// in progress, or 412, an object at the key, and nothing was there when the
+// key was read back. #3136 counted each answer as a refusal, and the 404 of
+// the write's own read-back as one too, so the run took the write for one
+// that stored nothing and cleaned up. Neither is: the object the answer
+// says is there, or is about to be, can be this run's manifest, or another
+// upload's under this upload ID, which names objects at this run's keys
+// (#1436). Nothing is deleted, the resume state is kept, and a resume
+// finishes the upload.
+func TestUpload_ManifestWriteThatConflictedIsUnconfirmed(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		status int
+		code   string
+	}{
+		{"409 ConditionalRequestConflict", http.StatusConflict, "ConditionalRequestConflict"},
+		{"412 PreconditionFailed", http.StatusPreconditionFailed, "PreconditionFailed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newLostManifestFixture(t, false)
+			u := newLostManifestUpload(t, "conflicted-3136", false)
+			hook := &manifestKeyHook{next: http.DefaultTransport, key: f.manifestKey(u),
+				put: func(_ int, r *http.Request) (*http.Response, error) {
+					return s3ErrorResponse(r, c.status, c.code), nil
+				}}
+
+			r := f.runWith(t, u, hook)
+			puts, reads := hook.counts()
+			require.Positive(t, puts)
+			require.Positive(t, reads, "the write reads the key back to tell whether the object there is its own")
+			f.assertKept(t, u, r)
+			assert.Contains(t, errorsText(r), c.code)
+
+			u.resume = true
+			r, err := f.run(t, u, nil)
+			require.NoError(t, err)
+			require.True(t, r.Success, "the resume must finish the upload: %v", r.Errors)
+			f.assertRestores(t, u)
 		})
 	}
 }
