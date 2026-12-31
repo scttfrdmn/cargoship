@@ -620,27 +620,6 @@ jobs:
           version: v2.15.0
           args: --timeout=10m --disable=gocognit,nestif,funlen --new-from-merge-base=
 
-      # The complexity ratchet (#3114), with the golangci-lint the step above
-      # put on PATH. A PR's new code is what it changes against its base
-      # branch. A push's is what it changed since the branch's previous tip;
-      # a new branch, whose previous tip is all zeros, falls back to HEAD~1.
-      - name: Check the complexity ratchet
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-          BEFORE: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT_NAME" = pull_request ]; then
-            base="origin/$BASE_REF"
-          elif [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            base="$BEFORE"
-          else
-            base="HEAD~1"
-          fi
-          echo "event $EVENT_NAME: new code is measured against $base"
-          bash scripts/ci/complexity-ratchet.sh --check --base "$base"
-
       # staticcheck on its own, as the pre-commit hook runs it (#1536, #1566).
       # golangci-lint above runs staticcheck's checks and `unused`, but it
       # honors //nolint, and 13 `//nolint:unused` comments once hid unused fields
@@ -661,6 +640,30 @@ jobs:
           "$sc" -version
           "$sc" ./...
           "$sc" -tags 'integration e2e' ./...
+
+      # The complexity ratchet (#3114), with the golangci-lint the action put
+      # on PATH. It runs last, and unless the job was cancelled, so its failure
+      # and a staticcheck failure don't hide each other. A PR's new code is
+      # what it changes against its base branch. A push's is what it changed
+      # since the branch's previous tip; a new branch, whose previous tip is
+      # all zeros, falls back to HEAD~1.
+      - name: Check the complexity ratchet
+        if: ${{ !cancelled() }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = pull_request ]; then
+            base="origin/$BASE_REF"
+          elif [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            base="$BEFORE"
+          else
+            base="HEAD~1"
+          fi
+          echo "event $EVENT_NAME: new code is measured against $base"
+          bash scripts/ci/complexity-ratchet.sh --check --base "$base"
 
   # Validate the release config on every PR (#381). release.yml pins goreleaser
   # to '~> v2', so a property deprecated today can be REMOVED by an upstream
