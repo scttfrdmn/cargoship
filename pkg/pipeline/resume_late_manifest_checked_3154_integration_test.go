@@ -119,16 +119,16 @@ func (f *lostManifestFixture) assertStoredWhileResuming(t *testing.T, u lostMani
 			"the run's records know every size, which is what S3 stores")
 	}
 	assert.NotContains(t, text, "of unknown size")
-	// Rounds 4 and 5: the host has the upload's local state, which is kept,
-	// and goes before a new upload of the source, which only a verify that
-	// reports files that won't restore is followed by.
+	// Rounds 4 to 6: the host has the upload's local state, which is kept.
+	// A verify that still fails is followed by a new upload of the source,
+	// and the state is removed only once that verifies.
 	assert.Contains(t, text, "Check it with `cargoship verify --deep "+upload+"`. If that passes, `cargoship resume "+
-		u.uploadID+"` records the upload as complete. If it reports chunks or files corrupted or missing, or the "+
-		"manifest invalid, the files won't restore from this upload: remove its local resume state with `cargoship "+
-		"resume clean "+u.uploadID+"`, and store the source as a new upload with `cargoship upload "+
-		shellarg.Quote(u.src)+" "+shellarg.Quote("s3://"+f.bucket+"/"+u.prefix)+"`. If it fails any other way, as "+
-		"when S3 or KMS refuses a read, a request is throttled, or a trust flag is missing, fix that and run the "+
-		"verify again: ")
+		u.uploadID+"` records the upload as complete. If it fails, and names a read that was refused (AccessDenied, "+
+		"a KMS denial, throttling) or a missing flag, fix that and run it again. If it still fails, or fails any "+
+		"other way, the upload isn't proved: store the source as a new upload with `cargoship upload "+
+		shellarg.Quote(u.src)+" "+shellarg.Quote("s3://"+f.bucket+"/"+u.prefix)+"`. Once that upload verifies, "+
+		"`cargoship resume clean "+u.uploadID+"` removes this one's local state: ")
+	assertAdvice3154(t, text, "")
 	for _, judged := range []string{"the upload is complete", "Run the resume again", "taken by another upload",
 		"the upload's own", "holds the bytes it records"} {
 		assert.NotContains(t, text, judged, "a resume doesn't judge a manifest it didn't write")

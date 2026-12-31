@@ -78,19 +78,19 @@ func TestResumes_AFinalManifestStoredWhileTheyRan(t *testing.T) {
 			var stored *pipeline.ManifestStoredWhileResumingError
 			require.True(t, errors.As(err, &stored), "%v\n%s", err, out)
 			assert.Equal(t, stored.Error(), err.Error(), "returned as it is, with no advice of the command's")
-			assert.NotContains(t, strings.ReplaceAll(err.Error(), "run the verify again", ""), "again",
+			assert.NotContains(t, strings.ReplaceAll(err.Error(), "fix that and run it again", ""), "again",
 				"no advice to run the resume again")
 			assert.Contains(t, err.Error(), "Check it with `cargoship verify --deep s3://"+e.bucket+"/"+prefix+
 				"/uploads/"+id+"`. If that passes, `cargoship resume "+id+"` records the upload as complete.")
-			// Rounds 4 and 5: and if it reports files that won't restore, a
-			// new upload, once the state is removed, as a run that found it
-			// would resume the upload, and say it already completed. Any other
-			// failure of the verify judges no file.
-			assert.Contains(t, err.Error(), "If it reports chunks or files corrupted or missing, or the manifest invalid, "+
-				"the files won't restore from this upload: remove its local resume state with `cargoship resume clean "+
-				id+"`, and store the source as a new upload with `cargoship upload "+shellArg(src)+" "+
-				shellArg("s3://"+e.bucket+"/"+prefix)+"`. If it fails any other way, as when S3 or KMS refuses a read, "+
-				"a request is throttled, or a trust flag is missing, fix that and run the verify again: ")
+			// Rounds 4 to 6: if it fails, past a refused read or a missing
+			// flag, a new upload, and the state is removed only once that
+			// verifies: a failed verify doesn't prove the upload bad.
+			assert.Contains(t, err.Error(), "If it fails, and names a read that was refused (AccessDenied, a KMS denial, "+
+				"throttling) or a missing flag, fix that and run it again. If it still fails, or fails any other way, "+
+				"the upload isn't proved: store the source as a new upload with `cargoship upload "+shellArg(src)+" "+
+				shellArg("s3://"+e.bucket+"/"+prefix)+"`. Once that upload verifies, `cargoship resume clean "+id+
+				"` removes this one's local state: ")
+			assert.NotContains(t, err.Error(), "corrupt", "a failed verify isn't sorted by what it reports")
 			assert.Equal(t, 1, ExitCode(err), "%v", err)
 			assert.True(t, resume.StateExists(id), "the local state is kept")
 			assert.Equal(t, other, string(e.object(t, key)), "the manifest stored is kept")
@@ -131,6 +131,12 @@ func plantAtKey3154(t *testing.T, e *uploadEmulator, key string, before func(),
 	}))
 	return &planted
 }
+
+// refused3154 is how the error of a final manifest stored while a resume
+// ran goes on from a failed verify (the #3154 review, round 6): a refused
+// read or a missing flag to fix, then, if it still fails, a new upload.
+const refused3154 = "If it fails, and names a read that was refused (AccessDenied, a KMS denial, throttling) or a " +
+	"missing flag, fix that and run it again. If it still fails, or fails any other way, the upload isn't proved: "
 
 // allOutput3154 runs run, a command, and returns all it printed, on
 // os.Stdout, os.Stderr and the command's writers, with the error it returned
@@ -176,8 +182,9 @@ func TestResumes_AFinalManifestStoredWhileTheyRanKeepTheTrustFlags(t *testing.T)
 			k1, r := keyMovedSync(t, e, prefix)
 			flags := " --trust-plaintext-manifest --trust-manifest-key " + shellArg(k1)
 			return r.id, manifest.UploadKey(prefix, r.id, manifest.EncryptedManifestFileNameGZ), flags,
-				[]string{"`cargoship resume clean " + r.id + "`, and store the source as a full version with `cargoship sync ",
-					" " + shellArg("s3://"+e.bucket+"/"+prefix) + " --force --kms-key-id ", " --encrypt-manifest" + flags + "`. "},
+				[]string{"the upload isn't proved: store the source as a full version with `cargoship sync ",
+					" " + shellArg("s3://"+e.bucket+"/"+prefix) + " --force --kms-key-id ", " --encrypt-manifest" + flags +
+						"`. Once that version verifies, `cargoship resume clean " + r.id + "` removes this one's local state: "},
 				func() (string, error) {
 					return runResumeCmd(t, r.id, "--trust-manifest-key", k1, "--trust-plaintext-manifest")
 				}
@@ -187,8 +194,9 @@ func TestResumes_AFinalManifestStoredWhileTheyRanKeepTheTrustFlags(t *testing.T)
 			u := newInterruptedIncremental(t, e, prefix)
 			prev := e.prevManifestFile(t, u.prefix, u.parent)
 			return u.id, manifest.UploadKey(prefix, u.id, manifest.ManifestFileNameGZ), " --trust-plaintext-manifest",
-				[]string{"`cargoship resume clean " + u.id + "`, and store the source as a new upload with `cargoship " +
-					"upload " + shellArg(u.src) + " " + shellArg("s3://"+e.bucket+"/"+prefix) + "`. "},
+				[]string{"the upload isn't proved: store the source as a new upload with `cargoship upload " +
+					shellArg(u.src) + " " + shellArg("s3://"+e.bucket+"/"+prefix) + "`. Once that upload verifies, " +
+					"`cargoship resume clean " + u.id + "` removes this one's local state: "},
 				func() (string, error) {
 					return e.upload(t, u.src, u.prefix, "--resume", "--incremental", "--prev-manifest", prev,
 						"--trust-plaintext-manifest")
@@ -213,7 +221,7 @@ func TestResumes_AFinalManifestStoredWhileTheyRanKeepTheTrustFlags(t *testing.T)
 			assert.ErrorContains(t, err, "Check it with `cargoship verify --deep "+url+flags+"`. If that passes, "+
 				"`cargoship resume "+id+flags+"` records the upload as complete.")
 			for _, part := range remedy {
-				assert.ErrorContains(t, err, part, "if verify reports files that won't restore")
+				assert.ErrorContains(t, err, part, "if verify still fails")
 			}
 			for _, command := range []string{"cargoship verify --deep " + url, "cargoship resume " + id} {
 				n := strings.Count(all, command)
@@ -318,16 +326,14 @@ func TestCreateUploadResume_AFinalManifestStoredWhileItRanWithNoLocalState(t *te
 			assert.ErrorContains(t, err, "This run sent no PUT of a data object.")
 			if tc.local {
 				assert.ErrorContains(t, err, "Check it with `cargoship verify --deep "+url+"`. If that passes, "+
-					"`cargoship resume "+id+"` records the upload as complete. If it reports chunks or files corrupted "+
-					"or missing, or the manifest invalid, the files won't restore from this upload: remove its local "+
-					"resume state with `cargoship resume clean "+id+"`, and store the source as a new upload with "+
-					"`cargoship upload "+dest+"`. If it fails any other way, ")
+					"`cargoship resume "+id+"` records the upload as complete. "+refused3154+"store the source as a "+
+					"new upload with `cargoship upload "+dest+"`. Once that upload verifies, `cargoship resume clean "+
+					id+"` removes this one's local state: ")
 			} else {
 				assert.ErrorContains(t, err, "This host has no local resume state of the upload.")
 				assert.ErrorContains(t, err, "Check it with `cargoship verify --deep "+url+"`. If that passes, the "+
-					"upload is complete as stored, and nothing more needs running. If it reports chunks or files "+
-					"corrupted or missing, or the manifest invalid, the files won't restore from this upload: store the "+
-					"source as a new upload with `cargoship upload "+dest+"`. If it fails any other way, ")
+					"upload is complete as stored, and nothing more needs running. "+refused3154+"store the source as "+
+					"a new upload with `cargoship upload "+dest+"`: ")
 				assert.NotContains(t, all, "cargoship resume", "no resume, which would find no state")
 			}
 			assert.Equal(t, tc.name == "its savers saved the state", resume.StateExists(id),

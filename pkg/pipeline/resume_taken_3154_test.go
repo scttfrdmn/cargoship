@@ -34,8 +34,10 @@ func TestManifestWriteFailed_TakenInAResume(t *testing.T) {
 	stored := "a final manifest was stored at upload u's key while this resume ran: an earlier run's write that S3 " +
 		"stored late, another run of this upload, or another writer. It is kept, and this run deletes nothing. This " +
 		"run sent no PUT of a data object. Check it with `cargoship verify --deep s3://b/uploads/u`. If that passes, " +
-		"`cargoship resume u` records the upload as complete. If it reports chunks or files corrupted or missing, or " +
-		"the manifest invalid, the files won't restore from this upload"
+		"`cargoship resume u` records the upload as complete. If it fails, and names a read that was refused " +
+		"(AccessDenied, a KMS denial, throttling) or a missing flag, fix that and run it again. If it still fails, or " +
+		"fails any other way, the upload isn't proved: store the source as a new upload with `cargoship upload '' " +
+		"s3://b`. Once that upload verifies, `cargoship resume clean u` removes this one's local state: "
 	saveState3154(t, "u")
 	for _, c := range []struct {
 		name         string
@@ -74,6 +76,7 @@ func TestManifestWriteFailed_TakenInAResume(t *testing.T) {
 					"the upload's own"} {
 					assert.NotContains(t, result.Errors[0].Error(), judged)
 				}
+				assertAdvice3154(t, result.Errors[0].Error(), "")
 			}
 		})
 	}
@@ -85,6 +88,35 @@ func saveState3154(t *testing.T, id string) {
 	t.Helper()
 	require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Bucket: "b", SourceDir: "/src"}))
 	t.Cleanup(func() { _ = resume.DeleteState(id) })
+}
+
+// assertAdvice3154 asserts the #3154 review, round 6, rules of the advice
+// in text, the error of a final manifest stored while a resume of cycle
+// ran. A local state's `cargoship resume clean` comes only after the
+// command that stores the source anew, once that verifies: a failed verify
+// doesn't prove the upload bad, and the state may be the only one of an
+// upload that is complete. A ghostship cycle's names no `cargoship
+// resume`. And the advice isn't sorted by what a failed verify reports,
+// which reports a refused read as a missing object.
+func assertAdvice3154(t *testing.T, text, cycle string) {
+	t.Helper()
+	if cycle == resume.CycleGhostship {
+		assert.NotContains(t, text, "cargoship resume", "a ghostship cycle's agent goes on by itself: %s", text)
+	}
+	if clean := strings.Index(text, "`cargoship resume clean "); clean >= 0 {
+		store := max(strings.Index(text, "`cargoship upload "), strings.Index(text, "`cargoship sync "))
+		require.Positive(t, store, "a state is removed only for a new upload: %s", text)
+		if assert.Greater(t, clean, store, "and only after it: %s", text) {
+			assert.Contains(t, text[store:clean], " verifies, ", "once that verifies: %s", text)
+		}
+	}
+	check := strings.Index(text, "Check it with `cargoship verify --deep ")
+	require.Positive(t, check, text)
+	require.Contains(t, text[check:], " If it fails", text)
+	advice := strings.ReplaceAll(text[check:], "a missing flag", "")
+	for _, keyed := range []string{"corrupt", "missing", "invalid", "reports"} {
+		assert.NotContains(t, advice, keyed, "a failed verify isn't sorted by what it reports: %s", text)
+	}
 }
 
 // TestStoredWhileResuming pins what the #3154 review, round 2, has the error
@@ -99,13 +131,14 @@ func saveState3154(t *testing.T, id string) {
 // the run trusted, which reads as the files not restoring. Round 5, 2: what
 // it names to run is by the local state the host has as it is built. With
 // none, it names no `cargoship resume`, which would find none. With one, it
-// names the resume that reads it, and the `resume clean` that removes it
-// before a new upload.
+// names the resume that reads it, and round 6: the `resume clean` that
+// removes it once a new upload verifies, never before.
 func TestStoredWhileResuming(t *testing.T) {
+	const refused = "If it fails, and names a read that was refused (AccessDenied, a KMS denial, throttling) or a " +
+		"missing flag, fix that and run it again. If it still fails, or fails any other way, the upload isn't proved: "
 	const verify = " Those the stored manifest doesn't name stay billed. Check it with `cargoship verify --deep " +
-		"s3://b/p/uploads/u`. If that passes, the upload is complete as stored, and nothing more needs running. If it " +
-		"reports chunks or files corrupted or missing, or the manifest invalid, the files won't restore from this " +
-		"upload: store the source as a new upload with `cargoship upload /src s3://b/p`. If it fails any other way, "
+		"s3://b/p/uploads/u`. If that passes, the upload is complete as stored, and nothing more needs running. " +
+		refused + "store the source as a new upload with `cargoship upload /src s3://b/p`: "
 	for _, tc := range []struct {
 		name     string
 		uploaded []string
@@ -148,6 +181,7 @@ func TestStoredWhileResuming(t *testing.T) {
 				"state of the upload. "+tc.sent+verify)
 			assert.NotContains(t, err.Error(), "plus")
 			assert.NotContains(t, err.Error(), "cargoship resume", "no resume reads a state the host doesn't have")
+			assertAdvice3154(t, err.Error(), "")
 
 			saveState3154(t, "u")
 			p.config.TrustFlags = " --trust-plaintext-manifest --trust-manifest-key 'k 1'"
@@ -157,34 +191,52 @@ func TestStoredWhileResuming(t *testing.T) {
 			assert.ErrorContains(t, err, "It is kept, and this run deletes nothing. "+tc.sent)
 			assert.ErrorContains(t, err, "Check it with `cargoship verify --deep s3://b/p/uploads/u --trust-plaintext-"+
 				"manifest --trust-manifest-key 'k 1'`. If that passes, `cargoship resume u --trust-plaintext-manifest "+
-				"--trust-manifest-key 'k 1'` records the upload as complete. If it reports chunks or files corrupted or "+
-				"missing, or the manifest invalid, the files won't restore from this upload: remove its local resume "+
-				"state with `cargoship resume clean u`, and store the source as a new upload with `cargoship upload "+
-				"/src s3://b/p`. If it fails any other way, ")
+				"--trust-manifest-key 'k 1'` records the upload as complete. "+refused+"store the source as a new "+
+				"upload with `cargoship upload /src s3://b/p`. Once that upload verifies, `cargoship resume clean u` "+
+				"removes this one's local state: ")
 			assert.NotContains(t, err.Error(), "has no local resume state")
+			assertAdvice3154(t, err.Error(), "")
 		})
 	}
 }
 
-// TestStoredWhileResuming_AVerifyThatJudgesNoFile pins the #3154 review,
-// round 5, 3. verify --deep fails, too, when S3 or KMS refuses a read, a
-// request is throttled, or it needs a trust flag, and those judge no file.
-// The error said that if it fails, the files won't restore, and named the
-// clean and the new upload. Only a verify that reports chunks or files
-// corrupted or missing, or the manifest invalid, is followed by them; any
-// other failure is to fix and verify again.
-func TestStoredWhileResuming_AVerifyThatJudgesNoFile(t *testing.T) {
-	const otherwise = "If it fails any other way, as when S3 or KMS refuses a read, a request is throttled, or a " +
-		"trust flag is missing, fix that and run the verify again: "
+// TestStoredWhileResuming_AFailedVerifyHasOneWayOn pins the #3154 review,
+// round 6. Round 5 sorted a failed verify --deep by what it reports: files
+// corrupted or missing, or the manifest invalid, led to `resume clean` and
+// a new upload, and any other failure to fixing it and verifying again. A
+// deep verify reports a read S3 or KMS refused, or a dropped stream, as a
+// missing object, so a refused read led to deleting the only state of an
+// upload that may be complete. And a manifest it can't load, or chunks it
+// can't verify or that are archived, report none of those, so the advice
+// looped. A failure now has one way on, with an end: fix a refused read or
+// a missing flag it names, and if it still fails, store the source anew,
+// and remove the state only once that verifies. 3: a ghostship cycle's
+// names no `cargoship resume`, as the agent goes on, and no command stores
+// its dataset anew (#3198).
+func TestStoredWhileResuming_AFailedVerifyHasOneWayOn(t *testing.T) {
+	const refused = "If it fails, and names a read that was refused (AccessDenied, a KMS denial, throttling) or a " +
+		"missing flag, fix that and run it again. If it still fails, or fails any other way, the upload isn't proved: "
+	const ghost = "the agent's later cycles may build on this version, so the files they leave unchanged may not " +
+		"restore either, and no command yet stores the dataset afresh in a way the agent follows (#3198)"
 	for _, tc := range []struct {
-		name  string
-		cycle string
-		local bool
+		name          string
+		cycle         string
+		local         bool
+		passes, fails string
 	}{
-		{"an upload's, on a host with its state", "", true},
-		{"an upload's, on a host with none", "", false},
-		{"a sync's", resume.CycleSync, true},
-		{"a ghostship cycle's", resume.CycleGhostship, true},
+		{"an upload's, on a host with its state", "", true, "`cargoship resume u` records the upload as complete",
+			"store the source as a new upload with `cargoship upload /src s3://b/p`. Once that upload verifies, " +
+				"`cargoship resume clean u` removes this one's local state"},
+		{"an upload's, on a host with none", "", false,
+			"the upload is complete as stored, and nothing more needs running",
+			"store the source as a new upload with `cargoship upload /src s3://b/p`"},
+		{"a sync's", resume.CycleSync, true, "`cargoship resume u` records the upload as complete",
+			"store the source as a full version with `cargoship sync /src s3://b/p --force`. Once that version " +
+				"verifies, `cargoship resume clean u` removes this one's local state"},
+		{"a ghostship cycle's, with its state", resume.CycleGhostship, true,
+			"nothing more needs running, and the agent goes on", ghost},
+		{"a ghostship cycle's, with none", resume.CycleGhostship, false,
+			"nothing more needs running, and the agent goes on", ghost},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.local {
@@ -193,15 +245,11 @@ func TestStoredWhileResuming_AVerifyThatJudgesNoFile(t *testing.T) {
 			p := &Pipeline{config: &PipelineConfig{S3Bucket: "b", S3Prefix: "p", UploadID: "u", ResumeUploadID: "u",
 				ResumeMode: true, SourcePath: "/src", SyncCycle: tc.cycle}}
 			text := p.storedWhileResuming("final manifest", manifest.ErrManifestExists).Error()
-			reports := strings.Index(text, "If it reports chunks or files corrupted or missing, or the manifest invalid, ")
-			other := strings.Index(text, otherwise)
-			require.Positive(t, reports, text)
-			require.Greater(t, other, reports, "%s", text)
-			assert.True(t, strings.HasSuffix(text, otherwise+manifest.ErrManifestExists.Error()), text)
-			for _, remedy := range []string{"resume clean", "cargoship upload", "cargoship sync", "won't restore",
-				"unrestorable"} {
-				assert.NotContains(t, text[other:], remedy, "a verify that judges no file is followed by no remedy")
-			}
+			assert.Contains(t, text, "Check it with `cargoship verify --deep s3://b/p/uploads/u`. If that passes, "+
+				tc.passes+". "+refused+tc.fails+": "+manifest.ErrManifestExists.Error())
+			assert.True(t, strings.HasSuffix(text, tc.fails+": "+manifest.ErrManifestExists.Error()), text)
+			assert.Equal(t, 1, strings.Count(text, "If it fails"), "one way on from a failed verify: %s", text)
+			assertAdvice3154(t, text, tc.cycle)
 		})
 	}
 }
@@ -211,7 +259,7 @@ func TestStoredWhileResuming_AVerifyThatJudgesNoFile(t *testing.T) {
 // asked as the error is built, and only a read that finds none says it has
 // none. One that fails any other way, here on a state directory it may
 // not read, can't tell, which is taken as one: the error names the resume
-// that reads it, and the clean that removes it before a new upload.
+// that reads it, and the clean that removes it once a new upload verifies.
 // resume.StateExists is false on any error of its stat.
 func TestStoredWhileResuming_AStateItCantTellOfIsThere(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
@@ -231,23 +279,25 @@ func TestStoredWhileResuming_AStateItCantTellOfIsThere(t *testing.T) {
 	require.NoError(t, os.Chmod(dir, 0o700))
 	assert.True(t, e.Local, "a state it can't tell of is taken as there")
 	assert.Contains(t, e.Error(), "If that passes, `cargoship resume u` records the upload as complete.")
-	assert.Contains(t, e.Error(), "remove its local resume state with `cargoship resume clean u`, and store the "+
-		"source as a new upload with `cargoship upload /src s3://b/p`.")
+	assert.Contains(t, e.Error(), "store the source as a new upload with `cargoship upload /src s3://b/p`. Once "+
+		"that upload verifies, `cargoship resume clean u` removes this one's local state: ")
+	assertAdvice3154(t, e.Error(), "")
 	assert.True(t, resume.StateExists("u"), "and it is kept")
 }
 
 // TestRemedy pins what the error of a final manifest stored while a resume
-// ran says to do when verify --deep reports files that won't restore (the
-// #3154 review, rounds 4 and 5): store the source anew, with the command
-// and the flags that keep its encryption, by what the run is: an upload's
-// new `cargoship upload`, or a sync's `cargoship sync --force`, with the
-// trust flags its chain takes. A local state of the upload goes first, by
-// `cargoship resume clean`: a run that found it would resume the upload,
-// and say it already completed. Round 5, 4: a ghostship cycle's names no
-// command, as its agent's next cycle builds on the version at the key.
+// ran says to do when verify --deep still fails (the #3154 review, rounds
+// 4 to 6): store the source anew, with the command and the flags that keep
+// its encryption, by what the run is: an upload's new `cargoship upload`,
+// or a sync's `cargoship sync --force`, with the trust flags its chain
+// takes. Round 6: a local state of the upload is removed by `cargoship
+// resume clean` only once that verifies, not first: a failed verify doesn't
+// prove the upload bad. Round 5, 4: a ghostship cycle's names no command,
+// as its agent's next cycle builds on the version at the key (#3198).
 func TestRemedy(t *testing.T) {
-	const wont = "the files won't restore from this upload"
-	const clean = wont + ": remove its local resume state with `cargoship resume clean u`, and "
+	const clean = ". Once that upload verifies, `cargoship resume clean u` removes this one's local state"
+	const ghost = "the agent's later cycles may build on this version, so the files they leave unchanged may not " +
+		"restore either, and no command yet stores the dataset afresh in a way the agent follows (#3198)"
 	for _, tc := range []struct {
 		name   string
 		config PipelineConfig
@@ -255,22 +305,24 @@ func TestRemedy(t *testing.T) {
 		want   string
 	}{
 		{"an upload, on a host with no state", PipelineConfig{S3Prefix: "p"}, false,
-			wont + ": store the source as a new upload with `cargoship upload '/s r c' s3://b/p`"},
+			"store the source as a new upload with `cargoship upload '/s r c' s3://b/p`"},
 		{"an upload's, with its state", PipelineConfig{S3Prefix: "p", TrustFlags: " --trust-plaintext-manifest"}, true,
-			clean + "store the source as a new upload with `cargoship upload '/s r c' s3://b/p`"},
+			"store the source as a new upload with `cargoship upload '/s r c' s3://b/p`" + clean},
 		{"an upload under a KMS key, with an encrypted manifest",
 			PipelineConfig{S3Prefix: "p", KMSKeyID: "k 1", EncryptManifest: true}, false,
-			wont + ": store the source as a new upload with `cargoship upload '/s r c' s3://b/p --kms-key-id 'k 1' " +
+			"store the source as a new upload with `cargoship upload '/s r c' s3://b/p --kms-key-id 'k 1' " +
 				"--encrypt-manifest`"},
 		{"an upload under the deprecated key field", PipelineConfig{S3SSEKMSKeyId: "k2"}, false,
-			wont + ": store the source as a new upload with `cargoship upload '/s r c' s3://b --kms-key-id k2`"},
+			"store the source as a new upload with `cargoship upload '/s r c' s3://b --kms-key-id k2`"},
 		{"a sync's", PipelineConfig{S3Prefix: "p", SyncCycle: resume.CycleSync, KMSKeyID: "k2", EncryptManifest: true,
 			TrustFlags: " --trust-manifest-key k1"}, true,
-			clean + "store the source as a full version with `cargoship sync '/s r c' s3://b/p --force " +
-				"--kms-key-id k2 --encrypt-manifest --trust-manifest-key k1`"},
-		{"a ghostship cycle's", PipelineConfig{S3Prefix: "p", SyncCycle: resume.CycleGhostship, KMSKeyID: "k2"}, true,
-			wont + ", and the agent's later cycles may build on this version, so the files they leave unchanged " +
-				"stay unrestorable"},
+			"store the source as a full version with `cargoship sync '/s r c' s3://b/p --force --kms-key-id k2 " +
+				"--encrypt-manifest --trust-manifest-key k1`. Once that version verifies, `cargoship resume clean u` " +
+				"removes this one's local state"},
+		{"a ghostship cycle's, with its state", PipelineConfig{S3Prefix: "p", SyncCycle: resume.CycleGhostship,
+			KMSKeyID: "k2"}, true, ghost},
+		{"a ghostship cycle's, with none", PipelineConfig{S3Prefix: "p", SyncCycle: resume.CycleGhostship}, false,
+			ghost},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.local {
@@ -284,8 +336,9 @@ func TestRemedy(t *testing.T) {
 			require.ErrorAs(t, p.storedWhileResuming("final manifest", manifest.ErrManifestExists), &e)
 			assert.Equal(t, tc.want, e.Remedy)
 			assert.Equal(t, tc.local, e.Local)
-			assert.Contains(t, e.Error(), "If it reports chunks or files corrupted or missing, or the manifest "+
-				"invalid, "+tc.want+". If it fails any other way, ")
+			assert.Contains(t, e.Error(), "If it still fails, or fails any other way, the upload isn't proved: "+
+				tc.want+": ")
+			assertAdvice3154(t, e.Error(), c.SyncCycle)
 		})
 	}
 }
