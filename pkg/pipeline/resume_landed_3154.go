@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -58,9 +59,11 @@ type ManifestStoredWhileResumingError struct {
 	// `cargoship resume` that reads it, which records the upload as
 	// complete. With none, nothing more needs running.
 	Local bool
-	// Cycle is the sync cycle the resumed upload is, "" for an upload's
-	// (localState). The #3154 review, round 6, 3: a ghostship cycle's error
-	// names no `cargoship resume`, as the agent goes on by itself.
+	// Cycle is the sync cycle the resumed upload is, "" for an upload's: the
+	// one its local state recorded as the run started (Pipeline.resumedCycle),
+	// or else the run's (the #3154 review, round 8). Round 6, 3: a ghostship
+	// cycle's error names no `cargoship resume`, as the agent goes on by
+	// itself.
 	Cycle string
 	// Remedy is what to do when verify --deep still fails once a read it
 	// names as refused, or a missing flag, is fixed (remedy): store the
@@ -126,10 +129,14 @@ func (e *ManifestStoredWhileResumingError) Unwrap() error { return e.Err }
 // was stored at the key (ManifestStoredWhileResumingError). The #3154
 // review, round 4: complete as it is built, with the run's trust flags, so
 // each print of it is the same. Round 5, 2: and with what to run by the
-// local state there is as it is built, and round 7, 2, by the cycle that
-// state records (localState).
+// local state there is as it is built (localState). Round 8: and by the
+// cycle, the first of the one the upload's state recorded as the run
+// started (resumedCycle) and the run's (SyncCycle). Round 7 read it from
+// the state there as the error is built, which may be one this run saved
+// under the ID, recording the run's cycle, "" on `upload --resume`; and an
+// upload's "" it recorded beat a sync run's cycle.
 func (p *Pipeline) storedWhileResuming(what string, err error) error {
-	local, cycle := localState(p.config.UploadID, p.config.SyncCycle)
+	local, cycle := localState(p.config.UploadID), cmp.Or(p.resumedCycle, p.config.SyncCycle)
 	e := &ManifestStoredWhileResumingError{What: what, UploadID: p.config.UploadID, Err: err,
 		Upload: "s3://" + p.config.S3Bucket + "/" + manifest.UploadsPrefix(p.config.S3Prefix) + p.config.UploadID,
 		Flags:  p.config.TrustFlags, Local: local, Cycle: cycle, Remedy: p.remedy(local, cycle)}
@@ -155,29 +162,22 @@ func (p *Pipeline) storedWhileResuming(what string, err error) error {
 }
 
 // localState reports whether this host has a local resume state of upload
-// id, or can't tell (the #3154 review, round 5, 2), and the cycle the
-// advice keys on. Only a read that finds no file says it has none: one that
-// fails any other way, as on a state directory it may not read, says
-// nothing of whether one is there. resume.StateExists, false on any error
-// of its stat, would take that for none.
+// id, or can't tell (the #3154 review, round 5, 2). Only a read that finds
+// no file says it has none: one that fails any other way, as on a state
+// directory it may not read, says nothing of whether one is there.
+// resume.StateExists, false on any error of its stat, would take that for
+// none.
 //
-// The #3154 review, round 7, 2: the cycle is the one the state records
-// (UploadSettings.Cycle), and config's, the run's SyncCycle, only when no
-// state's settings can be read. `upload --resume` of a sync's or a
+// The #3154 review, round 7, 2: `upload --resume` of a sync's or a
 // ghostship cycle's state runs with no SyncCycle, as it doesn't apply the
-// state's settings, and its error gave an upload's advice. The cycle is read
-// here, not set on that run's config, since SyncCycle also has a run skip
-// its failure's cleanup and its sweep, and records the cycle in the state
-// it saves.
-func localState(id, config string) (bool, string) {
-	st, err := resume.LoadState(id)
-	switch {
-	case errors.Is(err, resume.ErrStateNotFound):
-		return false, config
-	case err == nil && st.Settings != nil:
-		return true, st.Settings.Cycle
-	}
-	return true, config
+// state's settings, so the cycle the advice keys on is the state's. Round
+// 8: as it was read when the run started (Pipeline.resumedCycle), not from
+// the state here now. That is kept rather than set on the run's config,
+// since SyncCycle also has a run skip its failure's cleanup and its sweep,
+// and records the cycle in the state it saves.
+func localState(id string) bool {
+	_, err := resume.LoadState(id)
+	return !errors.Is(err, resume.ErrStateNotFound)
 }
 
 // remedy is what a resume does when the verify of the final manifest

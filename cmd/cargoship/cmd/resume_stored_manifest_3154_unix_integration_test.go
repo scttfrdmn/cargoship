@@ -150,11 +150,18 @@ func runAdvisedUpload3154(t *testing.T, e *uploadEmulator, text, prefix, id stri
 // the key gave an upload's advice: a ghostship cycle's named `cargoship
 // resume`, which the agent needs none of, and a sync's a new upload, which
 // isn't a version of the dataset. The cycle it keys on is the one the
-// state records.
+// state records. Round 8, 1: as the run started. With no saved progress in
+// S3 (#1439), the resume starts over under the upload's ID, and saves a
+// new state over the cycle's, which records the run's "": round 7 read
+// that one as the error was built, and gave an upload's advice again.
 func TestUploadResume_AFinalManifestStoredWhileItRanKeysOnTheStatesCycle(t *testing.T) {
-	for _, tc := range []struct{ name, cycle string }{
-		{"a sync's state", resume.CycleSync},
-		{"a ghostship cycle's state", resume.CycleGhostship},
+	for _, tc := range []struct {
+		name, cycle string
+		lost        bool // the partial manifest is gone from S3, so the resume starts over
+	}{
+		{"a sync's state", resume.CycleSync, false},
+		{"a ghostship cycle's state", resume.CycleGhostship, false},
+		{"a ghostship cycle's state, with no saved progress in S3", resume.CycleGhostship, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
@@ -165,6 +172,11 @@ func TestUploadResume_AFinalManifestStoredWhileItRanKeysOnTheStatesCycle(t *test
 			st, err := resume.LoadState(id)
 			require.NoError(t, err)
 			require.Equal(t, tc.cycle, st.Settings.Cycle, "the state records its cycle")
+			if tc.lost {
+				_, err = e.s3.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(e.bucket),
+					Key: aws.String(manifest.UploadKey(prefix, id, manifest.PartialManifestFileNameGZ))})
+				require.NoError(t, err)
+			}
 			key := manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ)
 			planted := plantAtKey3154(t, e, key, nil, func([]byte) []byte {
 				return []byte("cargoship-test 3154: a final manifest another writer stored")
@@ -176,6 +188,12 @@ func TestUploadResume_AFinalManifestStoredWhileItRanKeysOnTheStatesCycle(t *test
 			require.True(t, planted.Load(), "the resume wrote its final manifest")
 			var stored *pipeline.ManifestStoredWhileResumingError
 			require.True(t, errors.As(err, &stored), "%v\n%s", err, all)
+			if tc.lost {
+				require.Contains(t, all, "No saved progress for "+id+" in S3", "the resume starts over")
+				over, lerr := resume.LoadState(id)
+				require.NoError(t, lerr)
+				require.Empty(t, over.Settings.Cycle, "and saves a new state over the cycle's, as #1439's start-over does")
+			}
 			assert.Equal(t, tc.cycle, stored.Cycle, "the cycle the state records")
 			assert.True(t, stored.Local)
 			dest := shellArg(src) + " " + shellArg("s3://"+e.bucket+"/"+prefix)

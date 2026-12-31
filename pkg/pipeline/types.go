@@ -344,6 +344,14 @@ type Pipeline struct {
 	// Local state tracking (Issue #119: Enhanced resume)
 	uploadState   interface{} // *resume.UploadState for local state persistence (type: *github.com/scttfrdmn/cargoship/pkg/resume.UploadState)
 	uploadStateMu sync.Mutex  // Protects uploadState updates
+	// resumedCycle is the cycle (resume.UploadSettings.Cycle) the local
+	// resume state of the upload a resume continues recorded as the run
+	// started, before any of its saves (localUploadState): "" for an
+	// upload's, or with no state to read. The #3154 review, round 8: the
+	// advice of a final manifest stored while a resume ran keys on it, as the
+	// state at its ID may since be one this run saved, which records the
+	// run's cycle (ManifestStoredWhileResumingError.Cycle).
+	resumedCycle string
 	// accessRecords are the access times the scan tiered the source's files
 	// by, with the file each was read of, by slash-separated relative path
 	// and as RecordedAccess.String encodes them, for the local resume state

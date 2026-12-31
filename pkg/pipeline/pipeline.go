@@ -290,7 +290,7 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 	// #1011: it records the upload's settings so `cargoship resume` rebuilds the
 	// same upload.
 	if config.EnableLocalState && config.UseRealS3 {
-		p.uploadState = localUploadState(config)
+		p.uploadState, p.resumedCycle = localUploadState(config)
 	}
 
 	return p, nil
@@ -304,16 +304,27 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 // records another source or destination. A run that resumes nothing, the
 // #1439 one under a resume ID with no saved progress in S3 included, starts a
 // new state.
-func localUploadState(config *PipelineConfig) *resume.UploadState {
-	if !config.ResumeMode || config.ResumeUploadID == "" {
-		return NewUploadState(config)
+//
+// It returns too the cycle the state saved under the resume ID records, as
+// it is read here, before the run saves any (Pipeline.resumedCycle): the
+// #3154 review, round 8. The new state a run starts records the run's
+// cycle, which `upload --resume` of a cycle's state, or a start-over,
+// doesn't set, so its saves overwrite the cycle the upload was.
+func localUploadState(config *PipelineConfig) (*resume.UploadState, string) {
+	if config.ResumeUploadID == "" {
+		return NewUploadState(config), ""
 	}
 	st, err := resume.LoadState(config.ResumeUploadID)
+	var cycle string
+	if err == nil && st.Settings != nil {
+		cycle = st.Settings.Cycle
+	}
 	switch {
+	case !config.ResumeMode:
 	case err == nil && st.Bucket == config.S3Bucket && st.Prefix == config.S3Prefix &&
 		sameSourcePath(st.SourceDir, config.SourcePath):
 		keepRunProject(st, config)
-		return st
+		return st, cycle
 	case err == nil:
 		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  The local resume state of upload %s records another source or destination, so "+
 			"this run saves a new one\n", config.ResumeUploadID)
@@ -321,7 +332,7 @@ func localUploadState(config *PipelineConfig) *resume.UploadState {
 		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Can't read the local resume state of upload %s (%v), so this run saves a new one\n",
 			config.ResumeUploadID, err)
 	}
-	return NewUploadState(config)
+	return NewUploadState(config), cycle
 }
 
 // keepRunProject records config's project, with its tags, in st, the state
