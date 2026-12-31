@@ -164,11 +164,20 @@ func TestPrune_AStoreWithoutIfMatchKeepsTheBackup(t *testing.T) {
 	assert.Contains(t, err.Error(), conditionalWritesUnsupported)
 	assert.Contains(t, err.Error(), "was still the manifest it read")
 	assert.Contains(t, err.Error(), "so that no attempt the store hasn't answered can still land")
-	assert.Contains(t, err.Error(), "If it prints BUILDS-ON, the backup marks no compaction: delete it")
+	// #3162: the manifest prune read, by its ETag, builds on the version
+	// before it, and the backup then marks no compaction.
+	read := etagCheck3162(e.bucket, manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ),
+		e.manifestETag3162(t, prefix, kept))
+	assert.Contains(t, err.Error(), "built on the version before it when prune read it (it records a "+
+		"previous_manifest_id). Check whether it is that object: "+read+". If it is, the backup marks no compaction: "+
+		"delete it")
+	assert.Contains(t, err.Error(), "Or it may be the compaction this prune sent")
+	assertNoManifestParse3162(t, err.Error())
 	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
 
-	// The advice, followed: the version's manifest builds on the version
-	// before it (BUILDS-ON), so the backup is deleted.
+	// The advice, followed: the version's manifest is the one prune read,
+	// which builds on the version before it, so the backup is deleted.
+	require.Contains(t, read, e.manifestETag3162(t, prefix, kept))
 	require.NotEmpty(t, e.manifestOf(t, prefix, kept).PreviousManifestID)
 	_, derr := e.s3.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(e.bucket),
 		Key: aws.String(backups[0])})
