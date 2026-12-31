@@ -450,8 +450,8 @@ Examples:
   # Remove one upload's state
   cargoship resume clean 20260721-a1b2c3d4e5f60718
 
-State files are stored in ~/.cargoship/state/
-Each file is typically 10-50 KB.
+State files, typically 10-50 KB, and lock files are in ~/.cargoship/state/.
+It removes an upload's lock file with its state, under its lock, and keeps both while a run here holds it.
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var maxAge time.Duration
@@ -535,6 +535,11 @@ Each file is typically 10-50 KB.
 // (markRemovedStates). #3046 review: first, and the state is removed only
 // once the mark is made: a mark that fails keeps the state, which its
 // reservation still says to resume, and is the error.
+//
+// #3159: before the mark, it takes the lock of the upload's runs
+// (cleanLock), and releasing it once the state is removed removes the lock
+// file. One a run on this machine holds, or one it can't take, keeps the
+// state and the lock file, and is the error.
 func cleanUploadState(ctx context.Context, w, warn io.Writer, hostname func() (string, error), id string, filtered bool) error {
 	if filtered {
 		return fmt.Errorf("%w: an upload ID names the one state to remove, and --completed and --older-than choose "+
@@ -550,6 +555,13 @@ func cleanUploadState(ctx context.Context, w, warn io.Writer, hostname func() (s
 		}
 		_, _ = fmt.Fprintf(warn, "⚠️  The local resume state of upload %s can't be read (%v); removing it anyway\n", id, err)
 	}
+	// #3159: and its lock file, under its lock, which a run that holds it
+	// keeps, as one it can't take does.
+	lock, _, err := cleanLock(id)
+	if err != nil {
+		return fmt.Errorf("kept the resume state of upload %s: %w", id, err)
+	}
+	defer func() { _ = lock.Release() }()
 	var marks stateMarks
 	if state == nil || !state.IsComplete() {
 		marks, err = markRemovedStates(ctx, hostname, []cost.RemovedResumeState{removedStateOf(id, state)})
@@ -607,6 +619,13 @@ func removedStateOf(id string, state *resume.UploadState) cost.RemovedResumeStat
 // its reservation marked. One a reservation a run on this machine holds or
 // stopped renewing says to resume is kept, and warn says so; and the mark
 // of each state it couldn't remove is cleared (stateMarks.settle).
+//
+// #3159: it takes the lock of the runs of each upload whose state it would
+// remove, before the marks, and holds it until the states are removed;
+// releasing it removes the lock file. One a run on this machine holds keeps
+// the state and the lock file, as such a reservation does, and warn says
+// so; one it can't take does too, and the clean fails as for a state it
+// couldn't remove.
 func cleanOldStates(ctx context.Context, warn io.Writer, hostname func() (string, error), maxAge time.Duration) (int, error) {
 	states, skipped, err := resume.ListStates()
 	if err != nil {
@@ -618,11 +637,15 @@ func cleanOldStates(ctx context.Context, warn io.Writer, hostname func() (string
 	cutoff := time.Now().Add(-maxAge)
 	var remove []string
 	var unfinished []cost.RemovedResumeState
+	var locks cleanLocks
+	defer locks.release()
 	for _, s := range states {
+		chosen := s.IsComplete() || s.StartTime.Before(cutoff)
 		switch {
+		case !chosen || !locks.take(warn, s.UploadID):
 		case s.IsComplete():
 			remove = append(remove, s.UploadID)
-		case s.StartTime.Before(cutoff):
+		default:
 			unfinished = append(unfinished, removedStateOf(s.UploadID, s))
 		}
 	}
@@ -639,7 +662,7 @@ func cleanOldStates(ctx context.Context, warn io.Writer, hostname func() (string
 		remove = append(remove, s.UploadID)
 	}
 	removed, err := resume.RemoveStates(remove, maxAge, warn)
-	return len(removed), errors.Join(err, marks.settle(warn, removed))
+	return len(removed), errors.Join(err, marks.settle(warn, removed), locks.err())
 }
 
 // keptStatesError is the error of a clean that removed no state.
@@ -2260,6 +2283,11 @@ func makeProgressBar(percent float64, width int) string {
 // a warning on warn for each it skipped or couldn't remove (#1906: on
 // os.Stderr, and on stdout). When it couldn't remove one, it returns the
 // number it removed and an error that matches resume.ErrNotRemoved (#2319).
+//
+// #3159: each under the lock of its upload's runs, which it releases once
+// done, which removes the lock file; one a run on this machine holds keeps
+// the state and the lock file, and warn says so, as does one it can't take,
+// which fails the clean too (cleanLocks).
 func cleanCompletedStates(warn io.Writer) (int, error) {
 	states, skipped, err := resume.ListStates()
 	if err != nil {
@@ -2268,8 +2296,10 @@ func cleanCompletedStates(warn io.Writer) (int, error) {
 	warnSkippedStates(warn, skipped)
 
 	count, failed := 0, 0
+	var locks cleanLocks
+	defer locks.release()
 	for _, state := range states {
-		if state.IsComplete() {
+		if state.IsComplete() && locks.take(warn, state.UploadID) {
 			if err := resume.DeleteState(state.UploadID); err != nil {
 				_, _ = fmt.Fprintf(warn, "⚠️  Warning: Failed to delete state %s: %v\n", state.UploadID, err)
 				failed++
@@ -2288,7 +2318,7 @@ func cleanCompletedStates(warn io.Writer) (int, error) {
 		}
 	}
 
-	return count, resume.NotRemovedError(failed) // #2319
+	return count, resume.NotRemovedError(failed + locks.failed) // #2319
 }
 
 // warnSkippedStates writes a warning line on w for each state file

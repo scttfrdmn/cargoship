@@ -1633,7 +1633,8 @@ happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
   Let that run finish, or stop it, and run the command again. A run that
   crashed or was killed holds no lock, since the system releases it as the
   process exits. It may leave the lock file, which is a few bytes and is
-  taken by the next run of that upload. If the message names a process that
+  taken by the next run of that upload, or removed with its state by
+  [`resume clean`](#cleaning-up). If the message names a process that
   isn't running, the state directory is on a file system that keeps a lock
   past its process, as some network file systems do: remove the file, as the
   message says, and run the command again. A refusal that names no process
@@ -1849,6 +1850,28 @@ cargoship resume clean 20260721-a1b2c3d4e5f60718
 Give one of the three. Since v0.51.0, `--completed` with `--older-than` is
 refused (exit `2`); `--older-than` used to be ignored with it. An upload ID
 with either is refused too.
+
+Since v0.58.0 each form removes the lock file of each upload whose state it
+removes, `~/.cargoship/state/<upload-id>.lock`
+([#3159](https://github.com/scttfrdmn/cargoship/issues/3159)). A run that
+crashed leaves that file, which no process holds, until the upload runs
+again ([One run of an upload at a time](#one-run-of-an-upload-at-a-time)).
+The clean takes each upload's lock before it removes the state, as a run
+takes it, and makes no state directory. Releasing the lock once the state is
+removed removes the file, and no run of the upload starts while the clean
+holds it. Removing a lock file a run holds would let a second run of the
+upload in, so:
+
+- **A lock a run on this machine holds** keeps the upload's state and its
+  lock file. The clean says so on stderr, naming the run's process:
+  `⚠️  Kept the resume state of upload <upload-id>: a run of it on this machine is going, as another process (pid <n> on host <host>, started <time>) holds the lock of its runs, <path>, …`.
+  `resume clean ID` of it fails (exit `1`). Let that run finish, or stop it,
+  and run the clean again.
+- **A lock it can't take**, as for a lock file this user can't open, which a
+  run under `sudo` left, can't tell whether a run holds it. The clean keeps
+  that state and its lock file too, says
+  `… the lock of its runs on this machine can't be taken, so whether a run of it is going can't be told: …`
+  with the way on, and fails (exit `1`), as for a state it couldn't remove.
 
 A run that stopped after it stored data leaves a budget reservation for 7
 days, saying to resume the upload, and the default clean removes its state
