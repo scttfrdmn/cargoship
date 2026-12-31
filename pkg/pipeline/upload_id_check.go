@@ -14,9 +14,7 @@ import (
 // neither resumes an upload nor starts one over under its ID, as a resume
 // that found no saved progress does (startFresh, which clears ResumeMode
 // but keeps ResumeUploadID). Its ID is one NewPipeline drew, or one Run
-// refuses when it is already in use (checkUploadIDUnused, #1436). It is the
-// only run that goes on without the lock of its upload's runs when the lock
-// can't be taken (lockUpload, #3155 review, round 7).
+// refuses when it is already in use (checkUploadIDUnused, #1436).
 func freshUpload(config *PipelineConfig) bool {
 	return !config.ResumeMode && config.ResumeUploadID == ""
 }

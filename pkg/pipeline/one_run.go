@@ -23,22 +23,22 @@ import (
 // a refused version's delete is (refusedIncremental), so the command closes
 // the pipeline once its last cleanup or delete is done.
 //
-// When the lock can't be taken (resume.ErrLockUnwritable), as when the
-// local resume state directory can't be written, a fresh run goes on
-// without it, and says so: it can save no state there either, so no resume
-// on this machine can find its upload. Every other run, under an ID an
-// upload already has, is refused (#3155 review, round 7): a resume, and one
-// that finds no saved progress and starts the upload over under its ID.
-func (p *Pipeline) lockUpload(id string, fresh bool) error {
+// Every run takes the lock, or is refused before it stores anything (#3155
+// review, rounds 7 and 8). Until round 8 a fresh run that couldn't take it
+// (resume.ErrLockUnwritable), as when the local resume state directory
+// can't be written, went on without it, with a warning, and left no lock
+// file: once the directory was fixed, as the warning said, while the run
+// still went on, a delete took a lock nothing held, and deleted what the
+// run was storing. The refusal names the fix, as the delete's does.
+func (p *Pipeline) lockUpload(id string) error {
 	l, err := resume.LockUpload(id)
 	switch {
 	case err == nil:
 		p.uploadLocks = append(p.uploadLocks, l)
 		return nil
-	case fresh && errors.Is(err, resume.ErrLockUnwritable):
-		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Upload %s runs without the lock that keeps a second run of it on "+
-			"this machine out (#3137): %v\n", id, err)
-		return nil
+	case errors.Is(err, resume.ErrLockUnwritable):
+		return fmt.Errorf("refusing to run upload %s, so nothing was stored: the lock that keeps a second run of it "+
+			"on this machine out (#3137) can't be taken: %w", id, err)
 	}
 	return err
 }
@@ -154,9 +154,9 @@ func DeleteDryRunWay(check, del, id string) string {
 //
 // #3155 review, round 2: it returns why no resume on this machine can
 // continue the upload, nil when one can: the run holds no lock of the
-// upload's runs, as when the state directory can't be written or there is
-// no home directory to find it in, so a resume can't take one either, or
-// its local resume state isn't there once saved.
+// upload's runs, or its local resume state couldn't be saved, or isn't
+// there once saved. Round 8: every run takes the lock, or is refused, so a
+// run with a cleanup holds it.
 func (p *Pipeline) keepForResume(ctx context.Context) error {
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.interruptSaveBound())
 	defer cancel()
@@ -171,8 +171,7 @@ func (p *Pipeline) keepForResume(ctx context.Context) error {
 	}
 	switch {
 	case len(p.uploadLocks) == 0:
-		return errors.New("this run held no lock of the upload's runs, as the local resume state directory can't be " +
-			"written, or there is no home directory to find it in, so a resume can't take one either")
+		return errors.New("this run held no lock of the upload's runs (#3137), which a resume takes")
 	case saveErr != nil:
 		return fmt.Errorf("its local resume state couldn't be saved: %w", saveErr)
 	case !resume.StateExists(p.config.UploadID):

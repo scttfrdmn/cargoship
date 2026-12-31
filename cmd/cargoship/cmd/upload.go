@@ -3351,6 +3351,12 @@ func incrementalParent(ctx context.Context, warn io.Writer, client *s3.Client, b
 		modified: modified, sizes: sizes, warn: warn, version: role.version(uploadID)}, nil
 }
 
+// saveSnapshot is resume.SaveParentSnapshot, which a test swaps for one that
+// breaks the state directory first, as it breaks once a run holds its
+// upload's lock: a run that can't take the lock is refused before it saves
+// anything (#3155 review, round 8).
+var saveSnapshot = resume.SaveParentSnapshot
+
 // saveParentSnapshot saves p, the version upload uploadID builds on as it is
 // stored now, beside the upload's resume state (#1625), so `cargoship
 // resume` compares the version with how it was when the upload started. It
@@ -3363,7 +3369,7 @@ func saveParentSnapshot(warn io.Writer, uploadID string, p *syncParent, cycle st
 	if p == nil {
 		return func() {}
 	}
-	if err := resume.SaveParentSnapshot(uploadID, p.parentSnapshot()); err != nil {
+	if err := saveSnapshot(uploadID, p.parentSnapshot()); err != nil {
 		version, run := parentRole{}.version(p.uploadID), "this upload"
 		switch cycle {
 		case resume.CycleSync:

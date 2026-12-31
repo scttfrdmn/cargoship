@@ -116,13 +116,40 @@ type UploadLock struct {
 // gone again says to run again; a create denied again is ErrLockUnwritable.
 // Any other fault that keeps it from telling what is there is refused.
 func LockUpload(uploadID string) (*UploadLock, error) {
+	return lockUpload(uploadID, true)
+}
+
+// LockUploadExisting takes the lock of upload uploadID's runs as LockUpload
+// does, but makes no state directory (#3155 review, round 8): a dry run's,
+// which under sudo, with HOME kept, would leave one root's, and every later
+// run of the user refused. When the state directory isn't there, nothing
+// is, and the error is a *NoStateDirError: every run takes the lock, so no
+// run of this user holds it. Anything else the state directory's MkdirAll
+// would refuse, it refuses with the same error.
+func LockUploadExisting(uploadID string) (*UploadLock, error) {
+	return lockUpload(uploadID, false)
+}
+
+// NoStateDirError is LockUploadExisting's error when the state directory,
+// Dir, isn't there (#3155 review, round 8).
+type NoStateDirError struct {
+	Dir string
+}
+
+// Error names the directory.
+func (e *NoStateDirError) Error() string {
+	return "the local resume state directory, " + e.Dir + ", doesn't exist"
+}
+
+// lockUpload is LockUpload when mkdir, and LockUploadExisting otherwise.
+func lockUpload(uploadID string, mkdir bool) (*UploadLock, error) {
 	stateDir, path, err := lockPath(uploadID)
 	if err != nil {
 		return nil, err
 	}
-	l, err := takeLock(uploadID, stateDir, path, false)
+	l, err := takeLock(uploadID, stateDir, path, false, mkdir)
 	if errors.Is(err, errLockGone) {
-		l, err = takeLock(uploadID, stateDir, path, true)
+		l, err = takeLock(uploadID, stateDir, path, true, mkdir)
 	}
 	if err != nil {
 		return nil, err
@@ -131,10 +158,15 @@ func LockUpload(uploadID string) (*UploadLock, error) {
 }
 
 // takeLock is a try of LockUpload's, last or not, at the lock of upload
-// uploadID's runs, at path in stateDir, which it makes when it isn't there.
-// Its error is lockError's: errLockGone only for a try that isn't the last.
-func takeLock(uploadID, stateDir, path string, last bool) (*filelock.Lock, error) {
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+// uploadID's runs, at path in stateDir, which it makes when it isn't there
+// and mkdir (readyStateDir). Its error is lockError's: errLockGone only for
+// a try that isn't the last.
+func takeLock(uploadID, stateDir, path string, last, mkdir bool) (*filelock.Lock, error) {
+	if err := readyStateDir(stateDir, mkdir); err != nil {
+		var missing *NoStateDirError
+		if errors.As(err, &missing) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("lock upload %s: %w", uploadID, unwritableDir(stateDir, err))
 	}
 	l, err := tryLock(path, uploadLockOptions)
@@ -142,6 +174,31 @@ func takeLock(uploadID, stateDir, path string, last bool) (*filelock.Lock, error
 		return nil, lockError(uploadID, path, err, last)
 	}
 	return l, nil
+}
+
+// readyStateDir makes stateDir, as MkdirAll does, when mkdir. Otherwise it
+// makes nothing (#3155 review, round 8): it returns a *NoStateDirError when
+// nothing is at stateDir, nil for a directory, and for anything else the
+// error MkdirAll would give, so a dry run's refusal is the delete's.
+func readyStateDir(stateDir string, mkdir bool) error {
+	if mkdir {
+		return os.MkdirAll(stateDir, 0o700)
+	}
+	fi, err := os.Stat(stateDir) // through a link, as MkdirAll looks
+	switch {
+	case err == nil && fi.IsDir():
+		return nil
+	case err == nil:
+		return &fs.PathError{Op: "mkdir", Path: stateDir, Err: syscall.ENOTDIR}
+	}
+	_, lErr := lstat(stateDir)
+	switch {
+	case errors.Is(lErr, fs.ErrNotExist):
+		return &NoStateDirError{Dir: stateDir}
+	case lErr == nil: // a link to nothing, which MkdirAll's Mkdir finds there
+		return &fs.PathError{Op: "mkdir", Path: stateDir, Err: syscall.EEXIST}
+	}
+	return err
 }
 
 // tryLock and lstat are filelock.TryLock and os.Lstat, which a test swaps

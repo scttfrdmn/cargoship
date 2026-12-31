@@ -18,33 +18,58 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
-// breakStateDir1848 puts a file where the resume state directory goes, so a
-// run can't save the snapshot of the version it builds on, nor its state.
-// The returned func puts the directory back, as it was; the test's cleanup
-// calls it too. It may run on another goroutine, so it reports with Errorf.
+// breakStateDir1848 puts a file where the resume state directory goes as
+// the run saves the snapshot of the version it builds on (saveSnapshot), so
+// it can't save the snapshot, nor its state. #3155 review, round 8: the
+// directory breaks there, once the run took its upload's lock, which it
+// holds open wherever the directory goes; a run that can't take the lock
+// is refused before it saves anything. The returned func puts the
+// directory back, as it was, and the test's cleanup calls it too. It may
+// run on another goroutine, so it reports with Errorf.
 func breakStateDir1848(t *testing.T) (restore func()) {
 	t.Helper()
 	dir, err := resume.GetStateDir()
 	require.NoError(t, err)
 	aside := dir + ".aside-1848"
 	require.NoError(t, os.RemoveAll(aside))
-	moved := os.Rename(dir, aside) == nil
-	require.NoError(t, os.MkdirAll(filepath.Dir(dir), 0o700))
-	require.NoError(t, os.WriteFile(dir, []byte("cargoship-test 1848: not a directory\n"), 0o600))
-	var once sync.Once
+	var mu sync.Mutex
+	broken, moved, restored := false, false, false
+	save := saveSnapshot
+	saveSnapshot = func(id string, snap *resume.ParentSnapshot) error {
+		mu.Lock()
+		if !broken && !restored {
+			moved = os.Rename(dir, aside) == nil
+			if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+				t.Errorf("break the state directory: %v", err)
+			}
+			if err := os.WriteFile(dir, []byte("cargoship-test 1848: not a directory\n"), 0o600); err != nil {
+				t.Errorf("break the state directory: %v", err)
+			}
+			broken = true
+		}
+		mu.Unlock()
+		return save(id, snap)
+	}
+	t.Cleanup(func() { saveSnapshot = save })
 	restore = func() {
-		once.Do(func() {
-			if err := os.Remove(dir); err != nil {
-				t.Errorf("put the state directory back: %v", err)
-				return
-			}
-			if !moved {
-				return
-			}
+		mu.Lock()
+		defer mu.Unlock()
+		if restored {
+			return
+		}
+		restored = true
+		if !broken {
+			return
+		}
+		if err := os.Remove(dir); err != nil {
+			t.Errorf("put the state directory back: %v", err)
+			return
+		}
+		if moved {
 			if err := os.Rename(aside, dir); err != nil {
 				t.Errorf("put the state directory back: %v", err)
 			}
-		})
+		}
 	}
 	t.Cleanup(restore)
 	return restore

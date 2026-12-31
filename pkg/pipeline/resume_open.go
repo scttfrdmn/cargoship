@@ -27,7 +27,7 @@ func (p *Pipeline) openUpload(ctx context.Context, config *PipelineConfig) (*man
 	if resuming {
 		id = config.ResumeUploadID
 	}
-	if err := p.lockUpload(id, freshUpload(config)); err != nil {
+	if err := p.lockUpload(id); err != nil {
 		return nil, err
 	}
 	if !resuming {

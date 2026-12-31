@@ -1525,6 +1525,8 @@ func firstRefusal(refusals ...error) error {
 type deleteLocks struct {
 	warn     io.Writer
 	deleting string
+	dryNote  io.Writer         // a dry run's stdout, nil for the delete: it makes no state directory, and says so here
+	noDir    bool              // a dry run's that found no state directory, and said so
 	held     map[string]func() // each upload whose lock is taken, or gone on without, to its release
 }
 
@@ -1555,13 +1557,35 @@ func (l *deleteLocks) take(uploads ...string) error {
 		if _, ok := l.held[id]; ok {
 			continue
 		}
-		lock, err := resume.LockUpload(id)
+		lock, err := l.lock(id)
 		if err = deleteLockRefusal(l.warn, l.deleting, id, err); err != nil {
 			return err
 		}
 		l.held[id] = func() { _ = lock.Release() }
 	}
 	return nil
+}
+
+// lock takes the lock of upload id's runs, as the delete does
+// (resume.LockUpload), or, for a dry run, without making the state
+// directory (#3155 review, round 8). A dry run that finds none says on
+// l.dryNote, once, that the delete would make it and take the lock there,
+// and goes on: every run takes the lock, so no run of this user holds it.
+func (l *deleteLocks) lock(id string) (*resume.UploadLock, error) {
+	if l.dryNote == nil {
+		return resume.LockUpload(id)
+	}
+	lock, err := resume.LockUploadExisting(id)
+	var missing *resume.NoStateDirError
+	if !errors.As(err, &missing) {
+		return lock, err
+	}
+	if !l.noDir {
+		_, _ = fmt.Fprintf(l.dryNote, "ℹ️  No run holds the lock of upload %s on this machine: %s doesn't exist, and the "+
+			"delete would create it and take the lock there\n", id, missing.Dir)
+	}
+	l.noDir = true
+	return nil, nil
 }
 
 // release releases each lock l holds. It is safe on a nil l.
@@ -1579,12 +1603,13 @@ func (l *deleteLocks) release() {
 // id's runs (resume.LockUpload), does to the delete of upload deleting: nil,
 // to go on, or its refusal.
 //
-// #3155 review, round 7: a delete takes the lock, or is refused. A lock it
-// can't take (resume.ErrLockUnwritable), as in a state directory this user
-// can't search or write, or with no home directory, is no sign that no run
-// holds it, as a fresh run of the upload goes on without it there. It goes
-// on without the lock only for an ID no run takes a lock of, as a run
-// refuses it (resume.ErrInvalidUploadID), with a warning on warn.
+// #3155 review, rounds 7 and 8: a delete takes the lock, or is refused, as
+// every run does. A lock it can't take (resume.ErrLockUnwritable), as in a
+// state directory this user can't search or write, or with no home
+// directory, can't tell whether a run holds it, as one another user
+// started. It goes on without the lock only for an ID no run takes a lock
+// of, as a run refuses it (resume.ErrInvalidUploadID), with a warning on
+// warn.
 func deleteLockRefusal(warn io.Writer, deleting, id string, err error) error {
 	of := "it"
 	if id != deleting {
@@ -1611,14 +1636,17 @@ func deleteLockRefusal(warn io.Writer, deleting, id string, err error) error {
 
 // deleteLocked is the refusal a dry run of upload uploadID's delete says the
 // delete would get for the locks it takes, its own and those of nested: it
-// takes each as the delete does (lockDelete), and releases it at once, so
-// it reaches the delete's verdict by construction (#3155 review, round 7).
-// Round 4 had it only look at each, which found no lock file through a
+// takes each as the delete does (deleteLocks.take), and releases it at once,
+// so it reaches the delete's verdict by construction (#3155 review, round
+// 7). Round 4 had it only look at each, which found no lock file through a
 // state directory that is a symbolic link to nothing, where the delete is
-// refused.
+// refused. Round 8: it makes no state directory (deleteLocks.lock), and
+// says on stdout, where it finds none, that the delete would make it. The
+// delete's warnings it doesn't say, as before.
 func deleteLocked(uploadID string, nested ...string) error {
-	locks, err := lockDelete(io.Discard, uploadID, nested...)
-	locks.release()
+	l := &deleteLocks{warn: io.Discard, dryNote: termsafe.Stdout(), deleting: uploadID}
+	err := l.take(append([]string{uploadID}, nested...)...)
+	l.release()
 	return err
 }
 

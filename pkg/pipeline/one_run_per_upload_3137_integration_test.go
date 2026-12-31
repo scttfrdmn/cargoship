@@ -416,18 +416,36 @@ func TestCleanup_ThatCantTellNamesGetObjectToo(t *testing.T) {
 }
 
 // TestCleanup_ThatCantTellNamesNoResumeWithNoStateDirectory pins #3155's
-// review, round 2, finding 4: with no home directory to find the local
-// resume state directory in (HOME unset), the run holds no lock and saves
-// no state, yet a cleanup that couldn't tell named the `cargoship resume`
-// that continues the upload, which has no state to resume, and is refused
-// as it can't take the lock. It says what is left in S3, that the state
-// directory must be fixed first, and the delete's dry run, which tells
-// whether another run completed the upload.
+// review, round 2, finding 4: with no local resume state to resume from, a
+// cleanup that couldn't tell named the `cargoship resume` that continues
+// the upload, which has no state to resume. It says what is left in S3,
+// that the state directory must be fixed first, and the delete's dry run,
+// which tells whether another run completed the upload. Round 8: a run that
+// can't take its lock is refused before it stores anything, so the state
+// directory breaks here once the run holds the lock, as one a run under
+// sudo takes from this user would, and the run's state can't be saved.
 func TestCleanup_ThatCantTellNamesNoResumeWithNoStateDirectory(t *testing.T) {
-	f := newOneRunFixture(t, "nohome")
-	t.Setenv("HOME", "")
-	t.Setenv("USERPROFILE", "")
-	said := f.cantTellCleanup(t)
+	f := newOneRunFixture(t, "nostate")
+	fault := &chunkPutFault{next: http.DefaultTransport, pass: 1, headFault: "/uploads/" + f.id + "/manifest"}
+	cfg := f.base
+	cfg.S3Client = f.client(fault)
+	p, err := NewPipeline(&cfg)
+	require.NoError(t, err)
+	dir, err := resume.GetStateDir()
+	require.NoError(t, err)
+	aside := dir + ".aside-3155"
+	require.NoError(t, os.Rename(dir, aside), "the run holds its lock file open, wherever it is")
+	require.NoError(t, os.WriteFile(dir, []byte("cargoship-test 3155: not a directory\n"), 0o600))
+	t.Cleanup(func() { _ = os.Remove(dir); _ = os.Rename(aside, dir) })
+	res, _ := runClosed(f.ctx, p, f.src)
+	require.NotNil(t, res)
+	var said string
+	for _, err := range res.Errors {
+		if strings.Contains(err.Error(), "cleanup skipped") {
+			said = err.Error()
+		}
+	}
+	require.NotEmpty(t, said, "the cleanup didn't say it was skipped: %v", res.Errors)
 	assert.NotContains(t, said, "cargoship resume", "no resume on this machine can continue the upload")
 	assert.Contains(t, said, "s3://"+f.bucket+"/"+f.prefix+"/uploads/"+f.id, "it says where what is left is")
 	assert.Contains(t, said, "local resume state directory")

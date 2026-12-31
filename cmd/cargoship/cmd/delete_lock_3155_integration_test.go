@@ -5,6 +5,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -60,25 +61,38 @@ func TestDelete_IsRefusedWhileARunOfTheUploadHoldsItsLock(t *testing.T) {
 	assert.Empty(t, e.keys(t, prefix))
 }
 
-// TestDelete_DryRunOnAFreshHomeLeavesNoLockFile: the dry run of a delete
-// takes the lock of the upload's runs, as the delete does, and releases it
-// (#3155 review, round 7), so it leaves no lock file, nor any state of the
-// upload. Round 4 had it only look, so it made no state directory either;
-// the directory it makes now is the one a run of the upload makes.
-func TestDelete_DryRunOnAFreshHomeLeavesNoLockFile(t *testing.T) {
+// TestDelete_DryRunOnAFreshHomeCreatesNothing pins #3155 review, round 8:
+// the dry run of a delete took the lock of the upload's runs as the delete
+// does, which made the state directory, ~/.cargoship/state: under sudo,
+// with HOME kept, root's, so every later run of the user was refused. The
+// dry run makes nothing now. With no state directory, no run of this user
+// holds the lock, as every run takes it, so it says the delete would make
+// the directory, and take the lock there, and exits 0; the delete makes it,
+// takes the lock, and deletes the upload.
+func TestDelete_DryRunOnAFreshHomeCreatesNothing(t *testing.T) {
 	e := newUploadEmulator(t)
 	src := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(src, "a.txt"), []byte("cargoship-test 3155 dry run\n"), 0o600))
 	prefix := fmt.Sprintf("delete-dry-3155-%d", time.Now().UnixNano())
 	id := e.uploadedIDWith(t, src, prefix)
 	home := emptyHome(t)
+	state := filepath.Join(home, ".cargoship", "state")
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
 
-	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, "--region", testRegion, "--dry-run")
+	out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--dry-run")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Will delete upload: "+id)
-	left, err := filepath.Glob(filepath.Join(home, ".cargoship", "state", "*"))
+	assert.Contains(t, out, state+" doesn't exist, and the delete would create it and take the lock there")
+	_, err = os.Lstat(filepath.Join(home, ".cargoship"))
+	assert.True(t, errors.Is(err, fs.ErrNotExist), "a dry run must create nothing:\n%s", out)
+
+	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+	require.NoError(t, err, "the delete makes the state directory, and takes the lock there: %s", out)
+	assert.Empty(t, e.keys(t, prefix))
+	assert.DirExists(t, state)
+	left, err := filepath.Glob(filepath.Join(state, "*"+resume.LockExtension))
 	require.NoError(t, err)
-	assert.Empty(t, left, "a dry run leaves no lock file, nor state:\n%s", out)
+	assert.Empty(t, left, "and releases the lock once it is done")
 }
 
 // TestDelete_ADanglingStateDirectoryLinkRefusesTheDryRunToo pins #3155

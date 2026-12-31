@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,29 +20,32 @@ import (
 // TestLockDelete_RefusesWhereItCantTakeTheLock pins #3155 review, round 7:
 // a delete went on without the lock of the upload's runs where it could
 // tell no lock file was there, in a state directory it could search but
-// not write, or with no state directory, which it couldn't make. A fresh
-// run of the upload goes on without the lock there too, so no lock file
-// doesn't mean no run is going. A delete takes the lock or is refused now,
-// in a dry run too, with the same refusal, naming the fix.
+// not write, or with no state directory, which it couldn't make. A delete
+// takes the lock or is refused now, naming the fix. Round 8: its dry run
+// makes no state directory, so where there is none, no run of this user
+// holds the lock (every run takes it), and the dry run says the delete
+// would make the directory and take the lock there, and goes on; the
+// delete is refused when it can't make it.
 func TestLockDelete_RefusesWhereItCantTakeTheLock(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("a mode keeps a directory from its owner only on Unix, and never from root")
 	}
 	for _, c := range []struct {
-		name string
-		mode func(home, cargoship, state string) (dir string, mode os.FileMode) // the directory to chmod, and its mode
+		name    string
+		mode    func(home, cargoship, state string) (dir string, mode os.FileMode) // the directory to chmod, and its mode
+		missing bool                                                               // whether the state directory isn't there
 	}{
 		{"no lock file, in a state directory it can search but not write", func(_, _, s string) (string, os.FileMode) {
 			return s, 0o500
-		}},
+		}, false},
 		{"no state directory, in one it can't write", func(_, c, s string) (string, os.FileMode) {
 			_ = os.Remove(s)
 			return c, 0o500
-		}},
+		}, true},
 		{"a home directory it can't write", func(h, c, _ string) (string, os.FileMode) {
 			_ = os.RemoveAll(c)
 			return h, 0o500
-		}},
+		}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			home := emptyHome(t)
@@ -55,7 +59,7 @@ func TestLockDelete_RefusesWhereItCantTakeTheLock(t *testing.T) {
 
 			var warn bytes.Buffer
 			_, err := lockDelete(&warn, id)
-			require.Error(t, err, "a delete that can't take the lock is refused: a fresh run may be going without it")
+			require.Error(t, err, "a delete that can't take the lock is refused")
 			for _, want := range []string{
 				"so nothing was deleted", "can't be taken", "can't be told",
 				"sudo mkdir -p " + shellarg.Quote(state),
@@ -65,9 +69,15 @@ func TestLockDelete_RefusesWhereItCantTakeTheLock(t *testing.T) {
 				assert.ErrorContains(t, err, want)
 			}
 			assert.Empty(t, warn.String(), "it doesn't warn that it goes on")
-			dry := deleteLocked(id)
-			require.Error(t, dry, "and its dry run says the delete would be refused")
-			assert.Equal(t, err.Error(), dry.Error(), "with the same refusal")
+			var dry error
+			said := captureStdout(t, func() { dry = deleteLocked(id) })
+			if c.missing {
+				require.NoError(t, dry, "no run of this user holds a lock in a state directory that isn't there")
+				assert.Contains(t, said, state+" doesn't exist, and the delete would create it and take the lock there")
+			} else {
+				require.Error(t, dry, "and its dry run says the delete would be refused")
+				assert.Equal(t, err.Error(), dry.Error(), "with the same refusal")
+			}
 			_, err = resume.LoadState(id)
 			assert.Error(t, err, "and nothing is made")
 		})
@@ -106,4 +116,45 @@ func TestLockDelete_RefusesALockItCantTake(t *testing.T) {
 	assert.ErrorContains(t, err, "so nothing was deleted")
 	assert.ErrorContains(t, err, "can't be told")
 	assert.ErrorIs(t, err, resume.ErrLockUnwritable)
+}
+
+// TestDeleteDryRun_MakesNoStateDirectory pins #3155 review, round 8: a dry
+// run of the delete took the lock as the delete does, making the state
+// directory, which under sudo, with HOME kept, left a ~/.cargoship/state
+// root's, and every later run of the user was refused. The dry run makes no
+// state directory now. Where there is none, it says the delete would make
+// it, and take the lock there, and goes on; the delete makes it, and takes
+// the lock.
+func TestDeleteDryRun_MakesNoStateDirectory(t *testing.T) {
+	home := emptyHome(t)
+	state := filepath.Join(home, ".cargoship", "state")
+	id := fmt.Sprintf("20261231-%016x", time.Now().UnixNano())
+	var dry error
+	said := captureStdout(t, func() { dry = deleteLocked(id) })
+	require.NoError(t, dry, "no run of this user holds a lock in a state directory that isn't there")
+	assert.Contains(t, said, state+" doesn't exist, and the delete would create it and take the lock there")
+	_, err := os.Lstat(filepath.Join(home, ".cargoship"))
+	assert.ErrorIs(t, err, fs.ErrNotExist, "the dry run makes nothing")
+
+	locks, err := lockDelete(&bytes.Buffer{}, id)
+	require.NoError(t, err, "the delete makes the state directory, and takes the lock there")
+	_, err = resume.LockUpload(id)
+	var held *resume.UploadLockedError
+	assert.ErrorAs(t, err, &held, "the delete holds the lock")
+	locks.release()
+}
+
+// TestDeleteDryRun_SaysNothingOfAnIDNoRunTakes pins #3155 review, round 8:
+// of the locks it takes, the dry run says on stdout only that the delete
+// would make a missing state directory. The delete's warning that it goes
+// on without the lock of an ID no run takes stays the delete's, as before.
+func TestDeleteDryRun_SaysNothingOfAnIDNoRunTakes(t *testing.T) {
+	home := emptyHome(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".cargoship", "state"), 0o700))
+	const id = "a..b"
+	require.Error(t, resume.ValidateUploadID(id))
+	var dry error
+	said := captureStdout(t, func() { dry = deleteLocked(id) })
+	require.NoError(t, dry, "no run takes a lock of an ID it refuses")
+	assert.Empty(t, said, "the dry run's stdout is its listing: the delete's warning stays the delete's")
 }
