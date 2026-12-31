@@ -1720,7 +1720,8 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	// that lands second fails, whichever it is. The backup is beside it.
 	current := manifest.UploadKey(prefix, uploadID, manifest.ManifestFileNameGZ)
 	bakKey := current + preCompactBackupSuffix
-	bakETag, err := storeCompactionBackup(ctx, warn, s3Client, bucket, uploadID, origKey, bakKey, src, asRead)
+	run := rand.Text() // this prune's compaction run (compactionRunMetaKey)
+	bakETag, err := storeCompactionBackup(ctx, warn, s3Client, bucket, uploadID, origKey, bakKey, run, src, asRead)
 	if err != nil {
 		return false, err
 	}
@@ -1728,7 +1729,7 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	var sent manifest.SentObject
 	if err := merged.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(src), manifest.RecordSent(&sent),
 		storedUnder); err != nil {
-		return false, compactedWriteFailed(ctx, warn, s3Client, bucket, bakKey, uploadID, src, &sent, err)
+		return false, compactedWriteFailed(ctx, warn, s3Client, bucket, bakKey, uploadID, run, src, &sent, err)
 	}
 	// #1858 review round 5: and the version's manifest a release before
 	// #1012 stored at the legacy key goes, as balance removes it (#1171), so
@@ -1767,7 +1768,7 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 			if restoring {
 				return false, compactionNotRestored(uploadID, bucket, current, bakKey, cause)
 			}
-			return false, compactionUnchecked(uploadID, bucket, bakKey, &sent, cause)
+			return false, compactionUnchecked(uploadID, run, bucket, bakKey, &sent, cause)
 		}
 		if restoring {
 			sent = again
@@ -1780,7 +1781,8 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	// error says to store it again if a version was rewritten.
 	check, err := manifest.DownloadFromS3(ctx, s3Client, bucket, prefix, uploadID)
 	if err != nil {
-		return false, compactionUnchecked(uploadID, bucket, bakKey, &sent, fmt.Errorf("re-read compacted manifest: %w", err))
+		return false, compactionUnchecked(uploadID, run, bucket, bakKey, &sent, fmt.Errorf("re-read compacted manifest: %w",
+			err))
 	}
 	if check.PreviousManifestID != "" {
 		return false, fmt.Errorf("compacted manifest %s is still chained after rewrite", uploadID)
@@ -1788,7 +1790,7 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	if check.DatasetID != datasetID {
 		return false, fmt.Errorf("compacted manifest %s records dataset %q after rewrite, want %q", uploadID, check.DatasetID, datasetID)
 	}
-	if err := undoIfAncestorChanged(ctx, warn, s3Client, bucket, prefix, bakKey, uploadID, chain[1:], reads, &sent, original,
+	if err := undoIfAncestorChanged(ctx, warn, s3Client, bucket, prefix, bakKey, uploadID, run, chain[1:], reads, &sent, original,
 		check, checked, sse, asRead); err != nil {
 		return false, err
 	}
@@ -1874,9 +1876,8 @@ const compactionRunMetaKey = "cargoship-compaction-run"
 // fails the backup with manifest.ErrConditionalWritesUnsupported, and the
 // prune compacts nothing. It got the copy without the condition, so a second
 // prune's backup replaced the first's.
-func storeCompactionBackup(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, id, origKey, bakKey string,
+func storeCompactionBackup(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, id, origKey, bakKey, run string,
 	src manifest.ManifestSource, sse manifest.StoredSSE) (string, error) {
-	run := rand.Text()
 	backup := &s3.CopyObjectInput{
 		Bucket:            aws.String(bucket),
 		CopySource:        aws.String(bucket + "/" + origKey),
@@ -2787,14 +2788,14 @@ func storageOf(sse manifest.StoredSSE) string {
 // doesn't support the write's condition (ErrConditionalWritesUnsupported,
 // the #3146 review) can take If-None-Match on the backup copy and answer the
 // compaction's If-Match 501, which unsupportedCompactedWrite judges.
-func compactedWriteFailed(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, bakKey, id string,
+func compactedWriteFailed(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, bakKey, id, run string,
 	src manifest.ManifestSource, sent *manifest.SentObject, err error) error {
 	switch {
 	case errors.Is(err, manifest.ErrManifestChanged):
 		removeCompactionBackup(ctx, warn, s3Client, bucket, bakKey)
 		return compactionChanged(id, err)
 	case errors.Is(err, manifest.ErrConditionalWritesUnsupported):
-		return unsupportedCompactedWrite(ctx, s3Client, bucket, bakKey, id, src, sent, err)
+		return unsupportedCompactedWrite(ctx, s3Client, bucket, bakKey, id, run, src, sent, err)
 	}
 	return fmt.Errorf("write compacted manifest: %w", err)
 }
@@ -2809,15 +2810,15 @@ func compactedWriteFailed(ctx context.Context, warn io.Writer, s3Client *s3.Clie
 // says: where it is the compaction sent, the compaction is stored,
 // unchecked (compactionUnchecked); otherwise compactedWriteState says what
 // was read, and the advice to follow once no attempt can still land.
-func unsupportedCompactedWrite(ctx context.Context, s3Client *s3.Client, bucket, bakKey, id string,
+func unsupportedCompactedWrite(ctx context.Context, s3Client *s3.Client, bucket, bakKey, id, run string,
 	src manifest.ManifestSource, sent *manifest.SentObject, err error) error {
 	failed := fmt.Errorf("write compacted manifest: %w", err)
 	ours, serr := sent.Stored(ctx, s3Client)
 	if ours {
-		return compactionUnchecked(id, bucket, bakKey, sent, fmt.Errorf("an earlier attempt of the compacted "+
+		return compactionUnchecked(id, run, bucket, bakKey, sent, fmt.Errorf("an earlier attempt of the compacted "+
 			"manifest's write, whose answer was lost, stored it, and the store refused the next: %w", failed))
 	}
-	state, advice := compactedWriteState(ctx, s3Client, bucket, bakKey, src, sent, serr)
+	state, advice := compactedWriteState(ctx, s3Client, bucket, bakKey, id, run, src, sent, serr)
 	return fmt.Errorf("upload %s may be compacted: the store refused the compacted manifest's conditional write, "+
 		"but that answers only its last attempt, and an earlier one, whose answer was lost, may have stored it, or "+
 		"may yet: the store can commit an attempt after it answers a later one. So the compaction's backup, "+
@@ -2838,13 +2839,13 @@ func unsupportedCompactedWrite(ctx context.Context, s3Client *s3.Client, bucket,
 // and the HEAD here, found nothing. A HEAD that finds nothing after a GET
 // read another command's manifest said the version was gone, and to delete
 // the backup: the reads disagree, and what is there is unknown.
-func compactedWriteState(ctx context.Context, s3Client *s3.Client, bucket, bakKey string, src manifest.ManifestSource,
-	sent *manifest.SentObject, serr error) (state, advice string) {
+func compactedWriteState(ctx context.Context, s3Client *s3.Client, bucket, bakKey, id, run string,
+	src manifest.ManifestSource, sent *manifest.SentObject, serr error) (state, advice string) {
 	key := strings.TrimSuffix(bakKey, preCompactBackupSuffix)
 	keep := fmt.Sprintf("it may be this prune's compaction, and whether another command, such as balance, "+
 		"rewrote a version it merges while prune ran can't be told. If one was, and the manifest is this "+
 		"compaction (%s), store the backup there again: the version is then as it was before the compaction, and "+
-		"the backup marks no compaction, so delete it. Otherwise %s", compactionCheck(bucket, key, sent),
+		"the backup marks no compaction, so delete it. Otherwise %s", compactionCheck(bucket, key, id, run, sent),
 		markCheckedAdvice(bucket, bakKey))
 	rule := backupRule(bucket, key, bakKey, seenUnknown, keep)
 	absent := fmt.Sprintf("Check that `aws s3api head-object --bucket %s --key %s` still answers Not Found",
@@ -2933,7 +2934,7 @@ func compactionChanged(id string, cause error) error {
 // again, and asRead how original was stored when prune read it, which the
 // undo stores it as (#2638 review): the undo puts the version back as it
 // was.
-func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, prefix, bakKey, id string,
+func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, prefix, bakKey, id, run string,
 	ancestors []*manifest.Manifest, reads map[string]manifest.ManifestSource, sent *manifest.SentObject, original []byte,
 	compacted *manifest.Manifest, checked func(), sse, asRead manifest.StoredSSE) error {
 	if checked == nil {
@@ -2965,9 +2966,9 @@ func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 	}
 	switch {
 	case unknown != nil:
-		return compactionUnchecked(id, bucket, bakKey, sent, unknown)
+		return compactionUnchecked(id, run, bucket, bakKey, sent, unknown)
 	case rewritten != "" && removed != "":
-		return compactionUnchecked(id, bucket, bakKey, sent, fmt.Errorf("version %s was rewritten, and version %s removed, "+
+		return compactionUnchecked(id, run, bucket, bakKey, sent, fmt.Errorf("version %s was rewritten, and version %s removed, "+
 			"while prune compacted it, so neither the compaction nor the chain it replaced is known to name only stored "+
 			"objects", rewritten, removed))
 	case removed != "":
@@ -3027,7 +3028,7 @@ func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 		return err
 	}()
 	if undoErr != nil {
-		return undoFailed(id, rewritten, bucket, bakKey, sent, why, undoErr, other)
+		return undoFailed(id, run, rewritten, bucket, bakKey, sent, why, undoErr, other)
 	}
 	undone := fmt.Sprintf("the manifest of version %s, which compacting upload %s merges, changed while prune compacted "+
 		"it (another command, such as balance, stored another manifest of it), so the compaction is undone", rewritten, id)
@@ -3213,7 +3214,7 @@ func compactionNotRestored(id, bucket, key, bakKey string, cause error) error {
 // stored. Only once it is stored over the compaction, which undoes it, is
 // it deleted: the version's manifest is then a copy of it, which no prune
 // compacts while it is there.
-func compactionUnchecked(id, bucket, bakKey string, sent *manifest.SentObject, cause error) error {
+func compactionUnchecked(id, run, bucket, bakKey string, sent *manifest.SentObject, cause error) error {
 	key := strings.TrimSuffix(bakKey, preCompactBackupSuffix)
 	return fmt.Errorf("upload %s is compacted, but whether another command, such as balance, changed a version it "+
 		"merges meanwhile can't be told, so the compaction and its backup s3://%s/%s are kept, and nothing is deleted. "+
@@ -3224,7 +3225,7 @@ func compactionUnchecked(id, bucket, bakKey string, sent *manifest.SentObject, c
 		"no compaction: delete it, and run prune again. If none was rewritten, the compaction stands. %s. Then run "+
 		"prune again. Until then a prune keeps the versions the backup builds on, and none deletes anything while a "+
 		"kept version names an object that isn't stored: %w", id, bucket, bakKey, bucket, key,
-		compactionCheck(bucket, key, sent), id, backupRule(bucket, key, bakKey, seenCompaction, ""), cause)
+		compactionCheck(bucket, key, id, run, sent), id, backupRule(bucket, key, bakKey, seenCompaction, ""), cause)
 }
 
 // compactionCheck says how to tell that the manifest at key is still the
@@ -3237,20 +3238,35 @@ func compactionUnchecked(id, bucket, bakKey string, sent *manifest.SentObject, c
 // shell, as backupCheck's are, and the hash is two plain commands, a
 // download and the platform's hash of the file (fileSHA256CommandFor), not a
 // pipe to shasum, which Windows doesn't have.
-func compactionCheck(bucket, key string, sent *manifest.SentObject) string {
+//
+// Round 5: the file was compaction-check.json.gz, for every check, and a
+// download that failed (S3 refuses the GET, the key is gone, or the object
+// is SSE-C) left a file an earlier check wrote, which the hash then read: a
+// match had the user store the backup over another command's manifest. It
+// is named by the upload, id, and this prune's run (compactionCheckFile),
+// and the advice says to stop when the download fails, and to compare only
+// a file this download wrote.
+func compactionCheck(bucket, key, id, run string, sent *manifest.SentObject) string {
 	if sent.ETag != "" {
 		return fmt.Sprintf("its ETag is %s (`aws s3api head-object --bucket %s --key %s`)", sent.ETag,
 			shellArg(bucket), shellArg(key))
 	}
+	file := compactionCheckFile(id, run)
 	return fmt.Sprintf("S3 gave no ETag for the compaction's write, so compare the manifest's SHA-256 with the "+
-		"compaction's, %x, in any letter case: download it (`aws s3 cp %s %s`), and hash the file (`%s`)",
-		sha256.Sum256(sent.Body), shellArg("s3://"+bucket+"/"+key), shellArg(compactionCheckFile),
-		fileSHA256CommandFor(runtime.GOOS, compactionCheckFile))
+		"compaction's, %x, in any letter case: download it (`aws s3 cp %s %s`). If the download fails, stop: "+
+		"the manifest isn't known to be the compaction, and a file of that name an earlier check left tells "+
+		"nothing. Otherwise hash the file (`%s`): compare only a file this download wrote",
+		sha256.Sum256(sent.Body), shellArg("s3://"+bucket+"/"+key), shellArg(file),
+		fileSHA256CommandFor(runtime.GOOS, file))
 }
 
 // compactionCheckFile is the local file compactionCheck has the user
-// download the manifest to, to hash it.
-const compactionCheckFile = "compaction-check.json.gz"
+// download the manifest of upload id to, to hash it, named by the upload and
+// by run, the prune run whose compaction it checks (compactionRunMetaKey),
+// so no other check's file has its name.
+func compactionCheckFile(id, run string) string {
+	return "compaction-" + id + "-" + run + ".json.gz"
+}
 
 // fileSHA256CommandFor is the command that prints the SHA-256 of the file
 // at path in the shell of the platform goos (a runtime.GOOS value): shasum
@@ -3275,7 +3291,7 @@ func fileSHA256CommandFor(goos, path string) string {
 // the compaction still is, first. A backup that isn't stored over the
 // compaction is kept, marked checked, as compactionUnchecked says (#2665
 // review, round 6).
-func undoFailed(id, rewritten, bucket, bakKey string, sent *manifest.SentObject, why, cause error, other bool) error {
+func undoFailed(id, run, rewritten, bucket, bakKey string, sent *manifest.SentObject, why, cause error, other bool) error {
 	key := strings.TrimSuffix(bakKey, preCompactBackupSuffix)
 	failed := fmt.Sprintf("upload %s is compacted, but version %s, which the compaction merged, changed meanwhile "+
 		"(another command, such as balance, rewrote its manifest; %v), so the compacted manifest may name objects "+
@@ -3303,7 +3319,7 @@ func undoFailed(id, rewritten, bucket, bakKey string, sent *manifest.SentObject,
 		"compaction: its manifest is a copy of the backup, which builds on the version before it, so the backup "+
 		"marks no compaction: delete it, and run prune again: until then a prune keeps the versions it builds on: %w",
 		failed, bucket, key,
-		compactionCheck(bucket, key, sent), bucket, bakKey, id, cause)
+		compactionCheck(bucket, key, id, run, sent), bucket, bakKey, id, cause)
 }
 
 // refuseMissingKeptObjects returns the refusal of a prune whose kept

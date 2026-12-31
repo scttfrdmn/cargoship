@@ -134,10 +134,12 @@ func pruneBacksUpWithAConditionalCopy(t *testing.T, e *uploadEmulator, region, p
 	sse, err := manifestStoredAs(ctx, e.s3, e.bucket, kept, current, src)
 	require.NoError(t, err)
 	probe := current + ".cargoship-3151-probe"
-	etag, err := storeCompactionBackup(ctx, io.Discard, e.s3, e.bucket, kept, current, probe, src, sse)
+	etag, err := storeCompactionBackup(ctx, io.Discard, e.s3, e.bucket, kept, current, probe, "run-3151-a", src, sse)
 	require.NoError(t, err, "a CopyObject with If-None-Match: * to a free key is stored")
 	assert.NotEmpty(t, etag)
-	_, err = storeCompactionBackup(ctx, io.Discard, e.s3, e.bucket, kept, current, probe, src, sse)
+	// Another prune's run: one that recorded this run would take the backup
+	// for an earlier attempt of its own copy.
+	_, err = storeCompactionBackup(ctx, io.Discard, e.s3, e.bucket, kept, current, probe, "run-3151-b", src, sse)
 	require.Error(t, err, "If-None-Match on CopyObject isn't ignored: the key is taken")
 	var apiErr smithy.APIError
 	require.True(t, errors.As(err, &apiErr), "%v", err)

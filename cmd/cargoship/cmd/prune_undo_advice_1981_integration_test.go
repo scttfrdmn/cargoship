@@ -104,7 +104,7 @@ func TestUndoIfAncestorChanged_SaysWhetherToStoreTheBackup(t *testing.T) {
 				Key: manifest.UploadKey(prefix, "u-anc", manifest.ManifestFileNameGZ), ETag: `"0123456789abcdef0123456789abcdef"`}}
 			bakKey := sent.Key + preCompactBackupSuffix
 			var warn strings.Builder
-			err = undoIfAncestorChanged(ctx, &warn, client, e.bucket, prefix, bakKey, "u-tgt", []*manifest.Manifest{ancestor},
+			err = undoIfAncestorChanged(ctx, &warn, client, e.bucket, prefix, bakKey, "u-tgt", "run-1", []*manifest.Manifest{ancestor},
 				reads, &sent, original, &compacted, nil, manifest.StoredSSE{}, manifest.StoredSSE{})
 			if done != nil {
 				require.True(t, done.Load(), "the undo writes")

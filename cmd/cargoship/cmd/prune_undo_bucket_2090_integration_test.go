@@ -64,7 +64,7 @@ func TestUndoIfAncestorChanged_StoresTheUndoInThePrunedBucket(t *testing.T) {
 			reads := map[string]manifest.ManifestSource{"u-anc": {Bucket: e.bucket,
 				Key: manifest.UploadKey(tc.prefix, "u-anc", manifest.ManifestFileNameGZ), ETag: `"0123456789abcdef0123456789abcdef"`}}
 			var warn strings.Builder
-			err = undoIfAncestorChanged(ctx, &warn, e.s3, e.bucket, tc.prefix, sent.Key+preCompactBackupSuffix, "u-tgt",
+			err = undoIfAncestorChanged(ctx, &warn, e.s3, e.bucket, tc.prefix, sent.Key+preCompactBackupSuffix, "u-tgt", "run-1",
 				[]*manifest.Manifest{ancestor}, reads, &sent, original, &compacted, nil, manifest.StoredSSE{}, manifest.StoredSSE{})
 			require.Error(t, err)
 			if tc.recorded != "" {
@@ -123,7 +123,7 @@ func TestUndoIfAncestorChanged_StoresACopiedDatasetsBackupByteForByte(t *testing
 	reads := map[string]manifest.ManifestSource{"u-anc": {Bucket: e.bucket,
 		Key: manifest.UploadKey(prefix, "u-anc", manifest.ManifestFileNameGZ), ETag: `"0123456789abcdef0123456789abcdef"`}}
 	var warn strings.Builder
-	err = undoIfAncestorChanged(ctx, &warn, e.s3, e.bucket, prefix, bakKey, "u-tgt", []*manifest.Manifest{ancestor}, reads,
+	err = undoIfAncestorChanged(ctx, &warn, e.s3, e.bucket, prefix, bakKey, "u-tgt", "run-1", []*manifest.Manifest{ancestor}, reads,
 		&sent, original, &compacted, nil, manifest.StoredSSE{}, manifest.StoredSSE{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "so the compaction is undone")
