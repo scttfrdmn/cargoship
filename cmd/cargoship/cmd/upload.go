@@ -1860,8 +1860,8 @@ Examples:
 				}
 				// #1359: and what the cleanup left in S3, however many errors
 				// there are. #3154: a resume's error of a manifest stored while
-				// it ran as it is.
-				return pipelineFailure(result)
+				// it ran as it is, with the trust flags it was given.
+				return pipelineFailure(result, resumeTrust(resumed, prevFile{trust: trustPlaintext, trustKeys: trustKeys}))
 			}
 
 			// #246: record this upload's cost against its project budget so

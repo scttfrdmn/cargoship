@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -35,33 +36,47 @@ type ManifestStoredWhileResumingError struct {
 	// Roots are the s3:// roots, each up to its uploads/<id>/, that the
 	// objects this run sent a PUT for are under, from their keys.
 	Roots []string
-	// Sent is how many data objects this run sent a PUT for. Bytes is the
-	// size of those whose size the run's records know, and Unknown how many
-	// of them they don't.
+	// Sent is how many data objects this run sent a PUT for. Unknown is how
+	// many of them the run's records don't know the size of, and Bytes the
+	// size of the rest.
 	Sent, Unknown int
 	Bytes         int64
 	// Err is the write's error, which wraps manifest.ErrManifestExists.
 	Err error
+	// Flags are the trust flags the run was given, each with a leading
+	// space and its value quoted for the shell, which both commands the
+	// error names repeat (the #3154 review, round 3, 1): a verify --deep
+	// without them refuses the chain they trust, which reads as the files
+	// not restoring. The command that resumes sets them.
+	Flags string
 }
 
 // Error says a final manifest was stored, that it is kept and the run
 // deletes nothing, what the run sent, and how to judge the upload.
 func (e *ManifestStoredWhileResumingError) Error() string {
-	sent := "This run sent no PUT of a data object."
-	if e.Sent > 0 {
-		unknown := ""
-		if e.Unknown > 0 {
-			unknown = fmt.Sprintf(", plus %d of unknown size", e.Unknown)
-		}
-		sent = fmt.Sprintf("This run sent PUTs for %d data object(s) under %s, %d bytes where its records know the "+
-			"size%s. Those the stored manifest doesn't name stay billed.", e.Sent, strings.Join(e.Roots, " and "),
-			e.Bytes, unknown)
-	}
 	return fmt.Sprintf("%s: a final manifest was stored at upload %s's key while this resume ran: an earlier run's "+
 		"write that S3 stored late, another run of this upload, or another writer. It is kept, and this run deletes "+
-		"nothing. %s Check it with `cargoship verify --deep %s`: if that passes, `cargoship resume %s` records the "+
-		"upload as complete; if it fails, the files it names won't restore from this upload: %v", e.What, e.UploadID,
-		sent, e.Upload, e.UploadID, e.Err)
+		"nothing. %s Check it with `cargoship verify --deep %s%s`: if that passes, `cargoship resume %s%s` records "+
+		"the upload as complete; if it fails, the files it names won't restore from this upload: %v", e.What,
+		e.UploadID, e.sent(), shellarg.Quote(e.Upload), e.Flags, shellarg.Quote(e.UploadID), e.Flags, e.Err)
+}
+
+// sent says what the run sent. The #3154 review, round 3, 3: those of
+// unknown size are among the count, so they are "K of them", where "plus K"
+// read as more.
+func (e *ManifestStoredWhileResumingError) sent() string {
+	if e.Sent == 0 {
+		return "This run sent no PUT of a data object."
+	}
+	size := fmt.Sprintf("%d bytes", e.Bytes)
+	switch {
+	case e.Unknown == e.Sent:
+		size = "each of unknown size"
+	case e.Unknown > 0:
+		size = fmt.Sprintf("%d of them of unknown size, and %d bytes for the rest", e.Unknown, e.Bytes)
+	}
+	return fmt.Sprintf("This run sent PUTs for %d data object(s) under %s, %s. Those the stored manifest doesn't "+
+		"name stay billed.", e.Sent, strings.Join(e.Roots, " and "), size)
 }
 
 // Unwrap returns the write's error.

@@ -78,26 +78,59 @@ func TestManifestWriteFailed_TakenInAResume(t *testing.T) {
 // say of what a resume sent: the count, the bytes its own records know, how
 // many it doesn't know the size of, said as unknown, not as 0 bytes, and the
 // root their keys are under.
+//
+// Round 3, 3: those of unknown size are among the count, so it says "K of
+// them", not "plus K", which read as more. Round 3, 1: both commands it
+// names repeat the trust flags the run was given (Flags): without them,
+// verify --deep refuses a chain the run trusted, which reads as the files
+// not restoring.
 func TestStoredWhileResuming(t *testing.T) {
-	p := &Pipeline{config: &PipelineConfig{S3Bucket: "b", S3Prefix: "p", UploadID: "u", ResumeMode: true},
-		finalManifest: &manifest.Manifest{Prefix: "p", Chunks: []manifest.ChunkEntry{
-			{ID: 0, S3Key: "uploads/u/shard-0/chunk-0.tar.zst", CompressedSize: 10},
-			{ID: 1, S3Key: "uploads/u/shard-1/chunk-1.tar.zst", CompressedSize: 11}},
-			Files: []manifest.FileEntry{{Path: "x", S3Key: "p/uploads/u/files/x", Size: 5}}}}
-	p.uploadedKeys = []string{"uploads/u/shard-0/chunk-0.tar.zst", "uploads/u/shard-1/chunk-1.tar.zst",
-		"uploads/u/shard-1/chunk-2.tar.zst"} // the last, the run sent and records nothing of
-	err := p.storedWhileResuming("final manifest", manifest.ErrManifestExists)
-	var e *ManifestStoredWhileResumingError
-	require.ErrorAs(t, err, &e)
-	assert.Equal(t, 3, e.Sent)
-	assert.Equal(t, int64(21), e.Bytes)
-	assert.Equal(t, 1, e.Unknown)
-	assert.Equal(t, []string{"s3://b/p/uploads/u/"}, e.Roots)
-	assert.ErrorIs(t, err, manifest.ErrManifestExists)
-	assert.ErrorContains(t, err, "final manifest: a final manifest was stored at upload u's key while this resume ran")
-	assert.ErrorContains(t, err, "This run sent PUTs for 3 data object(s) under s3://b/p/uploads/u/, 21 bytes where "+
-		"its records know the size, plus 1 of unknown size. Those the stored manifest doesn't name stay billed. Check "+
-		"it with `cargoship verify --deep s3://b/p/uploads/u`: if that passes, `cargoship resume u` records the upload "+
-		"as complete; if it fails, the files it names won't restore from this upload")
+	const verify = " Those the stored manifest doesn't name stay billed. Check it with `cargoship verify --deep " +
+		"s3://b/p/uploads/u`: if that passes, `cargoship resume u` records the upload as complete; if it fails, " +
+		"the files it names won't restore from this upload"
+	for _, tc := range []struct {
+		name     string
+		uploaded []string
+		sent     string
+		unknown  int
+		bytes    int64
+	}{
+		{name: "some of unknown size",
+			uploaded: []string{"uploads/u/shard-0/chunk-0.tar.zst", "uploads/u/shard-1/chunk-1.tar.zst",
+				"uploads/u/shard-1/chunk-2.tar.zst"}, // the last, the run sent and records nothing of
+			sent: "This run sent PUTs for 3 data object(s) under s3://b/p/uploads/u/, 1 of them of unknown size, and " +
+				"21 bytes for the rest.", unknown: 1, bytes: 21},
+		{name: "none of unknown size",
+			uploaded: []string{"uploads/u/shard-0/chunk-0.tar.zst", "uploads/u/shard-1/chunk-1.tar.zst"},
+			sent:     "This run sent PUTs for 2 data object(s) under s3://b/p/uploads/u/, 21 bytes.", bytes: 21},
+		{name: "each of unknown size",
+			uploaded: []string{"uploads/u/shard-1/chunk-2.tar.zst"},
+			sent:     "This run sent PUTs for 1 data object(s) under s3://b/p/uploads/u/, each of unknown size.", unknown: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &Pipeline{config: &PipelineConfig{S3Bucket: "b", S3Prefix: "p", UploadID: "u", ResumeMode: true},
+				finalManifest: &manifest.Manifest{Prefix: "p", Chunks: []manifest.ChunkEntry{
+					{ID: 0, S3Key: "uploads/u/shard-0/chunk-0.tar.zst", CompressedSize: 10},
+					{ID: 1, S3Key: "uploads/u/shard-1/chunk-1.tar.zst", CompressedSize: 11}},
+					Files: []manifest.FileEntry{{Path: "x", S3Key: "p/uploads/u/files/x", Size: 5}}}}
+			p.uploadedKeys = tc.uploaded
+			err := p.storedWhileResuming("final manifest", manifest.ErrManifestExists)
+			var e *ManifestStoredWhileResumingError
+			require.ErrorAs(t, err, &e)
+			assert.Equal(t, len(tc.uploaded), e.Sent)
+			assert.Equal(t, tc.bytes, e.Bytes)
+			assert.Equal(t, tc.unknown, e.Unknown)
+			assert.Equal(t, []string{"s3://b/p/uploads/u/"}, e.Roots)
+			assert.ErrorIs(t, err, manifest.ErrManifestExists)
+			assert.ErrorContains(t, err, "final manifest: a final manifest was stored at upload u's key while this "+
+				"resume ran")
+			assert.ErrorContains(t, err, tc.sent+verify)
+			assert.NotContains(t, err.Error(), "plus")
 
+			e.Flags = " --trust-plaintext-manifest --trust-manifest-key 'k 1'"
+			assert.ErrorContains(t, e, "Check it with `cargoship verify --deep s3://b/p/uploads/u --trust-plaintext-"+
+				"manifest --trust-manifest-key 'k 1'`: if that passes, `cargoship resume u --trust-plaintext-manifest "+
+				"--trust-manifest-key 'k 1'` records the upload as complete")
+		})
+	}
 }

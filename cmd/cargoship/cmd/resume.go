@@ -786,9 +786,10 @@ func markRemovedStates(ctx context.Context, hostname func() (string, error), rem
 // The #3154 review, round 2: of a final manifest stored at the upload's key
 // as the resume ran, it added that advice, though a resume run again finds
 // that manifest and says the upload completed, which only verify --deep can
-// say. That error is returned as it is (storedWhileResuming).
+// say. That error is returned as it is (storedWhileResuming), with flags in
+// the commands it names (round 3, 1).
 func resumeFailure(warn io.Writer, uploadID, flags string, result *pipeline.Result) error {
-	if s := storedWhileResuming(result); s != nil {
+	if s := storedWhileResuming(result, flags); s != nil {
 		return s
 	}
 	if len(result.Errors) == 0 {
@@ -813,14 +814,22 @@ func resumeFailure(warn io.Writer, uploadID, flags string, result *pipeline.Resu
 // #3154). Each command that resumes returns it as it is: it says how to
 // judge that manifest, and a command's own advice to run the resume again
 // would have the resume say the upload completed, unjudged.
-func storedWhileResuming(result *pipeline.Result) error {
+//
+// The #3154 review, round 3, 1: with flags, the trust flags the resume was
+// given (resumeTrust), in the verify --deep and the resume it names. It was
+// returned before resumeFailure added them, so both were named bare, and the
+// verify refused the chain they trust, which read as the files not
+// restoring.
+func storedWhileResuming(result *pipeline.Result, flags string) error {
 	if result == nil {
 		return nil
 	}
 	for _, err := range result.Errors {
 		var s *pipeline.ManifestStoredWhileResumingError
 		if errors.As(err, &s) {
-			return s
+			named := *s
+			named.Flags = flags
+			return &named
 		}
 	}
 	return nil
@@ -828,10 +837,10 @@ func storedWhileResuming(result *pipeline.Result) error {
 
 // pipelineFailure is the error of an upload or create upload run whose
 // pipeline completed with errors, with what its cleanup left in S3 (#1359),
-// or a resume's of a final manifest stored while it ran, as it is
-// (storedWhileResuming).
-func pipelineFailure(result *pipeline.Result) error {
-	if s := storedWhileResuming(result); s != nil {
+// or a resume's of a final manifest stored while it ran, as it is, with
+// flags, the trust flags it was given (storedWhileResuming).
+func pipelineFailure(result *pipeline.Result, flags string) error {
+	if s := storedWhileResuming(result, flags); s != nil {
 		return s
 	}
 	if cerr := result.CleanupError(); cerr != nil {
@@ -1209,7 +1218,7 @@ func resumeGuards(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 // version, which refuses them (resumeTrustApplies).
 func resumeTrust(state *resume.UploadState, given prevFile) string {
 	prev := ""
-	if state.Settings != nil {
+	if state != nil && state.Settings != nil {
 		prev = state.Settings.PreviousUploadID
 	}
 	return resumeTrustFlags(prev, given.trust, given.trustKeys)

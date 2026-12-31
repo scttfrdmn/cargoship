@@ -113,8 +113,8 @@ func (f *lostManifestFixture) assertStoredWhileResuming(t *testing.T, u lostMani
 	if len(sent) == 0 {
 		assert.Contains(t, text, "This run sent no PUT of a data object")
 	} else {
-		assert.Contains(t, text, fmt.Sprintf("This run sent PUTs for %d data object(s) under %s/, %d bytes where "+
-			"its records know the size. Those the stored manifest doesn't name stay billed", len(sent), upload, size),
+		assert.Contains(t, text, fmt.Sprintf("This run sent PUTs for %d data object(s) under %s/, %d bytes. Those "+
+			"the stored manifest doesn't name stay billed", len(sent), upload, size),
 			"the run's records know every size, which is what S3 stores")
 	}
 	assert.NotContains(t, text, "of unknown size")
