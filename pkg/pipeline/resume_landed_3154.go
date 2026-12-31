@@ -7,14 +7,15 @@ import (
 
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // ManifestStoredWhileResumingError is the error of a resume whose
 // create-only write of the final manifest found a final manifest stored at
 // the upload's key while it ran (#3154). That one may be an earlier run's
 // write that S3 got without answering and stored late (#3136), another run
-// of the upload, or another writer's. The run keeps it and deletes nothing,
-// and its local state is kept.
+// of the upload, or another writer's. The run keeps it and deletes nothing
+// in S3, and leaves the local state as it found it (leaveStateAsFound).
 //
 // The #3154 review, round 2: a resume never judges a final manifest it
 // didn't write. Round 0 said the upload ID was taken by another upload;
@@ -47,18 +48,39 @@ type ManifestStoredWhileResumingError struct {
 	// space and its value quoted for the shell, which both commands the
 	// error names repeat (the #3154 review, round 3, 1): a verify --deep
 	// without them refuses the chain they trust, which reads as the files
-	// not restoring. The command that resumes sets them.
+	// not restoring. Round 4, 1: they are the run's own
+	// (PipelineConfig.TrustFlags), so each print of the error names them.
 	Flags string
+	// Local is whether this host had a local resume state of the upload
+	// when the run started, which the run keeps (the #3154 review, round
+	// 4, 2). With one, a verify --deep that passes is followed by the
+	// `cargoship resume` that reads it, which records the upload as
+	// complete. With none, the run leaves none, and nothing more needs
+	// running.
+	Local bool
+	// Remedy is what to do when verify --deep fails, so the files won't
+	// restore from this upload (remedy): store the source anew, with
+	// the command and the flags that keep its encryption, after removing
+	// the local state the run kept.
+	Remedy string
 }
 
 // Error says a final manifest was stored, that it is kept and the run
-// deletes nothing, what the run sent, and how to judge the upload.
+// deletes nothing in S3, what the run sent, and how to judge the upload:
+// verify --deep, and then, by whether it passes and the host had a local
+// state of the upload (Local), what to run.
 func (e *ManifestStoredWhileResumingError) Error() string {
+	deletes := "nothing"
+	passes := fmt.Sprintf("`cargoship resume %s%s` records the upload as complete", shellarg.Quote(e.UploadID), e.Flags)
+	if !e.Local {
+		deletes = "nothing in S3. This host had no local resume state of the upload, and the run leaves none"
+		passes = "the upload is complete as stored, and nothing more needs running"
+	}
 	return fmt.Sprintf("%s: a final manifest was stored at upload %s's key while this resume ran: an earlier run's "+
 		"write that S3 stored late, another run of this upload, or another writer. It is kept, and this run deletes "+
-		"nothing. %s Check it with `cargoship verify --deep %s%s`: if that passes, `cargoship resume %s%s` records "+
-		"the upload as complete; if it fails, the files it names won't restore from this upload: %v", e.What,
-		e.UploadID, e.sent(), shellarg.Quote(e.Upload), e.Flags, shellarg.Quote(e.UploadID), e.Flags, e.Err)
+		"%s. %s Check it with `cargoship verify --deep %s%s`: if that passes, %s; if it fails, the files it names "+
+		"won't restore from this upload, so %s: %v", e.What, e.UploadID, deletes, e.sent(), shellarg.Quote(e.Upload),
+		e.Flags, passes, e.Remedy, e.Err)
 }
 
 // sent says what the run sent. The #3154 review, round 3, 3: those of
@@ -84,10 +106,14 @@ func (e *ManifestStoredWhileResumingError) Unwrap() error { return e.Err }
 
 // storedWhileResuming is manifestWriteError's error for a resume whose
 // write of the final manifest, what, failed with err, as a final manifest
-// was stored at the key (ManifestStoredWhileResumingError).
+// was stored at the key (ManifestStoredWhileResumingError). The #3154
+// review, round 4: complete as it is built, with the run's trust flags and
+// whether the host had a local state of the upload, so each print of it is
+// the same.
 func (p *Pipeline) storedWhileResuming(what string, err error) error {
 	e := &ManifestStoredWhileResumingError{What: what, UploadID: p.config.UploadID, Err: err,
-		Upload: "s3://" + p.config.S3Bucket + "/" + manifest.UploadsPrefix(p.config.S3Prefix) + p.config.UploadID}
+		Upload: "s3://" + p.config.S3Bucket + "/" + manifest.UploadsPrefix(p.config.S3Prefix) + p.config.UploadID,
+		Flags:  p.config.TrustFlags, Local: p.stateBefore, Remedy: p.remedy()}
 	sizes := recordedSizes(p.GetManifest(), p.config.S3Prefix, p.config.S3Bucket)
 	dir := "uploads/" + p.config.UploadID + "/"
 	for _, key := range p.sentObjectKeys() {
@@ -107,6 +133,52 @@ func (p *Pipeline) storedWhileResuming(what string, err error) error {
 		e.Roots = []string{e.Upload + "/"}
 	}
 	return e
+}
+
+// remedy is what a resume whose upload doesn't restore from the final
+// manifest stored at its key does instead (ManifestStoredWhileResumingError.
+// Remedy): store the source anew, with the flags that keep its encryption.
+// An upload's is a new `cargoship upload`, and a sync's a `cargoship sync
+// --force`, which reuses nothing stored before, with the trust flags its
+// version chain takes. A ghostship cycle's is the agent's next cycle (as
+// namedRemedy says). The local state the run kept goes first, by `cargoship
+// resume clean`: a run that found it would resume the upload, and say it
+// already completed.
+func (p *Pipeline) remedy() string {
+	c := p.config
+	dest := "s3://" + c.S3Bucket
+	if c.S3Prefix != "" {
+		dest += "/" + c.S3Prefix
+	}
+	at := shellarg.Quote(c.SourcePath) + " " + shellarg.Quote(dest)
+	var remedy string
+	switch c.SyncCycle {
+	case resume.CycleGhostship:
+		remedy = "the agent's next cycle starts afresh"
+	case resume.CycleSync:
+		remedy = "store the source as a full version with `cargoship sync " + at + " --force" + c.encryptionFlags() +
+			c.TrustFlags + "`"
+	default:
+		remedy = "store the source as a new upload with `cargoship upload " + at + c.encryptionFlags() + "`"
+	}
+	if p.stateBefore {
+		remedy = "remove its local resume state with `cargoship resume clean " + shellarg.Quote(c.UploadID) + "`, and " +
+			remedy
+	}
+	return remedy
+}
+
+// encryptionFlags are the flags, each with a leading space, that store an
+// upload under c's encryption: its KMS key, and an encrypted manifest.
+func (c *PipelineConfig) encryptionFlags() string {
+	var flags string
+	if k := c.dataKMSKeyID(); k != "" {
+		flags += " --kms-key-id " + shellarg.Quote(k)
+	}
+	if c.EncryptManifest {
+		flags += " --encrypt-manifest"
+	}
+	return flags
 }
 
 // sentObjectKeys returns the key of every data object this run sent a PUT

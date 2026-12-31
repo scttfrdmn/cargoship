@@ -176,8 +176,8 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			},
 		},
 
-		errors: []error{},
-
+		errors:      []error{},
+		stateBefore: resume.StateExists(config.ResumeUploadID), // #3154 review, round 4: before this run saves one
 		firstStored: make(chan struct{}),
 		saversStop:  make(chan struct{}),
 	}
@@ -1917,33 +1917,32 @@ func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent
 	// #1899: every file was stored, and nothing is at the manifest's key, so
 	// the run keeps what a resume needs to write it, as a failed chunk's run
 	// does. Not under another upload's ID (storedOther): its partial manifest
-	// and local state are that upload's. The #3154 review, round 3, 2: but a
-	// resume's ID is its upload's own, and its error names `cargoship
-	// resume`, which reads the local state (keepStateToJudge).
+	// and local state are that upload's. The #3154 review, round 4, 2: a
+	// resume's ID is its upload's own, and it leaves the local state as it
+	// found it (leaveStateAsFound).
 	switch {
 	case stored == storedNone:
 		p.keepResumeState(ctx, true)
 	case errors.As(err, new(*ManifestStoredWhileResumingError)):
-		p.keepStateToJudge()
+		p.leaveStateAsFound(result)
 	}
 }
 
-// keepStateToJudge saves the local state of a resume whose final manifest's
-// write found one stored at the upload's key (ManifestStoredWhileResumingError),
-// so the `cargoship resume <id>` its error names, once verify --deep passes,
-// finds it and records the upload as complete (the #3154 review, round 3,
-// 2). Only a run that found nothing at the key saved it (keepResumeState),
-// and a resume whose savers lost their first save to the final write, as one
-// on a host with no state of the upload that has nothing left to store does,
-// had none: that command said "failed to load upload state". It saves
-// nothing else, and deletes nothing.
-func (p *Pipeline) keepStateToJudge() {
-	if !p.config.EnableLocalState || p.uploadState == nil {
+// leaveStateAsFound leaves the local state of a resume whose final
+// manifest's write found one stored at the upload's key
+// (ManifestStoredWhileResumingError) as it was before the run (the #3154
+// review, round 4, 2). One that was on this host is kept, and the error
+// names the `cargoship resume <id>` that reads it. On a host that had none,
+// the state this run's savers saved is removed, as a fresh run's cleanup
+// removes its own (#1244, Result.ResumeStateRemoved): an `upload --resume`
+// that found it said the upload "already completed", which only verify
+// --deep can say. Round 3 saved one there, so that it did.
+func (p *Pipeline) leaveStateAsFound(result *Result) {
+	if p.stateBefore || p.uploadState == nil {
 		return
 	}
-	if err := p.saveLocalState(); err != nil {
-		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Warning: failed to save the local resume state: %v\n", err)
-	}
+	p.deleteLocalState()
+	p.resumeStateRemoved, result.ResumeStateRemoved = true, true
 }
 
 // manifestWriteStored is what is at the final manifest's key after its

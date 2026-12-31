@@ -1637,8 +1637,9 @@ Examples:
 				pipelineConfig.ResumeMode = true
 				pipelineConfig.ResumeUploadID = resumeUploadID
 				// #2202: and the provenance it was started with, unless this
-				// run extracted its own.
-				pipeline.KeepRecordedProvenance(pipelineConfig, resumed)
+				// run extracted its own. #3154 review, round 4: and the trust
+				// flags this run was given (keepResumedRun).
+				keepResumedRun(pipelineConfig, resumed, prevFile{trust: trustPlaintext, trustKeys: trustKeys})
 				// #2386: the frame size resumeChunkSettings kept is the
 				// state's, or the default for one below the minimum, which
 				// is warned of once the pipeline is set up (#2100 review).
@@ -1860,8 +1861,8 @@ Examples:
 				}
 				// #1359: and what the cleanup left in S3, however many errors
 				// there are. #3154: a resume's error of a manifest stored while
-				// it ran as it is, with the trust flags it was given.
-				return pipelineFailure(result, resumeTrust(resumed, prevFile{trust: trustPlaintext, trustKeys: trustKeys}))
+				// it ran as it is.
+				return pipelineFailure(result)
 			}
 
 			// #246: record this upload's cost against its project budget so

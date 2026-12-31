@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -120,6 +121,11 @@ func (f *lostManifestFixture) assertStoredWhileResuming(t *testing.T, u lostMani
 	assert.NotContains(t, text, "of unknown size")
 	assert.Contains(t, text, "Check it with `cargoship verify --deep "+upload+"`: if that passes, `cargoship resume "+
 		u.uploadID+"` records the upload as complete; if it fails, the files it names won't restore from this upload")
+	// Round 4, 2: the host had the upload's local state, which is kept, and
+	// goes before a new upload of the source.
+	assert.Contains(t, text, "won't restore from this upload, so remove its local resume state with `cargoship resume "+
+		"clean "+u.uploadID+"`, and store the source as a new upload with `cargoship upload "+
+		shellarg.Quote(u.src)+" "+shellarg.Quote("s3://"+f.bucket+"/"+u.prefix)+"`: ")
 	for _, judged := range []string{"the upload is complete", "Run the resume again", "taken by another upload",
 		"the upload's own", "holds the bytes it records"} {
 		assert.NotContains(t, text, judged, "a resume doesn't judge a manifest it didn't write")

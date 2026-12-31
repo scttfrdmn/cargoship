@@ -412,6 +412,11 @@ type Pipeline struct {
 	// resume state (Result.ResumeStateRemoved); set and read on Run's
 	// goroutine.
 	resumeStateRemoved bool
+	// stateBefore is set when a local resume state of the upload a resume
+	// continues was on this host when the run started (#3154 review, round
+	// 4), whatever it records: the run keeps it, so the `cargoship resume`
+	// a ManifestStoredWhileResumingError names reads one.
+	stateBefore bool
 	// #1440: stored chunks a resume uploaded again, left out of the final
 	// manifest and deleted once it is stored. #1959: and those holding only
 	// files the source no longer has, and the direct files' entries it left
@@ -630,6 +635,14 @@ type PipelineConfig struct {
 	// once a re-read of its files finds their bytes unchanged (#2369).
 	ResumeMode     bool
 	ResumeUploadID string // Upload ID to resume (empty = auto-detect)
+	// TrustFlags are the trust flags the command that resumes was given,
+	// each with a leading space and its value quoted for the shell, as
+	// `cargoship resume` takes them: " --trust-plaintext-manifest",
+	// " --trust-manifest-key K". The commands a resume's error names repeat
+	// them (ManifestStoredWhileResumingError): a verify --deep without them
+	// refuses the chain they trust, which reads as the files not restoring
+	// (#3154). Empty for a command that takes none.
+	TrustFlags string
 	// transferModeKept is set by KeepTransferMode: the resume state or the
 	// partial manifest said how the upload stores its files (#1359).
 	transferModeKept bool
@@ -819,7 +832,10 @@ type Result struct {
 	// ResumeStateRemoved is set when the run's failure cleanup removed the
 	// upload's local resume state, as a fresh run's does (#1244), so no
 	// `cargoship resume` can continue the upload (#2880 review, round 6). A
-	// resumed run's cleanup keeps it.
+	// resumed run's cleanup keeps it. #3154 review, round 4: also when a
+	// resume on a host that had no local state of the upload found a final
+	// manifest stored at its key while it ran, and removed the state it saved
+	// itself (ManifestStoredWhileResumingError).
 	ResumeStateRemoved bool
 	// StoredByClass is what the run stored in each storage class, counting what
 	// a resume found already stored (#1497). With --auto-tier the chunks, or the
