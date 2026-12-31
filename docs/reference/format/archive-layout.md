@@ -453,8 +453,11 @@ See the [Manifest schema](/reference/format/manifest) for the JSON structure and
 
 ## Manual extraction with standard tools
 
-Because the format is open, you can recover data with `aws`, `gzip`, `zstd`, and
-`tar` alone. zstd isn't preinstalled on macOS (`brew install zstd`).
+Because the format is open, you can recover data from an upload with an
+unencrypted manifest with `aws`, `gzip`, `zstd`, and `tar` alone. An encrypted
+manifest also needs its KMS key and an AES-256-GCM decrypt; see
+[Encryption](/reference/format/encryption). zstd isn't preinstalled on macOS
+(`brew install zstd`).
 
 ```bash
 # 1. Fetch and read the manifest (gzip, not zstd)
@@ -480,4 +483,5 @@ Some archives need more:
   in order. The upload commands don't split files, so their archives have none.
   See [Split files](/reference/format/split-files).
 - **Encrypted manifests** (`manifest.encrypted.json.gz`) need `kms:Decrypt` on the
-  upload's key; see [Encryption](/reference/format/encryption).
+  upload's key and an AES-256-GCM decrypt; see
+  [Encryption](/reference/format/encryption).

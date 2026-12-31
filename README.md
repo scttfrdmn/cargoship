@@ -10,15 +10,16 @@
 [![Real-S3 verification](https://github.com/scttfrdmn/cargoship/actions/workflows/real-aws-integration.yml/badge.svg)](https://cargoship.app/project/verification-reports)
 [![License](https://img.shields.io/github/license/scttfrdmn/cargoship)](LICENSE)
 
-Your data will come back. You can prove it. You don't need CargoShip to recover
-it.
+Your data will come back. You can prove it. With an unencrypted manifest, you
+don't need CargoShip to recover it.
 
 CargoShip archives large directory trees to Amazon S3 in an open format: `tar.zst`
 objects and a documented JSON manifest that, by default, records a SHA-256 for
 every file and chunk. `cargoship verify --deep` re-reads the stored bytes and
 checks them against those hashes, and `cargoship restore` checks each file as it
 writes it, whether that's one file or the whole tree. Without CargoShip, `gunzip`,
-`jq`, `tar` and `zstd` get the data back (see
+`jq`, `tar` and `zstd` get the data back from an upload with an unencrypted
+manifest; an encrypted one also needs its KMS key (see
 [Safety and portability](#safety-and-portability)). It is built for research and
 technical datasets with many files, where one-to-one copy tools make an S3 request
 per file, give weak recovery guarantees, or make storage costs hard to predict.
@@ -182,12 +183,13 @@ CargoShip only reads your source files. The one exception is
 `upload --generate-dvc-files`, which writes `.dvc` files into the source
 directory unless you pass `--dvc-output-dir`.
 
-Archives use the open `tar.zst` format alongside a JSON manifest, so your data
-stays recoverable with standard tools even without CargoShip installed: `gunzip`
-the manifest, read it with `jq`, then unpack the chunks with `tar` and `zstd`.
-A small upload's files are stored as plain objects. An encrypted manifest
+Archives use the open `tar.zst` format alongside a JSON manifest, so an upload
+with an unencrypted manifest stays recoverable with standard tools even without
+CargoShip installed: `gunzip` the manifest, read it with `jq`, then unpack the
+chunks with `tar` and `zstd`. An encrypted manifest
 (`upload --encrypt-manifest`) also needs its KMS key and an AES-256-GCM decrypt;
-see [Encryption](https://cargoship.app/reference/format/encryption). No file is split: one larger than the chunk size gets a chunk
+see [Encryption](https://cargoship.app/reference/format/encryption). A small
+upload's files are stored as plain objects. No file is split: one larger than the chunk size gets a chunk
 of its own, so each file comes out of one object whole. By default
 the manifest records a SHA-256 for every chunk and file, so
 `cargoship verify --deep` can prove the stored bytes are intact and
@@ -238,9 +240,8 @@ Full documentation lives at **[cargoship.app](https://cargoship.app)**.
 ## Project status and license
 
 CargoShip is at **v0.57.0** and is alpha. Until beta, a release may refuse data
-written by an older one; when it does, it says so in one message that names the
-release to restore that data with. CLI behaviour can also change between minor
-releases. Before you upgrade, read [Upgrading](docs/start/upgrading.md). The
+written by an older one; read [Upgrading](docs/start/upgrading.md) before you
+upgrade. CLI behaviour can also change between minor releases. The
 [maturity page](https://cargoship.app/project/maturity) says what is stable and
 what is still evolving. To report a security issue, see [SECURITY.md](SECURITY.md).
 

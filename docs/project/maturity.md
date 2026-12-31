@@ -55,7 +55,7 @@ it (and CI enforces those citations resolve) on the
 
 | Capability | Status | What that means |
 |-----------|--------|-----------------|
-| **Archive & manifest format** | **Stable** | Documented in the [format spec](/reference/format/). Manifest is `v2.3`; `v2.2`/`v2.1`/`v2.0` remain readable. Backward-readable across the versions the spec states — your archives don't become unreadable on upgrade. |
+| **Archive & manifest format** | **Stable** | Documented in the [format spec](/reference/format/). Manifest is `v2.3`; `v2.2`/`v2.1`/`v2.0` remain readable. From beta on, once the format is frozen, your archives won't become unreadable on upgrade; until then, a release may refuse data written by an older one (see [Upgrading](/start/upgrading)). |
 | **Core upload / verify / restore** | **Stable** | The canonical `cargoship upload`, `verify`, `download`, and `restore` paths are covered by integration + regression tests. |
 | **Cost, budget & lifecycle** | **Stable** | Estimation, budgets/quotas, and lifecycle commands are established. |
 | **Pricing: contract pricing, GDEW, net enforcement** | **Beta** | New in v0.49.0: discounts, price overrides and the GDEW egress waiver under `cost_control.pricing`, with budgets enforced on net. `cost benchmark-compare` has applied the contract to storage and PUT requests since v0.51.0 ([#1449](https://github.com/scttfrdmn/cargoship/issues/1449)). The keys may change between minor releases. See [How CargoShip prices](/guides/cost/pricing). |
@@ -70,10 +70,12 @@ it (and CI enforces those citations resolve) on the
 
 ## Guarantees
 
-- **Archive compatibility** — archives written by a given release stay readable by
-  later releases within the format-version guarantees in the spec. This is the
-  guarantee that matters most for archival software, and it's the one we hold
-  most firmly.
+- **Archive compatibility** — from beta on, once the format is frozen, archives
+  written by a given release stay readable by later releases within the
+  format-version guarantees in the spec. Until beta, a release may refuse data
+  written by an older one; the [upgrading page](/start/upgrading) says which.
+  This is the guarantee that matters most for archival software, and it's the
+  one we will hold most firmly.
 - **Versioning** — while pre-1.0, a minor release (`0.Y.0`) may change behaviour;
   each change is listed under "Behaviour changes" in the changelog and on the
   [upgrading page](/start/upgrading). A patch release (`0.Y.Z`) carries fixes, but

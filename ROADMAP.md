@@ -12,9 +12,12 @@ feedback and development progress.
 ## Guiding goal
 
 CargoShip's first priority is trust: byte-exact, verifiable round-trips, and
-data that can be recovered without CargoShip. Speed and cost in S3 requests and
-dollars come after that. Every performance and cost feature is measured against
-`aws s3 cp` / `s5cmd` / `rclone`, and each claim is scoped to what was measured;
+data that can be recovered without CargoShip when its manifest is unencrypted (an
+encrypted one also needs its KMS key; see
+[Encryption](https://cargoship.app/reference/format/encryption)). Speed and cost
+in S3 requests and dollars come after that. The head-to-head benchmark measures
+CargoShip against `s5cmd`, `rclone` and a `tar` + `zstd` + `aws s3 cp` pipeline;
+a per-file `aws s3 cp` run is planned. Each claim is scoped to what was measured;
 see the [capability matrix](https://cargoship.app/project/verification) and the
 [benchmarks](https://cargoship.app/reference/benchmarks). On a many-small-file
 corpus (5,000 files, 9.9 MB, one run on 2026-09-11) CargoShip was the fastest

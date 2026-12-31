@@ -66,7 +66,7 @@ features:
     linkText: Learn more
 ---
 
-Your data will come back. You can prove it. You don't need CargoShip to recover it.
+Your data will come back. You can prove it. With an unencrypted manifest, you don't need CargoShip to recover it.
 
 CargoShip archives large directory trees to Amazon S3 in an open format: `tar.zst`
 objects and a documented JSON manifest that, by default, records a SHA-256 for

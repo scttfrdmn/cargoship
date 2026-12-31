@@ -144,9 +144,11 @@ s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718/
   example `s3://my-bucket/archives/writers/lab-nas-1/uploads/…`.
 
 This layout is a documented, open format — see the
-[Archive & Manifest Format Spec](/reference/format/). You can extract your data
-with standard tools even if CargoShip isn't installed: `gunzip` the manifest, then
-unpack the chunks with `tar` and `zstd`.
+[Archive & Manifest Format Spec](/reference/format/). With an unencrypted
+manifest, you can extract your data with standard tools even if CargoShip isn't
+installed: `gunzip` the manifest, then unpack the chunks with `tar` and `zstd`.
+An encrypted manifest also needs its KMS key and an AES-256-GCM decrypt; see
+[Encryption](/reference/format/encryption).
 
 ## Why sharding matters
 

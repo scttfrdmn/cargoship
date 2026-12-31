@@ -9,8 +9,8 @@ The format is **open, transparent, and portable** by design. Every chunk can be
 extracted with standard `tar` and `zstd`, every direct-upload object is the file
 itself, and every upload is described by a gzip-compressed JSON manifest you can
 parse with any language. Reading your data doesn't depend on CargoShip being
-installed, with one exception: an `--encrypt-manifest` manifest needs AWS KMS to
-decrypt.
+installed, with one exception: an `--encrypt-manifest` manifest needs its KMS key
+and an AES-256-GCM decrypt; see [Encryption](/reference/format/encryption).
 
 ::: tip This spec describes the wire format, not the CLI
 For command behavior and flags, see the [Command reference](/reference/commands/upload).

@@ -58,7 +58,8 @@ manifest.
 **CargoShip** — the right choice when you have **large trees of many files** to
 land in S3 as compressed, indexed, integrity-checked archives, want to **estimate
 cost first**, need **selective restore without downloading everything**, and care
-that the result stays **readable with standard tools**. Its sweet spot is research
+that the result stays **readable with standard tools** (given an unencrypted
+manifest; see [Encryption](/reference/format/encryption)). Its sweet spot is research
 and technical datasets (genomics, imaging, sensor, analytics output) and bulk
 archival — cases where per-file copy tools create excessive requests, give weak
 recovery guarantees, or make cost hard to predict.
