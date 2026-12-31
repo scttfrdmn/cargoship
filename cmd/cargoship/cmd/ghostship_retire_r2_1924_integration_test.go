@@ -190,7 +190,8 @@ func TestRetireCycleStates_LeavesAStateSavedLately(t *testing.T) {
 // TestRetireCycleStates_Mutants pins three of retireCycleStates' choices,
 // each of which a test passed without (#1924 review round 2, N1): a dry run
 // retires nothing, an upload that stored nothing isn't recorded, and one
-// whose listing fails is.
+// whose listing fails is. The #3177 review, round 3, 3: with no delete
+// advised for it, as it isn't among those retired, and the failure named.
 func TestRetireCycleStates_Mutants(t *testing.T) {
 	e := newUploadEmulator(t)
 	now := time.Now()
@@ -239,10 +240,11 @@ func TestRetireCycleStates_Mutants(t *testing.T) {
 				deleted = append(deleted, id)
 				return nil
 			})
-		assert.Empty(t, errs)
+		require.Len(t, errs, 1, "the listing's failure is named")
+		assert.ErrorContains(t, errs[0], "NoSuchBucket")
 		assert.Equal(t, []string{"unlisted"}, deleted)
-		require.Len(t, retired, 1, "it may have stored something, so it is recorded, and checked again later")
-		require.Len(t, u.Uploads, 1)
+		assert.Empty(t, retired, "no delete is advised for an upload no listing saw")
+		require.Len(t, u.Uploads, 1, "it may have stored something, so it is recorded, and checked again later")
 		assert.Equal(t, "cargoship-test-1924-missing", u.Uploads[0].Bucket)
 	})
 }

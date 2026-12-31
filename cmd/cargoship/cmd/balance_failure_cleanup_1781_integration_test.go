@@ -39,6 +39,10 @@ type balanceFaults struct {
 	manifestReplies []int
 	missingReadBack bool // answer every read of a manifest with 404
 	failDeletes     bool // fail every delete of a new chunk
+	// noReadETag has the read the balance plans from give no ETag, as a
+	// store that gives none does (#1852), so its manifest write is a plain
+	// one (the #3177 review, round 3, 1).
+	noReadETag bool
 
 	// afterChunkPut is called after the Nth new chunk is stored, with N.
 	afterChunkPut func(n int)
@@ -172,6 +176,9 @@ func (e *uploadEmulator) rebalanceWith(t *testing.T, ctx context.Context, f *bal
 	})
 	m, src, err := readBalanceManifest(context.Background(), e.s3, e.kms, e.bucket, prefix, id)
 	require.NoError(t, err)
+	if f.noReadETag {
+		src.ETag = ""
+	}
 
 	threshold, yes, tag := balanceThreshold, balanceYes, balanceTagChunks
 	t.Cleanup(func() { balanceThreshold, balanceYes, balanceTagChunks = threshold, yes, tag })

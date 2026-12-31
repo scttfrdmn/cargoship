@@ -53,15 +53,27 @@ func (l *lateBalanceManifest) RoundTrip(r *http.Request) (*http.Response, error)
 // land stores the write l held.
 func (l *lateBalanceManifest) land(t *testing.T) {
 	t.Helper()
-	l.mu.Lock()
-	held := l.held
-	l.mu.Unlock()
-	require.NotNil(t, held, "the balance must have sent its manifest's write")
+	require.Equal(t, http.StatusOK, l.send(t), "the held write is stored late")
+}
+
+// send sends the write l held on to S3, and returns S3's status.
+func (l *lateBalanceManifest) send(t *testing.T) int {
+	t.Helper()
+	held := l.write(t)
 	resp, err := l.next.RoundTrip(held)
 	require.NoError(t, err)
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
-	require.Equal(t, http.StatusOK, resp.StatusCode, "the held write is stored late")
+	return resp.StatusCode
+}
+
+// write is the write l held.
+func (l *lateBalanceManifest) write(t *testing.T) *http.Request {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	require.NotNil(t, l.held, "the balance must have sent its manifest's write")
+	return l.held
 }
 
 // TestBalance_AnUnansweredManifestWriteSaysWhatItLeaves pins the #3177
@@ -75,13 +87,30 @@ func (l *lateBalanceManifest) land(t *testing.T) {
 // each, and the root they are under, from what the run wrote and planned.
 // Whichever way the write goes, what is left named by no manifest is what
 // the error said, and a balance again, the way on, deletes none of it.
+//
+// Round 3, 1: a balance again is the way on at once only when the write
+// was conditional on the manifest the run read, as S3 then refuses it once
+// that balance has stored its own, so it can't name the chunks that one
+// deleted. A plain write, as a store that gave no ETag for the read makes,
+// may land over it, so the error says to wait until it can't land first.
+// Round 3, 2: what the run vacated is said as what the delete after a
+// stored manifest would remove, so a chunk another upload names, as a
+// version a prune compacted does, isn't said to be named by none.
 func TestBalance_AnUnansweredManifestWriteSaysWhatItLeaves(t *testing.T) {
 	for i, tc := range []struct {
 		name  string
 		lands bool
+		// landsAfter has the write land once a balance again has stored its
+		// manifest.
+		landsAfter bool
+		plain      bool // the read gives no ETag, so the write is a plain one
+		shared     bool // another upload names the chunk the run vacates
 	}{
 		{name: "the write lands after the run", lands: true},
 		{name: "the write never lands"},
+		{name: "the write lands after a balance again", landsAfter: true},
+		{name: "a plain write", lands: true, plain: true},
+		{name: "another upload names the chunk the run vacates", lands: true, shared: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
@@ -99,9 +128,12 @@ func TestBalance_AnUnansweredManifestWriteSaysWhatItLeaves(t *testing.T) {
 				}
 			}
 			require.Len(t, chunks, 1, "one chunk, which the rebalance vacates")
+			if tc.shared {
+				shareChunks3177(t, e, prefix, id)
+			}
 			manifestKey := manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ)
 			late := &lateBalanceManifest{next: http.DefaultTransport, key: manifestKey}
-			out, err := e.rebalanceThrough(t, &balanceFaults{next: late}, prefix, id)
+			out, err := e.rebalanceThrough(t, &balanceFaults{next: late, noReadETag: tc.plain}, prefix, id)
 			require.Error(t, err, out)
 			t.Logf("error: %v", err)
 			assertKeptChunksWayOn(t, err)
@@ -112,12 +144,31 @@ func TestBalance_AnUnansweredManifestWriteSaysWhatItLeaves(t *testing.T) {
 				newBytes += e.sizeOf(t, k)
 			}
 			root := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id + "/"
+			vacated := fmt.Sprintf("the 1 chunk(s) this run vacated that no other upload names (%d bytes)",
+				vacatedBytes)
+			if tc.shared {
+				vacated = "none: another upload names, or may own, each chunk this run vacated"
+			}
 			assert.ErrorContains(t, err, fmt.Sprintf("This balance deletes nothing, so what it leaves under %s that "+
-				"no manifest names, billed, depends on the write: if S3 stores it, the 1 chunk(s) this run vacated "+
-				"(%d bytes); if it doesn't, the %d new chunk(s) it wrote (%d bytes)", root, vacatedBytes,
-				len(newChunks), newBytes))
-			for _, gone := range []string{"Run balance again once", "removes what", "cargoship delete"} {
+				"no manifest names, billed, depends on the write: if S3 stores it, %s; if it doesn't, the %d new "+
+				"chunk(s) it wrote (%d bytes)", root, vacated, len(newChunks), newBytes))
+			for _, gone := range []string{"removes what", "cargoship delete"} {
 				assert.NotContains(t, err.Error(), gone, "no cleanup is promised, and no delete advised")
+			}
+			conditional := "Run balance again to rebalance the upload from the manifest stored then: this write " +
+				"was conditional on the manifest this run read"
+			wait := "Run balance again once nothing under " + root + " has been written for 15 minutes, when " +
+				"the write has landed or never will"
+			if tc.plain {
+				assert.Empty(t, late.write(t).Header.Get("If-Match"), "the write is a plain one")
+				assert.ErrorContains(t, err, "This write was a plain one, as S3 gave no ETag for the manifest this "+
+					"run read, so it may still land and replace the manifest a balance again stores")
+				assert.ErrorContains(t, err, wait)
+				assert.NotContains(t, err.Error(), conditional)
+			} else {
+				assert.NotEmpty(t, late.write(t).Header.Get("If-Match"), "the write is conditional")
+				assert.ErrorContains(t, err, conditional)
+				assert.NotContains(t, err.Error(), "Run balance again once")
 			}
 			assert.Subset(t, e.keys(t, prefix), append(chunks, newChunks...), "the run deleted nothing")
 
@@ -125,9 +176,14 @@ func TestBalance_AnUnansweredManifestWriteSaysWhatItLeaves(t *testing.T) {
 				late.land(t)
 			}
 			left := e.unnamedChunks(t, prefix, id)
-			if tc.lands {
+			switch {
+			case tc.shared:
+				assert.ElementsMatch(t, chunks, left, "the manifest stored names the chunk the run vacated no more")
+				assert.Contains(t, e.chunksNamedBy(t, prefix, sharedID3177), chunks[0], "but another upload does")
+				left = nil
+			case tc.lands:
 				assert.ElementsMatch(t, chunks, left, "what no manifest names is the chunk the run vacated")
-			} else {
+			default:
 				assert.ElementsMatch(t, newChunks, left, "what no manifest names is the new chunks")
 			}
 
@@ -136,6 +192,10 @@ func TestBalance_AnUnansweredManifestWriteSaysWhatItLeaves(t *testing.T) {
 			url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
 			out, err = runOut(t, NewBalanceCmd(), url, "--execute", "--yes", "--region", testRegion)
 			require.NoError(t, err, out)
+			if tc.landsAfter {
+				assert.Equal(t, http.StatusPreconditionFailed, late.send(t),
+					"S3 refuses the conditional write once a balance again has stored its manifest")
+			}
 			assert.Subset(t, e.keys(t, prefix), left, "a balance again deletes none of it")
 			e.requireChunksStored(t, prefix, id)
 
@@ -153,4 +213,39 @@ func TestBalance_AnUnansweredManifestWriteSaysWhatItLeaves(t *testing.T) {
 			assert.Equal(t, files, n, "the upload restores")
 		})
 	}
+}
+
+// sharedID3177 is the upload shareChunks3177 stores.
+const sharedID3177 = "20261231-3177000000000000"
+
+// shareChunks3177 stores, under prefix, the manifest of another upload,
+// sharedID3177, that names each chunk of upload id at its key, as a version
+// a prune compacted names its pruned ancestors' chunks.
+func shareChunks3177(t *testing.T, e *uploadEmulator, prefix, id string) {
+	t.Helper()
+	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+	require.NoError(t, err)
+	for i := range m.Chunks {
+		m.Chunks[i].S3Key = manifest.ResolveObjectKey(m.Prefix, m.Bucket, m.Chunks[i].S3Key)
+	}
+	for i := range m.Files {
+		if m.Files[i].S3Key != "" {
+			m.Files[i].S3Key = manifest.ResolveObjectKey(m.Prefix, m.Bucket, m.Files[i].S3Key)
+		}
+	}
+	m.UploadID = sharedID3177
+	require.NoError(t, m.UploadToS3(context.Background(), e.s3, true))
+}
+
+// chunksNamedBy returns the keys of the chunks the stored manifest of upload
+// id under prefix names.
+func (e *uploadEmulator) chunksNamedBy(t *testing.T, prefix, id string) []string {
+	t.Helper()
+	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+	require.NoError(t, err)
+	keys := make([]string, 0, len(m.Chunks))
+	for _, c := range m.Chunks {
+		keys = append(keys, manifest.ResolveObjectKey(m.Prefix, m.Bucket, c.S3Key))
+	}
+	return keys
 }
