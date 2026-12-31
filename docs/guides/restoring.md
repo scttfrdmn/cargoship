@@ -199,6 +199,19 @@ Linux filesystem) to keep both, or pass `--newest-name-wins` to restore the newe
 version's file and leave the older one out. The summary then lists every name
 that was left out.
 
+Since v0.58.0 the checks a restore makes before it fetches anything leave such
+an older name out first, as the restore does: it isn't listed as a file that
+will fail, or that `--skip-existing` keeps
+([#3185](https://github.com/scttfrdmn/cargoship/issues/3185)). A restore that
+isn't a dry run asks the destination whether it ignores case and normalization
+before those checks, and the restore decides by the same answers. The files it
+makes to ask are removed. A `--dry-run` writes nothing at the destination, so
+it can't ask: it leaves out only a name that every answer leaves out, and its
+lists can name both the older and the newer name where the destination's case
+or normalization decides. So can those of a restore whose destination isn't
+there yet. Before, the checks judged the older name too, so a restore could list
+it as a file that will fail and then leave it out, and exit `0`.
+
 On Windows, two names that differ only in trailing dots or spaces
 (`report.txt` and `report.txt.`, or `d/f.txt` and `d./f.txt`) are one file,
 since Windows drops a name's trailing dots and spaces. A Linux or macOS source

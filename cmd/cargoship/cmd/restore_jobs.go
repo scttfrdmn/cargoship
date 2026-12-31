@@ -1214,7 +1214,7 @@ again once the destination can be written, or to another destination with
 				// sends no request. #2475: BatchRestore keeps those files,
 				// and reads none of them: one gone while the HEADs ran
 				// fails, unread, as its object may not have been judged.
-				skipped := se.SkippedTargets(targets, job.OutputDir)
+				skipped := se.ProbeDestination(targets, job.OutputDir).SkippedTargets(targets, job.OutputDir) // #3185
 				judged = judgeDownload(ctx, termsafe.Stdout(), chunkRestorer(s3Client, job.RestoreDays, se, storage), storage, bucket,
 					job, keysPast(se, targets, merged, skipped))
 				retryable = filesReading(se, targets, skipped, judged.unchecked)

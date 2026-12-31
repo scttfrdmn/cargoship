@@ -1306,8 +1306,12 @@ func (r dryRunRefusal) addTo(out map[string]any) {
 // *manifest.SelectiveExtractor: the targets the restore fails before it
 // fetches anything for them, the chunk keys the rest need, and whether it
 // refuses the whole restore (#2128), or a file of it can't be read where it
-// is until a listing runs (CompactedRootErr, #2689 review, 2).
+// is until a listing runs (CompactedRootErr, #2689 review, 2). #3185: and
+// it probes the destination of a restore that isn't a dry run first
+// (ProbeDestination), so the pre-flight selects the files the restore
+// writes by the answers the restore selects them by.
 type restoreTargets interface {
+	ProbeDestination(targets []string, destDir string) *manifest.SelectiveExtractor
 	UnwritableTargets(targets []string, destDir string) []manifest.RefusedTarget
 	SkippedTargets(targets []string, destDir string) []string
 	ChunkKeysForPaths(paths []string) []string
@@ -1324,6 +1328,16 @@ type restoreRun struct {
 	destDir string
 	dryRun  bool
 	wait    bool
+}
+
+// probe has r's extractor ask its probes of r's destination, unless r is a
+// dry run, which writes nothing there (#2112), before its pre-flight, and
+// keep their answers, by which BatchRestore then selects the files it
+// writes too (manifest.SelectiveExtractor.ProbeDestination, #3185).
+func (r restoreRun) probe() {
+	if !r.dryRun {
+		r.se.ProbeDestination(r.targets, r.destDir)
+	}
 }
 
 // preflight is what a restore's pre-flight found (glacierPreflight): keys,
@@ -1509,6 +1523,7 @@ func glacierPreflight(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestore
 	if err := run.se.CompactedRootErr(run.targets); err != nil {
 		return nil, fmt.Errorf("restore failed: %w (nothing was read, and no retrieval was requested)", err)
 	}
+	run.probe()
 	refused := run.se.UnwritableTargets(run.targets, run.destDir)
 	kept := run.se.SkippedTargets(run.targets, run.destDir)
 	keys := keysPast(run.se, run.targets, refused, kept)
