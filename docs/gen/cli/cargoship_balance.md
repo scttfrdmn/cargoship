@@ -37,7 +37,7 @@ bucket, so a role that balances such a version needs s3:ListBucket. Every
 entry of an upload, or of a full version a sync stored, is its own, whatever
 its key.
 
-Since v0.57.0 --execute and --dry-run refuse, before they plan anything, a
+Since v0.57.0 --execute refuses, before it plans anything, a
 chunk the manifest names as the upload's own that may be another's: one
 outside the upload's own uploads/&lt;id&gt;/; or one whose key the balance reads
 it at is in the root of another upload whose manifest is there, or in, or
@@ -72,10 +72,13 @@ read at is its own when S3 lists it there; otherwise it is each other key a
 balance may read it at (its pre-#1012 twin under PREFIX//, or its key before
 #1637), and each is checked. --execute checks again, before it writes
 anything, any other key S3 then gives a chunk at, listing afresh where it
-is, and refuses as the check before the plan does. To tell, they list the
+is, and refuses as the check before the plan does. To tell, it lists the
 upload's roots and each root a chunk may be read in (s3:ListBucket, and
-s3:ListBucketMultipartUploads for a root outside the upload's), and refuse
-when they can't, naming the prefixes to allow (#3010). A manifest rewritten
+s3:ListBucketMultipartUploads for a root outside the upload's), and refuses
+when it can't, naming the prefixes to allow (#3010). --dry-run makes the
+same check, a listing that fails included, before it plans, and plans all
+the same: it shows its plan, then says --execute would be REFUSED, and why,
+and exits 1. A manifest rewritten
 by anyone who may write under the prefix can name another dataset's chunk,
 which a balance moved into the upload and deleted, exit 0. No flag gets past
 it. Just before --execute deletes the chunks it vacated, it keeps, naming

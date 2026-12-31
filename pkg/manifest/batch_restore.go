@@ -1538,8 +1538,8 @@ func (se *SelectiveExtractor) ChunkKeysForPaths(paths []string) []string {
 	var keys []string
 	for _, p := range paths {
 		entry := se.resolveEntry(p)
-		if entry == nil {
-			continue
+		if entry == nil || entry.S3Key == "" {
+			continue // #3163: a file with no key is in no object (ErrNotStored)
 		}
 		key := se.resolveKey(entry.S3Key)
 		if _, ok := seen[key]; !ok {
@@ -1571,14 +1571,20 @@ type RefusedTarget struct {
 // restore asks it before it requests a Glacier retrieval, which is paid, so
 // that it requests none of a chunk that only such files need (#2104). The
 // second and third are asked of the destination as it is then (aliasedThere,
-// blockedThere). A target that names no file is BatchRestore's to report.
+// blockedThere). #3163: and, first, one the manifest records no object for
+// (notStored), whose read named the key the read prefix alone names: the
+// other checks don't see it (stored), as BatchRestore's don't. A copy the
+// restore leaves out for a stored one (#902, #1972) isn't refused so: it is
+// left out (copiesLeftOut), as BatchRestore leaves it out first. A target
+// that names no file is BatchRestore's to report.
 func (se *SelectiveExtractor) UnwritableTargets(targets []string, destDir string) []RefusedTarget {
 	entries := make([]*FileEntry, len(targets))
 	for i, target := range targets {
 		entries[i] = se.resolveEntry(target)
 	}
-	aliased := se.aliasedThere(destDir, entries)
-	blocked := se.blockedThere(destDir, entries, aliased)
+	aliased := se.aliasedThere(destDir, stored(entries))
+	blocked := se.blockedThere(destDir, stored(entries), aliased)
+	leftOut := se.copiesLeftOut(entries)
 	var refused []RefusedTarget
 	for i, target := range targets {
 		e := entries[i]
@@ -1586,7 +1592,9 @@ func (se *SelectiveExtractor) UnwritableTargets(targets []string, destDir string
 			continue
 		}
 		var unwritable *unwritableError
-		if _, err := se.restorePath(destDir, e.Path); errors.As(err, &unwritable) {
+		if err := notStored(e); err != nil && !leftOut[e.Path] {
+			refused = append(refused, RefusedTarget{Target: target, Path: e.Path, Err: err})
+		} else if _, err := se.restorePath(destDir, e.Path); errors.As(err, &unwritable) {
 			refused = append(refused, RefusedTarget{Target: target, Path: e.Path, Err: err})
 		} else if err := aliased[i]; err != nil {
 			refused = append(refused, RefusedTarget{Target: target, Path: e.Path, Err: err})
@@ -1595,6 +1603,75 @@ func (se *SelectiveExtractor) UnwritableTargets(targets []string, destDir string
 		}
 	}
 	return refused
+}
+
+// refusedUnfetched is the first refusal of these that batchRestore fails
+// entry with before it fetches anything for it, or nil. #2072: a name the
+// destination can't create fails, with the reason, and isn't fetched. Found
+// as a chunk's stream wrote it, it stopped the stream, and failed the files
+// after it too. Then aliased, its refusal as a name Windows opens as
+// another's (#2071 step 3), and merged, a merged file's whose read couldn't
+// tell it is the dataset's (CompactedRootRefused).
+func (se *SelectiveExtractor) refusedUnfetched(destDir string, entry *FileEntry, aliased, merged error) error {
+	var unwritable *unwritableError
+	if _, err := se.restorePath(destDir, entry.Path); errors.As(err, &unwritable) {
+		return err
+	}
+	if aliased != nil {
+		return aliased
+	}
+	return merged
+}
+
+// notStored refuses e when the manifest records no object for it: its S3Key
+// is empty (#3163). It names no data, of a chunk or of its own, so nothing
+// can restore it. A read of it named the object at the read prefix's own
+// key, and under --no-verify wrote whatever was there, a folder marker's 0
+// bytes too, as the file. A nil e, a target that names no file, isn't
+// refused here.
+func notStored(e *FileEntry) error {
+	if e == nil || e.S3Key != "" {
+		return nil
+	}
+	return fmt.Errorf("%s: %w (its s3_key is empty), so nothing holds its data", e.Path, ErrNotStored)
+}
+
+// copiesLeftOut is the paths of the copies a restore of entries leaves out
+// of the files it holds under two or more spellings of their source root
+// (decideCopies, #1972), or none when it refuses them, which CheckKeepCopies
+// reports.
+func (se *SelectiveExtractor) copiesLeftOut(entries []*FileEntry) map[string]bool {
+	left, err := se.decideCopies(se.placesOfCopies(entries))
+	if err != nil || len(left) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(left))
+	for _, c := range left {
+		out[c.path] = true
+	}
+	return out
+}
+
+// stored returns entries, by index, with nil for each that notStored
+// refuses, for the passes that decide by what is at a file's path at the
+// destination: the existing-file policy, aliases and blocked paths. A file
+// the manifest records no object for writes nothing, and is decided first,
+// as not stored, by the pre-flight, a dry run and the restore alike, so none
+// of those passes sees it (the #3175 review, round 1). Under
+// --skip-existing the restore kept such a file that was there, as a kept
+// target (SetKeptTargets) it was called gone, and under the default policy
+// a file at its path refused the whole restore, where the pre-flight
+// refused only that file. Which of a path's names is its file is decided
+// before (outputCollisions): of a version's two copies, the one never
+// stored is left out for the stored one (#902, #1972).
+func stored(entries []*FileEntry) []*FileEntry {
+	out := make([]*FileEntry, len(entries))
+	for i, e := range entries {
+		if notStored(e) == nil {
+			out[i] = e
+		}
+	}
+	return out
 }
 
 // SkippedTargets returns each of targets, resolved as BatchRestore resolves
@@ -1607,7 +1684,9 @@ func (se *SelectiveExtractor) UnwritableTargets(targets []string, destDir string
 // whose every file it then kept. One UnwritableTargets refuses isn't kept, as
 // BatchRestore fails it first. It is asked of the destination as it is then,
 // and writes nothing: a destDir that isn't there holds nothing to keep. Under
-// any other policy it returns none.
+// any other policy it returns none. #3163: nor is one the manifest records
+// no object for (notStored), which BatchRestore fails first, whatever is at
+// its path (stored, the #3175 review, round 1).
 func (se *SelectiveExtractor) SkippedTargets(targets []string, destDir string) []string {
 	if se.existing != ExistingSkip || len(targets) == 0 {
 		return nil
@@ -1621,7 +1700,7 @@ func (se *SelectiveExtractor) SkippedTargets(targets []string, destDir string) [
 	for i, target := range targets {
 		entries[i] = se.resolveEntry(target)
 	}
-	skip, _, err := se.existingDecided(root, destDir, entries)
+	skip, _, err := se.existingDecided(root, destDir, stored(entries))
 	if err != nil {
 		return nil
 	}
@@ -1943,7 +2022,9 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 		}
 	}
 	// A copy left out is at the place of the one written, which is checked.
-	active := withoutSuperseded(entries, superseded)
+	// #3163: a file the manifest records no object for takes no part in the
+	// existing-file policy (stored, the #3175 review).
+	active := withoutSuperseded(stored(entries), superseded)
 	// #2071 step 3: a name that opens what is already there, through its
 	// 8.3 alias, fails before anything is written for it. #2105 items 2 and
 	// 3: it is decided first, so the existing-file policy doesn't take the
@@ -1998,6 +2079,15 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 		if entry != nil && leftOut[entry.Path] {
 			continue // #1972: counted in CopiesLeftOut
 		}
+		// #3163: a file the manifest records no object for fails, named,
+		// before anything is fetched, whatever the verify setting, and before
+		// the policies that keep or refuse a file at its path, as the
+		// pre-flight decides it (the #3175 review). It was read as a direct
+		// upload's object, at the key the read prefix alone names.
+		if err := notStored(entry); err != nil {
+			se.noteFailure(stats, 1, err)
+			continue
+		}
 		if skip[i] {
 			stats.Skipped++
 			continue
@@ -2010,19 +2100,7 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 			}
 			continue
 		}
-		// #2072: a name the destination can't create fails here, with the
-		// reason, and isn't fetched. Found as a chunk's stream wrote it, it
-		// stopped the stream, and failed the files after it too.
-		var unwritable *unwritableError
-		if _, err := se.restorePath(destDir, entry.Path); errors.As(err, &unwritable) {
-			se.noteFailure(stats, 1, err)
-			continue
-		}
-		if err := aliased[i]; err != nil {
-			se.noteFailure(stats, 1, err)
-			continue
-		}
-		if err := merged[target]; err != nil {
+		if err := se.refusedUnfetched(destDir, entry, aliased[i], merged[target]); err != nil {
 			se.noteFailure(stats, 1, err)
 			continue
 		}
@@ -3022,6 +3100,12 @@ func (e *integrityError) Unwrap() error { return e.error }
 // Is reports whether target is errIntegrity.
 func (e *integrityError) Is(target error) bool { return target == errIntegrity }
 
+// ErrNotStored is the refusal of a file the manifest records no object for:
+// its S3Key is empty, so nothing names its data (#3163). A failed run's
+// entry records one (#902), and so does a duplicate whose original
+// Builder.PatchDuplicateLocations didn't find stored.
+var ErrNotStored = errors.New("the manifest records no object for it")
+
 // errRefusingToRestore starts each refusal of a file for its path or for
 // what is at its name at the destination: one that escapes the destination,
 // a symlink, a directory or another file where the file goes, a name Windows
@@ -3031,17 +3115,17 @@ var errRefusingToRestore = errors.New("refusing to restore")
 // ownFailure is whether err fails a file on its own, whatever else is going
 // on, and so is never the cancellation's (RestoreStats.Canceled, the #2646
 // review's third round, item 3): the bytes read don't match the manifest
-// (errIntegrity, errNotInFrame), the restore refused the file's path or what
-// is at its name (errRefusingToRestore, a refusal as it is written, a name
-// Windows can't create), or the guard refused the data's storage
-// (trustRefusal). A failure recorded just after a Ctrl-C counted as the
+// (errIntegrity, errNotInFrame), the manifest records no object for it
+// (ErrNotStored, #3163), the restore refused the file's path or what is at
+// its name (errRefusingToRestore, a refusal as it is written, a name Windows
+// can't create), or the guard refused the data's storage (trustRefusal). A failure recorded just after a Ctrl-C counted as the
 // cancellation's whatever its error, so a checksum mismatch made restore
 // exit 130, to be run again with --skip-existing, the integrity failure only
 // in the cause.
 func ownFailure(err error) bool {
 	var unwritable *unwritableError
 	return errors.Is(err, errIntegrity) || errors.Is(err, errNotInFrame) || errors.Is(err, errRefusingToRestore) ||
-		isWriteRefusal(err) || errors.As(err, &unwritable) || trustRefusal(err)
+		errors.Is(err, ErrNotStored) || isWriteRefusal(err) || errors.As(err, &unwritable) || trustRefusal(err)
 }
 
 // trustRefusal is whether err holds the guard's refusal of the data a read

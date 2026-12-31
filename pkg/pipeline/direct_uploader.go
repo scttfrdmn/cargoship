@@ -658,7 +658,8 @@ type sentFile struct {
 // #2311: it returns, too, whatever the error, the object the PUT may have
 // left at s3Key: one S3 stored, or may have, as the PUT failed without S3
 // refusing it (WriteRefused). It is nil when no PUT was sent or S3 refused
-// it, which leaves what an earlier PUT stored there as it was.
+// it, which leaves what an earlier PUT stored there as it was. #3153: S3
+// refused each attempt of it, or never got one (writeAnswers.mayHaveStored).
 func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chunking.File, s3Key string,
 	class types.StorageClass) (sentFile, *skippedObject, error) {
 	before, err := changetime.Stat(f) // #2418: with its change time on Windows too
@@ -701,12 +702,18 @@ func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chun
 	// #2880 review, round 7: each attempt reports how S3 answered it, to
 	// the writeAnswers on ctx. Round 8: a putFile that failed before this
 	// sent nothing.
-	writeAnswersOf(ctx).call()
+	answers := writeAnswersOf(ctx)
+	answers.call()
+	since := answers.unsureAttempts()
 	out, putErr := s.config.S3Client.PutObject(ctx, input, recordWriteAnswers)
 	// #1766: a refused PUT stored nothing; any other may have stored the
-	// bytes it sent.
+	// bytes it sent. #3153: refused at each attempt, the SDK's retries
+	// included. Taken from the last attempt's error, a PUT whose first
+	// attempt's answer was lost, and whose retry S3 refused, was taken to
+	// have stored nothing, though S3 can store that attempt, and nothing
+	// then deleted or counted its object.
 	var left *skippedObject
-	if putErr == nil || !WriteRefused(putErr) {
+	if answers.mayHaveStored(since, putErr) {
 		left = &skippedObject{key: s3Key, class: class, size: size}
 	}
 

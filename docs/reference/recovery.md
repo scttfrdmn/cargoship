@@ -399,7 +399,12 @@ its uploads leaves an object under the run's `uploads/<upload-id>/` when any
 of those uploads stored one, or may have. The run deletes it once its
 manifest is stored. Before v0.54.0 only the last upload was looked at, so an
 object an earlier one stored was neither deleted, named nor counted
-([#2311](https://github.com/scttfrdmn/cargoship/issues/2311)). A
+([#2311](https://github.com/scttfrdmn/cargoship/issues/2311)). Since
+v0.58.0 an upload stored nothing only when S3 refused each of its attempts,
+the SDK's retries included, or none connected. Before, its last attempt's
+refusal was taken for the whole upload, so an attempt before it whose answer
+was lost, or was a `5xx`, which S3 can still store, left an object nothing
+deleted or counted ([#3153](https://github.com/scttfrdmn/cargoship/issues/3153)). A
 fleet writer's role can't delete, so a ghostship cycle leaves it and names
 it, as does a run whose delete S3 refused (`which it couldn't delete: …`).
 A fleet writer's object is under `s3://BUCKET/writers/<id>/uploads/<upload-id>/`
