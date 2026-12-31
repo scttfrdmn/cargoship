@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -25,6 +26,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
@@ -1953,23 +1955,29 @@ func storeCompactionBackup(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 // and after removeOwnBackup (the #3146 review, round 3). Such a backup marks
 // no compaction, as this prune compacted none, and while it is there no
 // prune compacts the version. So the error names it by the run it records,
-// and gives the command that deletes it only if it records this run.
+// and says how to delete it only if it records this run (ownBackupAdvice).
 func unsupportedBackupCopy(bucket, bakKey, run string, err error) error {
 	return fmt.Errorf("back up manifest before compaction: %w: the store refused the conditional copy to s3://%s/%s, "+
 		"but that answers only its last attempt, and an earlier one, whose answer was lost, may have stored the "+
 		"backup, or may yet: this prune removed what it found of its own, but a backup that records %s=%s, this "+
 		"prune's, may still appear there. It marks no compaction, as this prune compacted nothing, and while it is "+
-		"there no prune compacts the version. Delete it if it does: `%s`, which deletes the backup only if it "+
-		"records this prune's %s: %w", manifest.ErrConditionalWritesUnsupported, bucket, bakKey,
-		compactionRunMetaKey, run, ownBackupDeleteCommand(bucket, bakKey, run), compactionRunMetaKey, err)
+		"there no prune compacts the version. If one does, %s: %w", manifest.ErrConditionalWritesUnsupported, bucket,
+		bakKey, compactionRunMetaKey, run, ownBackupAdvice(bucket, bakKey, run), err)
 }
 
-// ownBackupDeleteCommand is the command that deletes the backup at bakKey
-// only if its metadata records run, a prune's (compactionRunMetaKey).
-func ownBackupDeleteCommand(bucket, bakKey, run string) string {
-	return fmt.Sprintf(`[ "$(aws s3api head-object --bucket %s --key %s --query 'Metadata."%s"' --output text)" = %s ] `+
-		`&& aws s3api delete-object --bucket %s --key %s`, shellArg(bucket), shellArg(bakKey), compactionRunMetaKey,
-		shellArg(run), shellArg(bucket), shellArg(bakKey))
+// ownBackupAdvice says how to delete the backup at bakKey only if its
+// metadata records run, a prune's (compactionRunMetaKey): two plain
+// commands, and the comparison between them in words (the #3146 review,
+// round 4). It was one POSIX test, `[ "$(aws s3api head-object … --query
+// 'Metadata."cargoship-compaction-run"' …)" = RUN ] && …`, which
+// PowerShell doesn't run (#2046), and whose --query is case-sensitive: a
+// store that sends the metadata as X-Amz-Meta-Cargoship-Compaction-Run, as
+// stores that answer 501 do, had it print None, and delete nothing.
+func ownBackupAdvice(bucket, bakKey, run string) string {
+	return fmt.Sprintf("read its metadata (`aws s3api head-object --bucket %s --key %s`). If its Metadata has %s, in "+
+		"any letter case, equal to %s, it is this prune's: delete it (`aws s3 rm %s`). Otherwise leave it alone: it "+
+		"belongs to another run", shellArg(bucket), shellArg(bakKey), compactionRunMetaKey, run,
+		shellArg("s3://"+bucket+"/"+bakKey))
 }
 
 // leftoverBackupError is the error of a prune that finds the backup at
@@ -2826,6 +2834,10 @@ func unsupportedCompactedWrite(ctx context.Context, s3Client *s3.Client, bucket,
 // gone, as another command removed the version meanwhile, seenGone, as
 // compactionNotRestored and undoFailed say (the #3146 review, round 3); and
 // otherwise seenUnknown, whose compaction may be this prune's, unchecked.
+// Round 4: gone, or absent, is said only when both reads, sent.Stored's GET
+// and the HEAD here, found nothing. A HEAD that finds nothing after a GET
+// read another command's manifest said the version was gone, and to delete
+// the backup: the reads disagree, and what is there is unknown.
 func compactedWriteState(ctx context.Context, s3Client *s3.Client, bucket, bakKey string, src manifest.ManifestSource,
 	sent *manifest.SentObject, serr error) (state, advice string) {
 	key := strings.TrimSuffix(bakKey, preCompactBackupSuffix)
@@ -2838,23 +2850,30 @@ func compactedWriteState(ctx context.Context, s3Client *s3.Client, bucket, bakKe
 	absent := fmt.Sprintf("Check that `aws s3api head-object --bucket %s --key %s` still answers Not Found",
 		shellArg(bucket), shellArg(key))
 	head, herr := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	headNone, getNone := manifest.IsNotFound(herr), manifest.IsNotFound(serr)
 	switch {
-	case manifest.IsNotFound(herr) && src.Key == key:
+	case headNone && getNone && src.Key == key:
 		return fmt.Sprintf("Its manifest, s3://%s/%s, is gone: another command, such as delete, removed the version "+
 				"while prune ran", bucket, key),
 			fmt.Sprintf("%s. If it does: %s. If a manifest is there: %s", absent,
 				backupRule(bucket, key, bakKey, seenGone, ""), rule)
-	case manifest.IsNotFound(herr):
+	case headNone && getNone:
 		return fmt.Sprintf("No object is at s3://%s/%s, where the compaction is stored, as none was when prune read "+
 				"the version's manifest at s3://%s/%s", bucket, key, bucket, src.Key),
 			fmt.Sprintf("%s. If it does, the compaction isn't stored, and the backup marks none: delete it (`aws "+
 				"s3api delete-object --bucket %s --key %s`). If a manifest is there: %s", absent, shellArg(bucket),
 				shellArg(bakKey), rule)
-	case herr != nil:
+	case herr != nil && !headNone:
 		return fmt.Sprintf("Reading s3://%s/%s again, to tell, failed: %v", bucket, key, herr), rule
-	case serr != nil:
+	case serr != nil && !getNone:
 		return fmt.Sprintf("Reading s3://%s/%s again, to tell whether it is the compaction, failed: %v", bucket, key,
 			serr), rule
+	case headNone:
+		return fmt.Sprintf("Reading s3://%s/%s again, prune found an object there that isn't the compaction it sent, "+
+			"and then none: another command, such as balance or delete, changed it meanwhile", bucket, key), rule
+	case getNone:
+		return fmt.Sprintf("Reading s3://%s/%s again, prune found no object there, and then one: another command, such "+
+			"as balance, stored it meanwhile", bucket, key), rule
 	case src.Key == key && src.ETag != "" && aws.ToString(head.ETag) == src.ETag:
 		return fmt.Sprintf("When prune read it again, s3://%s/%s was still the manifest it read (ETag %s)", bucket,
 			key, src.ETag), rule
@@ -3213,12 +3232,35 @@ func compactionUnchecked(id, bucket, bakKey string, sent *manifest.SentObject, c
 // none, by its SHA-256 (#1981 review, F5). LastModified tells nothing: a
 // manifest another command, such as a balance of the compaction, stores
 // over it is later too.
+//
+// The #3146 review, round 4: its commands are quoted for the platform's
+// shell, as backupCheck's are, and the hash is two plain commands, a
+// download and the platform's hash of the file (fileSHA256CommandFor), not a
+// pipe to shasum, which Windows doesn't have.
 func compactionCheck(bucket, key string, sent *manifest.SentObject) string {
 	if sent.ETag != "" {
-		return fmt.Sprintf("its ETag is %s (`aws s3api head-object --bucket %s --key %s`)", sent.ETag, bucket, key)
+		return fmt.Sprintf("its ETag is %s (`aws s3api head-object --bucket %s --key %s`)", sent.ETag,
+			shellArg(bucket), shellArg(key))
 	}
 	return fmt.Sprintf("S3 gave no ETag for the compaction's write, so compare the manifest's SHA-256 with the "+
-		"compaction's, %x (`aws s3 cp s3://%s/%s - | shasum -a 256`)", sha256.Sum256(sent.Body), bucket, key)
+		"compaction's, %x, in any letter case: download it (`aws s3 cp %s %s`), and hash the file (`%s`)",
+		sha256.Sum256(sent.Body), shellArg("s3://"+bucket+"/"+key), shellArg(compactionCheckFile),
+		fileSHA256CommandFor(runtime.GOOS, compactionCheckFile))
+}
+
+// compactionCheckFile is the local file compactionCheck has the user
+// download the manifest to, to hash it.
+const compactionCheckFile = "compaction-check.json.gz"
+
+// fileSHA256CommandFor is the command that prints the SHA-256 of the file
+// at path in the shell of the platform goos (a runtime.GOOS value): shasum
+// on Unix, PowerShell's Get-FileHash on Windows, which has no shasum, and
+// prints the hash in upper case.
+func fileSHA256CommandFor(goos, path string) string {
+	if goos == "windows" {
+		return "Get-FileHash -Algorithm SHA256 " + shellarg.QuoteFor(goos, path)
+	}
+	return "shasum -a 256 " + shellarg.QuoteFor(goos, path)
 }
 
 // undoFailed is the error of a compaction of upload id that is undone, as

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -22,7 +23,10 @@ func TestCompactionUnchecked_GivesTheCompactionsSHA256WithoutAnETag(t *testing.T
 	err := compactionUnchecked("u1", "bk", "p/uploads/u1/manifest.json.gz"+preCompactBackupSuffix, sent, errors.New("cause"))
 	assert.Contains(t, err.Error(), "S3 gave no ETag for the compaction's write")
 	assert.Contains(t, err.Error(), fmt.Sprintf("%x", sha256.Sum256(body)))
-	assert.Contains(t, err.Error(), "aws s3 cp s3://bk/p/uploads/u1/manifest.json.gz - | shasum -a 256")
+	// The #3146 review, round 4: a download and the platform's hash of the
+	// file, not a pipe to shasum, which Windows doesn't have.
+	assert.Contains(t, err.Error(), "`aws s3 cp s3://bk/p/uploads/u1/manifest.json.gz "+compactionCheckFile+"`")
+	assert.Contains(t, err.Error(), "`"+fileSHA256CommandFor(runtime.GOOS, compactionCheckFile)+"`")
 	assert.NotContains(t, err.Error(), "LastModified")
 
 	sent.ETag = `"abc"`

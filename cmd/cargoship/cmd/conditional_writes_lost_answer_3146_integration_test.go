@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -49,12 +50,26 @@ func loseAnswer(w http.ResponseWriter) {
 // compaction sent, as an unchecked compaction's; where it is another
 // command's, or can't be read, saying how to tell whether the backup marks a
 // compaction. It exits 1 and deletes nothing.
+//
+// The review's round 4: a HEAD that finds no manifest, after a GET that
+// read another command's, said the version was gone, and to delete the
+// backup. Gone is said only when both reads find nothing.
 func TestPrune_ACompactionAnEarlierAttemptStoredKeepsItsBackup(t *testing.T) {
-	isManifestRead := func(id string) func(*http.Request) bool {
+	isManifestRead := func(id string, methods ...string) func(*http.Request) bool {
 		return func(r *http.Request) bool {
-			return (r.Method == http.MethodHead || r.Method == http.MethodGet) &&
+			return slices.Contains(methods, r.Method) &&
 				strings.HasSuffix(r.URL.Path, "/uploads/"+id+"/"+manifest.ManifestFileNameGZ)
 		}
+	}
+	anotherCommandStores := func(t *testing.T, e *uploadEmulator, prefix, kept string) *raceStep {
+		return &raceStep{match: isManifestWrite(kept), serve: func(w http.ResponseWriter, r *http.Request,
+			next http.Handler) {
+			next.ServeHTTP(httptest.NewRecorder(), r)
+			m := e.manifestOf(t, prefix, kept)
+			m.Hostname = "cargoship-test-3146-another-command"
+			assert.NoError(t, m.UploadToS3(context.Background(), e.s3, true))
+			loseAnswer(w)
+		}}
 	}
 	tests := []struct {
 		name string
@@ -62,6 +77,7 @@ func TestPrune_ACompactionAnEarlierAttemptStoredKeepsItsBackup(t *testing.T) {
 		// lost attempt's step, the 501's, and upload kept's ID.
 		steps func(t *testing.T, e *uploadEmulator, prefix, kept string) []*raceStep
 		want  []string
+		not   []string
 	}{
 		{
 			name: "the manifest is the compaction sent",
@@ -71,25 +87,33 @@ func TestPrune_ACompactionAnEarlierAttemptStoredKeepsItsBackup(t *testing.T) {
 		{
 			name: "another command stored over it",
 			steps: func(t *testing.T, e *uploadEmulator, prefix, kept string) []*raceStep {
-				return []*raceStep{{match: isManifestWrite(kept), serve: func(w http.ResponseWriter, r *http.Request,
-					next http.Handler) {
-					next.ServeHTTP(httptest.NewRecorder(), r)
-					m := e.manifestOf(t, prefix, kept)
-					m.Hostname = "cargoship-test-3146-another-command"
-					assert.NoError(t, m.UploadToS3(context.Background(), e.s3, true))
-					loseAnswer(w)
-				}}}
+				return []*raceStep{anotherCommandStores(t, e, prefix, kept)}
 			},
 			want: []string{"may be compacted", "an earlier one, whose answer was lost, may have stored it, or may yet",
 				"is neither the manifest prune read", "it may be this prune's compaction"},
+		},
+		{
+			name: "its GET reads another command's, and its HEAD then finds none",
+			steps: func(t *testing.T, e *uploadEmulator, prefix, kept string) []*raceStep {
+				other := anotherCommandStores(t, e, prefix, kept)
+				refuse := notImplementedEvery(afterStep(other, isManifestWrite(kept)))
+				none := &raceStep{match: afterStep(refuse, isManifestRead(kept, http.MethodHead)),
+					status: http.StatusNotFound, every: true}
+				return []*raceStep{other, refuse, none}
+			},
+			want: []string{"may be compacted", "found an object there that isn't the compaction it sent, and then none",
+				"Whether the backup marks a compaction depends on the version's manifest",
+				"it may be this prune's compaction"},
+			not: []string{"is gone: another command", "No object is at", "the backup marks none: delete it",
+				"is gone, so the backup marks no compaction: delete it", "still answers Not Found"},
 		},
 		{
 			name: "its read-back is denied",
 			steps: func(t *testing.T, e *uploadEmulator, prefix, kept string) []*raceStep {
 				lost := answerLost(isManifestWrite(kept))
 				refuse := notImplementedEvery(afterStep(lost, isManifestWrite(kept)))
-				denied := &raceStep{match: afterStep(refuse, isManifestRead(kept)), status: http.StatusForbidden,
-					every: true}
+				denied := &raceStep{match: afterStep(refuse, isManifestRead(kept, http.MethodHead, http.MethodGet)),
+					status: http.StatusForbidden, every: true}
 				return []*raceStep{lost, refuse, denied}
 			},
 			want: []string{"may be compacted", "again, to tell, failed", "so that no attempt the store hasn't answered",
@@ -126,6 +150,9 @@ func TestPrune_ACompactionAnEarlierAttemptStoredKeepsItsBackup(t *testing.T) {
 			assert.Contains(t, err.Error(), conditionalWritesUnsupported)
 			for _, w := range tc.want {
 				assert.Contains(t, err.Error(), w)
+			}
+			for _, w := range tc.not {
+				assert.NotContains(t, err.Error(), w)
 			}
 			for _, s := range steps {
 				s.off.Store(true)
@@ -170,8 +197,11 @@ func TestPrune_ABackupAnEarlierAttemptStoredGoesOnA501(t *testing.T) {
 	assert.Contains(t, msg, "may still appear")
 	run := regexp.MustCompile(compactionRunMetaKey + `=([A-Za-z0-9]+)`).FindStringSubmatch(msg)
 	require.Len(t, run, 2, "the error names this run's token: %s", msg)
-	assert.Contains(t, msg, fmt.Sprintf(`--query 'Metadata."%s"' --output text)" = %s ] && aws s3api delete-object`,
-		compactionRunMetaKey, run[1]), "and the command that deletes only this run's backup")
+	assert.Contains(t, msg, fmt.Sprintf("`aws s3api head-object --bucket %s --key %s`", shellArg(e.bucket),
+		shellArg(bakKey)), "the command that reads the run the backup records")
+	assert.Contains(t, msg, "in any letter case", "as a store may send the metadata's name")
+	assert.Contains(t, msg, fmt.Sprintf("equal to %s, it is this prune's: delete it (`aws s3 rm %s`)", run[1],
+		shellArg("s3://"+e.bucket+"/"+bakKey)), "and the one that deletes it, if it is this run's")
 
 	// An attempt lands after the error: this run's backup appears.
 	ctx := context.Background()
