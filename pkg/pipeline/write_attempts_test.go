@@ -88,7 +88,7 @@ func transportError(answer int) error {
 
 // scriptedClient is an S3 client that sends each request to script, and
 // retries as the SDK does, three attempts, without waiting.
-func scriptedClient(script *scriptedHTTP) *s3.Client {
+func scriptedClient(script s3.HTTPClient) *s3.Client {
 	return s3.New(s3.Options{
 		Region: "us-east-1", BaseEndpoint: aws.String("http://127.0.0.1:1"), UsePathStyle: true,
 		Credentials: aws.AnonymousCredentials{}, HTTPClient: script,
