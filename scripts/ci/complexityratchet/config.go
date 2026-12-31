@@ -17,19 +17,21 @@ const (
 )
 
 // metricDef describes one number: its name in messages, the .golangci.yml
-// setting its limit is read from, and whether the linter reports a number
-// equal to the limit (nestif does) or only above it.
+// setting its limit is read from, whether a number equal to the limit is over
+// it (nestif's is) or only one above it, and how a message gives the limit.
 type metricDef struct {
 	name, setting string
 	atLimit       bool
+	bound         string
 }
 
-// metricDefs are the four numbers' definitions.
+// metricDefs are the four numbers' definitions. nestif's limit is for one if
+// chain, and its number is the function's total over all of them.
 var metricDefs = [4]metricDef{
-	cognitive:  {"cognitive complexity", "linters.settings.gocognit.min-complexity", false},
-	nesting:    {"nestif total", "linters.settings.nestif.min-complexity", true},
-	lines:      {"lines", "linters.settings.funlen.lines", false},
-	statements: {"statements", "linters.settings.funlen.statements", false},
+	cognitive:  {"cognitive complexity", "linters.settings.gocognit.min-complexity", false, "> %d"},
+	nesting:    {"nestif total", "linters.settings.nestif.min-complexity", true, "a chain >= %d"},
+	lines:      {"lines", "linters.settings.funlen.lines", false, "> %d"},
+	statements: {"statements", "linters.settings.funlen.statements", false, "> %d"},
 }
 
 // thresholds are the limits .golangci.yml sets, as it writes them.
@@ -44,12 +46,10 @@ func (t thresholds) isOver(i, n int) bool {
 	return n > t[i]
 }
 
-// bound writes metric i's threshold as a message gives it: "> 30" or ">= 5".
+// bound writes metric i's threshold as a message gives it: "> 30" or
+// "a chain >= 5".
 func (t thresholds) bound(i int) string {
-	if metricDefs[i].atLimit {
-		return fmt.Sprintf(">= %d", t[i])
-	}
-	return fmt.Sprintf("> %d", t[i])
+	return fmt.Sprintf(metricDefs[i].bound, t[i])
 }
 
 // yamlKey is one open mapping key while reading the config.
@@ -121,15 +121,22 @@ func keyPath(open []yamlKey, k string) string {
 	return strings.Join(append(parts, k), ".")
 }
 
-// lintConfig is the golangci-lint config the ratchet's runs use, with the
-// four thresholds to fill in. It takes nothing else from .golangci.yml: no
-// exclusions.paths or exclusions.rules entry there can hide a function from
-// the ratchet, as a //nolint would. It excludes test files only, and
-// generated files only by the standard header ("strict", golangci-lint
-// v2's default), which the ratchet refuses unless allowlisted. Paths are
-// relative to the directory golangci-lint runs in, not to this file's.
+// nestifMin is nestif's min-complexity in the ratchet's runs: every if chain
+// with any nesting is reported, so a function's nestif total counts them all.
+// complexityratchet applies .golangci.yml's threshold to the deepest chain.
+const nestifMin = 1
+
+// lintConfig is the golangci-lint config the ratchet's runs use, with
+// .golangci.yml's gocognit and funlen thresholds and nestifMin to fill in. It
+// takes nothing else from .golangci.yml: no exclusions.paths or
+// exclusions.rules entry there can hide a function from the ratchet, as
+// a //nolint would. It excludes test files only, and generated files only by
+// the standard header ("strict", golangci-lint v2's default), which the
+// ratchet refuses unless allowlisted. Paths are relative to the directory
+// golangci-lint runs in, not to this file's.
 const lintConfig = `# Written by complexityratchet -write-config for scripts/ci/complexity-ratchet.sh
-# (#3114). Only the thresholds come from .golangci.yml.
+# (#3114). The gocognit and funlen thresholds come from .golangci.yml. nestif
+# reports every chain, and complexityratchet applies .golangci.yml's threshold.
 version: "2"
 run:
   tests: false
@@ -165,7 +172,7 @@ issues:
 
 // writeLintConfig writes the ratchet's golangci-lint config.
 func writeLintConfig(path string, t thresholds) error {
-	data := fmt.Sprintf(lintConfig, t[cognitive], t[nesting], t[lines], t[statements])
+	data := fmt.Sprintf(lintConfig, t[cognitive], nestifMin, t[lines], t[statements])
 	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
 		return fmt.Errorf("write the lint config: %w", err)
 	}

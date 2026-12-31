@@ -17,8 +17,9 @@ var defaultHeader = []string{
 	"# where <func> is Recv.name for a method, and init#N or _#N for a file's Nth init or _.",
 	"# Each is a function that was over a threshold in .golangci.yml when the ratchet",
 	"# began, and a number is its ceiling: \"-\" means within the threshold. Its nestif",
-	"# total is the sum of nestif's numbers for its if chains at or over the threshold.",
-	"# A function may shrink but not grow, and no function may be added.",
+	"# total is the sum of nestif's numbers for all its if chains; it is over the",
+	"# threshold when one chain is. A function may shrink but not grow, and no function",
+	"# may be added.",
 	"# Lower it with: scripts/ci/complexity-ratchet.sh --update (it never raises).",
 	"# A renamed or moved function, or one whose file is renamed: edit its key here by",
 	"# hand, in the same change.",
@@ -123,7 +124,7 @@ func compare(cur map[key]*function, base map[key]metrics, t thresholds) verdict 
 	var v verdict
 	for _, k := range sortedKeys(cur) {
 		fn := cur[k]
-		now := fn.m.over(t)
+		now := fn.over(t)
 		was, known := base[k]
 		if !known {
 			v.fails = append(v.fails, fmt.Sprintf("%s (line %d) is over the thresholds and isn't in the baseline: %s",
@@ -164,7 +165,7 @@ func lower(cur map[key]*function, base map[key]metrics, t thresholds) map[key]me
 		if fn == nil {
 			continue
 		}
-		if m := minMetrics(was, fn.m.over(t)); m != (metrics{}) {
+		if m := minMetrics(was, fn.over(t)); m != (metrics{}) {
 			out[k] = m
 		}
 	}

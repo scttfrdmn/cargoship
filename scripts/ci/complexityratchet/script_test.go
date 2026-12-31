@@ -56,7 +56,7 @@ func TestScript(t *testing.T) {
 			wantCode: 1,
 			want: []string{
 				"FAIL: new or changed code is over a threshold: nested/main.go:9: `if n > 0` has complex nested blocks (complexity: 6) (nestif)",
-				"FAIL: nested/main.go:work (line 7) is over the thresholds and isn't in the baseline: nestif total 6 (>= 5)",
+				"FAIL: nested/main.go:work (line 7) is over the thresholds and isn't in the baseline: nestif total 6 (a chain >= 5)",
 			},
 		},
 		{

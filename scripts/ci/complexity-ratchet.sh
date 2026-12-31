@@ -23,9 +23,10 @@
 #      lines, so step 2 alone lets the biggest functions grow. golangci-lint
 #      measures the whole tree, and complexityratchet compares each function
 #      over a threshold with .complexity-baseline: its cognitive complexity,
-#      its nestif total (the sum over its if chains at or over the threshold),
-#      its lines and its statements. None may grow, and no function may join
-#      it.
+#      its nestif total (the sum over all its if chains: the ratchet's runs
+#      set nestif's min-complexity to 1, and the threshold of 5 judges the
+#      deepest chain), its lines and its statements. None may grow, and no
+#      function may join it.
 #
 # golangci-lint runs with a config complexityratchet writes: .golangci.yml's
 # thresholds and nothing else from it, so none of its exclusions can hide a

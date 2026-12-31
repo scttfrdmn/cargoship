@@ -23,31 +23,40 @@ type key string
 // zero is a number within its threshold.
 type metrics [4]int
 
+// function is one function over a threshold: the line it is declared on, its
+// numbers, and the nestif complexity of its deepest if chain. Its cognitive
+// complexity is zero unless gocognit reported it, which it does only over the
+// threshold.
+type function struct {
+	line    int
+	m       metrics
+	deepest int
+}
+
 // over keeps the numbers that are over their thresholds and zeroes the rest.
-func (m metrics) over(t thresholds) metrics {
+// The nestif total is over when the deepest chain is: the threshold is for
+// one chain, and the total is what the baseline holds.
+func (fn *function) over(t thresholds) metrics {
 	var o metrics
-	for i := range m {
-		if t.isOver(i, m[i]) {
-			o[i] = m[i]
+	for i, n := range fn.m {
+		judged := n
+		if i == nesting {
+			judged = fn.deepest
+		}
+		if t.isOver(i, judged) {
+			o[i] = n
 		}
 	}
 	return o
 }
 
-// function is one function the reports name: the line it is declared on, and
-// its numbers. Its cognitive complexity and nestif total are zero unless a
-// linter reported them, which they do only at or over the threshold.
-type function struct {
-	line int
-	m    metrics
-}
-
 // decl is one function declaration the reports name, and what they say of
 // it.
 type decl struct {
-	src *source
-	fd  *ast.FuncDecl
-	m   metrics
+	src     *source
+	fd      *ast.FuncDecl
+	m       metrics
+	deepest int
 }
 
 // source is one parsed file and its functions.
@@ -101,7 +110,9 @@ func measure(root string, findings []finding, t thresholds) (map[key]*function, 
 	return newTree(root).measure(findings, t)
 }
 
-// measure finds each function the findings name and counts it.
+// measure finds each function the findings name and counts it, and keeps the
+// ones over a threshold. nestif reports every if chain, so most functions
+// with an if are named, and most are within every threshold.
 func (tr *tree) measure(findings []finding, t thresholds) (map[key]*function, error) {
 	out := map[key]*function{}
 	decls := map[*ast.FuncDecl]*decl{}
@@ -122,7 +133,10 @@ func (tr *tree) measure(findings []finding, t thresholds) (map[key]*function, er
 		}
 	}
 	for _, d := range order {
-		out[d.src.keys[d.fd]] = &function{line: d.src.fset.Position(d.fd.Pos()).Line, m: d.m}
+		fn := &function{line: d.src.fset.Position(d.fd.Pos()).Line, m: d.m, deepest: d.deepest}
+		if fn.over(t) != (metrics{}) {
+			out[d.src.keys[d.fd]] = fn
+		}
 	}
 	return out, nil
 }
@@ -208,12 +222,14 @@ func receiver(fd *ast.FuncDecl) string {
 }
 
 // apply records what a finding reports, after checking it against this
-// declaration and .golangci.yml: that it names this function, reports over
-// the limit the config sets, and, for funlen, counts what this program
-// counts. A function's nestif total is the sum of what nestif reports for its
-// if chains, each at or over the threshold. So a chain that grows, or a new
-// one at the threshold, raises it, wherever it is in the function, and an
-// edit that grows nothing leaves it alone.
+// declaration and the config: that it names this function, reports over the
+// limit the config sets, and, for funlen, counts what this program counts.
+// The ratchet's runs report every if chain with any nesting (nestif's
+// min-complexity is nestifMin), so a function's nestif total is the sum over
+// all its chains. So a chain that grows, or a new one, raises it, wherever it
+// is in the function, even when another is flattened to under the threshold;
+// an edit that grows nothing leaves it alone. Its deepest chain is what the
+// threshold judges.
 func (d *decl) apply(f finding, t thresholds) error {
 	r, err := parseFinding(f)
 	if err != nil {
@@ -223,10 +239,11 @@ func (d *decl) apply(f finding, t thresholds) error {
 	def := metricDefs[r.metric]
 	switch {
 	case r.metric == nesting:
-		if !t.isOver(nesting, r.n) {
-			return fmt.Errorf("%s: nestif reports %d, within .golangci.yml's limit %d: was the config changed under the report?", f, r.n, t[nesting])
+		if r.n < nestifMin {
+			return fmt.Errorf("%s: nestif reports %d, under the ratchet's config's limit %d: was the config changed under the report?", f, r.n, nestifMin)
 		}
 		d.m[nesting] += r.n
+		d.deepest = max(d.deepest, r.n)
 		return nil
 	case r.name != name && !strings.HasSuffix(r.name, "."+name):
 		return fmt.Errorf("%s: %s reports %s, and the func there is %s", f, f.linter, r.name, name)

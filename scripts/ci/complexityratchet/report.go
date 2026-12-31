@@ -23,10 +23,11 @@ func (f finding) String() string {
 
 // messages are the messages gocognit, nestif and funlen write, by the number
 // each reports. Each gives the number, and all but nestif's name the function
-// and the limit.
+// and the limit. nestif's quotes the if's condition as go/printer prints it,
+// which for a condition written over several lines is several lines.
 var messages = [4]*regexp.Regexp{
 	cognitive:  regexp.MustCompile("^cognitive complexity (?P<n>[0-9]+) of func `(?P<name>[^`]+)` is high \\(> (?P<of>[0-9]+)\\)$"),
-	nesting:    regexp.MustCompile("^`.+` has complex nested blocks \\(complexity: (?P<n>[0-9]+)\\)$"),
+	nesting:    regexp.MustCompile("(?s)^`.+` has complex nested blocks \\(complexity: (?P<n>[0-9]+)\\)$"),
 	lines:      regexp.MustCompile(`^Function '(?P<name>[^']+)' is too long \((?P<n>[0-9]+) > (?P<of>[0-9]+)\)$`),
 	statements: regexp.MustCompile(`^Function '(?P<name>[^']+)' has too many statements \((?P<n>[0-9]+) > (?P<of>[0-9]+)\)$`),
 }

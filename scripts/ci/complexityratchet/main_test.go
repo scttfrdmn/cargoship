@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -140,8 +141,8 @@ func TestThresholds(t *testing.T) {
 	}{
 		{cognitive, 30, false, "> 30"},
 		{cognitive, 31, true, "> 30"},
-		{nesting, 4, false, ">= 5"},
-		{nesting, 5, true, ">= 5"},
+		{nesting, 4, false, "a chain >= 5"},
+		{nesting, 5, true, "a chain >= 5"},
 		{lines, 100, false, "> 100"},
 		{statements, 61, true, "> 60"},
 	}
@@ -198,6 +199,8 @@ func TestMeasure(t *testing.T) {
 		{"nestif", nestifText("4"), fixtureName, countedIf},
 		{"nestif", nestifText("6"), fixtureName, countedFor},
 		{"nestif", nestifText("2"), fixtureName, countedFor + 2},
+		// A condition written over two lines, as go/printer prints it.
+		{"nestif", "`if a &&\n\tb` has complex nested blocks (complexity: 1)", fixtureName, countedFor + 4},
 		{"gocognit", "cognitive complexity 2 of func `(*Server).Handle` is high (> 1)", fixtureName, handleLine},
 		{"gocognit", "cognitive complexity 3 of func `(*Set[T]).Add` is high (> 1)", fixtureName, addLine},
 		{"gocognit", "cognitive complexity 4 of func `init` is high (> 1)", fixtureName, initLine},
@@ -210,7 +213,7 @@ func TestMeasure(t *testing.T) {
 	want := map[key]metrics{
 		"src/fixture.go:plain":         {7, 0, 2, 2}, // two declarations, two entries
 		"src/fixture_windows.go:plain": {0, 0, 3, 3},
-		"src/fixture.go:counted":       {9, 12, 32, 23}, // nestif: 4 + 6 + 2, every chain
+		"src/fixture.go:counted":       {9, 13, 32, 23}, // nestif: 4 + 6 + 2 + 1, every chain
 		"src/fixture.go:Server.Handle": {2, 0, 1, 1},
 		"src/fixture.go:Set.Add":       {3, 0, 1, 1},
 		"src/fixture.go:init#1":        {4, 0, 1, 1},
@@ -247,7 +250,7 @@ func TestMeasureErrors(t *testing.T) {
 			"wrote a message of gocognit's"},
 		{"nestif's message from gocognit", finding{"gocognit", nestifText("4"), fixtureName, countedLine}, "wrote a message of nestif's"},
 		{"an if outside every func", finding{"nestif", nestifText("4"), fixtureName, 1}, "outside every func"},
-		{"nestif within the limit", finding{"nestif", nestifText("2"), fixtureName, countedIf}, "within .golangci.yml's limit 3"},
+		{"nestif under the ratchet's limit", finding{"nestif", nestifText("0"), fixtureName, countedIf}, "under the ratchet's config's limit 1"},
 		{"an unknown message", finding{"gocognit", "something else", fixtureName, plainLine}, "can't read"},
 		{"a missing file", finding{"funlen", "Function 'x' is too long (2 > 1)", "src/missing.go", 1}, "parse src/missing.go"},
 	}
@@ -335,11 +338,20 @@ func TestCompareAndLower(t *testing.T) {
 	tests := []struct {
 		name      string
 		now       metrics // what was measured; a zero cognitive or nestif is the linter's silence
+		deepest   int     // the deepest if chain; 0 is now's nestif total, as for one chain
 		base      map[key]metrics
 		wantFails []string
 		wantNotes []string
 		wantLower map[key]metrics
 	}{
+		{name: "a chain flattened under the threshold and another deepened", now: metrics{40, 47, 120, 50}, deepest: 43,
+			base:      map[key]metrics{k: {40, 45, 120, 0}}, // chains of 5 and 40, now 4 and 43
+			wantFails: []string{"nestif total rose to 47 from its baseline 45"},
+			wantLower: map[key]metrics{k: {40, 45, 120, 0}}},
+		{name: "every chain under the threshold", now: metrics{40, 12, 120, 50}, deepest: 4,
+			base:      map[key]metrics{k: {40, 10, 120, 0}},
+			wantNotes: []string{"went down (cognitive complexity 40 (> 30), lines 120 (> 100))"},
+			wantLower: map[key]metrics{k: {40, 0, 120, 0}}},
 		{name: "unchanged", now: metrics{40, 6, 120, 50}, base: map[key]metrics{k: {40, 6, 120, 0}},
 			wantLower: map[key]metrics{k: {40, 6, 120, 0}}},
 		{name: "grew", now: metrics{41, 6, 120, 50}, base: map[key]metrics{k: {40, 6, 120, 0}},
@@ -349,13 +361,13 @@ func TestCompareAndLower(t *testing.T) {
 			wantFails: []string{"nestif total rose to 8 from its baseline 6"},
 			wantLower: map[key]metrics{k: {40, 6, 120, 0}}},
 		{name: "nested to the limit", now: metrics{40, 5, 120, 50}, base: map[key]metrics{k: {40, 0, 120, 0}},
-			wantFails: []string{"nestif total is 5 (>= 5), and it was within the threshold"},
+			wantFails: []string{"nestif total is 5 (a chain >= 5), and it was within the threshold"},
 			wantLower: map[key]metrics{k: {40, 0, 120, 0}}},
 		{name: "grew past a threshold", now: metrics{40, 0, 120, 61}, base: map[key]metrics{k: {40, 0, 120, 0}},
 			wantFails: []string{"statements is 61 (> 60), and it was within the threshold"},
 			wantLower: map[key]metrics{k: {40, 0, 120, 0}}},
 		{name: "new", now: metrics{0, 5, 101, 10}, base: map[key]metrics{},
-			wantFails: []string{"isn't in the baseline: nestif total 5 (>= 5), lines 101 (> 100)"},
+			wantFails: []string{"isn't in the baseline: nestif total 5 (a chain >= 5), lines 101 (> 100)"},
 			wantLower: map[key]metrics{}},
 		{name: "went down", now: metrics{35, 0, 90, 10}, base: map[key]metrics{k: {40, 7, 120, 0}},
 			wantNotes: []string{"went down (cognitive complexity 35 (> 30))"},
@@ -368,7 +380,7 @@ func TestCompareAndLower(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cur := map[key]*function{}
 			if tt.now != (metrics{}) {
-				cur[k] = &function{line: 1, m: tt.now}
+				cur[k] = &function{line: 1, m: tt.now, deepest: cmp.Or(tt.deepest, tt.now[nesting])}
 			}
 			v := compare(cur, tt.base, limits)
 			matchAll(t, "fails", v.fails, tt.wantFails)
@@ -456,13 +468,19 @@ func TestRun(t *testing.T) {
 			wantErr: "statements is 23 (> 10), and it was within the threshold"},
 		{name: "new", baseline: "src/fixture.go:other 40 - - -\n", wantCode: 1,
 			wantErr: "src/fixture.go:counted (line 37) is over the thresholds and isn't in the baseline: " +
-				"cognitive complexity 9 (> 5), nestif total 4 (>= 3), lines 32 (> 10), statements 23 (> 10)",
+				"cognitive complexity 9 (> 5), nestif total 4 (a chain >= 3), lines 32 (> 10), statements 23 (> 10)",
 			wantOut: "src/fixture.go:other is within every threshold now, or gone"},
 		{name: "went down", baseline: "src/fixture.go:counted 12 5 40 23\n", wantCode: 0,
 			wantOut: "NOTE: src/fixture.go:counted went down"},
 		{name: "new code in a new function", baseline: "src/fixture.go:other 40 - - -\n", wantCode: 1,
 			extra:   newCode(finding{"nestif", nestifText("4"), fixtureName, countedIf}),
 			wantErr: "FAIL: new or changed code is over a threshold: src/fixture.go:38: `if c` has complex nested blocks (complexity: 4) (nestif)"},
+		{name: "a new chain under the threshold in a function within every threshold", baseline: "src/fixture.go:counted 9 4 32 23\n", wantCode: 0,
+			extra: func(t *testing.T, dir string) []string {
+				chain := finding{"nestif", nestifText("2"), fixtureName, plainLine + 1}
+				return append(newCode(chain)(t, dir), "-lint", writeReport(t, dir, "chain.json", []finding{chain}))
+			},
+			wantOut: "Complexity ratchet OK: 1 functions over the thresholds", errLacks: "plain"},
 		{name: "an if chain's head edited in a grandfathered function, nothing grown", baseline: "src/fixture.go:counted 9 4 32 23\n", wantCode: 0,
 			extra:   newCode(finding{"nestif", nestifText("4"), fixtureName, countedIf}),
 			wantOut: "Complexity ratchet OK", errLacks: "new or changed code"},
@@ -670,7 +688,7 @@ func TestWriteConfig(t *testing.T) {
 	}
 	for _, want := range []string{
 		"gocognit:\n      min-complexity: 31\n",
-		"nestif:\n      min-complexity: 6\n",
+		"nestif:\n      min-complexity: 1\n", // every chain; complexityratchet applies the 6
 		"lines: 101\n      statements: 61\n",
 		"relative-path-mode: wd\n",
 		"generated: strict\n",

@@ -101,8 +101,9 @@ CI's Lint job:
 1. **New and changed code.** golangci-lint runs the three linters and keeps the
    findings on the lines your change touches. Locally, that is against the merge
    base with `main` or `origin/main`, whichever is newer. In CI, it is against a
-   PR's base branch, or a push's previous tip. Any finding in a function that
-   isn't in the baseline fails. In a grandfathered function, the second check
+   PR's base branch, or a push's previous tip. Any finding over a threshold in
+   a function that isn't in the baseline fails. In a grandfathered function,
+   the second check
    judges a nestif finding, and a gocognit or funlen finding at the `func` line
    when the function is within its baseline numbers (a changed signature, or a
    rename once the baseline is edited).
@@ -112,10 +113,13 @@ CI's Lint job:
    lines. So the ratchet also measures the whole tree. It fails if a baselined
    function's cognitive complexity, nestif total, line count or statement count
    rose, or if a function that isn't in the baseline is over a threshold. The
-   **nestif total** is the sum of nestif's numbers for the function's `if`
-   chains at or over the threshold. So a chain that grows, or a new one at the
-   threshold, raises it wherever it is, and an edit, a move or a reindent that
-   grows nothing leaves it alone.
+   **nestif total** is the sum of nestif's numbers for all the function's `if`
+   chains, not only those at the threshold. So a chain that grows, or a new
+   one, raises it wherever it is, even when another chain is flattened under
+   the threshold to make room. An edit, a move or a reindent that grows
+   nothing leaves it alone. The threshold of 5 applies to one chain: a
+   function is over it when its deepest chain is, and once every chain is
+   under 5 its nestif number is within the threshold, as any function's is.
 3. **No `//nolint`** that silences these three linters, in any form
    golangci-lint honours: a bare `//nolint`, `//nolint:all`, `//nolint: funlen`,
    `//nolint:errcheck, GOCOGNIT`. It would hide a function from both checks.

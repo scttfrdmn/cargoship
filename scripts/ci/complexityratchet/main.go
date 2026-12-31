@@ -13,8 +13,9 @@
 // four numbers with the baseline:
 //
 //   - cognitive complexity, as gocognit reports it;
-//   - the nestif total: the sum of what nestif reports for the function's if
-//     chains, each at or over the threshold;
+//   - the nestif total: the sum of what nestif reports for all the
+//     function's if chains (the ratchet's runs set nestif's min-complexity
+//     to 1). It is over the threshold when the deepest chain is;
 //   - lines, as funlen counts them: the body, less its comment lines;
 //   - statements, as funlen counts them.
 //
@@ -30,7 +31,8 @@
 //     the function's nestif total counts, and a gocognit or funlen finding
 //     when the function is within its baseline numbers (a renamed one, or
 //     one whose signature changed). A function the baseline doesn't hold
-//     fails on any finding;
+//     fails on any finding over a threshold: a nestif chain of 5 or more,
+//     with .golangci.yml's threshold of 5;
 //   - every //nolint that would silence gocognit, nestif or funlen;
 //   - a non-test file that no configuration builds, by the go command's
 //     word, or that golangci-lint skips as generated, unless the allowlist
@@ -193,9 +195,10 @@ func (in inputs) nolintFails() []string {
 
 // refusals are the failures besides the baseline's: the //nolint comments,
 // the allowlist's stale entries, and the findings in new and changed code.
-// A finding in new code in a function the baseline holds is the baseline
-// check's when that check sees everything the finding could: always for
-// nestif, since the nestif total counts every chain, and for gocognit or
+// nestif reports every chain, so a chain under the threshold is no finding
+// here. A finding in new code in a function the baseline holds is the
+// baseline check's when that check sees everything the finding could: always
+// for nestif, since the nestif total counts every chain, and for gocognit or
 // funlen, which report at the func line, when the function is within its
 // baseline numbers, as a renamed one is.
 func (in inputs) refusals(base map[key]metrics) ([]string, error) {
@@ -206,7 +209,15 @@ func (in inputs) refusals(base map[key]metrics) ([]string, error) {
 			return nil, err
 		}
 		was, known := base[k]
-		if known && (f.linter == "nestif" || in.cur[k] != nil && within(in.cur[k].m.over(in.t), was)) {
+		if f.linter == "nestif" {
+			r, err := parseFinding(f)
+			if err != nil {
+				return nil, err
+			}
+			if known || !in.t.isOver(nesting, r.n) {
+				continue
+			}
+		} else if known && in.cur[k] != nil && within(in.cur[k].over(in.t), was) {
 			continue
 		}
 		out = append(out, "new or changed code is over a threshold: "+f.String())
@@ -322,7 +333,7 @@ func initBaseline(path string, in inputs, stdout, stderr io.Writer) int {
 	}
 	base := make(map[key]metrics, len(in.cur))
 	for k, fn := range in.cur {
-		base[k] = fn.m.over(in.t)
+		base[k] = fn.over(in.t)
 	}
 	if err := writeBaseline(path, nil, base); err != nil {
 		return inputError(stderr, err)
