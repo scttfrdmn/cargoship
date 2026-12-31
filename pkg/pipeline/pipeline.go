@@ -358,8 +358,9 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 	// #2004: the sweep of a resumed upload leaves what S3 dates from here on.
 	p.runStarted = time.Now()
 	// #1991: a staging or adaptive transporter's background goroutines end
-	// with the run, however it returns, and #3137: the upload's lock.
-	defer p.endRun()
+	// with the run, however it returns. #3155 review, round 3: the lock of
+	// the upload's runs (#3137) is held until Close.
+	defer p.closeTransporter()
 
 	// #1435: a resume scans the source its upload records, whatever SourcePath
 	// NewPipeline was given.

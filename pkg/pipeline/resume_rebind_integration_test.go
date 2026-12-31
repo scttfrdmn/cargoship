@@ -127,7 +127,7 @@ func runResumeScenario(t *testing.T, change func(*testing.T, string), wantFiles 
 	}
 
 	// Run 1: one chunk fails, so the run stops with a partial manifest.
-	r1, err := newPipe(flaky, false).Run(ctx, src)
+	r1, err := runClosed(ctx, newPipe(flaky, false), src)
 	require.NoError(t, err)
 	require.False(t, r1.Success)
 	require.Greater(t, r1.ChunksCreated, 2, "the test needs several chunks")
@@ -137,7 +137,7 @@ func runResumeScenario(t *testing.T, change func(*testing.T, string), wantFiles 
 
 	change(t, src)
 
-	r2, err := newPipe(plain, true).Run(ctx, src)
+	r2, err := runClosed(ctx, newPipe(plain, true), src)
 	require.NoError(t, err)
 	require.True(t, r2.Success, "resume errors: %v", r2.Errors)
 	if wantSkips {
@@ -212,7 +212,7 @@ func TestResume_RefusesCompletedUpload(t *testing.T) {
 	first := base
 	p, err := NewPipeline(&first)
 	require.NoError(t, err)
-	r, err := p.Run(ctx, src)
+	r, err := runClosed(ctx, p, src)
 	require.NoError(t, err)
 	require.True(t, r.Success)
 

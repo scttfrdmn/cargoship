@@ -199,8 +199,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			way := incrementalWay{resumed: state.UploadID, by: resumeByCommand, flags: flags}
 			role := parentRole{resumed: state.UploadID, cycle: cycleOf(state),
 				again: fmt.Sprintf("run `cargoship resume %s%s` again", shellArg(state.UploadID), flags)}
-			parent, numbered, judged, err := resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, role,
-				way, trusted)
+			parent, numbered, judged, err := resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, role, way, trusted)
 			if err != nil {
 				// #1786 review round 2: resumeGuards' first check found the
 				// upload completed (refuseCompletedResume), so there is nothing
@@ -255,6 +254,9 @@ Each state file contains upload progress, configuration, and file hashes.
 				}
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
+			// #3155 review, round 3: the lock of the upload's runs (#3137) is
+			// held past a refused version's delete (refusedRun), as upload's is.
+			defer func() { _ = pipe.Close() }()
 			_, _ = frameWarn.WriteTo(cmd.ErrOrStderr())
 			// #1628: SIGINT or SIGTERM stops the run as it stops upload's (#1244):
 			// it keeps what it stored and saves the partial manifest. It ran on a
@@ -949,12 +951,16 @@ func keptResume(err error, state *resume.UploadState, then string) error {
 
 // abandonResume is err, the refusal of a resume of state's upload, which
 // can't be completed (#1625), after removing the upload's local resume
-// state, with the command that deletes what the upload stored. Only a
-// refusal once the resume has written something removes the state (#1795
-// review round 2); one before then keeps it (keptResume).
+// state, with how to delete what the upload stored: #3155 review, round 3,
+// the delete's dry run first, as the reservation the resume leaves names it
+// (refusedDeleteWay). Only a refusal once the resume has written something
+// removes the state (#1795 review round 2); one before then keeps it
+// (keptResume).
 func abandonResume(err error, state *resume.UploadState) error {
-	del := fmt.Sprintf("delete what it stored with `cargoship delete %s`",
-		shellArg("s3://"+state.Bucket+"/"+manifest.UploadsPrefix(state.Prefix)+state.UploadID))
+	// #3155 review, round 3: the dry run first, as the reservation the
+	// refused resume leaves names it, which tells an upload another run
+	// completed (refusedDeleteWay).
+	del := "to delete what it stored, " + refusedDeleteWay(state.Bucket, state.Prefix, state.UploadID)
 	if derr := resume.DeleteState(state.UploadID); derr != nil {
 		return fmt.Errorf("%w. Upload %s can't be resumed, and its local resume state couldn't be removed (%w); %s",
 			err, state.UploadID, derr, del)

@@ -187,7 +187,7 @@ func TestPipeline_SymlinkOnlyTreeFails(t *testing.T) {
 	})
 	require.NoError(t, err)
 	var runErr error
-	_ = captureStderr(t, func() { _, runErr = p.Run(context.Background(), root) })
+	_ = captureStderr(t, func() { _, runErr = runClosed(context.Background(), p, root) })
 	require.Error(t, runErr)
 	assert.Contains(t, runErr.Error(), "nothing to upload: 3 symbolic links skipped")
 }

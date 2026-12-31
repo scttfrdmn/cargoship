@@ -177,12 +177,12 @@ func TestResume_ALosingRunsCleanupKeepsTheWinnersChunks(t *testing.T) {
 	onAnotherHost(t, func() {
 		r1, err := NewPipeline(r1cfg)
 		require.NoError(t, err)
-		res, err := r1.Run(f.ctx, f.src)
+		res, err := runClosed(f.ctx, r1, f.src)
 		require.NoError(t, err)
 		require.True(t, res.Success, "R1: %v", res.Errors)
 	})
 
-	res, _ := r2.Run(f.ctx, f.src)
+	res, _ := runClosed(f.ctx, r2, f.src)
 	require.NotNil(t, res)
 	require.False(t, res.Success, "R2's chunk PUTs are refused, so it fails")
 	require.Positive(t, fault.refused.Load(), "R2 must have sent a chunk PUT")
@@ -214,12 +214,12 @@ func TestResume_WithNoSavedProgressKeepsTheOriginalRunsChunks(t *testing.T) {
 		cfg.S3Client = f.plain
 		o, err := NewPipeline(&cfg)
 		require.NoError(t, err)
-		res, err := o.Run(f.ctx, f.src)
+		res, err := runClosed(f.ctx, o, f.src)
 		require.NoError(t, err)
 		require.True(t, res.Success, "O: %v", res.Errors)
 	})
 
-	res, _ := fresh.Run(f.ctx, f.src)
+	res, _ := runClosed(f.ctx, fresh, f.src)
 	require.NotNil(t, res)
 	require.False(t, res.Success, "F's chunk PUTs are refused, so it fails")
 	require.Positive(t, fault.refused.Load(), "F must have sent a chunk PUT")
@@ -233,7 +233,13 @@ func TestResume_WithNoSavedProgressKeepsTheOriginalRunsChunks(t *testing.T) {
 // lock: nothing stopped a second run of an upload while one ran. A resume of
 // it (here as a cron `upload --resume` would start one) is refused while a
 // run of it on this machine holds its lock, and the refusal names that run's
-// process. The lock is released as the run ends.
+// process.
+//
+// #3155 review, round 3, item A: the lock was released as Run returned, so
+// the deletes a command makes once the run returns, as a refused version's
+// (refusedIncremental), ran without it, and a cron resume on this machine
+// could take it in between. It is held until Close now, which the command
+// calls once its last cleanup or delete is done.
 func TestUpload_ASecondRunOfAnUploadOnThisMachineIsRefused(t *testing.T) {
 	f := newOneRunFixture(t, "lock")
 	first := f.base
@@ -257,9 +263,15 @@ func TestUpload_ASecondRunOfAnUploadOnThisMachineIsRefused(t *testing.T) {
 	again.S3Client = f.plain
 	again.ResumeMode, again.ResumeUploadID = true, f.id
 	_, err = NewPipeline(&again)
+	var locked *resume.UploadLockedError
+	require.True(t, errors.As(err, &locked), "once Run returns, the lock is held until Close, for the deletes the "+
+		"command makes then: a resume was let in: %v", err)
+
+	require.NoError(t, running.Close())
+	_, err = NewPipeline(&again)
 	var done *CompletedUploadError
-	assert.True(t, errors.As(err, &done), "once the run ended its lock is released, and a resume finds the upload "+
-		"completed: %v", err)
+	assert.True(t, errors.As(err, &done), "once the pipeline is closed its lock is released, and a resume finds the "+
+		"upload completed: %v", err)
 }
 
 // TestCleanup_DeletesNothingWhenTheFinalManifestCantBeChecked pins #3137's
@@ -275,7 +287,7 @@ func TestCleanup_DeletesNothingWhenTheFinalManifestCantBeChecked(t *testing.T) {
 	cfg.S3Client = f.client(fault)
 	p, err := NewPipeline(&cfg)
 	require.NoError(t, err)
-	res, _ := p.Run(f.ctx, f.src)
+	res, _ := runClosed(f.ctx, p, f.src)
 	require.NotNil(t, res)
 	require.False(t, res.Success, "the run's later chunk PUTs are refused, so it fails")
 	require.Positive(t, fault.refused.Load())
@@ -324,7 +336,7 @@ func (f *oneRunFixture) cantTellCleanup(t *testing.T) string {
 	cfg.S3Client = f.client(fault)
 	p, err := NewPipeline(&cfg)
 	require.NoError(t, err)
-	res, _ := p.Run(f.ctx, f.src)
+	res, _ := runClosed(f.ctx, p, f.src)
 	require.NotNil(t, res)
 	require.False(t, res.Success, "the run's later chunk PUTs are refused, so it fails")
 	for _, err := range res.Errors {
@@ -357,7 +369,7 @@ func TestCleanup_ThatCantTellSaysHowAResumeCan(t *testing.T) {
 
 	p, err := NewPipeline(f.resumed(t, http.DefaultTransport)) // s3:ListBucket granted: a missing key is a 404
 	require.NoError(t, err, "the resume the cleanup names, with the permission it names granted")
-	res, err := p.Run(f.ctx, f.src)
+	res, err := runClosed(f.ctx, p, f.src)
 	require.NoError(t, err)
 	require.True(t, res.Success, "%v", res.Errors)
 	missing, named := f.missingChunks(t, f.id)
@@ -398,7 +410,7 @@ func TestCleanup_ThatCantTellNamesGetObjectToo(t *testing.T) {
 
 	p, err := NewPipeline(f.resumed(t, http.DefaultTransport)) // s3:GetObject granted
 	require.NoError(t, err)
-	res, err := p.Run(f.ctx, f.src)
+	res, err := runClosed(f.ctx, p, f.src)
 	require.NoError(t, err)
 	require.True(t, res.Success, "%v", res.Errors)
 }

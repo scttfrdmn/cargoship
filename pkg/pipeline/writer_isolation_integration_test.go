@@ -87,7 +87,7 @@ func TestWriterIsolationRoundTrip(t *testing.T) {
 	}
 	p, err := NewPipeline(pc)
 	require.NoError(t, err)
-	result, err := p.Run(ctx, src)
+	result, err := runClosed(ctx, p, src)
 	require.NoError(t, err)
 	require.True(t, result.Success, "upload should succeed")
 

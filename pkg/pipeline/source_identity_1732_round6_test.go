@@ -23,7 +23,7 @@ func TestPipeline_EachRunHasItsOwnSMBMounts(t *testing.T) {
 		p, err := NewPipeline(&PipelineConfig{ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
 			S3Bucket: "test-bucket", SourcePath: src})
 		require.NoError(t, err)
-		result, err := p.Run(context.Background(), src)
+		result, err := runClosed(context.Background(), p, src)
 		require.NoError(t, err)
 		require.True(t, result.Success, "%v", result.Errors)
 		require.NotNil(t, p.scanner)

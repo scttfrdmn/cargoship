@@ -258,6 +258,27 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 // pipeline.NewPipeline, which a test swaps to fail one (#2038 review round 2).
 var newDirPipeline = pipeline.NewPipeline
 
+// dirPipelines is create upload's pipelines, one for each directory, made
+// in turn (#3155 review, round 3): each holds the lock of its upload's runs
+// on this machine (#3137) until the next is made, past what the command does
+// once its run returns, as a refused version's delete, and the last until
+// close. So no lock outlives its directory's upload by more than that.
+type dirPipelines struct{ open *pipeline.Pipeline }
+
+// next closes the previous directory's pipeline, which is done with, and
+// makes cfg's (newDirPipeline).
+func (d *dirPipelines) next(cfg *pipeline.PipelineConfig) (*pipeline.Pipeline, error) {
+	_ = d.open.Close()
+	p, err := newDirPipeline(cfg)
+	d.open = p
+	return p, err
+}
+
+// close closes the last directory's pipeline.
+func (d *dirPipelines) close() {
+	_ = d.open.Close()
+}
+
 // runCreateUpload is create upload, writing each directory's JSON result
 // line, under --progress-format json, to results.
 func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retErr error) {
@@ -889,9 +910,14 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 	// lastID is the upload of the last directory the run finished, and warned
 	// whether a signal was said to arrive after it (#1977 review round 3).
 	// running is the upload the run was at, as a warning names it.
-	lastID, warned, running := "", false, "create upload"
+	// #3155 review, round 3: dirs holds each directory's pipeline, which
+	// holds the lock of its upload's runs (#3137) past its refused version's
+	// delete (refusedRun), until the next directory's is made, and the last
+	// until this returns.
+	lastID, warned, running, dirs := "", false, "create upload", dirPipelines{}
 	var leftOut []error // #1766: the uploads that left files out
 	defer func() {
+		dirs.close()
 		stopSignals()
 		// #2038 review, Low 2: a signal delivered as a directory's upload
 		// failed on its own, after the check below, is caught by this stop.
@@ -913,7 +939,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 		dirConfig := *pipelineConfig
 		dirConfig.SourcePath = sourceDir // replaces the first directory's, set above
 		dirConfig.SourceLink = sourceLinks[i]
-		pipe, err := newDirPipeline(&dirConfig)
+		pipe, err := dirs.next(&dirConfig)
 		if done := (*pipeline.CompletedUploadError)(nil); errors.As(err, &done) {
 			// #1786 review round 4: the upload completed after resumeGuards'
 			// check, as another run of it can complete it. The run is set up
@@ -943,9 +969,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			return fmt.Errorf("failed to create pipeline for %s: %w", sourceDir, err)
 		}
 		_, _ = frameWarn.WriteTo(cmd.ErrOrStderr()) // --resume takes one directory
-		if progressCallback != nil {
-			pipe.SetProgressCallback(progressCallback)
-		}
+		pipe.SetProgressCallback(progressCallback)  // nil when there is no progress to report
 
 		if sig := caughtSignal(); sig != nil {
 			return notStartedDir(sig, args, i, dirConfig.ResumeUploadID, pipe)

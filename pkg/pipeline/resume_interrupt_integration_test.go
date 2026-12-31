@@ -177,7 +177,7 @@ func TestUpload_InterruptKeepsResumeState(t *testing.T) {
 	var result *Result
 	go func() {
 		defer close(done)
-		result, _ = p.Run(runCtx, src)
+		result, _ = runClosed(runCtx, p, src)
 	}()
 
 	// One chunk is stored and the rest are held, so the run is still going.
@@ -214,7 +214,7 @@ func TestUpload_InterruptKeepsResumeState(t *testing.T) {
 
 	// --resume continues from there: the stored chunk is skipped, and the
 	// upload completes.
-	r, err := newPipeline(plain, true).Run(ctx, src)
+	r, err := runClosed(ctx, newPipeline(plain, true), src)
 	require.NoError(t, err)
 	require.True(t, r.Success, "resume errors: %v", r.Errors)
 	assert.Positive(t, r.ChunksSkipped, "the chunk the interrupted run stored must not be sent again")
@@ -267,7 +267,7 @@ func TestUpload_FailedRunCleanupRemovesResumeState(t *testing.T) {
 		EnableMultiPrefix: true, ShardCount: 4, WorkersPerPrefix: 2,
 	})
 	require.NoError(t, err)
-	r, err := p.Run(ctx, src)
+	r, err := runClosed(ctx, p, src)
 	require.NoError(t, err)
 	require.False(t, r.Success)
 	require.Greater(t, r.ChunksUploaded, len(r.FailedJobs), "some chunks must have been stored, so the state was saved")
@@ -328,7 +328,7 @@ func TestUpload_CompletedRunLeavesNoResumeState(t *testing.T) {
 		EnableMultiPrefix: true, ShardCount: 1, WorkersPerPrefix: 1,
 	})
 	require.NoError(t, err)
-	r, err := p.Run(ctx, src)
+	r, err := runClosed(ctx, p, src)
 	require.NoError(t, err)
 	require.True(t, r.Success, "errors: %v", r.Errors)
 

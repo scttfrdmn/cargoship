@@ -599,6 +599,7 @@ func (m *Migrator) uploadCargoHold(ctx context.Context, req *MigrateRequest, des
 	if err != nil {
 		return nil, fmt.Errorf("failed to create pipeline: %w", err)
 	}
+	defer func() { _ = pipe.Close() }() // #3155 review, round 3: the lock of its upload's runs (#3137)
 
 	if m.config != nil && m.config.UploadStarting != nil {
 		m.config.UploadStarting(cfg.UploadID) // #2880 review

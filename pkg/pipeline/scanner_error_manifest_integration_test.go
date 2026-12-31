@@ -82,7 +82,7 @@ func TestUpload_ScannerErrorWritesNoFinalManifest(t *testing.T) {
 			})
 			require.NoError(t, err)
 
-			result, runErr := p.Run(ctx, src)
+			result, runErr := runClosed(ctx, p, src)
 			require.Error(t, runErr, "a run whose scan failed must report the scan error")
 			require.NotNil(t, result)
 			assert.False(t, result.Success, "a run whose scan failed must not succeed")
@@ -142,7 +142,7 @@ func TestUpload_ScanFailsWithChunksInFlight(t *testing.T) {
 			})
 			require.NoError(t, err)
 
-			result, runErr := p.Run(ctx, src)
+			result, runErr := runClosed(ctx, p, src)
 			require.Error(t, runErr, "the walk error must fail the run")
 			assert.Contains(t, runErr.Error(), "b-locked")
 			assert.False(t, result.Success)

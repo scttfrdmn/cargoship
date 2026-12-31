@@ -54,7 +54,7 @@ func TestUpload_PartialManifestSavedEveryMillisecond(t *testing.T) {
 		EnableMultiPrefix: true, ShardCount: 4, WorkersPerPrefix: 2,
 	})
 	require.NoError(t, err)
-	result, err := p.Run(ctx, src)
+	result, err := runClosed(ctx, p, src)
 	require.NoError(t, err)
 	require.True(t, result.Success, "errors: %v", result.Errors)
 	assert.Greater(t, result.ChunksUploaded, 1, "the saves need chunks to overlap")

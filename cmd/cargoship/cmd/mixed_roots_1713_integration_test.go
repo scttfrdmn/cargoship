@@ -112,6 +112,7 @@ func (e *uploadEmulator) incrementalUpload(t *testing.T, src, prefix, id string,
 	set(cfg)
 	p, err := pipeline.NewPipeline(cfg)
 	require.NoError(t, err)
+	defer func() { _ = p.Close() }() // #3155 review, round 3: the lock of its upload's runs
 	_, err = p.Run(context.Background(), src)
 	require.NoError(t, err)
 }

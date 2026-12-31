@@ -405,8 +405,8 @@ type Pipeline struct {
 	uploadedKeysMu sync.Mutex   // Protects uploadedKeys list
 	uploadIDTaken  bool         // #1436: the final manifest's key was taken by another upload; set and read on Run's goroutine
 	// uploadLocks are the locks of this run's upload's runs on this machine
-	// (#3137, lockUpload): taken in NewPipeline, released as Run returns or
-	// by Close.
+	// (#3137, lockUpload): taken in NewPipeline, released by Close (#3155
+	// review, round 3).
 	uploadLocks []*resume.UploadLock
 	// cleanedStored is set when a fresh run's cleanup confirmed every
 	// delete of what it stored (cleanupPartialUpload, Result.Cleaned); set

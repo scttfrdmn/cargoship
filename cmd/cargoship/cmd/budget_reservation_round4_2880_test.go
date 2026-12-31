@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -72,9 +73,15 @@ func deniedRoot(t *testing.T, list bool, head int) *s3.Client {
 		func(o *s3.Options) { o.UsePathStyle = true; o.RetryMaxAttempts = 1 })
 }
 
+// TestRefusedRuns_LeaveNoResumeAsTheWayOn checks, #3155 review, round 3,
+// item E, every branch of a refused run that keeps or deletes what its
+// upload stored: the error and the reservation the run leaves give the same
+// way on (sameWayOn), the resume, or the delete's dry run, and the
+// reservation says why no resume is it (want).
 func TestRefusedRuns_LeaveNoResumeAsTheWayOn(t *testing.T) {
 	changed := &parentChangedError{uploadID: "upload-10", what: "changed"}
 	state := &resume.UploadState{UploadID: "upload-11", Bucket: "b", Prefix: "p"}
+	resumed := parentRole{resumed: "upload-11", again: "`cargoship resume upload-11`"} // as `cargoship resume` says it
 	type refuse func(ctx context.Context, client *s3.Client, record func([]rootObject) bool, hold *cost.BudgetHold) error
 	incremental := func(role parentRole, errs ...error) refuse {
 		return func(ctx context.Context, client *s3.Client, record func([]rootObject) bool, hold *cost.BudgetHold) error {
@@ -85,37 +92,57 @@ func TestRefusedRuns_LeaveNoResumeAsTheWayOn(t *testing.T) {
 			return refusedRun(ctx, client, "b", "p", "upload-11", errs, role, s, record, hold)
 		}
 	}
+	const (
+		wantResume  = "the resume"          // the reservation names the resume, as the error does
+		wantRefused = "a refused version"   // a check refused the version, so no resume may complete it
+		wantRemoved = "no resume state now" // the upload has no local resume state for a resume to take up
+	)
 	for name, tc := range map[string]struct {
-		list      bool // whether S3 lists what the run left
-		head      int  // S3's answer to a HEAD of the upload's final manifest; 0 for 404
-		refuse    refuse
-		resumable bool // whether the refusal leaves the upload to a resume
-		saved     bool // whether the upload has a local resume state
-		sameWayOn bool // whether to check that the error and the reservation agree (#3155 review, round 2)
+		list       bool // whether S3 lists what the run left
+		head       int  // S3's answer to a HEAD of the upload's final manifest; 0 for 404
+		refuse     refuse
+		want       string // what the reservation says of a resume
+		saved      bool   // whether the upload has a local resume state
+		unmarkable bool   // whether that state can't be marked refused
 	}{
-		"an --incremental whose leftovers' record fails": {list: true, refuse: incremental(parentRole{}, changed)},
+		"an --incremental whose leftovers' record fails": {list: true, refuse: incremental(parentRole{}, changed),
+			want: wantRefused},
 		// #3155 review, round 2: with no final manifest of it stored, a
 		// delete that is refused, and leftovers that can't be listed.
-		"an --incremental whose leftovers can't be listed": {refuse: incremental(parentRole{}, changed), sameWayOn: true},
-		// #3155 review, round 2: S3 refuses the HEAD of its final manifest,
-		// so nothing is deleted, and a resume of its local state is the way
-		// on, as the reservation, left unmarked, says.
-		"a resume whose final manifest can't be told": {head: http.StatusForbidden, resumable: true, saved: true,
-			sameWayOn: true, refuse: incremental(parentRole{resumed: "upload-11"}, changed)},
-		"a sync whose leftovers' record fails": {list: true,
+		"an --incremental whose leftovers can't be listed": {refuse: incremental(parentRole{}, changed), want: wantRefused},
+		// #3155 review, round 3, item D1: S3 refuses the HEAD of its final
+		// manifest, so nothing is deleted, and its local state is marked
+		// refused, so the reservation is too, as #2880 review, round 4 has
+		// it: the delete's dry run is the way on.
+		"a resume whose final manifest can't be told": {head: http.StatusForbidden, saved: true, want: wantRefused,
+			refuse: incremental(resumed, changed)},
+		"a resume whose final manifest can't be told, and whose state can't be marked refused": {
+			head: http.StatusForbidden, saved: true, unmarkable: true, want: wantRefused, refuse: incremental(resumed, changed)},
+		// Item D2: with no local state, a resume is no way on.
+		"an --incremental whose final manifest can't be told": {head: http.StatusForbidden, want: wantRemoved,
+			refuse: incremental(parentRole{}, changed)},
+		"an --incremental kept over another run's final manifest": {head: http.StatusOK, want: wantRemoved,
+			refuse: incremental(parentRole{}, changed)},
+		// The resume finds the upload completed, which another run did.
+		"a resume kept over another run's final manifest": {head: http.StatusOK, saved: true, want: wantResume,
+			refuse: incremental(resumed, changed)},
+		"a sync whose leftovers' record fails": {list: true, want: wantRefused,
 			refuse: func(ctx context.Context, client *s3.Client, record func([]rootObject) bool, hold *cost.BudgetHold) error {
 				return refusedVersion(ctx, client, "b", "p", "upload-11", []error{changed}, record, hold)
 			}},
-		"a resume of a ghostship cycle whose leftovers' record fails": {list: true,
+		"a resume of a ghostship cycle whose leftovers' record fails": {list: true, want: wantRefused,
 			refuse: incremental(parentRole{resumed: "upload-11", cycle: resume.CycleGhostship}, changed)},
-		"a resume whose version number another upload took": {list: true,
-			refuse: incremental(parentRole{resumed: "upload-11"}, &versionTakenError{uploadID: "upload-11", datasetID: "d",
+		"a resume whose version number another upload took": {list: true, want: wantRefused,
+			refuse: incremental(resumed, &versionTakenError{uploadID: "upload-11", datasetID: "d",
 				ordinal: 2, taken: &manifest.Manifest{UploadID: "upload-12", VersionOrdinal: 2}})},
+		"a resume whose version number couldn't be checked": {list: true, want: wantResume,
+			refuse: incremental(resumed, &versionUncheckedError{uploadID: "upload-11", datasetID: "d", ordinal: 2,
+				why: "the listing failed", err: errors.New("cargoship-test 2880 SlowDown"), role: resumed})},
 		// A check that couldn't run found no change, so the resume keeps its
 		// state, unmarked, and can run again (#1625 review): a resume is the
 		// way on there.
-		"a resume whose check couldn't run": {list: true, resumable: true,
-			refuse: incremental(parentRole{resumed: "upload-11"}, &parentChangedError{uploadID: "upload-10",
+		"a resume whose check couldn't run": {list: true, want: wantResume,
+			refuse: incremental(resumed, &parentChangedError{uploadID: "upload-10",
 				what: "couldn't be checked", err: errors.New("cargoship-test 2880 SlowDown")})},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -123,6 +150,9 @@ func TestRefusedRuns_LeaveNoResumeAsTheWayOn(t *testing.T) {
 			t.Setenv("USERPROFILE", os.Getenv("HOME")) // this case's own state directory on Windows too
 			if tc.saved {
 				require.NoError(t, resume.SaveState(state))
+			}
+			if tc.unmarkable {
+				unmarkableState(t)
 			}
 			head := cmp.Or(tc.head, http.StatusNotFound)
 			ctx := context.Background()
@@ -144,12 +174,18 @@ func TestRefusedRuns_LeaveNoResumeAsTheWayOn(t *testing.T) {
 			require.NoError(t, os.WriteFile(store, budgets, 0o600))
 			_, gated := enforceBudgetCaps(ctx, io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", load)
 			require.Error(t, gated, "what it left is counted")
-			if tc.sameWayOn {
-				sameWayOn(t, refused, warn.String(), gated.Error())
-			}
-			if tc.resumable {
+			sameWayOn(t, refused, warn.String(), gated.Error())
+			switch tc.want {
+			case wantResume:
 				assert.Contains(t, warn.String(), "`cargoship resume upload-11`")
 				assert.Contains(t, gated.Error(), "`cargoship resume upload-11` there")
+				return
+			case wantRemoved:
+				assert.Contains(t, warn.String(), "Its failure's cleanup removed its resume state, so no resume can "+
+					"finish it. "+ownDeleteWaysFor("s3://b/p", "upload-11"))
+				assert.Contains(t, gated.Error(), "its cleanup removed its resume state, so no resume can finish it")
+				assert.NotContains(t, warn.String(), "cargoship resume")
+				assert.NotContains(t, gated.Error(), "cargoship resume")
 				return
 			}
 			assert.Contains(t, warn.String(), "A check refused its version, so no resume may complete it. "+
@@ -165,4 +201,19 @@ func TestRefusedRuns_LeaveNoResumeAsTheWayOn(t *testing.T) {
 			assert.NotContains(t, gated.Error(), "cargoship resume")
 		})
 	}
+}
+
+// unmarkableState makes the local resume state directory under HOME read
+// only, so its states can be read but not saved again, and resume.MarkRefused
+// fails. It skips the test where a mode doesn't keep a process from writing:
+// on Windows, and as root.
+func unmarkableState(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a read-only mode doesn't keep this process from writing the directory")
+	}
+	dir, err := resume.GetStateDir()
+	require.NoError(t, err)
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 }

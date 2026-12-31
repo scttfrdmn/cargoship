@@ -222,7 +222,8 @@ is refused too until the role has `s3:GetObject` and `s3:ListBucket` on the
 bucket; then the `cargoship resume <upload-id>` the message names continues
 the upload. The refusal of an incremental resume's
 version, as when the version it builds on was deleted while it ran, keeps the
-same rule before it deletes what the resume stored.
+same rule before it deletes what the resume stored, and, when it can't tell,
+names the delete's dry run, which reads the same keys.
 
 Since v0.54.0 more commands look outside `PREFIX/` itself, where older
 releases stored some uploads

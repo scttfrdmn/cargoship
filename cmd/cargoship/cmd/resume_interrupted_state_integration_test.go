@@ -125,6 +125,7 @@ func (e *uploadEmulator) interruptedUploadWith(t *testing.T, src, prefix, id str
 	set(cfg)
 	p, err := pipeline.NewPipeline(cfg)
 	require.NoError(t, err)
+	defer func() { _ = p.Close() }() // #3155 review, round 3: the lock of its upload's runs
 	t.Cleanup(func() { _ = resume.DeleteState(id) })
 
 	ctx, interrupt := context.WithCancel(context.Background())

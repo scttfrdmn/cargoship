@@ -144,7 +144,7 @@ func BenchmarkPipeline_Phase3_3_SmallFiles(b *testing.B) {
 		ctx := context.Background()
 		startTime := time.Now()
 
-		result, err := pipeline.Run(ctx, testDataDir)
+		result, err := runClosed(ctx, pipeline, testDataDir)
 		if err != nil {
 			b.Fatalf("Pipeline failed: %v", err)
 		}
@@ -286,7 +286,7 @@ func BenchmarkPipeline_Phase3_3_MixedFiles(b *testing.B) {
 		ctx := context.Background()
 		startTime := time.Now()
 
-		result, err := pipeline.Run(ctx, testDataDir)
+		result, err := runClosed(ctx, pipeline, testDataDir)
 		if err != nil {
 			b.Fatalf("Pipeline failed: %v", err)
 		}
@@ -372,7 +372,7 @@ func BenchmarkPipeline_Phase3_3_vs_Baseline(b *testing.B) {
 			ctx := context.Background()
 			startTime := time.Now()
 
-			result, err := pipeline.Run(ctx, testDataDir)
+			result, err := runClosed(ctx, pipeline, testDataDir)
 			if err != nil {
 				b.Fatalf("Pipeline failed: %v", err)
 			}
@@ -433,7 +433,7 @@ func BenchmarkPipeline_Phase3_3_vs_Baseline(b *testing.B) {
 			ctx := context.Background()
 			startTime := time.Now()
 
-			result, err := pipeline.Run(ctx, testDataDir)
+			result, err := runClosed(ctx, pipeline, testDataDir)
 			if err != nil {
 				b.Fatalf("Pipeline failed: %v", err)
 			}
@@ -589,7 +589,7 @@ func BenchmarkPipeline_Phase5_FileSplitting(b *testing.B) {
 		ctx := context.Background()
 		startTime := time.Now()
 
-		result, err := pipeline.Run(ctx, testDataDir)
+		result, err := runClosed(ctx, pipeline, testDataDir)
 		if err != nil {
 			b.Fatalf("Pipeline failed: %v", err)
 		}

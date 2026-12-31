@@ -1718,6 +1718,11 @@ Examples:
 				}
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
+			// #3155 review, round 3: the lock of the upload's runs on this
+			// machine (#3137) is held until the command returns, past the
+			// deletes a refused version makes once the run returns
+			// (refusedRun), which so run under it, as the run's own cleanup does.
+			defer func() { _ = pipe.Close() }()
 			_, _ = frameWarn.WriteTo(cmd.ErrOrStderr())
 			jsonRes.UploadID = pipelineConfig.UploadID // #1279: a failure can name it
 			// #1625: the version this upload builds on, as it is stored now,
@@ -1734,26 +1739,7 @@ Examples:
 				if term.IsTerminal(int(os.Stdout.Fd())) {
 					// #1279: the writer as it is now (stderr under --json), so a
 					// tick that lands after the run can't write into the JSON.
-					progressOut := cmd.OutOrStdout()
-					// Register TUI progress callback with shard info
-					pipe.SetProgressCallback(func(p pipeline.Progress) {
-						// Clear line and move cursor to start
-						// #2815: the CLI's own control sequence, written as it is.
-						_, _ = fmt.Fprint(termsafe.Raw(progressOut), "\r\033[K")
-
-						// Calculate throughput
-						mbps := float64(p.BytesPerSecond) / (1024 * 1024)
-
-						// Render progress line
-						_, _ = fmt.Fprintf(progressOut,
-							"🚢 Uploading: %d files | %.2f GB | %d chunks | %.1f MB/s | %s",
-							p.FilesProcessed,
-							float64(p.BytesProcessed)/(1024*1024*1024),
-							p.ChunksCompleted,
-							mbps,
-							p.ElapsedTime.Round(time.Second),
-						)
-					})
+					pipe.SetProgressCallback(uploadProgressLine(cmd.OutOrStdout()))
 				}
 			}
 
@@ -3525,9 +3511,9 @@ func refusedRun(ctx context.Context, client *s3.Client, bucket, prefix, uploadID
 // #3137, #3155 review: the delete keeps the rule the pipeline's failure
 // cleanup keeps (manifest.StoredFinalManifest): nothing is deleted while a
 // final manifest of the upload is stored, or whether one is can't be told
-// (keptForAnotherRun). It runs after Run returns, past the lock of the
-// upload's runs on this machine, and a run on another host is never under
-// it: such a run that completed the upload stored at this run's keys.
+// (keptForAnotherRun). A run on another host is never under the lock of
+// the upload's runs on this machine: such a run that completed the upload
+// stored at this run's keys.
 //
 // #3155 review, round 2: hold is marked refused only once nothing keeps
 // what the upload stored, as the delete is then the way on. Marked before,
@@ -3535,6 +3521,11 @@ func refusedRun(ctx context.Context, client *s3.Client, bucket, prefix, uploadID
 // upload's dry run lists; left as it is, it names the resume the refusal
 // names (keptForAnotherRun). A delete that fails says the delete's dry run
 // the reservation names (refusedDeleteWay).
+//
+// Round 3: the HEAD and the delete run under the lock of the upload's runs
+// on this machine, which the command holds until it returns
+// (Pipeline.Close), and each way on the error gives is the one the
+// reservation hold leaves gives (keptForAnotherRun, unansweredLeft).
 func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
 	role parentRole, record func([]rootObject) bool, hold *cost.BudgetHold) error {
 	var changed *parentChangedError
@@ -3554,8 +3545,8 @@ func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, 
 		hold.Refused(cost.UploadLocation(bucket, prefix))
 		return refusedCycleResume(ctx, client, bucket, prefix, uploadID, changed, refused, record)
 	}
-	if kept := keptForAnotherRun(ctx, client, bucket, prefix, uploadID, changed, refused); kept != nil {
-		return kept // #3155 review, round 2: its hold is left as it is
+	if kept := keptForAnotherRun(ctx, client, bucket, prefix, uploadID, changed, refused, record, hold); kept != nil {
+		return kept
 	}
 	hold.Refused(cost.UploadLocation(bucket, prefix))
 	if err := deleteUploadRoot(ctx, client, bucket, prefix, uploadID); err != nil {
@@ -3570,7 +3561,8 @@ func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, 
 	if err := resume.DeleteState(uploadID); err != nil {
 		return fmt.Errorf("%w. The objects this upload stored were deleted, but not its local resume state: %w", refused, err)
 	}
-	return fmt.Errorf("%w. The objects this upload stored were deleted%s", refused, unansweredLeft(hold))
+	return fmt.Errorf("%w. The objects this upload stored were deleted%s", refused, unansweredLeft(hold, bucket, prefix,
+		uploadID))
 }
 
 // keptForAnotherRun returns refused, the refusal of upload uploadID's
@@ -3579,60 +3571,85 @@ func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, 
 // wrote while this one ran, from this host or another, and which names
 // objects at this run's keys (keptOverManifest), or whether one is can't be
 // told (keptUntold). It returns nil when S3 answers that no final manifest
-// key holds one, and the delete goes ahead. What is left isn't recorded in
-// the budget: another run's upload is that run's to record.
-func keptForAnotherRun(ctx context.Context, client s3.HeadObjectAPIClient, bucket, prefix, uploadID string,
-	changed *parentChangedError, refused error) error {
+// key holds one, and the delete goes ahead.
+//
+// #3155 review, round 3, item D: hold, the run's budget hold, is marked so
+// that the reservation it leaves gives the way on the error gives, and record
+// records what a check that can't tell keeps, as a delete that fails records
+// what it leaves (leftCounted).
+func keptForAnotherRun(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string,
+	changed *parentChangedError, refused error, record func([]rootObject) bool, hold *cost.BudgetHold) error {
 	key, err := manifest.StoredFinalManifest(ctx, client, bucket, prefix, uploadID)
 	switch {
 	case key == "":
 		return nil
 	case err == nil:
-		return keptOverManifest(bucket, prefix, uploadID, key, refused)
+		return keptOverManifest(bucket, prefix, uploadID, key, refused, hold)
 	}
-	return keptUntold(bucket, prefix, uploadID, key, err, changed, refused)
+	location := cost.UploadLocation(bucket, prefix)
+	if resume.StateExists(uploadID) {
+		hold.Refused(location) // item D1: its state is marked refused, or its failure to be is said
+	} else {
+		hold.ResumeStateRemoved(location) // item D2: no resume is a way on
+	}
+	said, counted := leftCounted(ctx, client, bucket, prefix, uploadID, record) // item D3
+	return keptUntold(bucket, prefix, uploadID, key, err, changed, refused, said, counted)
 }
 
 // keptOverManifest is keptForAnotherRun's refusal when a final manifest of
 // the upload is stored, at key. #3155 review, round 2: it names the resume,
 // which finds the upload completed, only when the upload's local resume
 // state is there; otherwise, the delete's dry run, which reads the manifest
-// and so says to delete nothing.
-func keptOverManifest(bucket, prefix, uploadID, key string, refused error) error {
+// and so says to delete nothing. What is left isn't recorded in the budget:
+// another run's upload is that run's to record.
+//
+// Round 3, item D2: hold, the run's budget hold, is left as it is when the
+// resume is the way on, as the reservation it leaves names the resume too;
+// otherwise it is marked as one whose resume state is gone
+// (BudgetHold.ResumeStateRemoved), so the reservation names the delete's
+// dry run, as the error does.
+func keptOverManifest(bucket, prefix, uploadID, key string, refused error, hold *cost.BudgetHold) error {
 	found := fmt.Sprintf("Nothing was deleted: a final manifest of upload %s is stored, s3://%s/%s, which another run "+
 		"of the upload wrote while this one ran, and it names objects at this run's keys (#3137)", uploadID, bucket, key)
 	if resume.StateExists(uploadID) {
 		return fmt.Errorf("%w. %s. Its local resume state is kept: `cargoship resume %s` finds the upload completed, "+
 			"and `cargoship resume clean --completed` then removes the state", refused, found, shellArg(uploadID))
 	}
+	hold.ResumeStateRemoved(cost.UploadLocation(bucket, prefix))
 	return fmt.Errorf("%w. %s. It has no local resume state on this machine, so nothing is left to resume: %s", refused,
 		found, refusedDeleteWay(bucket, prefix, uploadID))
 }
 
 // keptUntold is keptForAnotherRun's refusal when whether a final manifest of
-// the upload is stored can't be told: the HEAD of key failed with err. The
-// local resume state is marked refused (markRefused), so a resume HEADs the
-// same keys before it writes anything, and once it can tell, finds the
-// upload completed, or refuses it, with how to delete what it stored.
-// #3155 review, round 2: it names that resume only when the state is there,
-// and marked; otherwise, as when the pipeline's cleanup removed the state
-// before this HEAD failed, what is left, and the delete's dry run, which
-// reads the same keys.
-func keptUntold(bucket, prefix, uploadID, key string, err error, changed *parentChangedError, refused error) error {
+// the upload is stored can't be told: the HEAD of key failed with err. said
+// is what leftCounted says of what the upload stored, which is left, and
+// counted whether the budget counts it. The local resume state, when there is
+// one, is kept and marked refused (markRefused).
+//
+// #3155 review, round 3, item D1: the way on is the delete's dry run, which
+// reads the same keys once S3 answers it (manifest.HeadUntoldRemedy), with or
+// without the state, as the reservation the run's budget hold leaves, which
+// is marked refused, or as one whose resume state is gone, names it. A
+// resume of a state marked refused is refused before it writes anything.
+func keptUntold(bucket, prefix, uploadID, key string, err error, changed *parentChangedError, refused error,
+	said string, counted bool) error {
 	untold := fmt.Sprintf("Nothing was deleted: whether a final manifest of upload %s is stored can't be told (HEAD "+
 		"s3://%s/%s: %v), and one another run of the upload wrote would name objects at this run's keys (#3137)",
 		uploadID, bucket, key, err)
-	remedy := manifest.HeadUntoldRemedy(bucket, err)
-	mark := markRefused(uploadID, changed, false)
-	if mark == "" && resume.StateExists(uploadID) {
-		return fmt.Errorf("%w. %s. Its local resume state is kept, and a resume HEADs the same keys before it writes "+
-			"anything: %s; then `cargoship resume %s` finds the upload completed if a final manifest of it is stored, "+
-			"and otherwise refuses it, as this version was refused, and says how to delete what it stored", refused,
-			untold, remedy, shellArg(uploadID))
+	state := "with no local resume state on this machine for a resume to take up"
+	mark := markRefused(uploadID, changed, counted)
+	switch {
+	case !resume.StateExists(uploadID):
+	case mark == "":
+		state = fmt.Sprintf("and its local resume state is kept, marked refused, so a resume refuses it before it "+
+			"writes anything; once you are done with what is left, `cargoship resume clean %s` removes the state",
+			shellArg(uploadID))
+	default:
+		state = "and its local resume state is kept"
 	}
-	return fmt.Errorf("%w. %s. What this upload stored is left under s3://%s/%s, with no local resume state on this "+
-		"machine for a resume to take up. The delete's dry run reads the same keys: %s; then %s%s", refused, untold,
-		bucket, manifest.UploadKey(prefix, uploadID, ""), remedy, refusedDeleteWay(bucket, prefix, uploadID), mark)
+	return fmt.Errorf("%w. %s. What this upload stored is left under s3://%s/%s%s, %s. The delete's dry run reads the "+
+		"same keys: %s; then %s%s", refused, untold, bucket, manifest.UploadKey(prefix, uploadID, ""), said, state,
+		manifest.HeadUntoldRemedy(bucket, err), refusedDeleteWay(bucket, prefix, uploadID), mark)
 }
 
 // refusedDeleteWay is the way on of a refused run whose upload's objects are
@@ -3643,6 +3660,21 @@ func refusedDeleteWay(bucket, prefix, uploadID string) string {
 	location := cost.UploadLocation(bucket, prefix)
 	return pipeline.DeleteDryRunWay(cost.CheckUploadCommand(location, uploadID),
 		cost.DeleteUploadCommand(location, uploadID), uploadID)
+}
+
+// uploadProgressLine is the progress callback of an upload on a terminal:
+// it writes the run's progress on one line of out, the writer as it is when
+// the run starts (#1279: stderr under --json), so a tick that lands after the
+// run can't write into the JSON.
+func uploadProgressLine(out io.Writer) func(pipeline.Progress) {
+	return func(p pipeline.Progress) {
+		// Clear the line and move the cursor to its start. #2815: the CLI's
+		// own control sequence, written as it is.
+		_, _ = fmt.Fprint(termsafe.Raw(out), "\r\033[K")
+		mbps := float64(p.BytesPerSecond) / (1024 * 1024)
+		_, _ = fmt.Fprintf(out, "🚢 Uploading: %d files | %.2f GB | %d chunks | %.1f MB/s | %s", p.FilesProcessed,
+			float64(p.BytesProcessed)/(1024*1024*1024), p.ChunksCompleted, mbps, p.ElapsedTime.Round(time.Second))
+	}
 }
 
 // incrementalParentError is changed, the parent check sync shares (#1506),

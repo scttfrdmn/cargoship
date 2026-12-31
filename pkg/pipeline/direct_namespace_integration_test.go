@@ -68,7 +68,7 @@ func uploadDirectFixture(t *testing.T, client *s3.Client, bucket, region, name s
 		EnableMultiPrefix: true, ShardCount: 4, WorkersPerPrefix: 1,
 	})
 	require.NoError(t, err)
-	r, err := p.Run(context.Background(), src)
+	r, err := runClosed(context.Background(), p, src)
 	require.NoError(t, err)
 	require.True(t, r.Success, "errors: %v", r.Errors)
 	return src, prefix, uploadID

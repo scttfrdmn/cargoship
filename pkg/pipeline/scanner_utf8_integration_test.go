@@ -60,7 +60,7 @@ func TestUpload_NonUTF8NameFailsWithoutManifest(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	result, runErr := p.Run(ctx, src)
+	result, runErr := runClosed(ctx, p, src)
 	var bad *manifest.NonUTF8PathsError
 	require.True(t, errors.As(runErr, &bad), "want a NonUTF8PathsError, got %v", runErr)
 	assert.Equal(t, []string{"caf\xe9.txt"}, bad.Paths)

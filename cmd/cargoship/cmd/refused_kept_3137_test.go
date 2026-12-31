@@ -67,7 +67,8 @@ func keptRoot(t *testing.T, heads map[string]int) (*s3.Client, *atomic.Int32) {
 // on upload-10 that a check refused, through refusedRun, with a budget hold
 // left by a run whose result is result, its location s3://b/p. It returns
 // the warning the hold leaves as the run ends, a later gate's refusal, which
-// counts the reservation the hold leaves, and the refusal.
+// counts the reservation the hold leaves, and the refusal; no warning or
+// refusal ("") once a record replaced the reservation.
 func keptRefusal(t *testing.T, client *s3.Client, role parentRole, state *resume.UploadState,
 	result *pipeline.Result) (warn, gated string, refused error) {
 	t.Helper()
@@ -89,6 +90,9 @@ func keptRefusal(t *testing.T, client *s3.Client, role parentRole, state *resume
 	require.Error(t, refused)
 	var w bytes.Buffer
 	endBudgetHold(&w, hold)
+	if w.Len() == 0 {
+		return "", "", refused // a record replaced the reservation
+	}
 	_, g := enforceBudgetCaps(ctx, io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", load)
 	require.Error(t, g, "the reservation the refused run leaves is counted")
 	return w.String(), g.Error(), refused
@@ -97,11 +101,17 @@ func keptRefusal(t *testing.T, client *s3.Client, role parentRole, state *resume
 // sameWayOn checks #3155 review round 2's rule for a refused run: its error
 // and the reservation it leaves (warn, and gated, a later gate's refusal)
 // give the same way on: both upload-11's resume, or neither, and then both
-// the delete's dry run of it.
+// the delete's dry run of it. The clause a mark of the state that failed
+// adds (markRefused) names the resume as what isn't refused, not as a way
+// on, so it isn't read as naming it.
 func sameWayOn(t *testing.T, refused error, warn, gated string) {
 	t.Helper()
 	resumeCmd := "`cargoship resume upload-11`"
-	named := strings.Contains(refused.Error(), resumeCmd)
+	said := refused.Error()
+	if i := strings.Index(said, "couldn't be marked refused"); i >= 0 {
+		said = said[:i]
+	}
+	named := strings.Contains(said, resumeCmd)
 	assert.Equal(t, named, strings.Contains(warn, resumeCmd), "the error and the reservation's warning give the "+
 		"same way on\nerror: %v\nwarning: %s", refused, warn)
 	assert.Equal(t, named, strings.Contains(gated, resumeCmd+" there"), "and a later gate's refusal: %s", gated)
@@ -168,5 +178,42 @@ func TestRefusedIncremental_ThatCantTellClaimsNoStateItHasnt(t *testing.T) {
 	assert.NotContains(t, refused.Error(), "`cargoship resume upload-11`")
 	assert.ErrorContains(t, refused, "wait until S3 answers")
 	assert.ErrorContains(t, refused, "s3://b/p/uploads/upload-11", "it says where what is left is")
-	sameWayOn(t, refused, warn, gated)
+	if warn != "" { // round 3, item D3: a record counts what it keeps, and replaces the reservation
+		sameWayOn(t, refused, warn, gated)
+	}
+}
+
+// TestRefusedIncremental_ThatCantTellCountsWhatItKeeps pins #3155 review,
+// round 3, item D3: refusedIncremental's check that couldn't tell whether a
+// final manifest of the upload is stored kept what the upload stored, and
+// recorded none of it, though the delete it skipped is what released the
+// budget's count of it. What it keeps is listed and recorded now, as a
+// delete that fails records what it leaves (leftCounted), so the record
+// counts it and replaces the reservation.
+func TestRefusedIncremental_ThatCantTellCountsWhatItKeeps(t *testing.T) {
+	client, deleted := keptRoot(t, map[string]int{"p/uploads/upload-11/manifest.json.gz": http.StatusServiceUnavailable})
+	store, load := sharedCeiling(t)
+	t.Setenv("USERPROFILE", os.Getenv("HOME")) // this test's own state directory on Windows too
+	state := &resume.UploadState{UploadID: "upload-11", Bucket: "b", Prefix: "p"}
+	require.NoError(t, resume.SaveState(state))
+	ctx := context.Background()
+	mgr := gateManager(t, store)
+	hold, err := enforceBudgetCaps(ctx, io.Discard, mgr, "a", "STANDARD", "us-east-1", load)
+	require.NoError(t, err)
+	nameBudgetHold(io.Discard, hold, "upload-11")
+	ranBudgetHold(io.Discard, hold, storedRun, "s3://b/p")
+	record := heldRecorder(ctx, io.Discard, mgr, completedCost{projectID: "a", storageClass: "STANDARD",
+		region: "us-east-1", uploadID: "upload-11", location: "s3://b/p", hold: hold})
+	refused := refusedRun(ctx, client, "b", "p", "upload-11", []error{&parentChangedError{uploadID: "upload-10",
+		what: "was deleted"}}, parentRole{resumed: "upload-11"}, state, record, hold)
+	require.Error(t, refused)
+	var warn bytes.Buffer
+	endBudgetHold(&warn, hold)
+
+	assert.Zero(t, deleted.Load(), "nothing is deleted while whether a final manifest is stored can't be told")
+	assert.ErrorContains(t, refused, "can't be told")
+	assert.ErrorContains(t, refused, "which the budget counts", "it says the budget counts what it keeps")
+	assert.True(t, ledgerRecords(io.Discard, gateManager(t, store), "upload-11"), "a record counts what it keeps")
+	assert.Empty(t, heldUploads(t, store), "the record replaces the reservation")
+	assert.Empty(t, warn.String(), "no reservation is left to warn of")
 }

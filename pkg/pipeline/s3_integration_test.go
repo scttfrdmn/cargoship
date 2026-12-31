@@ -173,7 +173,7 @@ func TestS3Integration_RealUpload(t *testing.T) {
 			p.BytesPerSecond/(1024*1024))
 	})
 
-	result, err := pipeline.Run(ctx, tmpDir)
+	result, err := runClosed(ctx, pipeline, tmpDir)
 	require.NoError(t, err)
 	assert.True(t, result.Success)
 
@@ -274,7 +274,7 @@ func TestS3Integration_LargeFile(t *testing.T) {
 	require.NoError(t, err)
 
 	startTime := time.Now()
-	result, err := pipeline.Run(ctx, tmpDir)
+	result, err := runClosed(ctx, pipeline, tmpDir)
 	duration := time.Since(startTime)
 
 	require.NoError(t, err)
@@ -341,7 +341,7 @@ func TestS3Integration_ErrorHandling(t *testing.T) {
 	require.NoError(t, err)
 
 	ctx := context.Background()
-	result, err := pipeline.Run(ctx, tmpDir)
+	result, err := runClosed(ctx, pipeline, tmpDir)
 
 	// Should get an error (bucket doesn't exist)
 	// Error might be in result.Errors or returned directly

@@ -39,7 +39,7 @@ cmd/cargoship/cmd/cost.go:runExhaustion - 10 - -
 cmd/cargoship/cmd/cost.go:runForecast - - - 62
 cmd/cargoship/cmd/cost.go:runProjectSummary - - 112 66
 cmd/cargoship/cmd/create_pipeline.go:autoDetectResumeUploadID 52 - - -
-cmd/cargoship/cmd/create_pipeline.go:runCreateUpload 264 86 582 369
+cmd/cargoship/cmd/create_pipeline.go:runCreateUpload 262 86 580 369
 cmd/cargoship/cmd/dataset.go:compactVersion 35 - 125 85
 cmd/cargoship/cmd/dataset.go:keptObjectsMissingIn 39 - - -
 cmd/cargoship/cmd/dataset.go:newDatasetDiffCmd 47 - 105 -
@@ -47,7 +47,7 @@ cmd/cargoship/cmd/dataset.go:newDatasetListCmd 32 - - -
 cmd/cargoship/cmd/dataset.go:newDatasetPruneCmd 173 - 831 -
 cmd/cargoship/cmd/dataset.go:newDatasetVersionsCmd 33 - - -
 cmd/cargoship/cmd/dataset.go:pruneTrust.trustedSSE - 11 - -
-cmd/cargoship/cmd/delete.go:NewDeleteCmd 422 55 1115 -
+cmd/cargoship/cmd/delete.go:NewDeleteCmd 387 47 1084 -
 cmd/cargoship/cmd/delete.go:containedKeys 34 - - -
 cmd/cargoship/cmd/delete.go:existingObjectsIn 39 - - -
 cmd/cargoship/cmd/delete.go:listOrphanState 32 - - -
@@ -87,17 +87,17 @@ cmd/cargoship/cmd/scuttle_cleaned.go:rootedNamedBy 42 - - -
 cmd/cargoship/cmd/scuttle_cleaned.go:rootedRootUnclaimed 35 - - -
 cmd/cargoship/cmd/scuttle_cleaned.go:rootedSweepHeld 82 - 130 98
 cmd/cargoship/cmd/setup.go:runSetupWith - 8 - -
-cmd/cargoship/cmd/sync.go:NewSyncCmd 288 55 644 -
+cmd/cargoship/cmd/sync.go:NewSyncCmd 284 53 640 -
 cmd/cargoship/cmd/syncrun.go:checkCachedParent 76 - 152 104
 cmd/cargoship/cmd/syncrun.go:checkRewrites 61 15 116 69
 cmd/cargoship/cmd/syncrun.go:listExpired 38 - - -
 cmd/cargoship/cmd/syncrun.go:revalidateExpired 47 8 122 87
-cmd/cargoship/cmd/syncrun.go:runOneSync 164 37 431 311
+cmd/cargoship/cmd/syncrun.go:runOneSync 164 37 430 309
 cmd/cargoship/cmd/syncrun.go:syncManifestStore.guardedChainShown 35 - - -
 cmd/cargoship/cmd/syncrun_encryption.go:listPrefixUploads 36 - - -
 cmd/cargoship/cmd/syncrun_pending.go:settlePendingVersion - - 103 67
 cmd/cargoship/cmd/syncrun_pruned.go:manifestsListed 35 - - -
-cmd/cargoship/cmd/upload.go:NewUploadCmd 810 229 1447 67
+cmd/cargoship/cmd/upload.go:NewUploadCmd 810 229 1434 67
 cmd/cargoship/cmd/upload.go:checkIncrementalParentData 36 19 - -
 cmd/cargoship/cmd/upload.go:incrementalGuard - 9 - -
 cmd/cargoship/cmd/verify.go:NewVerifyCmd 131 26 339 -
@@ -151,7 +151,7 @@ pkg/aws/s3/scheduler.go:TransferScheduler.applyAdaptiveAdjustments - 6 - -
 pkg/aws/s3/scheduler.go:TransferScheduler.applyNetworkProfileLearning - 9 - -
 pkg/aws/s3/staging_transporter.go:NewStagingTransporter - 9 - -
 pkg/aws/s3/staging_trends.go:PerformanceAnalyzer.IngestOutcomes - 8 - -
-pkg/benchharness/harness.go:Run - - 112 68
+pkg/benchharness/harness.go:Run - - 106 63
 pkg/chunking/compressed_aware_chunker.go:CompressedAwareChunker.CreateChunksWithMetadata - - 104 -
 pkg/chunking/strategy.go:AdaptiveChunkingStrategy.groupMixed 50 18 115 -
 pkg/config/keycase.go:keyFolder.fold 77 - - 65

@@ -31,7 +31,7 @@ func TestPipeline_ReadsEachSMBMountOncePerRun(t *testing.T) {
 		cfg.ScannerWorkers, cfg.ArchiverWorkers, cfg.UploaderWorkers, cfg.SourcePath = 2, 2, 1, src
 		p, err := NewPipeline(cfg)
 		require.NoError(t, err)
-		r, err := p.Run(context.Background(), src)
+		r, err := runClosed(context.Background(), p, src)
 		require.NoError(t, err)
 		require.True(t, r.Success, "errors: %v", r.Errors)
 	}

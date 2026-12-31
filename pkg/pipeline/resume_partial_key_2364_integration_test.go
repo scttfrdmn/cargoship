@@ -69,7 +69,7 @@ func TestResume_RefusesAPartialManifestNotSealedUnderItsKey(t *testing.T) {
 		})
 		p, err := NewPipeline(resumeConfig2364(bucket, prefix, region, uploadID, src, flaky, kmsClient, kmsKey, false))
 		require.NoError(t, err)
-		r, err := p.Run(ctx, src)
+		r, err := runClosed(ctx, p, src)
 		require.NoError(t, err)
 		require.False(t, r.Success)
 		obj, err := plain.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket),
@@ -94,7 +94,7 @@ func TestResume_RefusesAPartialManifestNotSealedUnderItsKey(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		r, err := p.Run(ctx, src)
+		r, err := runClosed(ctx, p, src)
 		if err == nil && !r.Success {
 			err = fmt.Errorf("resume failed: %v", r.Errors)
 		}
@@ -153,7 +153,7 @@ func TestResume_RefusesAPartialManifestNotSealedUnderItsKey(t *testing.T) {
 		p, err := NewPipeline(pc)
 		if err == nil {
 			var r *Result
-			r, err = p.Run(ctx, src)
+			r, err = runClosed(ctx, p, src)
 			if err == nil && !r.Success {
 				err = fmt.Errorf("resume failed: %v", r.Errors)
 			}

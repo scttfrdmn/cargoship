@@ -75,7 +75,7 @@ func TestPipeline_FIFOInSourceDoesNotHang(t *testing.T) {
 	require.NoError(t, err)
 	var result *Result
 	var runErr error
-	withDeadline(t, 15*time.Second, "Run", func() { result, runErr = p.Run(context.Background(), root) })
+	withDeadline(t, 15*time.Second, "Run", func() { result, runErr = runClosed(context.Background(), p, root) })
 	require.NoError(t, runErr)
 	assert.True(t, result.Success, "errors: %v", result.Errors)
 	assert.Equal(t, int64(3), result.TotalFiles)

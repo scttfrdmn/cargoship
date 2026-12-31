@@ -33,24 +33,42 @@ type UploadLockedError struct {
 // Error names the upload, the holder as its lock file records it, and the
 // recovery from a lock no process holds.
 func (e *UploadLockedError) Error() string {
-	holder, gone := "another process", "if no run of it is going"
-	if e.PID > 0 {
-		var b strings.Builder
-		fmt.Fprintf(&b, "pid %d", e.PID)
-		if e.Host != "" {
-			fmt.Fprintf(&b, " on host %s", e.Host)
-		}
-		if !e.Started.IsZero() {
-			fmt.Fprintf(&b, ", started %s", e.Started.UTC().Format(time.RFC3339))
-		}
-		holder, gone = "another process ("+b.String()+")", fmt.Sprintf("if no process %d is running", e.PID)
-	}
 	return fmt.Sprintf("upload %s is already running on this machine: %s holds its lock, %s. Two runs of one "+
 		"upload store at the same keys, and one's failure cleanup can delete what the other's manifest names "+
-		"(#3137), so this one is refused. Let that run finish, or stop it, and run this again. A run that "+
-		"crashed holds no lock, since the system releases it as the process exits, however it exits; %s, the "+
-		"lock file is on a file system that keeps a lock past its process, as some network file systems do: "+
-		"remove it (rm %s), and run this again", e.UploadID, holder, e.Path, gone, shellarg.Quote(e.Path))
+		"(#3137), so this one is refused. Let that run finish, or stop it, and run this again. %s", e.UploadID,
+		e.Holder(), e.Path, e.StaleLock())
+}
+
+// Holder is the process that holds the lock, as its lock file records it:
+// "another process (pid N on host H, started T)", with what it records of
+// those, or "another process" when it records no pid (#3155 review, round
+// 3: a delete's refusal names it too).
+func (e *UploadLockedError) Holder() string {
+	if e.PID <= 0 {
+		return "another process"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "pid %d", e.PID)
+	if e.Host != "" {
+		fmt.Fprintf(&b, " on host %s", e.Host)
+	}
+	if !e.Started.IsZero() {
+		fmt.Fprintf(&b, ", started %s", e.Started.UTC().Format(time.RFC3339))
+	}
+	return "another process (" + b.String() + ")"
+}
+
+// StaleLock is the recovery from a lock no process holds: none, as the
+// system releases a lock as its process exits, but where the lock file is
+// on a file system that keeps a lock past its process, removing the file.
+func (e *UploadLockedError) StaleLock() string {
+	gone := "if no run of it is going"
+	if e.PID > 0 {
+		gone = fmt.Sprintf("if no process %d is running", e.PID)
+	}
+	return fmt.Sprintf("A run that crashed holds no lock, since the system releases it as the process exits, "+
+		"however it exits; %s, the lock file is on a file system that keeps a lock past its process, as some network "+
+		"file systems do: remove it (rm %s), and run this again", gone, shellarg.Quote(e.Path))
 }
 
 // UploadLock is a held lock on one upload's runs on this machine (#3137).

@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -61,6 +63,7 @@ func completedOnAnotherHost(t *testing.T, e *uploadEmulator, src, prefix, id str
 		if err != nil {
 			return fmt.Errorf("the other host's resume: %w", err)
 		}
+		defer func() { _ = p.Close() }() // #3155 review, round 3: the lock of its upload's runs
 		res, err := p.Run(context.Background(), src)
 		switch {
 		case err != nil:
@@ -132,4 +135,59 @@ func TestUploadResume_ARefusedVersionKeepsAnotherRunsUpload(t *testing.T) {
 	assert.Empty(t, missing, "R2's refusal deleted %d of the %d chunk(s) R1's manifest names", len(missing), len(m.Chunks))
 	assert.ErrorContains(t, err, "Nothing was deleted")
 	assert.ErrorContains(t, err, "s3://"+e.bucket+"/"+manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ))
+}
+
+// TestUploadResume_ARefusedVersionsDeleteHoldsTheUploadsLock pins #3155
+// review, round 3, item A: the lock of upload X's runs on this machine was
+// released as the pipeline's Run returned, so refusedIncremental's HEAD of
+// X's final manifest, and its delete of what X stored, ran without it: a
+// cron `cargoship resume X` here could take the lock in between, and store
+// at the keys the delete removes. The command holds the lock until its last
+// delete is done now: a run that tries to take it at each delete the
+// refusal makes is refused.
+func TestUploadResume_ARefusedVersionsDeleteHoldsTheUploadsLock(t *testing.T) {
+	e := newUploadEmulator(t)
+	prefix := "refused-locked-3155"
+	v := newTwoVersions(t, e, prefix)
+	changed := rewriteVersion(t, v.src, "v3")
+	id := fmt.Sprintf("20261231-%016x", time.Now().UnixNano())
+	e.interruptedUploadWith(t, v.src, prefix, id, func(cfg *pipeline.PipelineConfig) {
+		cfg.SyncType, cfg.PreviousUploadID = manifest.SyncTypeIncremental, v.parent
+		cfg.IncludeOnlyFiles = changed
+		cfg.DatasetID, cfg.VersionOrdinal = v.datasetID, 3
+		cfg.AllowMixedRoots = new(bool)
+	})
+	prev := e.prevManifestFile(t, prefix, v.parent)
+
+	var mu sync.Mutex
+	var takes []error // a run's take of the lock at each delete
+	write := firstDataWrite(prefix, v.root, v.parent)
+	race := newParentRace(t, e, func(r *http.Request, key, list string) bool {
+		if r.Method == http.MethodDelete || r.Method == http.MethodPost && r.URL.Query().Has("delete") {
+			l, err := resume.LockUpload(id) // as a cron `cargoship resume` of the upload here would
+			if err == nil {
+				_ = l.Release()
+			}
+			mu.Lock()
+			takes = append(takes, err)
+			mu.Unlock()
+			return false
+		}
+		return write(r, key, list)
+	}, parentChanges[0].act(t, e, prefix, v.parent))
+	endpointFor1625(t, race.url)
+
+	out, err := e.upload(t, v.src, prefix, "--resume", "--incremental", "--prev-manifest", prev)
+	require.True(t, race.fired, "the resume never stored a data object: %v\n%s", err, out)
+	require.NoError(t, race.actErr)
+	require.Error(t, err, "the resume's parent was deleted while it ran, so its version must be refused: %s", out)
+	require.ErrorContains(t, err, "The objects this upload stored were deleted")
+	mu.Lock()
+	defer mu.Unlock()
+	require.NotEmpty(t, takes, "the refusal made no delete")
+	for i, take := range takes {
+		var locked *resume.UploadLockedError
+		assert.True(t, errors.As(take, &locked), "delete %d of %d of what upload %s stored ran without the lock of its "+
+			"runs: another run took it then: %v", i+1, len(takes), id, take)
+	}
 }

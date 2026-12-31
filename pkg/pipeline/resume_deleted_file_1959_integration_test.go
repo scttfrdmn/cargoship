@@ -177,7 +177,7 @@ func chunkedDeletedFile(t *testing.T) *deletedFileCase {
 	}
 	p, err := NewPipeline(cfg(f.client(&failOneChunk{next: http.DefaultTransport}), false))
 	require.NoError(t, err)
-	r1, err := p.Run(f.ctx, c.src)
+	r1, err := runClosed(f.ctx, p, c.src)
 	require.NoError(t, err)
 	require.False(t, r1.Success)
 	partial, err := manifest.DownloadPartialManifestFromS3(f.ctx, f.plain, f.bucket, c.prefix, c.uploadID)
@@ -225,7 +225,7 @@ func directDeletedFile(t *testing.T) *deletedFileCase {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		_, _ = p.Run(ctx, c.src)
+		_, _ = runClosed(ctx, p, c.src)
 	}()
 	builder := p.manifestBuilder.(*manifest.Builder)
 	require.Eventually(t, func() bool {
@@ -341,7 +341,7 @@ func TestResume_AStoredFileDeletedBeforeTheResume(t *testing.T) {
 			interrupted := storedDataObjects(f.ctx, t, f.plain, f.bucket, c.prefix, c.uploadID)
 			var r2 *Result
 			stderr := captureStderr(t, func() {
-				r2, err = p.Run(f.ctx, root)
+				r2, err = runClosed(f.ctx, p, root)
 			})
 			require.NoError(t, err)
 			require.True(t, r2.Success, "resume errors: %v", r2.Errors)
@@ -491,7 +491,7 @@ func TestResume_RefusedWhenTheSourceHasNoneOfItsStoredFiles(t *testing.T) {
 			require.NoError(t, err)
 			var r2 *Result
 			stderr := captureStderr(t, func() {
-				r2, err = p.Run(f.ctx, c.src)
+				r2, err = runClosed(f.ctx, p, c.src)
 			})
 			require.Error(t, err, "result: %+v", r2)
 			msg := err.Error()
@@ -514,7 +514,7 @@ func TestResume_RefusedWhenTheSourceHasNoneOfItsStoredFiles(t *testing.T) {
 			p, err = NewPipeline(c.resumeOf(f.client(http.DefaultTransport)))
 			require.NoError(t, err)
 			_ = captureStderr(t, func() {
-				r2, err = p.Run(f.ctx, c.src)
+				r2, err = runClosed(f.ctx, p, c.src)
 			})
 			require.NoError(t, err)
 			assert.True(t, r2.Success, "resume errors: %v", r2.Errors)

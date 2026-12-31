@@ -1594,7 +1594,9 @@ its upload couldn't be restored. Since v0.58.0 two rules keep that from
 happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
 
 - **A lock on each upload, per machine.** A run of an upload holds a lock on
-  it, `~/.cargoship/state/<upload-id>.lock`, for as long as it runs. A second
+  it, `~/.cargoship/state/<upload-id>.lock`, until its command is done with
+  the upload: past the run, through the delete a refused version makes, as
+  every delete of what the upload stored holds it. A second
   run of the same upload on this machine, an `upload --resume` or a
   `cargoship resume` started while the first still runs, is refused, exit
   `1`, before it reads or stores anything:
@@ -1610,7 +1612,11 @@ happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
   for a systemd system service), a new upload runs without the lock, and
   warns
   `⚠️  Upload <upload-id> runs without the lock that keeps a second run of it on this machine out (#3137): …`;
-  a resume is refused.
+  a resume is refused. `cargoship delete` of the upload takes the lock too,
+  so it doesn't delete what a run of the upload here is storing: while a
+  run holds it, the delete is refused, and its dry run says it would be,
+  exit `1`, naming that run's process and host:
+  `refusing to delete upload <upload-id>, so nothing was deleted: a run of it on this machine is going, as another process (pid <n> on host <host>, started <time>) holds the lock of its runs, …`.
 - **A failed run's cleanup checks for a final manifest first.** Before it
   deletes anything, a failed upload's cleanup checks whether a final
   manifest of the upload is stored. If one is, another run of the upload,
@@ -1639,17 +1645,28 @@ happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
   directory in, it says what is left under `uploads/<upload-id>/`, that the
   state directory must be fixed first, and the
   `cargoship delete s3://<bucket>/<prefix>/uploads/<upload-id> --dry-run`
-  that tells whether another run completed the upload: if it says
-  `Will delete upload: <upload-id>`, delete nothing. The same rule holds
+  that tells whether another run completed the upload. If it says
+  `Will delete upload: <upload-id>`, the upload is completed, by another
+  run: don't delete it, since `cargoship delete` deletes a completed upload
+  at once. Delete only one it says is interrupted
+  (`Will delete interrupted upload: <upload-id>` or
+  `Will delete upload with no manifest: <upload-id>`). A run of the upload
+  on another host can still complete it between the dry run and the delete;
+  [#3112](https://github.com/scttfrdmn/cargoship/issues/3112) closes that
+  window. The same rule holds
   when the check just before an incremental resume's manifest refuses its
   version, as when the version it builds on was deleted while it ran: what
   it stored is deleted only once S3 answers that no final manifest of the
   upload is stored. Otherwise it says
   `Nothing was deleted: a final manifest of upload <upload-id> is stored, …`,
   or `Nothing was deleted: whether a final manifest of upload <upload-id> is stored can't be told (…)`,
-  and names the `cargoship resume <upload-id>` its kept local state takes
-  up, or, with none, the delete's dry run. Its budget reservation is left
-  as it was, so it names the same resume.
+  With a final manifest stored, it names the `cargoship resume <upload-id>`
+  its kept local state takes up, which finds the upload completed, and its
+  budget reservation names the same resume; with no local state, the
+  delete's dry run, as the reservation then does. When it can't tell, it
+  counts what it keeps in the budget, as a delete that fails counts what it
+  leaves, marks its kept local state refused, so no resume completes the
+  upload, and names the delete's dry run, as a reservation left then does.
 
 The lock is per machine: it doesn't stop a run of the same upload on another
 host. Don't run one upload from two hosts at once. Runs on two hosts are

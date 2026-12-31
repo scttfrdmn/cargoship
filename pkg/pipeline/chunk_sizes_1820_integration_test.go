@@ -81,7 +81,7 @@ func TestUpload_ChunkSizesAreTheBytesArchived(t *testing.T) {
 					require.NoError(t, os.WriteFile(path, data, 0o600))
 				}
 			}
-			result, err := p.Run(ctx, src)
+			result, err := runClosed(ctx, p, src)
 			require.NoError(t, err)
 			require.True(t, result.Success, "errors: %v", result.Errors)
 			require.True(t, changed["a.dat"] && changed["b.dat"], "the walk visits both: %v", changed)
@@ -168,7 +168,7 @@ func TestUpload_DirectSizesAreTheBytesSent(t *testing.T) {
 	}
 	var result *Result
 	said := captureStderr(t, func() {
-		result, err = p.Run(ctx, src)
+		result, err = runClosed(ctx, p, src)
 	})
 	require.NoError(t, err)
 	require.True(t, result.Success, "errors: %v", result.Errors)

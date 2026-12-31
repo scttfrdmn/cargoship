@@ -74,7 +74,7 @@ func TestCleanupOnFailure_DeletesOwnChunksUnderPrefixOnly(t *testing.T) {
 		EnableMultiPrefix: true, ShardCount: 4, WorkersPerPrefix: 2,
 	})
 	require.NoError(t, err)
-	r, err := p.Run(ctx, src)
+	r, err := runClosed(ctx, p, src)
 	require.NoError(t, err)
 	require.False(t, r.Success)
 	require.Greater(t, r.ChunksCreated, 1, "some chunks must have uploaded for cleanup to matter")

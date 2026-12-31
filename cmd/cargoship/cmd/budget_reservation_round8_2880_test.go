@@ -75,21 +75,22 @@ func TestRefusedRuns_KeepTheReservationOfAWriteS3NeverAnswered(t *testing.T) {
 	for name, tc := range map[string]struct {
 		refuse refuse
 		said   bool // whether the refusal says the objects were deleted
+		wayOn  bool // whether its error names the way on its reservation names (#3155 review, round 3, item E)
 	}{
-		"a sync whose delete removed what it stored": {said: true,
+		"a sync whose delete removed what it stored": {said: true, wayOn: true,
 			refuse: func(ctx context.Context, hold *cost.BudgetHold, record func([]rootObject) bool) error {
 				return refusedVersion(ctx, deletingRoot(t, true), "b", "p", "upload-11", []error{changed}, record, hold)
 			}},
-		"an --incremental whose delete removed what it stored": {said: true,
+		"an --incremental whose delete removed what it stored": {said: true, wayOn: true,
 			refuse: func(ctx context.Context, hold *cost.BudgetHold, record func([]rootObject) bool) error {
 				return refusedRun(ctx, deletingRoot(t, true), "b", "p", "upload-11", []error{changed}, parentRole{}, nil,
 					record, hold)
 			}},
-		"a sync whose delete failed, with nothing listed after": {
+		"a sync whose delete failed, with nothing listed after": {wayOn: true,
 			refuse: func(ctx context.Context, hold *cost.BudgetHold, record func([]rootObject) bool) error {
 				return refusedVersion(ctx, deniedEmptyRoot(t), "b", "p", "upload-11", []error{changed}, record, hold)
 			}},
-		"a sync whose leftovers' record counts what a listing found": {
+		"a sync whose leftovers' record counts what a listing found": {wayOn: true,
 			refuse: func(ctx context.Context, hold *cost.BudgetHold, record func([]rootObject) bool) error {
 				return refusedVersion(ctx, deniedRoot(t, true, http.StatusNotFound), "b", "p", "upload-11", []error{changed}, record, hold)
 			}},
@@ -138,6 +139,11 @@ func TestRefusedRuns_KeepTheReservationOfAWriteS3NeverAnswered(t *testing.T) {
 				if tc.said {
 					assert.Contains(t, refused.Error(), "were deleted, but S3 never answered a write it sent, which it may "+
 						"store after the delete, so its budget reservation stays")
+				}
+				if tc.wayOn {
+					dryRun := cost.CheckUploadCommand("s3://b/p", "upload-11")
+					assert.Contains(t, warn.String(), dryRun, "the reservation names the delete's dry run")
+					assert.Contains(t, refused.Error(), dryRun, "and so does the error (#3155 review, round 3)")
 				}
 			})
 		}

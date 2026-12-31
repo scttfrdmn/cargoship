@@ -12,12 +12,16 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
-// lockUpload takes the lock of upload id's runs on this machine for the
-// run's lifetime (#3137): Run releases it as it returns, and Close when the
-// pipeline isn't run. Two runs of one upload store at the same keys, and one's
-// failure cleanup could delete what the other's manifest names, so a second
-// run of the upload here is refused (resume.UploadLockedError). The lock is
-// per machine; runs on two hosts are fenced from v0.59.0 (#3112).
+// lockUpload takes the lock of upload id's runs on this machine until Close
+// (#3137). Two runs of one upload store at the same keys, and one's failure
+// cleanup could delete what the other's manifest names, so a second run of
+// the upload here is refused (resume.UploadLockedError). The lock is per
+// machine; runs on two hosts are fenced from v0.59.0 (#3112).
+//
+// #3155 review, round 3: Run doesn't release it. Every delete under the
+// upload's uploads/<id>/ holds it, a command's once the run returns too, as
+// a refused version's delete is (refusedIncremental), so the command closes
+// the pipeline once its last cleanup or delete is done.
 //
 // When the local resume state directory can't be written, a run that
 // resumes nothing goes on without the lock, and says so: it can save no
@@ -47,23 +51,20 @@ func (p *Pipeline) releaseUploadLocks() {
 	p.uploadLocks = nil
 }
 
-// Close releases what a pipeline holds before it runs: the lock of its
-// upload's runs on this machine (#3137). Run releases it as it returns, so
-// only a caller that makes a pipeline and doesn't run it calls Close. It is
-// safe to call more than once, after Run, and on a nil pipeline.
+// Close releases what a pipeline holds past its run: the lock of its
+// upload's runs on this machine (#3137), which NewPipeline takes. A caller
+// closes every pipeline NewPipeline returns, run or not, once it is done
+// with the run's upload: after its own cleanup and deletes of it, which so
+// run under the lock too (#3155 review, round 3). A caller that runs
+// pipelines in a loop, as a fleet agent's cycles, closes each, so no lock
+// is held past its cycle. It is safe to call more than once, and on a nil
+// pipeline.
 func (p *Pipeline) Close() error {
 	if p == nil {
 		return nil
 	}
 	p.releaseUploadLocks()
 	return nil
-}
-
-// endRun ends what the run holds as it returns: the background goroutines
-// of its transporter (#1991), and the lock of its upload's runs (#3137).
-func (p *Pipeline) endRun() {
-	p.closeTransporter()
-	p.releaseUploadLocks()
 }
 
 // refuseCleanupOverManifest returns why a failure cleanup of the run's
@@ -125,13 +126,21 @@ func untoldDeleteWay(url, id, remedy string) string {
 // S3 holds of it, and del, that delete, deletes it. Both are commands quoted
 // for a shell. A dry run that reads a final manifest of the upload, which
 // another run of it wrote (#3137), says `Will delete upload: <id>`, and then
-// nothing is to be deleted. A delete of an upload written to in the last few
-// minutes is refused, so it is run again later.
+// nothing is to be deleted.
+//
+// Round 3, item C: delete deletes a completed upload at once, however
+// recently it was written, so the way on no longer says that a recent one
+// is refused: only one the dry run shows interrupted is deleted. A run of
+// the upload on another host that completes it between the dry run and the
+// delete isn't fenced off by the lock of its runs on this machine, which
+// the delete holds; #3112 closes that window.
 func DeleteDryRunWay(check, del, id string) string {
-	return fmt.Sprintf("`%s` lists what S3 holds of the upload, and deletes nothing. If it says `Will delete upload: "+
-		"%s`, it read a final manifest of the upload, which another run completed: delete nothing. Otherwise delete "+
-		"what it lists, with `%s`; if the dry run says `⛔ This delete would be REFUSED`, as it does of an upload written "+
-		"to in the last few minutes, wait, and run it again", check, termsafe.Line(id), del)
+	id = termsafe.Line(id)
+	return fmt.Sprintf("run `%s` first: it lists what S3 holds of the upload, and deletes nothing. If it says `Will "+
+		"delete upload: %s`, the upload is COMPLETED, as another run of it finished it: don't delete it. Only if it says "+
+		"`Will delete interrupted upload: %s` or `Will delete upload with no manifest: %s`, delete what it lists, with "+
+		"`%s`. A run of the upload on another host can still complete it between the dry run and the delete, a window "+
+		"#3112 closes", check, id, id, id, del)
 }
 
 // keepForResume saves what a resume of the upload reads, its partial
