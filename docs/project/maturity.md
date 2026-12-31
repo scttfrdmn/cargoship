@@ -8,12 +8,12 @@ rules behind these levels, see [API stability & versioning](/project/versioning)
 
 ## What the levels mean
 
-Stable, Beta and Experimental describe components, not the project's release
-stage: CargoShip itself is pre-1.0 and hasn't yet been declared beta.
+Stable, Alpha, Beta and Experimental describe components, not the project's
+release stage: CargoShip itself is pre-1.0 and hasn't yet been declared beta.
 
-**Stable** means the interface and archive format are intended for continued use,
-and are covered by the real-S3 verification run on every release tag. That run is
-recorded, not blocking: a failure is published with the release rather than
+**Stable** means the interface is intended for continued use, and is covered by
+the real-S3 verification run on every release tag. That run is recorded, not
+blocking: a failure is published with the release rather than
 stopping it, as happened for v0.43.0 and v0.44.0. It does not imply a commercial
 support SLA or a long production history.
 
@@ -33,10 +33,15 @@ found in them:
   budget (#988), and documented settings and flags that did nothing.
 
 What the label promises is not that no bug will be found; it is that the path is
-covered by the release run, that a fix ships, and that the format keeps its
-compatibility guarantee. Every release's verification evidence is published — see
-[verification reports](/project/verification-reports#published-reports), and the
+covered by the release run and that a fix ships. Every release's verification
+evidence is published — see [verification reports](/project/verification-reports#published-reports), and the
 [upgrading page](/start/upgrading) for what each fix changed.
+
+**Alpha — frozen at beta** means functional, documented and covered by the
+release run, but not yet frozen: it may change before beta (the manifest is to
+be redone once, in v0.59.0), and until beta a release may refuse data written
+by an older one. From beta on it is frozen, and later releases read what
+earlier ones wrote.
 
 **Beta** means functional and used, but the command surface, configuration, or
 wire format may change between minor releases (documented per release).
@@ -55,7 +60,7 @@ it (and CI enforces those citations resolve) on the
 
 | Capability | Status | What that means |
 |-----------|--------|-----------------|
-| **Archive & manifest format** | **Stable** | Documented in the [format spec](/reference/format/). Manifest is `v2.3`; `v2.2`/`v2.1`/`v2.0` remain readable. From beta on, once the format is frozen, your archives won't become unreadable on upgrade; until then, a release may refuse data written by an older one (see [Upgrading](/start/upgrading)). |
+| **Archive & manifest format** | **Alpha — frozen at beta** | Documented in the [format spec](/reference/format/). Manifest is `v2.3`; `v2.2`/`v2.1`/`v2.0` remain readable. From beta on, once the format is frozen, your archives won't become unreadable on upgrade; until then, a release may refuse data written by an older one (see [Upgrading](/start/upgrading)). |
 | **Core upload / verify / restore** | **Stable** | The canonical `cargoship upload`, `verify`, `download`, and `restore` paths are covered by integration + regression tests. |
 | **Cost, budget & lifecycle** | **Stable** | Estimation, budgets/quotas, and lifecycle commands are established. |
 | **Pricing: contract pricing, GDEW, net enforcement** | **Beta** | New in v0.49.0: discounts, price overrides and the GDEW egress waiver under `cost_control.pricing`, with budgets enforced on net. `cost benchmark-compare` has applied the contract to storage and PUT requests since v0.51.0 ([#1449](https://github.com/scttfrdmn/cargoship/issues/1449)). The keys may change between minor releases. See [How CargoShip prices](/guides/cost/pricing). |
