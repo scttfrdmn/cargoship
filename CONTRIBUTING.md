@@ -551,6 +551,10 @@ PRERELEASE is letters, digits, dots and hyphens (`v0.58.0-rc.1`,
 it before it builds anything, so a tag the later checks would refuse fails
 without a draft. The real-AWS lane's guard and attach-report, and the docs
 deploy's release read, check `release_tag` with it before using it.
+`scripts/ci/test-docs-release-read.sh` catches an accidental edit to these
+calls (one deleted, moved, put in the wrong job, given an `if:` or
+`continue-on-error:`, or `|| true` on its line), but it doesn't prove a call
+runs, so review every workflow change for that.
 
 ## 🤝 Community
 

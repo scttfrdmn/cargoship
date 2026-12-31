@@ -9,9 +9,9 @@
 # Each case checks the exit code, the number of reads and the file written.
 #
 # It also pins scripts/ci/release-tag-ok.sh, the one release-tag pattern the
-# read checks RELEASE_TAG with: its cases, that every check of a release tag
-# calls it and none keeps a copy of the pattern, and that release.yml runs it
-# before anything builds a draft.
+# read checks RELEASE_TAG with: its cases, that no workflow or CI script but it
+# keeps a copy of the pattern, and that the required calls to it are in place
+# (the structure test below says what that checks, and what it can't).
 #
 # Exit codes: 0 = every case passed; 1 = a case failed.
 
@@ -176,28 +176,37 @@ else
   echo "ok: the release-tag pattern is defined once"
 fi
 
-# The structure test: every required release-tag check is in place.
+# The structure test: the required release-tag calls are where they belong.
 #
-# It guards against exactly these, and leaves anything else to review:
+# It catches an accidental edit to them, and checks only these:
 #   - deletion: a required call is gone (a comment naming the script is not a
 #     call);
-#   - reordering: release.yml's check runs after a build step, the real-AWS
-#     guard's after a step that uses the tag, or docs-release-read.sh's after
-#     its first release read;
-#   - skipping: the step that holds a call has an if: or continue-on-error:,
-#     its job has a continue-on-error:, or attach-report's job if: isn't the
-#     one this PR set;
-#   - error-swallowing: a call isn't the exact shape
+#   - reordering: release.yml's call comes after a step that uses an action
+#     other than checkout, the first step naming release_tag in the real-AWS
+#     job or attach-report holds no call, or docs-release-read.sh's call comes
+#     after its first gh release list;
+#   - an if: or continue-on-error: on the step that holds a call (and a
+#     continue-on-error: on its job, or a change to attach-report's job if:);
+#   - || true or || : on the call line: the call must be the exact line
 #       if ! bash scripts/ci/release-tag-ok.sh "$VAR"; then
-#         echo "::error…"
-#         exit 1
-#       fi
-#     (exit 2 and bash "$here/release-tag-ok.sh" "$want" in
-#     docs-release-read.sh), for example with || true, || :, ; true or & on
-#     the call;
+#     followed by echo "::error, exit 1 and fi lines (exit 2 and
+#     bash "$here/release-tag-ok.sh" "$want" in docs-release-read.sh);
 #   - the wrong job: the calls aren't 1 in release.yml's goreleaser job, 1 in
 #     the real-AWS job's guard step and 2 in attach-report, or there's one in
 #     any other job.
+#
+# It does NOT prove that a call runs, or that its failure stops the job. It
+# reads YAML and shell as text, so it can't see:
+#   - wrappers: an if around the call, a flipped test such as -z, or a
+#     ; exit 0 after the echo;
+#   - shell overrides: a shell: or defaults: that changes how a step runs;
+#   - subshells, functions and heredocs: a call that is never reached, or is
+#     reached but its exit doesn't end the step;
+#   - env rebinding: which value $VAR holds, and that each count is of the
+#     right variable;
+#   - callers outside the files it parses, such as docs.yml's call of
+#     docs-release-read.sh.
+# Those are left to review of any workflow change, which is reviewed like code.
 #
 # It reads the workflows with awk over step blocks, from one "- " item at a
 # job's step indent to the next. There is no YAML library on every runner.
@@ -322,8 +331,8 @@ for job in real-aws attach-report; do
     structure_fail "real-aws-integration.yml's real-aws job checks the tag in '${tag_name}', not the guard"
   fi
 done
-# attach-report's if: is this PR's, and must stay it: on a release's run the
-# job runs whatever the suite did, so the check always runs.
+# attach-report's if: is pinned to this PR's: on a release's run it lets the
+# job run whatever the suite did. A change to it fails here, for review.
 want_if="\${{ !cancelled() && (inputs.reattach_run_id || inputs.release_tag != '') }}"
 got_if=$(awk -F'\t' '$1 == "J" && $2 == "attach-report" { print $4 }' <<<"$ra")
 if [ "$got_if" != "$want_if" ]; then
@@ -347,7 +356,7 @@ elif [ "$r_read" -eq 0 ] || [ "$r_at" -ge "$r_read" ]; then
   structure_fail "docs-release-read.sh checks the tag at line ${r_at}, not before its first release read (line ${r_read})"
 fi
 if [ "$structure_failed" -eq 0 ]; then
-  echo "ok: structure: each release-tag check is in place, in its job, unskippable and unswallowed"
+  echo "ok: structure: each release-tag call is in place, in its job and its shape, with no if: or continue-on-error: on its step (this does not prove it runs)"
 fi
 
 if [ "$failed" -ne 0 ]; then
