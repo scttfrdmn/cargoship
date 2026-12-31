@@ -28,7 +28,7 @@ repos:
 
   # golangci-lint for comprehensive linting
   - repo: https://github.com/golangci/golangci-lint
-    rev: v1.59.1
+    rev: v2.16.0 # CI's pin; .golangci.yml is a version 2 config (#3114)
     hooks:
       - id: golangci-lint
         name: golangci-lint
@@ -36,7 +36,7 @@ repos:
         entry: golangci-lint run
         language: golang
         types: [go]
-        args: [--timeout=10m, --max-issues-per-linter=10]
+        args: [--timeout=10m]
 
   # Security scanning
   - repo: https://github.com/Yelp/detect-secrets
