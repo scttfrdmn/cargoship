@@ -7,9 +7,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -76,8 +80,8 @@ func TestPrune_ACompactionAnEarlierAttemptStoredKeepsItsBackup(t *testing.T) {
 					loseAnswer(w)
 				}}}
 			},
-			want: []string{"may be compacted", "an earlier one, whose answer was lost, may have stored it",
-				"it may be this prune's compaction"},
+			want: []string{"may be compacted", "an earlier one, whose answer was lost, may have stored it, or may yet",
+				"is neither the manifest prune read", "it may be this prune's compaction"},
 		},
 		{
 			name: "its read-back is denied",
@@ -88,7 +92,8 @@ func TestPrune_ACompactionAnEarlierAttemptStoredKeepsItsBackup(t *testing.T) {
 					every: true}
 				return []*raceStep{lost, refuse, denied}
 			},
-			want: []string{"may be compacted", "again, to tell, failed", "it may be this prune's compaction"},
+			want: []string{"may be compacted", "again, to tell, failed", "so that no attempt the store hasn't answered",
+				"it may be this prune's compaction"},
 		},
 	}
 	for i, tc := range tests {
@@ -135,12 +140,19 @@ func TestPrune_ACompactionAnEarlierAttemptStoredKeepsItsBackup(t *testing.T) {
 // lost, and the retry is answered 501. Prune said that nothing was stored,
 // and left the backup, which marks no compaction, so the next prune took it
 // for another prune's, and stopped. The backup is this prune's own, by the
-// run it records, and goes; the next prune compacts and prunes.
+// run it records, and goes. But a removal doesn't stop an attempt that
+// hasn't landed yet from landing after it (the review, round 3), so the
+// error names the backup and the run, says such a backup may still appear,
+// and gives the command that deletes it only if it is this run's. Here one
+// appears: the next prune names its run, the advice deletes it, and the
+// prune after that compacts and prunes.
 func TestPrune_ABackupAnEarlierAttemptStoredGoesOnA501(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "lost-backup-answer-501"
 	want, ids, dataset := compactionRaceChain(t, e, prefix, 2)
 	pruned, kept := ids[0], ids[1]
+	current := manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ)
+	bakKey := current + preCompactBackupSuffix
 	lost := answerLost(isBackupStore)
 	refuse := notImplementedEvery(afterStep(lost, isBackupStore))
 	raceProxy(t, lost, refuse)
@@ -151,12 +163,73 @@ func TestPrune_ABackupAnEarlierAttemptStoredGoesOnA501(t *testing.T) {
 	assert.Equal(t, pruned, e.manifestOf(t, prefix, kept).PreviousManifestID, "the version isn't compacted")
 	require.Error(t, err, out)
 	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
-	assert.Contains(t, err.Error(), conditionalWritesUnsupported)
-	assert.NotContains(t, err.Error(), "nothing was stored", "an earlier attempt may have stored it")
+	msg := err.Error()
+	assert.Contains(t, msg, conditionalWritesUnsupported)
+	assert.NotContains(t, msg, "nothing was stored", "an earlier attempt may have stored it")
+	assert.Contains(t, msg, "s3://"+e.bucket+"/"+bakKey)
+	assert.Contains(t, msg, "may still appear")
+	run := regexp.MustCompile(compactionRunMetaKey + `=([A-Za-z0-9]+)`).FindStringSubmatch(msg)
+	require.Len(t, run, 2, "the error names this run's token: %s", msg)
+	assert.Contains(t, msg, fmt.Sprintf(`--query 'Metadata."%s"' --output text)" = %s ] && aws s3api delete-object`,
+		compactionRunMetaKey, run[1]), "and the command that deletes only this run's backup")
 
+	// An attempt lands after the error: this run's backup appears.
+	ctx := context.Background()
+	_, cerr := e.s3.CopyObject(ctx, &s3.CopyObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(bakKey),
+		CopySource: aws.String(e.bucket + "/" + current), MetadataDirective: types.MetadataDirectiveReplace,
+		Metadata: map[string]string{compactionRunMetaKey: run[1]}, ContentType: aws.String("application/json"),
+		ContentEncoding: aws.String("gzip")})
+	require.NoError(t, cerr)
 	refuse.off.Store(true)
+	out, err = e.pruneKeeping(t, prefix, dataset, 1)
+	require.Error(t, err, "the backup stops the next prune:\n%s", out)
+	assert.Contains(t, err.Error(), "another prune is compacting upload "+kept)
+	assert.Contains(t, err.Error(), compactionRunMetaKey+"="+run[1], "which names the run that stored it")
+
+	// The advice, followed: the backup records this run's token, so it goes.
+	head, herr := e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(bakKey)})
+	require.NoError(t, herr)
+	require.Equal(t, run[1], head.Metadata[compactionRunMetaKey])
+	_, derr := e.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(bakKey)})
+	require.NoError(t, derr)
 	out, err = e.pruneKeeping(t, prefix, dataset, 1)
 	require.NoError(t, err, "no backup is left to stop the next prune:\n%s", out)
 	assert.Contains(t, out, "Pruned 1 version(s)")
 	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
+}
+
+// TestPrune_AVersionDeletedBeforeThe501KeepsItsBackup pins the review's
+// round 3 for a version another command deleted while prune ran: its
+// manifest is gone when the store answers the compacted write 501. The read
+// back found nothing, and prune said that reading it failed, and gave advice
+// whose check of a manifest that isn't there never completes. It now says the
+// version is gone, as compactionNotRestored and undoFailed do, keeps the
+// backup, and says to delete it once the key is still gone.
+func TestPrune_AVersionDeletedBeforeThe501KeepsItsBackup(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "deleted-before-501"
+	_, ids, dataset := compactionRaceChain(t, e, prefix, 2)
+	kept := ids[1]
+	current := manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ)
+	deleted := &raceStep{match: isManifestWrite(kept), serve: func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
+		_, err := e.s3.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(e.bucket),
+			Key: aws.String(current)})
+		assert.NoError(t, err)
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusNotImplemented)
+		_, _ = fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>NotImplemented</Code>`+
+			`<Message>cargoship-test 3146</Message></Error>`)
+	}}
+	raceProxy(t, deleted)
+
+	out, err := e.pruneKeeping(t, prefix, dataset, 1)
+	require.True(t, deleted.fired.Load(), "the store answered the compacted write 501:\n%s", out)
+	assert.Len(t, e.backups(t, prefix), 1, "the backup is kept: an attempt of the write can still land")
+	require.Error(t, err, out)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+	assert.Contains(t, err.Error(), conditionalWritesUnsupported)
+	assert.Contains(t, err.Error(), "is gone: another command, such as delete, removed the version while prune ran")
+	assert.Contains(t, err.Error(), "still answers Not Found")
+	assert.Contains(t, err.Error(), "is gone, so the backup marks no compaction: delete it")
+	assert.NotContains(t, err.Error(), "to tell, failed")
 }

@@ -129,16 +129,19 @@ func TestPrune_AStoreWithoutConditionalWritesFailsClosed(t *testing.T) {
 	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
 }
 
-// TestPrune_AStoreWithoutIfMatchLeavesNoBackup pins the #3146 review's first
-// finding. A store that takes If-None-Match, on the backup copy too, but
-// answers If-Match 501 stored the backup, and then refused the compaction's
-// If-Match write. Only a manifest changed since the read removed the backup,
-// so it stayed beside a version that wasn't compacted: a writer that can't
-// read its manifests took it to mean the version was compacted
-// (throughCompaction), and the next prune refused the version as another
-// prune's. The backup now goes, and a prune once the store takes If-Match
+// TestPrune_AStoreWithoutIfMatchKeepsTheBackup pins the #3146 review's first
+// finding, as round 3 settles it. A store that takes If-None-Match, on the
+// backup copy too, but answers If-Match 501 stored the backup, and then
+// refused the compaction's If-Match write. The backup stayed, with no word
+// of it, and the next prune refused the version as another prune's. Round 1
+// removed it; round 2 removed it once a read found the manifest as prune read
+// it. But the 501 answers only the write's last attempt, and an earlier one,
+// whose answer was lost, can still land after any read. So the backup is
+// kept, and the error says the manifest was as read, and how to tell, once
+// no attempt can land, whether the backup marks a compaction. Followed, the
+// advice has the backup deleted, and a prune once the store takes If-Match
 // compacts the version.
-func TestPrune_AStoreWithoutIfMatchLeavesNoBackup(t *testing.T) {
+func TestPrune_AStoreWithoutIfMatchKeepsTheBackup(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "no-if-match-prune"
 	want, ids, dataset := compactionRaceChain(t, e, prefix, 2)
@@ -149,17 +152,30 @@ func TestPrune_AStoreWithoutIfMatchLeavesNoBackup(t *testing.T) {
 
 	out, err := e.pruneKeeping(t, prefix, dataset, 1)
 	require.True(t, refuse.fired.Load(), "the store refused the compaction's If-Match write:\n%s", out)
-	assert.Empty(t, e.backups(t, prefix), "the backup of a compaction that isn't stored goes")
-	assert.Equal(t, before, e.keys(t, prefix), "nothing is deleted")
+	backups := e.backups(t, prefix)
+	require.Len(t, backups, 1, "the backup is kept: an attempt of the write can still land")
+	after := e.keys(t, prefix)
+	for _, k := range before {
+		assert.Contains(t, after, k, "nothing is deleted")
+	}
 	assert.Equal(t, pruned, e.manifestOf(t, prefix, kept).PreviousManifestID, "the version isn't compacted")
 	require.Error(t, err, out)
 	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 	assert.Contains(t, err.Error(), conditionalWritesUnsupported)
+	assert.Contains(t, err.Error(), "was still the manifest it read")
+	assert.Contains(t, err.Error(), "so that no attempt the store hasn't answered can still land")
+	assert.Contains(t, err.Error(), "If it prints BUILDS-ON, the backup marks no compaction: delete it")
 	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
 
+	// The advice, followed: the version's manifest builds on the version
+	// before it (BUILDS-ON), so the backup is deleted.
+	require.NotEmpty(t, e.manifestOf(t, prefix, kept).PreviousManifestID)
+	_, derr := e.s3.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(backups[0])})
+	require.NoError(t, derr)
 	refuse.off.Store(true) // the store takes If-Match now
 	out, err = e.pruneKeeping(t, prefix, dataset, 1)
-	require.NoError(t, err, "no backup is left to stop the next prune:\n%s", out)
+	require.NoError(t, err, "with the backup deleted, the next prune compacts:\n%s", out)
 	assert.Contains(t, out, "Pruned 1 version(s)")
 	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
 }
