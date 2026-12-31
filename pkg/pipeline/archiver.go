@@ -47,11 +47,12 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// framer cuts a chunk's zstd stream into independently-decodable frames at file
-// boundaries and records the frame index + per-file offsets for format-2.1
-// random access (#436). It is active only when compression is on and frameSize
-// > 0; otherwise every method is a no-op and the chunk is written as a single
-// frame — byte-for-byte the pre-2.1 layout.
+// framer cuts a chunk's zstd stream into independently-decodable frames, at a
+// file boundary or mid-file once a frame fills (#502), and records the frame
+// index + per-file offsets for format-2.1 random access (#436). It is active
+// only when compression is on and frameSize > 0; otherwise every method is a
+// no-op and the chunk is written as a single frame — byte-for-byte the pre-2.1
+// layout.
 //
 // Wrapping order is tw → cwU → encoder → cwC → pw: cwU counts the uncompressed
 // tar position (file data offsets, frame uncompressed spans) and cwC counts the
@@ -84,7 +85,8 @@ func (f *framer) recordOffset(job *Job, file chunking.File) {
 // maybeCut ends the current frame and starts a new one when the accumulated
 // uncompressed bytes reach frameSize. Call at a file boundary (after the file's
 // data is written): it flushes the tar writer first so the finished file's
-// padding lands in this frame, keeping small files whole within a frame.
+// padding lands in this frame. A file of any size may still span frames,
+// where maybeCutMidFile cut while it was written (#3140).
 func (f *framer) maybeCut() error {
 	if !f.active() || f.cwU.n-f.frameStartU < f.frameSize {
 		return nil

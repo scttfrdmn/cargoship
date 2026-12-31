@@ -151,16 +151,18 @@ earlier can record a size below 64 KiB, and a resume of it frames the chunks it
 stores at 16 MiB ([#2100](https://github.com/scttfrdmn/cargoship/issues/2100)).
 A reader takes each chunk's frames from that chunk's own index.
 
-Cuts normally land on a file boundary, so a small file sits wholly inside one
-frame and a reader can fetch and decode just that frame. **A file larger than
-`--frame-size` does span frames**: since v0.24.4 the archiver also cuts
-*mid-entry* once the frame fills, rather than emitting one unseekable multi-GB
-frame ([#502](https://github.com/scttfrdmn/cargoship/issues/502)). A mid-entry cut
-ends a complete, valid frame — a zstd frame boundary need not align with a tar
-block — so readers are unaffected except that retrieving such a file means
-fetching the *range* of frames its bytes occupy, not a single one. The procedure
-below covers both cases: locate frames by the file's byte range, not by assuming
-one frame holds it.
+**A file of any size may span frames.** The archiver cuts a frame wherever it
+fills: at a file boundary, and since v0.24.4 *mid-entry* too, rather than
+emitting one unseekable multi-GB frame
+([#502](https://github.com/scttfrdmn/cargoship/issues/502)). So a large file spans many
+frames, and a file smaller than `--frame-size` straddles a cut when the frame
+fills while it is written. A mid-entry cut ends a complete, valid frame — a zstd
+frame boundary need not align with a tar block — so readers are unaffected except
+that retrieving such a file means fetching the *range* of frames its bytes
+occupy. The procedure below locates frames by the byte range of the file's tar
+header and data; never
+assume one frame holds a file
+([#3140](https://github.com/scttfrdmn/cargoship/issues/3140)).
 
 The index lives in three additive fields (all `omitempty`):
 
@@ -171,24 +173,98 @@ The index lives in three additive fields (all `omitempty`):
   byte range within the chunk object, for a ranged `GET`), `uncompressed_offset`,
   and `uncompressed_size` (its span in the tar stream).
 - `files[].archive_offset` — the byte offset of the file's data within the
-  uncompressed tar stream (right after its tar header).
+  uncompressed tar stream (right after its tar header). `0` or absent is no
+  usable offset: a tar header always comes first, so a real data start is never
+  `0`. A duplicate ([#970](https://github.com/scttfrdmn/cargoship/issues/970)) has none, nor,
+  since v0.42.0, does a file a balance moved. A nonzero offset need not be the
+  file's: a balance before v0.42.0 kept a moved file's offset into the tar of
+  the chunk it left ([#903](https://github.com/scttfrdmn/cargoship/issues/903)). So a reader takes it only
+  by the rule below.
 
 Each frame also carries `checksum` — the SHA-256 (hex) of its **compressed**
-bytes, i.e. exactly what a ranged `GET` of `[compressed_offset, compressed_size)`
-returns.
+bytes, i.e. exactly what a ranged `GET` of
+`[compressed_offset, compressed_offset+compressed_size)` returns.
 
-To read a single file with the index: find every frame whose
-`[uncompressed_offset, uncompressed_offset+uncompressed_size)` overlaps the file's
-byte range `[archive_offset, archive_offset+size)` — one frame for a file smaller
-than `--frame-size`, several for a larger one; ranged-`GET` each frame's
-`[compressed_offset, compressed_size)`;
+To read a single file with the index: **a frame read is a shortcut. Take it only
+when all of these hold, and otherwise walk the tar.**
+
+1. Let *len* be the part's `length` for a split part (`total_parts` above `1`)
+   that records one, and the file's `size` otherwise.
+2. The frames fully cover `[archive_offset-512, archive_offset+len)`, the file's
+   tar header and its data: the frames that overlap it follow one another with
+   no gap, the first starts at or before `archive_offset-512`, and the last ends
+   at or after `archive_offset+len`.
+3. The 512-byte header that ends at `archive_offset` names the file: its `path`,
+   or for a split part `{path}.part{N}`, where `N` is its `part_index`.
+4. The header's size field isn't `0`, unless *len* is `0`. A `0` for a file
+   that isn't empty may be a size in a PAX record, which the 512 bytes don't
+   hold, so the walk reads it.
+
+An `archive_offset` of `0`, or none, fails 2, and a stale one (above) fails 2
+or 3. For the read, take each frame that overlaps the range, in order (one or
+several, whatever the file's size), and ranged-`GET` its
+`[compressed_offset, compressed_offset+compressed_size)`;
 **verify the fetched bytes against the frame's `checksum` before decoding**;
-zstd-decode that one frame; slice at `archive_offset − uncompressed_offset` for
-the file's `size` (or `length` for a split part). Frames tile the object
-contiguously, each begins with the zstd magic `0x28 0xB5 0x2F 0xFD`, and each
-`checksum` matches its bytes — all three of which `cargoship verify --deep`
-checks. Readers without frame support decode the whole (concatenated-frame)
-stream exactly as before.
+zstd-decode each frame on its own and join them in order; check 3 and 4 on the
+joined bytes; and slice them at `archive_offset` minus the first frame's
+`uncompressed_offset` for *len* bytes
+([#3140](https://github.com/scttfrdmn/cargoship/issues/3140)).
+
+A header that names the file with a size that is neither *len* nor `0` means the
+archive holds other bytes than the manifest records, as for a file that changed
+while a release before [#910](https://github.com/scttfrdmn/cargoship/issues/910) uploaded it: fail the
+file. CargoShip's restore fails it as an integrity error
+([#2646](https://github.com/scttfrdmn/cargoship/issues/2646)).
+
+Frames tile the object contiguously, each begins with the zstd magic
+`0x28 0xB5 0x2F 0xFD`, and each `checksum` matches its bytes — all three of
+which `cargoship verify --deep` checks. Readers without frame support decode the
+whole (concatenated-frame) stream exactly as before.
+
+To walk the tar, decode the whole chunk the file's `s3_key` names and walk it to
+the file's member, by the name in 3. Fail the file when no member has that
+name, and when the member's size isn't *len*: the archive holds other bytes
+than the manifest records.
+
+A duplicate has no member of its own. Its `s3_key`, `chunk_id` and `shard_id`
+are its original's, as `original_s3_key`, `original_chunk_id` and
+`original_shard_id` record, only when it records a `duplicate_of_hash` and
+v0.24.3 or later wrote the manifest ([#481](https://github.com/scttfrdmn/cargoship/issues/481)). Even then
+the upload sets them only when it finds its original stored, and a duplicate it
+doesn't set has the scan's empty `s3_key`. An empty `s3_key` names no chunk, so
+the duplicate's chunk is unknown: fail that file, loudly. Otherwise its member, in
+the chunk its `s3_key` names, is a regular file of the duplicate's `size` whose
+SHA-256 is its `duplicate_of_hash`, or its `checksum` when it records no
+`duplicate_of_hash`. CargoShip hashes each member of that size to find it, and
+fails the file when none matches
+([#970](https://github.com/scttfrdmn/cargoship/issues/970)).
+
+CargoShip's own restore (`SelectiveExtractor.BatchRestore`) takes the shortcut
+more narrowly. It never takes it for a split part or a duplicate, and fetches a
+frame only when that one frame holds all of the file's data,
+`[archive_offset, archive_offset+size)`. Since v0.51.0
+([#1427](https://github.com/scttfrdmn/cargoship/issues/1427)) it slices that frame only where the 512
+bytes before the data, in that frame, are a tar header that names the file. It
+walks the tar when the header is in an earlier frame or names another member,
+and when its size field is `0` for a file that isn't empty. A header that names
+the file with another size fails that file, as an integrity error
+([#910](https://github.com/scttfrdmn/cargoship/issues/910), [#2646](https://github.com/scttfrdmn/cargoship/issues/2646)).
+For a file that spans frames, too, it reads the whole chunk, and finds the
+member by the file's `path`, or a duplicate's by content.
+
+On that walk, with verification on, a member whose size isn't *len* stops the
+walk there, as an integrity error. That file fails, and so does each file the
+walk was to restore and hasn't restored yet: those after it in the chunk, and
+those before it still held for the chunk's checksum. They fail with that file's
+error, counted with it. The files restored before it stay restored.
+`--no-verify` skips the check, and writes the member as the archive holds it.
+
+A file whose `s3_key` is empty it reads as a direct upload's object, at the key
+the read prefix alone names. With no object there, the file fails as a failed
+`GET`; with one there, verification fails the file unless the object matches
+its checksum and size. `--no-verify` writes that object as the file. That is the
+current behaviour, and a bug, tracked as [#3163](https://github.com/scttfrdmn/cargoship/issues/3163) and being
+fixed: a reader must not do the same.
 
 ## Content-integrity contract (for readers and mount layers)
 
