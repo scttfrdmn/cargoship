@@ -155,6 +155,7 @@ test-quality: ## Run test quality checks and standards enforcement
 lint: ## Run linting
 	@echo "🔍 Running linting..."
 	golangci-lint run
+	golangci-lint run --build-tags integration,e2e
 	@echo "✅ Linting passed"
 
 lint-fix: ## Run linting with auto-fix

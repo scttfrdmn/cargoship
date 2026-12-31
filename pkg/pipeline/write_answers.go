@@ -48,6 +48,9 @@ type writeAnswers struct {
 	// lost, it timed out or was cancelled, or S3 answered it with a 5xx, so
 	// S3 may hold what it sent.
 	unsure bool
+	// unsureN counts those attempts, so a call can tell whether one of its
+	// own was (mayHaveStored, #3153).
+	unsureN int
 	// lost is set once such an attempt was sent and got no answer at all:
 	// S3 may store it later than a later attempt's answer, or a listing.
 	lost bool
@@ -96,6 +99,7 @@ func (a *writeAnswers) note(op string, transmitted bool, err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.unsure = true
+	a.unsureN++
 	if err != nil && !answered(err) {
 		a.lost = true
 	}
@@ -167,6 +171,44 @@ func (a *writeAnswers) storesNothing() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return !a.unsure && (!a.called || a.started)
+}
+
+// unsureAttempts is how many attempts of the writes of the object that store
+// data were sent and not refused so far (note). A call takes it before it
+// sends its write, for mayHaveStored. Zero for a nil a.
+func (a *writeAnswers) unsureAttempts() int {
+	if a == nil {
+		return 0
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.unsureN
+}
+
+// mayHaveStored reports whether a write of the object that returned err may
+// have stored what it sent, since is unsureAttempts as the write started
+// (#3153): it succeeded, or an attempt of it was sent and not refused, as one
+// whose answer was lost or was a 5xx, which S3 can still store. The last
+// attempt's refusal doesn't undo an attempt before it. A write each of whose
+// attempts S3 refused, or that never sent one, stored nothing, as the final
+// manifest's write is settled (WriteAttempts.RefusedEach, #3136).
+//
+// Of a client that doesn't record its attempts (a nil a, or no write of the
+// object started on one), only err can tell: a write S3 refused
+// (WriteRefused) stored nothing, and any other may have stored it.
+func (a *writeAnswers) mayHaveStored(since int, err error) bool {
+	if err == nil {
+		return true
+	}
+	if a == nil {
+		return !WriteRefused(err)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.started {
+		return !WriteRefused(err)
+	}
+	return a.unsureN > since
 }
 
 // lostAny reports whether an attempt of a write of the object that stores

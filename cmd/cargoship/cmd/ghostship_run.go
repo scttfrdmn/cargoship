@@ -669,6 +669,10 @@ Examples:
 						}
 					}
 					next, rErr := puller.pull(ctx, ref)
+					if pullStopped(ctx, rErr) { // #3161: the stop is no config error
+						logger.Info(stoppedPullNote, "running_version", configVersion)
+						return
+					}
 					if rErr == nil {
 						// #2318 review round 3: a class the config file's old
 						// setup list doesn't name is refused, as at startup,
@@ -707,21 +711,7 @@ Examples:
 						next = fallback
 					}
 					attachClients(next.sources)
-					changed := !bytes.Equal(next.raw, running.raw)
-					if next.cfg.Version != configVersion {
-						logger.Info("adopted new config", "version", next.cfg.Version, "previous_version", configVersion, "sources", len(next.sources))
-					}
-					if widenings := scopeWidenings(running.cfg, next.cfg, next.fallbackKey); len(widenings) > 0 {
-						logger.Warn("adopted config that widens scope (allow_scope_expansion=true)", "widenings", strings.Join(widenings, "; "))
-					}
-					if changed {
-						for _, w := range next.warnings {
-							logger.Warn("config warning", "warning", w)
-						}
-						if !next.bound() {
-							logger.Warn(unboundSignatureWarning)
-						}
-					}
+					logAdoptedConfig(logger, running, next, configVersion)
 					// #1612: the loop re-arms its timer when this changes it.
 					prevInterval, prevWarning := effInterval, intervalWarning
 					effInterval, intervalWarning = cycleInterval(interval, cmd.Flags().Changed("interval"), next.cfg.ScanInterval, minInterval)
@@ -1423,6 +1413,27 @@ func hasConfigErrors(issues []launch.ConfigIssue) bool {
 		}
 	}
 	return false
+}
+
+// logAdoptedConfig logs what a refresh that adopts next in place of running,
+// at runningVersion, says of it: a new version, the scope it widens, and,
+// when its bytes changed, its warnings and an unbound signature.
+func logAdoptedConfig(logger *slog.Logger, running, next *adoptedConfig, runningVersion int) {
+	if next.cfg.Version != runningVersion {
+		logger.Info("adopted new config", "version", next.cfg.Version, "previous_version", runningVersion, "sources", len(next.sources))
+	}
+	if widenings := scopeWidenings(running.cfg, next.cfg, next.fallbackKey); len(widenings) > 0 {
+		logger.Warn("adopted config that widens scope (allow_scope_expansion=true)", "widenings", strings.Join(widenings, "; "))
+	}
+	if bytes.Equal(next.raw, running.raw) {
+		return
+	}
+	for _, w := range next.warnings {
+		logger.Warn("config warning", "warning", w)
+	}
+	if !next.bound() {
+		logger.Warn(unboundSignatureWarning)
+	}
 }
 
 // liveHeartbeatTimeout bounds a live agent's heartbeat write: a slow network,

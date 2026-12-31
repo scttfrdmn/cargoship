@@ -136,8 +136,13 @@ fi
 # (v0.51.0 published ">=1" over a round-trip that passed). go test -v prints a
 # top-level test's result at column 0:
 #   --- PASS: TestRoundTripProperty (1.80s)
-# Each file that differs after restore is one testify failure whose message is
+# Each file that differs after restore is one testify failure whose message
+# holds
 #   BYTE MISMATCH after round-trip for <path> (integrity invariant failed)
+# The test says it once per file of each sub-test's corpus, from its full
+# restore, which compares every file; its selective restore, which compares
+# some of them again, says "mismatch for <path>" instead, so a file that
+# differs is counted once against the files the markers report (#3178).
 # The markers above are no use here: the comparison uses assert, so they are
 # emitted even when a file differs. No result line at all (a timeout, a build
 # failure, the test not run) is "unknown".

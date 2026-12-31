@@ -326,7 +326,7 @@ func TestResume_AStoredFileDeletedBeforeTheResume(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := tc.setup(t)
 			f := c.f
-			var rt http.RoundTripper = http.DefaultTransport
+			rt := http.DefaultTransport
 			if tc.deletesFail {
 				rt = failDeletes{next: rt}
 			}
