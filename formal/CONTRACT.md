@@ -6,7 +6,9 @@
   states the properties a model of CargoShip's archival semantics is to specify and
   the code is to keep. Each claim and decision is a **proposal** for the
   maintainer until its sign-off box is ticked. Signed off on 2026-12-31: D1, D2,
-  D3 (amended) and the profile. The map and the claims are not yet signed off.
+  D3 (amended), the profile, the invariant map and claims CS-01 to CS-15, CS-04
+  with its narrowing and CS-13 with (b) revised. A claim's current state is not
+  signed off: it records what the code does, and changes as the code does.
 - **Model version: none.** M0 comes before any model. No Lean model is in this
   repository; the proof of concept is imported by #3132 (v0.59.0), and the models
   that would discharge these claims are #3133 (M1–M2) and #3134 (M3). Nothing in
@@ -54,8 +56,9 @@ Each claim has:
 - **Current state.** One verdict, met / partly met / not met / pending a named
   issue, with the code that supports it, at `file:line`.
 - **Maintainer sign-off: ☐.** Ticked (☑, dated) once the maintainer signs the
-  claim off. On 2026-12-31 the maintainer signed off D1, D2, D3 (amended) and
-  the profile; the map and the claims are not yet signed off.
+  claim off. On 2026-12-31 the maintainer signed off D1, D2, D3 (amended), the
+  profile, the map and every claim. The box signs off the statement, its
+  assumptions and its outcome classes, not the current state.
 
 ## 2. Definitions
 
@@ -378,7 +381,7 @@ restore (`pkg/pipeline/scanner.go:527-569`, `:663-695`). See D1.
 | Compatibility | `INV-COMPAT` | CS-13 |
 | Independent recovery | `INV-RECOVER` | CS-15 (added here: no review claim covers it); also CS-02 |
 
-Maintainer sign-off on the map: ☐
+Maintainer sign-off on the map: ☑ (2026-12-31)
 
 ## 7. Claims
 
@@ -419,7 +422,7 @@ when over the cap.
 
 **Pending:** #3123, #3141.
 
-Maintainer sign-off: ☐
+Maintainer sign-off: ☑ (2026-12-31)
 
 ### CS-02/INV-NAMES — A manifest a reader accepts is well formed
 
@@ -472,7 +475,7 @@ fails a check made at read time.
 
 **Pending:** #3166, #3170, #3207, #3208, and the format model, #3133.
 
-Maintainer sign-off: ☐
+Maintainer sign-off: ☑ (2026-12-31)
 
 ### CS-03/INV-BYTES — A full restore returns the dataset's bytes exactly
 
@@ -503,7 +506,7 @@ per file.
 
 **Pending:** P4 (#3166, #3207).
 
-Maintainer sign-off: ☐
+Maintainer sign-off: ☑ (2026-12-31)
 
 ### CS-04/INV-NAMES — A selective restore is a projection of the full one
 
@@ -513,21 +516,21 @@ Also serves: Byte identity.
 `p` in `S ∩ dom D(v)`, the same bytes at the same path as a full restore, and
 writes nothing for a path outside `D(v)`.
 
-**Narrowing (proposed).** The statement is made only for a `v` whose full restore
-to the destination is not refused as a whole. A full restore can be refused where
-a selective one writes: the collision check compares only the files being
-restored (`pkg/manifest/batch_restore.go:2480-2486`). With `A.txt` and `a.txt` in
-`D(v)` and a destination that ignores case, a full restore is refused, and
-`restore --file A.txt` writes `A.txt`. The same holds for the existing-file
+**Narrowing (signed off 2026-12-31).** The statement is made only for a `v` whose
+full restore to the destination is not refused as a whole. A full restore can
+be refused where a selective one writes: the collision check compares only the
+files being restored (`pkg/manifest/batch_restore.go:2480-2486`). With `A.txt`
+and `a.txt` in `D(v)` and a destination that ignores case, a full restore is
+refused, and `restore --file A.txt` writes `A.txt`. The same holds for the existing-file
 refusal (`:472-476`), which also looks only at the files being restored.
 
 **Assumptions.** As CS-03.
 
 **Outcome classes.** Integrity, per file, as CS-03.
 
-**Current state: partly met.** The statement as written is not met, for the
-reason above. The narrowed statement is met on the evidence of an emulator test,
-with no model.
+**Current state: partly met.** The narrowed statement is met on the evidence of an
+emulator test, with no model. The statement without the narrowing is not met, for
+the reason above.
 - Selective and full restores share one per-entry routine
   (`pkg/manifest/batch_restore.go:1979-1990`).
 - The physical route can differ, a frame or the whole chunk
@@ -538,7 +541,7 @@ with no model.
 - Not checked in this review: how a requested path absent from `D(v)` is
   answered.
 
-Maintainer sign-off: ☐
+Maintainer sign-off: ☑ (2026-12-31, with the narrowing above)
 
 ### CS-05/INV-BYTES — The physical layout doesn't change the dataset
 
@@ -562,7 +565,7 @@ frame size, the compression level and the worker schedule.
 
 **Pending:** #3168 for the key shapes.
 
-Maintainer sign-off: ☐
+Maintainer sign-off: ☑ (2026-12-31)
 
 ### CS-06/INV-ATOMIC — A published version's dependencies are durable
 
@@ -607,7 +610,7 @@ A-W-04, A-W-06, A-W-10, A-W-11, A-W-12, A-U-01, A-U-04.
 
 **Pending:** #3112.
 
-Maintainer sign-off: ☐
+Maintainer sign-off: ☑ (2026-12-31)
 
 ### CS-07/INV-NONDESTRUCT — An unknown publication never authorizes deletion
 
@@ -658,7 +661,7 @@ absent.
 
 **Pending:** #3112.
 
-Maintainer sign-off: ☐
+Maintainer sign-off: ☑ (2026-12-31)
 
 ### CS-08/INV-NONDESTRUCT — Retries and resumes preserve retained versions
 
@@ -713,7 +716,7 @@ for a path only when:
 
 **Pending:** #3112, #3141, #3170.
 
-Maintainer sign-off: ☐
+Maintainer sign-off: ☑ (2026-12-31)
 
 ### CS-09/INV-NAMES — The effective view of a chain
 
@@ -747,7 +750,7 @@ chain's head by a self-contained manifest with the same `D(v)`.
 
 **Pending:** #3170, #1757, #1765, #3112.
 
-Maintainer sign-off: ☐
+Maintainer sign-off: ☑ (2026-12-31)
 
 ### CS-10/INV-RETAIN — Destructive operations keep every retained version's closure
 
@@ -791,7 +794,7 @@ A prune or a balance leaves `D(v)` unchanged for every retained `v`.
 
 **Pending:** #3112, #3134, #3141.
 
-Maintainer sign-off: ☐
+Maintainer sign-off: ☑ (2026-12-31)
 
 ### CS-11/INV-BYTES — Verification is never overstated
 
@@ -818,7 +821,7 @@ unavailable or mismatch, and none of those passes.
 
 **Pending:** #3123.
 
-Maintainer sign-off: ☐
+Maintainer sign-off: ☑ (2026-12-31)
 
 ### CS-12/INV-NONDESTRUCT — A restore writes only where it was asked to, atomically
 
@@ -853,22 +856,28 @@ whole restore.
     (`pkg/manifest/batch_restore_test.go:947`, `:1339`);
   - `TestBatchRestore_CaseOnlyCollision` (`pkg/manifest/restore_collision_test.go:75`).
 
-Maintainer sign-off: ☐
+Maintainer sign-off: ☑ (2026-12-31)
 
 ### CS-13/INV-COMPAT — Format compatibility
 
 **Statement.**
 (a) A reader refuses a manifest that requires a feature it doesn't know, or is of a
 newer major format, and never acts on such a manifest.
-(b) Before the format freeze (#3112), data written before the v0.58.0 floor is
-refused with one message naming the release that can read it (#3111).
+(b) Before the format freeze (#3112), a command that acts on data, state or config
+without the v0.58.0 floor refuses it with exit 1, before its first write, naming
+the file or object and the floor, with a way on that works for that kind (#3111,
+#3166). It never skips it, reads around it or deletes it on that account. A
+command that only passes over it, as `upload` passes over another upload's resume
+state, warns of it in the same terms and acts on nothing it holds. What a later
+release wrote is refused with the advice to upgrade, and nothing removes or writes
+over it.
 (c) After the freeze, every archive in the frozen format stays readable by newer
 releases. A supported relocation or conversion keeps `D(v)` and the archive's
 trust context.
 
 **Assumptions.** A-R-01, A-KMS-02, A-CRY-02, A-U-03.
 
-**Outcome classes.** Refusal: the reader names the release.
+**Outcome classes.** Refusal: the reader names the file or object and the floor.
 
 **Current state:**
 - (a) **partly met; pending #3208.** The checks are at
@@ -885,7 +894,14 @@ trust context.
 - Tested (unit): `TestFromJSON_RequiredFeatures`
   (`pkg/manifest/required_features_1504_test.go:36`).
 
-Maintainer sign-off: ☐
+Maintainer sign-off: ☑ (2026-12-31, with (b) revised)
+
+**Revision (maintainer, 2026-12-31, before sign-off).** (b) said "refused with one
+message naming the release that can read it". The refusal #3166 decides states one
+fact, that the floor is missing, and each kind adds its own way on: restoring with
+the old release and uploading again works for a manifest, not for a heartbeat or a
+cache record. (b) didn't cover what a later release wrote. The outcome class named
+the release; it names the file or object and the floor.
 
 ### CS-14/INV-NONDESTRUCT — No source is destroyed on uncertain evidence
 
@@ -910,7 +926,7 @@ rule the operator installed.
   after 2555 days, and its description says so
   (`pkg/aws/lifecycle/manager.go:151`, `:225-234`).
 
-Maintainer sign-off: ☐
+Maintainer sign-off: ☑ (2026-12-31)
 
 ### CS-15/INV-RECOVER — Recovery without the CargoShip executable (added here)
 
@@ -934,7 +950,7 @@ that uses only:
 
 **Pending:** #3122, #3208 (A-U-03).
 
-Maintainer sign-off: ☐
+Maintainer sign-off: ☑ (2026-12-31)
 
 ## 8. Evidence each claim is to get
 
