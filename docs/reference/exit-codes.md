@@ -400,8 +400,11 @@ row says.
   manifest, a chunk or a file under `files/`, until you pass
   `--allow-nested-uploads`. A few genuine uploads are refused too. Where it
   can't list such a root, `delete` refuses; a prune's dry run says so and
-  exits `0`, and the prune refuses
-  ([#2877](https://github.com/scttfrdmn/cargoship/issues/2877),
+  exits `0`, and the prune refuses. Each refuses then whatever its flags,
+  `--allow-nested-uploads` included, and so it does over a manifest there a
+  later release wrote, or, without `delete`'s `--allow-unreadable`, one it
+  can't read ([#3166](https://github.com/scttfrdmn/cargoship/issues/3166),
+  [#2877](https://github.com/scttfrdmn/cargoship/issues/2877),
   [#2935](https://github.com/scttfrdmn/cargoship/issues/2935),
   [#2964](https://github.com/scttfrdmn/cargoship/issues/2964);
   [Delete, prune, balance and scuttle](/start/upgrading#v0-56-0-delete-prune-balance-and-scuttle)).

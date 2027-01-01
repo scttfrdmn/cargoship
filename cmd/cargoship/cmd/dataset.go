@@ -633,7 +633,7 @@ func newDatasetPruneCmd() *cobra.Command {
 			"has uploads/<segment>/ in it: a direct upload's file under a source directory named uploads, and under "+
 			"the prefix \"uploads\" a balance's chunk. Each may be another dataset's: check who wrote the versions "+
 			"that name one before you remove it by hand")
-	cmd.Flags().BoolVar(&allowNested, allowNestedUploadsFlag, false, allowNestedUploadsUsage("the versions", false)) // #2935
+	cmd.Flags().BoolVar(&allowNested, allowNestedUploadsFlag, false, allowNestedUploadsUsage("the versions", false, false)) // #2935
 	cmd.Flags().BoolVar(&acceptUnresolved, "accept-unresolved", false,
 		"Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be "+
 			"told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, "+

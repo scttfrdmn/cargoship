@@ -344,16 +344,20 @@ a tree that holds such a file itself, as a web
 site's uploads/x/manifest.json, is refused too: the refusal names each such
 file a pruned version's manifest names, and says how to tell who wrote it
 (aws s3api head-object, or CloudTrail). --allow-nested-uploads prunes as
-v0.55.0 did, and names each such root once it is done, unless a manifest
-there is one a later release wrote: that is refused whatever the flags, and
-the refusal says to upgrade cargoship. The budget entries of
+v0.55.0 did, and names each such root once it is done. It reads each
+manifest there, final and partial, first: one a later release wrote is
+refused whatever the flags, and the refusal says to upgrade cargoship; one
+it can't read for another reason is refused too, as prune has no
+--allow-unreadable; one a release before v0.58.0 wrote is pruned with the
+rest. The budget entries of
 an upload stored there close with what was deleted only in a budget store
 here that records them at that location; one in another store, such as
 another machine's, stays open until budget reconcile runs with that store.
 To tell, prune lists the roots of the versions it removes, one LIST per
 1,000 of their objects, and just before it deletes, each such root an
 object it deletes is in. A dry run that can't list them says so and goes
-on; the prune refuses then, unless --allow-nested-uploads.
+on; the prune refuses then, whatever its flags, --allow-nested-uploads
+included: retry once S3 lists them.
 
 Prune also deletes the chunks a balance of a version it removes wrote under
 that version's root (shard-N/chunk-rebalance-M) that no manifest names: those
@@ -450,7 +454,7 @@ cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
       --accept-unresolved                       Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, and verify --deep keeps reporting them. It accepts MISBALANCED and UNRESOLVED files only in a copy, which balance --repair refuses; balance --repair repairs or accepts them in any other version
       --allow-dropping-files                    Prune a dataset whose kept versions don't track deletes even though files that only the pruned versions hold leave the backup
       --allow-mixed-roots                       Compact a kept version whose chain's versions were uploaded from different source directories into one manifest (restore then refuses it, and readers warn, without the same flag)
-      --allow-nested-uploads                    Delete the versions though some of what it deletes is in, or beside, an upload root nested in its own, uploads/<id>/ below it, that holds what CargoShip writes in an upload's root (a manifest, a chunk or a file under files/ (unless a manifest it read names it, in its own files/)), which it otherwise refuses: another upload may be stored there. It deletes them as releases before v0.56.0 did and names each such root once it is done, but not past a manifest there a later release wrote, which is refused whatever the flags (#3166). The budget entries of an upload stored there close only in a budget store here that records them at that location; budget reconcile closes the others
+      --allow-nested-uploads                    Delete the versions though some of what it deletes is in, or beside, an upload root nested in its own, uploads/<id>/ below it, that holds what CargoShip writes in an upload's root (a manifest, a chunk or a file under files/ (unless a manifest it read names it, in its own files/)), which it otherwise refuses: another upload may be stored there. It deletes them as releases before v0.56.0 did and names each such root once it is done. It reads each manifest there first: one a later release wrote is refused whatever the flags (#3166), and one it can't read is refused too. A root it can't list is refused whatever the flags. The budget entries of an upload stored there close only in a budget store here that records them at that location; budget reconcile closes the others
       --allow-outside-objects                   Also delete the objects the pruned versions' manifests name outside their own uploads/<id>/, at their keys or at the keys a release before #1637 read their chunks at, which prune otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>, and the chunks a balance --execute from v0.42.0 to v0.51.1 made in a bucket named "uploads". Check the manifests are genuine first: a planted one can name any object of the bucket. Never deletes one in any upload's root, <base>/uploads/<id>/ in any spelling and at any depth, nor an upload's manifest: those are left in place and listed as Not deleted, with their roots, with or without it, and refuse no prune, as is any whose key has uploads/<segment>/ in it: a direct upload's file under a source directory named uploads, and under the prefix "uploads" a balance's chunk. Each may be another dataset's: check who wrote the versions that name one before you remove it by hand
       --dataset-id string                       Dataset ID to prune (from 'cargoship dataset list')
       --dry-run                                 Preview what would be pruned without deleting

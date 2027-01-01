@@ -592,29 +592,33 @@ func NewDeleteCmd() *cobra.Command {
 				nestedSaw.objects = append(nestedSaw.objects, slices.Collect(maps.Keys(strays.objects))...)
 				nestedSaw.objectRoots = append(nestedSaw.objectRoots, strays.root)
 			}
+			// #3166 review round 12: a look that fails refuses the delete
+			// whatever the flags. --allow-nested-uploads went on past it,
+			// and deleted what it couldn't see, a later release's too.
 			if err := nested.look(ctx, s3Client, bucket, objectKeys, mpuKeys(open.stale), nestedSaw, false); err != nil {
-				if !allowNested {
-					return fmt.Errorf("unable to look for an upload stored inside the roots of upload %s, so nothing was "+
-						"deleted: %w (--%s deletes it without looking)", named, err, allowNestedUploadsFlag)
-				}
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Unable to look for an upload stored inside the roots of upload "+
-					"%s, which --%s deletes with it: %v\n", named, allowNestedUploadsFlag, err)
+				return fmt.Errorf("unable to look for an upload stored inside the roots of upload %s, so nothing was "+
+					"deleted: %w. %s", named, err, nestedLookRetry)
 			}
 			touched := nested.touching(slices.Concat(objectKeys, mpuKeys(open.stale)))
 			// #3166 review round 11, rule A: and no nested root holds a
 			// manifest a later release wrote, whatever the flags
-			// (nestedFloor), read at each look.
+			// (nestedFloor), read at each look. Round 12: nor one it can't
+			// read, but with --allow-unreadable as well.
 			nestedRead := newNestedFloor(s3Client, kmsClient, bucket)
-			nestedLater := nestedRead.later(ctx, touched)
+			nestedJudge := nestedRead.judge(ctx, touched)
 			nestedRefusal := func() error {
 				refusing := fmt.Sprintf("refusing to delete upload %s, so nothing was deleted", uploadID)
-				if err := nestedLaterRefusal(refusing, nestedLater); err != nil {
+				if err := nestedLaterRefusal(refusing, nestedJudge.later); err != nil {
 					return err
 				}
-				if allowNested {
+				if !allowNested {
+					return touched.refusal(bucket, refusing, "upload "+uploadID+"'s", nested.named)
+				}
+				if allowUnreadable {
 					return nil
 				}
-				return touched.refusal(bucket, refusing, "upload "+uploadID+"'s", nested.named)
+				return nestedUnreadableRefusal(refusing, nestedJudge.unreadable, "; or, to delete them unjudged, pass "+
+					"--allow-unreadable as well")
 			}
 
 			// #1891: and the files it takes out of its dataset. Nothing
@@ -991,19 +995,15 @@ func NewDeleteCmd() *cobra.Command {
 			// in, as the multipart uploads it aborts are listed again.
 			if err := nested.look(ctx, s3Client, bucket, objectKeys, mpuKeys(open.stale), nestedSeen{
 				multiparts: openKeys(open, keptOpen), multipartRoots: nestedMPURoots}, true); err != nil {
-				if !allowNested {
-					return fmt.Errorf("unable to re-check for an upload stored inside the roots of upload %s just before "+
-						"the delete, so nothing was deleted: %w (--%s deletes it without looking)", named, err,
-						allowNestedUploadsFlag)
-				}
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Unable to look again for an upload stored inside the roots of "+
-					"upload %s, which --%s deletes with it: %v\n", named, allowNestedUploadsFlag, err)
+				return fmt.Errorf("unable to re-check for an upload stored inside the roots of upload %s just before "+
+					"the delete, so nothing was deleted: %w. %s", named, err, nestedLookRetry)
 			}
 			touched = nested.touching(slices.Concat(objectKeys, mpuKeys(open.stale)))
-			nestedLater = nestedRead.later(ctx, touched)
+			nestedJudge = nestedRead.judge(ctx, touched)
 			if err := firstRefusal(nestedRefusal(), locks.take(nestedLocks(allowNested, touched)...)); err != nil {
 				return fmt.Errorf("%w (found re-checking just before the delete)", err)
 			}
+			warnUnjudgedNested(cmd.ErrOrStderr(), allowNested, nestedJudge.unreadable)
 			// #3053: then, after every re-check, the full versions whose
 			// time the delete would lower, as re-checked, are stored again
 			// recording the time --as-of counts them from (#3005). One the
@@ -1152,7 +1152,7 @@ func NewDeleteCmd() *cobra.Command {
 			"stored it at outside every upload root. Check the manifest is genuine first: a planted "+
 			"one can name any object of the bucket. Never deletes another upload's, whose manifest is stored in its root, "+
 			"nor any object in another upload root, uploads/<id>/, whatever the segment (#2781): those are left in place")
-	cmd.Flags().BoolVar(&allowNested, allowNestedUploadsFlag, false, allowNestedUploadsUsage("the upload", true)) // #2877
+	cmd.Flags().BoolVar(&allowNested, allowNestedUploadsFlag, false, allowNestedUploadsUsage("the upload", true, true)) // #2877
 	cmd.Flags().BoolVar(&allowRelocated, "allow-relocated", false,
 		"Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed")
 	cmd.Flags().BoolVar(&allowDropping, "allow-dropping-files", false,

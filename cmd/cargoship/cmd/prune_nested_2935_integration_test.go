@@ -331,6 +331,13 @@ func TestPrune_RefusesBesideAnUploadRootUnderThePrefixCleaned(t *testing.T) {
 	e.putObject(t, root+manifest.ManifestFileNameGZ, "cargoship-test 2935 an upload under the cleaned prefix")
 
 	e.refusedPrune2935(t, prefix, top, ds, root)
+	// #3166 review round 12: with the flag, a manifest there it can't read,
+	// as this one, is refused too, as prune has no --allow-unreadable; one
+	// it can judge, as a pre-floor one, the flag prunes past as v0.55.0 did.
+	_, _, err := e.pruneSplit(t, prefix, ds, 1, "--"+allowNestedUploadsFlag)
+	require.Error(t, err, "the flag alone doesn't prune past a manifest it can't read")
+	assert.Contains(t, err.Error(), "--"+allowNestedUploadsFlag+" alone doesn't delete one it can't judge")
+	e.putObject(t, root+manifest.ManifestFileNameGZ, string(rawGz3166(t, belowRaw3166("20261227-c2935c2935c2935c2"))))
 	e.prunedWithFlag2935(t, prefix, ds, root)
 	left := e.keys(t, top)
 	assert.NotContains(t, left, cleaned+"files/a.txt", "the flag prunes as v0.55.0 did")
@@ -513,7 +520,8 @@ func TestPrune_DryRunSaysWhenItCantLookInsideAPrunedVersionsRoot(t *testing.T) {
 	t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)
 	require.NoError(t, err, "a dry run says it, and goes on")
 	assert.Contains(t, stderr, "Unable to look for an upload stored inside the roots of the versions it removes", stderr)
-	assert.Contains(t, stderr, "The prune refuses unless it can, or --"+allowNestedUploadsFlag, stderr)
+	assert.Contains(t, stderr, "The prune refuses unless it can, whatever its flags, --"+allowNestedUploadsFlag+" included",
+		stderr) // #3166 review round 12
 
 	stdout, stderr, err = e.pruneSplit(t, prefix, v2.DatasetID, 1)
 	t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)

@@ -178,7 +178,10 @@ release's manifest is involved: the upload's own, final or partial, one in
 the chain it builds on, one under its prefix, which may build on it, or one
 in an upload root nested in its own, which `--allow-nested-uploads` deletes
 with it. `--allow-unreadable`, `--allow-dependents` and
-`--allow-nested-uploads` don't get past it. A resume state and the parent snapshot beside it are
+`--allow-nested-uploads` don't get past it. Nor does `--allow-nested-uploads`
+get past a nested root it can't list, or, without delete's `--allow-unreadable`,
+one whose manifest it can't read: either may hold a later release's upload.
+A resume state and the parent snapshot beside it are
 one unit, judged by the state file's floor. `resume clean`, an upload ID's
 included, keeps a later release's state with its parent snapshot, its lock
 file and its budget reservation, and fails; a state it removes goes with

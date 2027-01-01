@@ -176,14 +176,19 @@ stored a file there after its last partial manifest, which doesn't name it:
 nothing tells that file from another upload's, and the refusal says it may
 be this upload's own, and how to tell.
 --allow-nested-uploads deletes them as v0.55.0 did, and names each such
-root once it is done, unless a manifest there is one a later release wrote:
-that is refused whatever the flags, and the refusal says to upgrade
-cargoship. The budget entries of an upload stored there close
+root once it is done. It reads each manifest there, final and partial,
+first: one a later release wrote is refused whatever the flags, and the
+refusal says to upgrade cargoship; one it can't read for another reason
+is refused unless --allow-unreadable is given as well, which deletes it
+unjudged; one a release before v0.58.0 wrote is deleted with the rest.
+The budget entries of an upload stored there close
 with what was deleted only in a budget store here that records them at
 that location; one in another store, such as another machine's, stays open
 until budget reconcile runs with that store. It looks again just before
 deleting, in each such root an object it deletes is in, and at the
-multipart uploads it aborts.
+multipart uploads it aborts. A look that fails, that one or the first,
+refuses the delete whatever the flags, --allow-nested-uploads included:
+retry once S3 lists it.
 
 Before deleting, it refuses if the upload is still needed: if a newer
 version chains through it or another upload names its objects (a compacted
@@ -705,16 +710,20 @@ a tree that holds such a file itself, as a web
 site's uploads/x/manifest.json, is refused too: the refusal names each such
 file a pruned version's manifest names, and says how to tell who wrote it
 (aws s3api head-object, or CloudTrail). --allow-nested-uploads prunes as
-v0.55.0 did, and names each such root once it is done, unless a manifest
-there is one a later release wrote: that is refused whatever the flags, and
-the refusal says to upgrade cargoship. The budget entries of
+v0.55.0 did, and names each such root once it is done. It reads each
+manifest there, final and partial, first: one a later release wrote is
+refused whatever the flags, and the refusal says to upgrade cargoship; one
+it can't read for another reason is refused too, as prune has no
+--allow-unreadable; one a release before v0.58.0 wrote is pruned with the
+rest. The budget entries of
 an upload stored there close with what was deleted only in a budget store
 here that records them at that location; one in another store, such as
 another machine's, stays open until budget reconcile runs with that store.
 To tell, prune lists the roots of the versions it removes, one LIST per
 1,000 of their objects, and just before it deletes, each such root an
 object it deletes is in. A dry run that can't list them says so and goes
-on; the prune refuses then, unless --allow-nested-uploads.
+on; the prune refuses then, whatever its flags, --allow-nested-uploads
+included: retry once S3 lists them.
 
 Prune also deletes the chunks a balance of a version it removes wrote under
 that version's root (shard-N/chunk-rebalance-M) that no manifest names: those

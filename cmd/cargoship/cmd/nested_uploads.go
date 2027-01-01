@@ -28,17 +28,24 @@ const nestedUploadsIssue = "https://github.com/scttfrdmn/cargoship/issues/2877"
 
 // allowNestedUploadsUsage is that flag's help, what it deletes named by the
 // command's own words for what it removes; multiparts says whether the
-// command aborts multipart uploads, which then mark a nested root too.
-func allowNestedUploadsUsage(removed string, multiparts bool) string {
+// command aborts multipart uploads, which then mark a nested root too, and
+// unreadable whether it takes --allow-unreadable, which deletes a nested
+// root whose manifest it can't read (#3166 review round 12).
+func allowNestedUploadsUsage(removed string, multiparts, unreadable bool) string {
 	takes := "deletes"
 	if multiparts {
 		takes = "deletes, or aborts,"
 	}
+	unread := "refused too"
+	if unreadable {
+		unread = "refused too, unless --allow-unreadable is given as well, which deletes it unjudged"
+	}
 	return "Delete " + removed + " though some of what it " + takes + " is in, or beside, an upload root nested in " +
 		"its own, uploads/<id>/ below it, that holds what CargoShip writes in an upload's root (" +
 		nestedMarks(multiparts) + "), which it otherwise refuses: another upload may be stored there. It deletes them " +
-		"as releases before v0.56.0 did and names each such root once it is done, but not past a manifest there a " +
-		"later release wrote, which is refused whatever the flags (#3166). The budget entries of an upload " +
+		"as releases before v0.56.0 did and names each such root once it is done. It reads each manifest there " +
+		"first: one a later release wrote is refused whatever the flags (#3166), and one it can't read is " + unread +
+		". A root it can't list is refused whatever the flags. The budget entries of an upload " +
 		"stored there close only in a budget store here that records them at that location; budget reconcile closes " +
 		"the others"
 }

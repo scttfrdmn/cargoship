@@ -73,7 +73,10 @@ partial manifest: nothing tells that file from another upload's that saved no
 manifest yet, and the refusal says it may be the upload's own, and how to check.
 Once you are sure,
 `--allow-nested-uploads` deletes as releases before v0.56.0 did, which took such
-an inner upload whole and exited `0`, and names each root. The inner upload's
+an inner upload whole and exited `0`, and names each root. It reads each
+manifest there first, and doesn't delete past one a later release wrote, nor,
+without `--allow-unreadable`, one it can't read, nor past a root it can't
+list ([#3166](https://github.com/scttfrdmn/cargoship/issues/3166)). The inner upload's
 budget entries close with it only in a budget store here that records them at
 that location; run `cargoship budget reconcile` with any other store that tracks
 it.
