@@ -18,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/internal/sourcefs"
@@ -819,18 +820,36 @@ type UnreadableManifestsError struct {
 	Manifests  []UnreadableManifest
 }
 
+// Error names the first five manifests, each with its error, and counts the
+// rest. #3166 review round 7: of the rest, the ones the format floor
+// refused as a release before v0.58.0 wrote them are counted with the way
+// on from them (floor.UnnamedManifests), which the error of each named one
+// gives.
 func (e *UnreadableManifestsError) Error() string {
 	const show = 5
 	parts := make([]string, 0, show+1)
 	for i, u := range e.Manifests {
 		if i == show {
-			parts = append(parts, fmt.Sprintf("and %d more", len(e.Manifests)-show))
+			parts = append(parts, fmt.Sprintf("and %d more", len(e.Manifests)-show)+
+				floor.UnnamedManifests(belowFloor(e.Manifests[show:]), len(e.Manifests)-show))
 			break
 		}
 		parts = append(parts, fmt.Sprintf("%s (%v)", u.UploadID, u.Err))
 	}
 	return fmt.Sprintf("%d manifest(s) under s3://%s/%s exist but could not be read: %s",
 		len(e.Manifests), e.Bucket, e.ListPrefix, strings.Join(parts, "; "))
+}
+
+// belowFloor counts the manifests of ms the format floor refused as a
+// release before v0.58.0 wrote them (floor.ErrBelow).
+func belowFloor(ms []UnreadableManifest) int {
+	n := 0
+	for _, m := range ms {
+		if errors.Is(m.Err, floor.ErrBelow) {
+			n++
+		}
+	}
+	return n
 }
 
 // Unwrap returns the underlying read errors, so errors.As sees an AccessDenied

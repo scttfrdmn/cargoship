@@ -7,6 +7,8 @@ import (
 	"time"
 
 	smithy "github.com/aws/smithy-go"
+
+	"github.com/scttfrdmn/cargoship/internal/floor"
 )
 
 // NotifyUnhealthyWriter sends a stale-writer alert for a ghostship fleet
@@ -70,10 +72,23 @@ func (m *Manager) NotifyWarnedWriter(ctx context.Context, writerID, detail strin
 // advice is given only when it is a refusal (deniedAccess). It is delivered
 // like NotifyStaleWriter's alerts, with a cooldown of its own (#1605).
 // StaleSeconds is threshold: the writer's age isn't known.
+//
+// #3166 review round 7: a heartbeat the format floor refused was read, and
+// is refused for what wrote it, so its advice is the way on from it: to
+// upgrade the writer's agent, for one an agent before v0.58.0 wrote, or
+// the monitor's cargoship, for a later release's. It was to check S3's
+// health and the monitor's network.
 func (m *Manager) NotifyUnreadableWriter(ctx context.Context, writerID string, readErr error, threshold time.Duration) error {
 	advice := "Give the monitor's identity s3:GetObject on writers/<id>/status.json and, for a fleet with a KMS key, " +
 		"kms:Decrypt on that key."
-	if !deniedAccess(readErr) {
+	switch {
+	case errors.Is(readErr, floor.ErrBelow):
+		advice = fmt.Sprintf("The format floor refused it, as an agent before %s wrote it: upgrade writer %s's agent "+
+			"to %s or later, and its next heartbeat carries the floor.", floor.Release, writerID, floor.Release)
+	case errors.Is(readErr, floor.ErrNewer):
+		advice = "The format floor refused it, as a later release's agent wrote it: upgrade the monitor's cargoship, " +
+			"which reads it."
+	case !deniedAccess(readErr):
 		advice = fmt.Sprintf("The read failed with %v, which isn't a permission refusal: check S3's health and the "+
 			"monitor's network, and whether it persists across passes.", readErr)
 	}

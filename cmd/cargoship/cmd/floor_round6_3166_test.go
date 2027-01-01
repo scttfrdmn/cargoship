@@ -133,12 +133,15 @@ func TestFloorRefusals_EachKindGivesItsOwnWayOnOnce(t *testing.T) {
 	fleetWay := "add the top-level line `format_floor: v0.58` to the config, sign it again with " +
 		"`cargoship ghostship sign-config`, and publish it"
 	t.Run("a fleet config, validate-config", func(t *testing.T) {
+		// #3166 review round 7: a file's way on is to add the line to it
+		// (TestFloorRefusals_AFleetConfigFileGetsTheWayOnForAFile).
+		const fileWay = "add the top-level line `format_floor: v0.58` to it"
 		box := filepath.Join(t.TempDir(), "box.yaml")
 		require.NoError(t, os.WriteFile(box, []byte(v057Box), 0o600))
 		_, err := runGhostship(t, "validate-config", box)
 		require.ErrorIs(t, err, floor.ErrBelow)
-		assert.Contains(t, err.Error(), "fleet config: "+floor.Message+" ("+box+"); "+fleetWay)
-		assertOneWayOn(t, strings.Replace(err.Error(), " ("+box+")", "", 1), fleetWay)
+		assert.Contains(t, err.Error(), "fleet config: "+floor.Message+" ("+box+"); "+fileWay)
+		assertOneWayOn(t, strings.Replace(err.Error(), " ("+box+")", "", 1), fileWay)
 	})
 	t.Run("a fleet config, a pull", func(t *testing.T) {
 		p := &configPuller{bucket: "my-bucket", controlPrefix: fleet.ControlPrefix("nas", "box-1"), writerID: "box-1",

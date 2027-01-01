@@ -4755,17 +4755,43 @@ func refusedCacheRecords(p syncRunParams) error {
 // refusal of records of its manifest cache (#3166), which err names each of
 // by its file, with the way on from them. #3166 review round 3: from records
 // a later release wrote (floor.ErrNewer), it is to upgrade cargoship, which
-// reads them, as err says, and nothing here removes or writes over them.
-// From ones a release before v0.58.0 wrote (floor.ErrBelow), it is to move
-// them aside, and then to write a full version with `cargoship sync --force`.
+// reads them, and nothing here removes or writes over them. From ones a
+// release before v0.58.0 wrote (floor.ErrBelow), it is to move them aside,
+// and then to write a full version with `cargoship sync --force`.
+//
+// #3166 review round 7: each way on is for the records it is for, named by
+// what wrote them, once. A join that held a later release's record as well
+// gave none for the others, and neither did a store it didn't know the
+// directory of.
 func cacheFloorRefusal(p syncRunParams, err error) error {
 	refused := fmt.Errorf("can't use the manifest cache's records for s3://%s/%s: %w", p.bucket, p.prefix, err)
-	if errors.Is(err, floor.ErrNewer) || p.manifestCache == nil {
-		return refused
+	var below, newer int // what wrote each record err joins
+	for _, e := range joinedErrors(err) {
+		switch {
+		case errors.Is(e, floor.ErrNewer):
+			newer++
+		case errors.Is(e, floor.ErrBelow):
+			below++
+		}
 	}
-	return fmt.Errorf("%w. To go on with this release, move each file named here out of the manifest cache "+
-		"directory, %s; then %s", refused, agentPath(p.manifestCache.Dir()),
-		fleetForceSync(p, "for a new full version of the dataset"))
+	if below == 0 {
+		return refused // each says to upgrade cargoship, which reads it
+	}
+	dir := "the directory it is in"
+	if p.manifestCache != nil {
+		dir = "the manifest cache directory, " + agentPath(p.manifestCache.Dir())
+	}
+	force := fleetForceSync(p, "for a new full version of the dataset")
+	if newer == 0 {
+		return fmt.Errorf("%w. To go on with this release, move each file named here out of %s; then %s", refused,
+			dir, force)
+	}
+	them := plural(newer, "it", "them")
+	return fmt.Errorf("%w. To go on, for the %s named here as written by a later release than this one: upgrade "+
+		"cargoship, which reads %s; nothing here moves or writes over %s. For the %s named as written by a release "+
+		"before %s, which no later release reads either: move %s out of %s; then %s", refused,
+		plural(newer, "file", "files"), them, them, plural(below, "file", "files"), floor.Release,
+		plural(below, "it", "each"), dir, force)
 }
 
 // refusedCacheEntry is the refusal of p's manifest cache entry that one of

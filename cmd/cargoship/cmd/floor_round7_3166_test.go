@@ -1,0 +1,208 @@
+package cmd
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/internal/floor"
+	"github.com/scttfrdmn/cargoship/pkg/fleet"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
+)
+
+// #3166 review round 7, rule E: every floor refusal states, in its own
+// text, the way on from each kind it names, for the command and the input
+// at hand. It never refers to another message for it, and never drops it
+// where refusals are joined, cut short, or mixed with a later release's.
+
+// sixUnreadable3166 is what a listing of s3://b/p/uploads/ returns when
+// five manifests there are damaged and a sixth, upload old, is one a
+// release before v0.58.0 wrote: the listing names five.
+func sixUnreadable3166() *manifest.UnreadableManifestsError {
+	u := &manifest.UnreadableManifestsError{Bucket: "b", ListPrefix: "p/uploads/"}
+	for i := 1; i <= 5; i++ {
+		u.Manifests = append(u.Manifests, manifest.UnreadableManifest{UploadID: fmt.Sprintf("damaged%d", i),
+			Err: errors.New("manifest JSON: unexpected end of JSON input")})
+	}
+	u.Manifests = append(u.Manifests, manifest.UnreadableManifest{UploadID: "old",
+		Err: fmt.Errorf("download manifest s3://b/p/uploads/old/manifest.json.gz: %w", floor.ManifestRefusal("manifest"))})
+	return u
+}
+
+// TestFloorRefusals_ASixthManifestKeepsItsWayOn pins item 1: the listing
+// names five manifests, and the way on from the sixth, which a release
+// before v0.58.0 wrote, was left out with it; sync's way said it was in
+// "the error above". The listing counts it now with the way on from it,
+// and sync's way, and a cycle's, state it, with the step that the next
+// sync, or cycle, needs besides. So does delete's summary, which names
+// five too.
+func TestFloorRefusals_ASixthManifestKeepsItsWayOn(t *testing.T) {
+	sixth := "and 1 more, which a release before v0.58.0 wrote: " + floor.ManifestWayOn
+	t.Run("the listing", func(t *testing.T) {
+		assert.Contains(t, sixUnreadable3166().Error(), sixth)
+	})
+	t.Run("sync's refusal", func(t *testing.T) {
+		err := previousManifestReadError("b", "p", fmt.Errorf("failed to find latest manifest: failed to list "+
+			"manifests: %w", sixUnreadable3166()))
+		msg := err.Error()
+		assert.Contains(t, msg, " A release before v0.58.0 wrote the manifest of upload old, and this release "+
+			"doesn't read it: "+floor.ManifestWayOn+". Before the next sync to this prefix, also remove the upload "+
+			"with that release's `cargoship delete`.")
+		assert.NotContains(t, msg, "as the error above says, with the way on", "the way on is stated, not referred to")
+	})
+	t.Run("a cycle's way", func(t *testing.T) {
+		way := unreadableManifestsWay(sixUnreadable3166(), "cycle of this writer")
+		assert.Contains(t, way, "doesn't read it: "+floor.ManifestWayOn+". Before the next cycle of this writer, "+
+			"also remove the upload with that release's `cargoship delete`.")
+		assert.NotContains(t, way, "as the error above says, with the way on")
+	})
+	t.Run("two of them", func(t *testing.T) {
+		u := sixUnreadable3166()
+		u.Manifests = append(u.Manifests, manifest.UnreadableManifest{UploadID: "older", Err: floor.ManifestRefusal("manifest")})
+		way := unreadableManifestsWay(u, "sync to this prefix")
+		assert.Contains(t, way, " A release before v0.58.0 wrote the manifests of uploads old, older, and this "+
+			"release doesn't read them: for each, "+floor.ManifestWayOn+". Before the next sync to this prefix, also "+
+			"remove each upload with that release's `cargoship delete`.")
+		assert.Contains(t, u.Error(), "and 2 more, each written by a release before v0.58.0: for each, "+
+			floor.ManifestWayOn)
+	})
+	t.Run("delete's summary", func(t *testing.T) {
+		var u []unreadableManifest
+		for _, m := range sixUnreadable3166().Manifests {
+			u = append(u, unreadableManifest{UploadID: m.UploadID, Err: m.Err})
+		}
+		assert.Contains(t, unreadableSummaryFor(io.Discard, u), sixth)
+	})
+}
+
+// TestFloorRefusals_AFleetConfigFileGetsTheWayOnForAFile pins item 2: a
+// fleet config file that validate-config checks, as a draft, or that
+// sign-config is to sign, or that run --config runs, with no signature and
+// no pull, was told to add the line, sign it again and publish it. Signing
+// and publishing do nothing for that file: adding the line is the way on,
+// and the command then reads it. The signed config an agent pulls keeps
+// the whole way: add the line, sign again, publish.
+func TestFloorRefusals_AFleetConfigFileGetsTheWayOnForAFile(t *testing.T) {
+	const fileWay = "add the top-level line `format_floor: v0.58` to it"
+	dir := t.TempDir()
+	box := filepath.Join(dir, "box.yaml")
+	require.NoError(t, os.WriteFile(box, []byte(v057Box), 0o600))
+	assertFileWay := func(t *testing.T, err error) {
+		t.Helper()
+		require.ErrorIs(t, err, floor.ErrBelow)
+		msg := err.Error()
+		assert.Contains(t, msg, "fleet config: "+floor.Message+" ("+box+"); "+fileWay)
+		assertOneWayOn(t, strings.Replace(msg, " ("+box+")", "", 1), fileWay)
+		assert.NotContains(t, msg, "sign it again", "a pulled config's way on")
+		assert.NotContains(t, msg, "publish", "a pulled config's way on")
+	}
+	t.Run("validate-config", func(t *testing.T) {
+		_, err := runGhostship(t, "validate-config", box)
+		assertFileWay(t, err)
+	})
+	t.Run("sign-config", func(t *testing.T) {
+		_, err := runGhostship(t, "config-keygen", "--out", dir)
+		require.NoError(t, err)
+		_, err = runGhostship(t, "sign-config", box, "--key", filepath.Join(dir, "config-signing-private.pem"),
+			"--config-url", "s3://my-bucket/nas")
+		assertFileWay(t, err)
+	})
+	t.Run("run --config", func(t *testing.T) {
+		unparseableConfigHome(t, "") // an endpoint nothing listens on: a run past the check can't reach AWS
+		_, err := runGhostship(t, "run", "--config", box, "--once", "--ignore-budget")
+		assertFileWay(t, err)
+	})
+	t.Run("a pull", func(t *testing.T) {
+		p := &configPuller{bucket: "my-bucket", controlPrefix: fleet.ControlPrefix("nas", "box-1"), writerID: "box-1",
+			defaults: runDefaults{storageClass: "STANDARD", shardCount: 10, shardStrategy: "round-robin"}}
+		_, err := p.plan([]byte(v057Box), fleet.ConfigSignature{})
+		require.ErrorIs(t, err, floor.ErrBelow)
+		assertOneWayOn(t, err.Error(), "add the top-level line `format_floor: v0.58` to the config, sign it again "+
+			"with `cargoship ghostship sign-config`, and publish it")
+	})
+}
+
+// TestFloorRefusals_ACacheGivesEachRecordItsWayOn pins item 3: a cycle
+// whose manifest cache held a record a release before v0.58.0 wrote beside
+// one a later release wrote was refused with no way on for the first, as
+// the refusal of the later one says to upgrade, and the way on from the
+// first was given only when none was a later release's. And a refusal with
+// no store to name the directory of gave none. Each group is named now,
+// with its way on, once.
+func TestFloorRefusals_ACacheGivesEachRecordItsWayOn(t *testing.T) {
+	t.Run("a record before v0.58.0 beside a later release's", func(t *testing.T) {
+		store, err := manifestcache.NewStore(t.TempDir())
+		require.NoError(t, err)
+		p := syncRunParams{bucket: "b", prefix: "writers/w1", sourcePath: "/data", writerID: "w1", manifestCache: store}
+		k := cacheKeyFor(p)
+		m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "20261231-3166eeee00000007", Bucket: "b",
+			Prefix: "writers/w1"}
+		require.NoError(t, store.Save(k, m, "v0.58.0"))
+		asFloorFile(t, store.EntryPath(k), laterMark)
+		sent := manifest.ObjectStamp{Key: manifest.UploadKey("writers/w1", m.UploadID, manifest.ManifestFileNameGZ), Size: 1}
+		require.NoError(t, store.SavePending(k, manifestcache.Pending{Sent: sent}, m))
+		asV057File(t, store.PendingPath(k))
+
+		err = refusedCacheRecords(p)
+		require.ErrorIs(t, err, floor.ErrBelow)
+		require.ErrorIs(t, err, floor.ErrNewer)
+		msg := err.Error()
+		assert.Contains(t, msg, store.EntryPath(k), "each record is named")
+		assert.Contains(t, msg, store.PendingPath(k)+": "+floor.Message)
+		assert.Contains(t, msg, "To go on, for the file named here as written by a later release than this one: "+
+			"upgrade cargoship, which reads it; nothing here moves or writes over it. For the file named as written "+
+			"by a release before v0.58.0, which no later release reads either: move it out of the manifest cache "+
+			"directory, "+agentPath(store.Dir())+"; then run `")
+		assert.Contains(t, msg, "cargoship sync --force")
+		assert.Equal(t, 1, strings.Count(msg, "To go on"), "the way on, once: %s", msg)
+		assert.NotContains(t, msg, manifestWayOn)
+	})
+	t.Run("no store", func(t *testing.T) {
+		p := syncRunParams{bucket: "b", prefix: "writers/w1", sourcePath: "/data", writerID: "w1"}
+		file := filepath.Join(t.TempDir(), "pending.json")
+		err := cacheFloorRefusal(p, fmt.Errorf("manifestcache: pending %s: %w", file, floor.ErrBelow))
+		require.ErrorIs(t, err, floor.ErrBelow)
+		msg := err.Error()
+		assert.Contains(t, msg, file+": "+floor.Message+". To go on with this release, move each file named here "+
+			"out of the directory it is in; then run `")
+		assert.Contains(t, msg, "cargoship sync --force")
+	})
+}
+
+// TestFloorRefusals_DeletesGuardDoesntSayToFixAccessForTheFloor pins
+// #3166 review round 7, rule E, for delete's guard: with a manifest under
+// the prefix that a release before v0.58.0 wrote, its refusal gave the way
+// on from it, and then said to fix access and retry, which does nothing for
+// it. It says so only of the manifests the floor didn't refuse.
+func TestFloorRefusals_DeletesGuardDoesntSayToFixAccessForTheFloor(t *testing.T) {
+	old := unreadableManifest{UploadID: "old", Err: floor.ManifestRefusal("manifest")}
+	damaged := unreadableManifest{UploadID: "damaged", Err: errors.New("AccessDenied")}
+	for _, tc := range []struct {
+		name       string
+		unreadable []unreadableManifest
+		way        string
+	}{
+		{"the floor's alone", []unreadableManifest{old}, "); re-run with --allow-unreadable to delete it anyway"},
+		{"beside another", []unreadableManifest{old, damaged}, "); for those the format floor didn't refuse, fix " +
+			"access and retry, or re-run with --allow-unreadable to delete it anyway"},
+		{"another alone", []unreadableManifest{damaged}, "); fix access and retry, or re-run with --allow-unreadable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := &deleteGuard{unreadable: tc.unreadable}
+			err := g.refusal("u1", guardOverrides{})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.way)
+			if tc.unreadable[0].UploadID == "old" {
+				assert.Contains(t, err.Error(), floor.Message+"; "+floor.ManifestWayOn)
+			}
+		})
+	}
+}

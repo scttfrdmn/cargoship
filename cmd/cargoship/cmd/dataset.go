@@ -26,6 +26,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
@@ -3615,10 +3616,17 @@ func unreadableDuringPruneError(unreadable []unreadableManifest, step string) er
 // listDatasetsUnreadableError is dataset list's refusal when manifests,
 // unreadable, can't be read (#1428): any of them could be a dataset's newest
 // version, or a dataset of its own.
+//
+// #3166 review round 7: the way on from those the format floor refused is
+// their refusals', a manifest's, not to fix access (fixAccessWay).
 func listDatasetsUnreadableError(unreadable []unreadableManifest) error {
+	way := ""
+	if fix := fixAccessWay(unreadable); fix != "" {
+		way = "; " + fix
+	}
 	return fmt.Errorf("refusing to list datasets: %d upload manifest(s) under this prefix could not be read, "+
-		"and any of them could be a dataset's newest version (%s); fix access and retry",
-		len(unreadable), unreadableSummaryFor(termsafe.Stderr(), unreadable))
+		"and any of them could be a dataset's newest version (%s)%s",
+		len(unreadable), unreadableSummaryFor(termsafe.Stderr(), unreadable), way)
 }
 
 // warnVersionsUnreadable says on w, stderr, that manifests, unreadable,
@@ -3817,9 +3825,12 @@ func checkUnreadableSelection(w io.Writer, unreadable []unreadableManifest, data
 		return nil, fmt.Errorf("%w; %d upload manifest(s) under this prefix could not be read, and it may be one of them (%s)",
 			selErr, len(unreadable), summary)
 	}
+	way := "name a version that can be read " + naming // #3166 review round 7: fixAccessWay
+	if fix := fixAccessWay(unreadable); fix != "" {
+		way = fix + ", or " + way
+	}
 	return nil, fmt.Errorf("refusing to pick a version of dataset %s: %d upload manifest(s) under this prefix could not be read, "+
-		"and any of them could be its newest version (%s); fix access and retry, or name a version that can be read %s",
-		datasetID, len(unreadable), summary, naming)
+		"and any of them could be its newest version (%s); %s", datasetID, len(unreadable), summary, way)
 }
 
 // selectDatasetVersion picks the manifest for a version selector within `all`
@@ -4017,6 +4028,17 @@ func selectOrdinal(members []*manifest.Manifest, datasetID string, n int) (*mani
 		datasetID, n, len(cands), head.VersionOrdinal, head.UploadID, strings.Join(ids, ", "))
 }
 
+// unreadableSelected is dataset diff's refusal of a selector that names
+// upload id, whose manifest couldn't be read, err. #3166 review round 7:
+// the way on from one the format floor refused is its refusal's, a
+// manifest's, not to fix access (fixAccessWay).
+func unreadableSelected(id string, err error) error {
+	if errors.Is(err, floor.ErrBelow) {
+		return fmt.Errorf("upload %s's manifest could not be read: %w", id, err)
+	}
+	return fmt.Errorf("upload %s's manifest could not be read (%v); fix access and retry", id, err)
+}
+
 func newDatasetDiffCmd() *cobra.Command {
 	var region, datasetID, fromSel, toSel string
 	var asJSON bool
@@ -4067,8 +4089,7 @@ func newDatasetDiffCmd() *cobra.Command {
 					if i < 0 {
 						return nil, err // read, and in another dataset; or no upload at all
 					}
-					return nil, fmt.Errorf("upload %s's manifest could not be read (%v); fix access and retry",
-						id, unreadable[i].Err)
+					return nil, unreadableSelected(id, unreadable[i].Err)
 				}
 				return checkUnreadableSelection(cmd.ErrOrStderr(), unreadable, datasetID, byID || selectorOrdinal(sel) > 0,
 					"by its number or its upload ID", m, err)

@@ -22,6 +22,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
@@ -3312,9 +3313,13 @@ func (g *deleteGuard) refusal(uploadID string, o guardOverrides) error {
 			terminalSafe(interruptedCompactionAdvice(g.bucket, *g.pin)))
 	}
 	if len(g.unreadable) > 0 && !o.unreadable {
+		way := "re-run with --allow-unreadable to delete it anyway"
+		if fix := fixAccessWay(g.unreadable); fix != "" {
+			way = fix + ", or " + way
+		}
 		return fmt.Errorf("refusing to delete %s: %d upload manifest(s) under this prefix could not be read, so a version that "+
-			"depends on it can't be ruled out (%s); fix access and retry, or re-run with --allow-unreadable to delete it anyway",
-			termsafe.LineFor(w, uploadID), len(g.unreadable), unreadableSummaryFor(w, g.unreadable))
+			"depends on it can't be ruled out (%s); %s", termsafe.LineFor(w, uploadID), len(g.unreadable),
+			unreadableSummaryFor(w, g.unreadable), way)
 	}
 	return nil
 }
@@ -3433,17 +3438,46 @@ type unreadableManifest struct {
 // unreadableSummaryFor names up to five unreadable uploads with their errors,
 // each upload's ID and error as termsafe.LineFor writes them to w, so one
 // read from a listing or a manifest stays on the line that names it (#3054,
-// #3071).
+// #3071). #3166 review round 7: it counts the rest with the way on from
+// those the format floor refused as a release before v0.58.0 wrote them
+// (floor.UnnamedManifests), which the error of each one named gives.
 func unreadableSummaryFor(w io.Writer, u []unreadableManifest) string {
 	var parts []string
 	for i, m := range u {
 		if i == 5 {
-			parts = append(parts, fmt.Sprintf("and %d more", len(u)-5))
+			parts = append(parts, fmt.Sprintf("and %d more", len(u)-5)+floor.UnnamedManifests(belowFloor(u[5:]), len(u)-5))
 			break
 		}
 		parts = append(parts, fmt.Sprintf("%s (%s)", termsafe.LineFor(w, m.UploadID), termsafe.LineFor(w, fmt.Sprint(m.Err))))
 	}
 	return strings.Join(parts, "; ")
+}
+
+// belowFloor counts the manifests of u the format floor refused as a release
+// before v0.58.0 wrote them (floor.ErrBelow).
+func belowFloor(u []unreadableManifest) int {
+	n := 0
+	for _, m := range u {
+		if errors.Is(m.Err, floor.ErrBelow) {
+			n++
+		}
+	}
+	return n
+}
+
+// fixAccessWay is the way on from the manifests of u that can't be read
+// but the format floor didn't refuse: to fix the access, and retry. #3166
+// review round 7: it was given for all of them, though the way on from one
+// a release before v0.58.0 wrote is a manifest's, which its refusal in
+// unreadableSummaryFor gives. "" when the floor refused them all.
+func fixAccessWay(u []unreadableManifest) string {
+	switch below := belowFloor(u); {
+	case below == len(u):
+		return ""
+	case below > 0:
+		return "for those the format floor didn't refuse, fix access and retry"
+	}
+	return "fix access and retry"
 }
 
 // interruptedQuietPeriod is how long ago an interrupted upload's partial

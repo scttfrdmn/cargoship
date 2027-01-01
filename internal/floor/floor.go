@@ -78,6 +78,28 @@ func ManifestRefusal(what string) error {
 	return fmt.Errorf("%w; %s", Refusal(what), ManifestWayOn)
 }
 
+// UnnamedManifests is what a summary that names some of the unreadable
+// manifests it counts, and counts the rest, more of them, as "and <more>
+// more", adds after that count for below of the rest, the ones the floor
+// refused as a release before v0.58.0 wrote them: the fact and the way on
+// from them, once (#3166 review round 7). A refusal left out of a summary
+// took its way on with it, so a summary of six, whose sixth was such a
+// manifest, gave none. It is "" when below is 0.
+func UnnamedManifests(below, more int) string {
+	switch {
+	case below <= 0:
+		return ""
+	case below == 1 && more == 1:
+		return ", which a release before " + Release + " wrote: " + ManifestWayOn
+	case below == more:
+		return ", each written by a release before " + Release + ": for each, " + ManifestWayOn
+	case below == 1:
+		return ", 1 of them written by a release before " + Release + ": for that one, " + ManifestWayOn
+	}
+	return fmt.Sprintf(", %d of them written by a release before %s: for each of those, %s", below, Release,
+		ManifestWayOn)
+}
+
 // Check returns nil when mark, the marker what records, is Mark. It returns
 // Refusal(what) for no marker, and the refusal of a later floor (ErrNewer)
 // for any other.

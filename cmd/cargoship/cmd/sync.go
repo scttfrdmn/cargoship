@@ -4122,11 +4122,16 @@ func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) 
 		}
 	}
 	if len(below) > 0 {
-		// #3166 review round 6: the way on from such a manifest is the
-		// error's, once; a sync here needs one more step of it.
-		fmt.Fprintf(&b, " A release before %s wrote the manifest of %s, as the error above says, with the way on "+
-			"from it, and this release doesn't read it: before a sync here, also remove the upload with that "+
-			"release's `cargoship delete`.", floor.Release, uploadsNamed(below))
+		// #3166 review round 7: the way on from such a manifest, stated
+		// here, as the error above names only five manifests; the next
+		// sync or cycle needs one more step of it.
+		its, it, each, upload := "manifest", "it", "", "the upload"
+		if len(below) > 1 {
+			its, it, each, upload = "manifests", "them", "for each, ", "each upload"
+		}
+		fmt.Fprintf(&b, " A release before %s wrote the %s of %s, and this release doesn't read %s: %s%s. Before "+
+			"the next %s, also remove %s with that release's `cargoship delete`.", floor.Release, its,
+			uploadsNamed(below), it, each, floor.ManifestWayOn, every, upload)
 	}
 	if others == 0 {
 		return strings.TrimSuffix(b.String(), ".")

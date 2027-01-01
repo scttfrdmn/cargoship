@@ -148,7 +148,8 @@ func TestDashboard_LabelsTheStatesTheFloorRefusedByTheFloor(t *testing.T) {
 	d.currentView = DashboardUploads
 	out := d.View()
 	for _, want := range []string{
-		"1 resume state written by a release before v0.58.0; see `cargoship resume list`",
+		"1 resume state written by a release before v0.58.0 (upload dash-3166-below); `cargoship resume clean <id>` " +
+			"removes it",
 		"1 resume state written by a later release; upgrade cargoship to read it",
 		"1 unreadable resume state; see `cargoship resume list`",
 	} {

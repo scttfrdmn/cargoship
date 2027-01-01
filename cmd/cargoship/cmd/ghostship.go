@@ -231,7 +231,7 @@ Examples:
 		RunE: func(cmd *cobra.Command, args []string) error {
 			raw, cfg, unknown, err := readGhostshipConfig(args[0])
 			if err != nil {
-				return fleetConfigFloorRefusal(err)
+				return fleetConfigFloorRefusal(err, fleetConfigFileWayOn)
 			}
 			inert, err := inertKeys(raw, args[0])
 			if err != nil {
@@ -540,7 +540,7 @@ Example:
 		RunE: func(cmd *cobra.Command, args []string) error {
 			raw, cfg, unknown, err := readGhostshipConfig(args[0])
 			if err != nil {
-				return fleetConfigFloorRefusal(err)
+				return fleetConfigFloorRefusal(err, fleetConfigFileWayOn)
 			}
 			if configURL == "" {
 				return fmt.Errorf("%w: --config-url is required: the signature binds the config to its writer and to "+
@@ -682,23 +682,32 @@ func readGhostshipConfig(path string) ([]byte, *launch.GhostShipConfig, []fleet.
 	return data, cfg, unknown, nil
 }
 
-// fleetConfigWayOn is the way on from a fleet config for a release before
-// v0.58.0 (#3166 review round 6): floor.ErrBelow's text, the fact alone,
-// gives none, and the one it gave, a manifest's, to restore and upload
-// again, doesn't work for a config. The baseline an agent saved, and
-// validate-config's --baseline FILE, have their own (floorBaseline,
-// baselineReadError).
+// fleetConfigWayOn is the way on from the signed fleet config an agent
+// pulls, which a release before v0.58.0 wrote (#3166 review round 6):
+// floor.ErrBelow's text, the fact alone, gives none, and the one it gave, a
+// manifest's, to restore and upload again, doesn't work for a config. The
+// baseline an agent saved, and validate-config's --baseline FILE, have
+// their own (floorBaseline, baselineReadError).
 const fleetConfigWayOn = "add the top-level line `" + floor.Key + ": " + floor.Mark + "` to the config, sign it " +
 	"again with `cargoship ghostship sign-config`, and publish it"
 
-// fleetConfigFloorRefusal is err, a read of a fleet config, with the way on
-// from one the format floor refused as for a release before v0.58.0
-// (fleetConfigWayOn): validate-config's, sign-config's and run --config's
-// of the file given, and a pull's. One of a later release's says to
-// upgrade, as err does.
-func fleetConfigFloorRefusal(err error) error {
+// fleetConfigFileWayOn is the way on from a fleet config file a release
+// before v0.58.0 wrote, given to validate-config, sign-config or run
+// --config (#3166 review round 7): to add the line to it. The command then
+// reads it, and sign-config signs it. It was fleetConfigWayOn, a pulled
+// config's, whose signing and publishing do nothing for a file that
+// validate-config checks as a draft, or that run --config runs with no
+// signature and no pull.
+const fleetConfigFileWayOn = "add the top-level line `" + floor.Key + ": " + floor.Mark + "` to it"
+
+// fleetConfigFloorRefusal is err, a read of a fleet config, with way, the
+// way on from one the format floor refused as for a release before v0.58.0:
+// fleetConfigFileWayOn for the file validate-config, sign-config and run
+// --config are given, fleetConfigWayOn for a pull's. One of a later
+// release's says to upgrade, as err does.
+func fleetConfigFloorRefusal(err error, way string) error {
 	if errors.Is(err, floor.ErrBelow) {
-		return fmt.Errorf("%w; %s", err, fleetConfigWayOn)
+		return fmt.Errorf("%w; %s", err, way)
 	}
 	return err
 }

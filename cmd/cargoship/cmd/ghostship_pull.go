@@ -258,7 +258,7 @@ func (p *configPuller) pull(ctx context.Context, prev *configReference) (*adopte
 // plan.
 func (p *configPuller) plan(raw []byte, sig fleet.ConfigSignature) (*adoptedConfig, error) {
 	next, err := p.planAs(raw, sig, fmt.Sprintf("the config from s3://%s/%s", p.bucket, fleet.ConfigKey(p.controlPrefix)))
-	return next, fleetConfigFloorRefusal(err) // #3166 review round 6
+	return next, fleetConfigFloorRefusal(err, fleetConfigWayOn) // #3166 review round 6
 }
 
 // planAs is plan for any verified config bytes; what names the config in its
