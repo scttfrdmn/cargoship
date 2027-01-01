@@ -159,6 +159,27 @@ func (se *SelectiveExtractor) RetrievedTargets(targets []string, destDir string)
 	if se.newestNameWins {
 		entries = withoutSuperseded(all, se.supersededEvery(destDir, all))
 	}
+	return se.judgedTargets(targets, destDir, all, entries, nil)
+}
+
+// WrittenTargets is each of targets, resolved as BatchRestore resolves them,
+// that a restore of targets to destDir writes, as its pre-flight judges it
+// (#3185 round 3): under --newest-name-wins, but for the names a newer
+// version's supersedes there, by the answers of the probes taken there
+// (fetched, ProbeDestination), and of the rest, but for those
+// UnwritableTargets refuses, SkippedTargets keeps, and the copies the
+// restore leaves out (#1972). Each is among RetrievedTargets: what a restore
+// counts as a file it reads, of the chunks it retrieved.
+func (se *SelectiveExtractor) WrittenTargets(targets []string, destDir string) []string {
+	all := se.resolveEntries(targets)
+	return se.judgedTargets(targets, destDir, all, se.fetched(destDir, all), se.copiesLeftOut(all))
+}
+
+// judgedTargets is each of targets, resolved as all, whose entry in entries,
+// those of all the restore writes, is there, and that UnwritableTargets
+// doesn't refuse, nor SkippedTargets keep, judged so, nor leftOut holds.
+func (se *SelectiveExtractor) judgedTargets(targets []string, destDir string, all, entries []*FileEntry,
+	leftOut map[string]bool) []string {
 	gone := make(map[string]bool)
 	for _, r := range se.unwritableOf(targets, destDir, all, entries) {
 		gone[r.Target] = true
@@ -166,13 +187,13 @@ func (se *SelectiveExtractor) RetrievedTargets(targets []string, destDir string)
 	for _, t := range se.keptOf(targets, destDir, entries) {
 		gone[t] = true
 	}
-	var retrieved []string
+	var judged []string
 	for i, target := range targets {
-		if entries[i] != nil && !gone[target] {
-			retrieved = append(retrieved, target)
+		if e := entries[i]; e != nil && !gone[target] && !leftOut[e.Path] {
+			judged = append(judged, target)
 		}
 	}
-	return retrieved
+	return judged
 }
 
 // SetDestinationProbes has se take caseProbe's answer, where it is set, for

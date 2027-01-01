@@ -708,13 +708,32 @@ func judgeDownload(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, 
 // dir reads, as the process that writes them (#3185 round 2): it probes dir
 // first (ProbeDestination), so the files --skip-existing keeps there
 // (skipped) are those BatchRestore, deciding by the same answers, keeps. It
-// asks again, as the restore's probes were another process's. keys are the
-// chunks the rest need, but for merged's (keysPast), whose HEADs judge what
-// the download reads.
-func downloadReads(se restoreTargets, targets []string, dir string, merged []manifest.RefusedTarget) (skipped, keys []string) {
+// asks again, as the restore's probes were another process's.
+//
+// Round 3: keys are the restore's one key set, those its pre-flight
+// retrieved, priced and saved with the job, of RetrievedTargets, which no
+// probe's answer decides, but for the chunks only the files skipped keeps,
+// or merged refuses, need (keysPast). The download HEADs, judges and counts
+// those and no other, and reads some of them. They were the chunks of every
+// target but those, so a superseded name's the restore didn't retrieve was
+// HEADed, and listed as a read the restore didn't price. reads are the
+// targets it writes (WrittenTargets), but merged's: those whose files fail
+// when their reads do (filesReading), which no superseded name is among.
+func downloadReads(se restoreTargets, targets []string, dir string, merged []manifest.RefusedTarget) (skipped, keys,
+	reads []string) {
 	se.ProbeDestination(targets, dir)
 	skipped = se.SkippedTargets(targets, dir)
-	return skipped, keysPast(se, targets, merged, skipped)
+	keys = keysPast(se, se.RetrievedTargets(targets, dir), merged, skipped)
+	refused := make(map[string]bool, len(merged))
+	for _, r := range merged {
+		refused[r.Target] = true
+	}
+	for _, t := range se.WrittenTargets(targets, dir) {
+		if !refused[t] {
+			reads = append(reads, t)
+		}
+	}
+	return skipped, keys, reads
 }
 
 // filesReading is how many of targets, but those in skipped, a download
@@ -1228,10 +1247,10 @@ again once the destination can be written, or to another destination with
 				// sends no request. #2475: BatchRestore keeps those files,
 				// and reads none of them: one gone while the HEADs ran
 				// fails, unread, as its object may not have been judged.
-				skipped, keys := downloadReads(se, targets, job.OutputDir, merged)
+				skipped, keys, reads := downloadReads(se, targets, job.OutputDir, merged)
 				judged = judgeDownload(ctx, termsafe.Stdout(), chunkRestorer(s3Client, job.RestoreDays, se, storage), storage, bucket,
 					job, keys)
-				retryable = filesReading(se, targets, skipped, judged.unchecked)
+				retryable = filesReading(se, reads, nil, judged.unchecked)
 				stats, err = se.SetKeptTargets(skipped).BatchRestore(ctx, targets, job.OutputDir)
 				signals.read(stats)
 			}

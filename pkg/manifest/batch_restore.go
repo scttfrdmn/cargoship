@@ -2665,6 +2665,12 @@ func (se *SelectiveExtractor) collisionsAnswered(destDir string, entries []*File
 // a restore there once its probes can answer decides by their answers. Nil
 // where the names superseded are so whatever the probes answer, or none
 // are.
+//
+// Round 3: and only where the guess decides what is written: a pair whose
+// names the restore would write neither of, as --skip-existing keeps both
+// in a read-only destination that holds them, is left as the guess has it
+// (decidedByGuess). v0.57.0 exited 0 there, writing nothing, and round 2
+// refused it on every retry.
 func (se *SelectiveExtractor) supersededOnAGuess(destDir string, entries []*FileEntry, a *destAnswers,
 	superseded map[string]string) error {
 	fold, foldNorm := a.fold && a.foldErr == nil, a.foldNorm && a.normErr == nil
@@ -2674,14 +2680,14 @@ func (se *SelectiveExtractor) supersededOnAGuess(destDir string, entries []*File
 	sure, _, _ := se.outputCollisions(destDir, entries, fold, foldNorm, nil, assumedAnswers{})
 	guessed := maps.Clone(superseded)
 	maps.DeleteFunc(guessed, func(old, _ string) bool { return sure[old] != "" })
-	if len(guessed) == 0 {
+	if guessed = se.decidedByGuess(destDir, entries, guessed); len(guessed) == 0 {
 		return nil
 	}
 	refused := &probeFailedError{err: fmt.Errorf("%w: %d file(s) from an older version have a name a newer version's "+
-		"file supersedes at this destination only by what the restore assumed of it: %s. Under --newest-name-wins an "+
-		"older name is left out only where the destination is known to make the pair one file; restore again once the "+
-		"destination can be probed, or to one that tells the names apart to keep both", ErrOutputCollision,
-		len(guessed), supersededPairs(guessed))}
+		"file supersedes at this destination only by what the restore assumed of it, and the restore would write one "+
+		"of the pair: %s. Under --newest-name-wins an older name is left out only where the destination is known to "+
+		"make the pair one file; make the destination writable, so its probe can answer, and restore again, or "+
+		"restore the names of each pair separately", ErrOutputCollision, len(guessed), supersededPairs(guessed))}
 	if a.fold != fold {
 		refused.assume("it ignores case", a.foldErr)
 	}
@@ -2689,6 +2695,62 @@ func (se *SelectiveExtractor) supersededOnAGuess(destDir string, entries []*File
 		refused.assume("it ignores Unicode normalization", a.normErr)
 	}
 	return refused
+}
+
+// decidedByGuess is the pairs of guessed, older names mapped to the newer
+// names that supersede them only by a guess (supersededOnAGuess), of which
+// a restore of entries to destDir would write at least one name (writes):
+// those the guess decides what is written of (#3185 round 3).
+func (se *SelectiveExtractor) decidedByGuess(destDir string, entries []*FileEntry, guessed map[string]string) map[string]string {
+	if len(guessed) == 0 {
+		return nil
+	}
+	names := make(map[string]bool, 2*len(guessed))
+	for old, by := range guessed {
+		names[old], names[by] = true, true
+	}
+	named := make([]*FileEntry, len(entries))
+	for i, e := range entries {
+		if e != nil && names[e.Path] {
+			named[i] = e
+		}
+	}
+	written := se.writes(destDir, named)
+	maps.DeleteFunc(guessed, func(old, by string) bool { return !written[old] && !written[by] })
+	return guessed
+}
+
+// writes is the paths of entries a restore to destDir would write, each
+// judged alone, as its pre-flight judges a file (#3185 round 3): one the
+// manifest records an object for (notStored), whose name the destination
+// can create, that isn't a copy the restore leaves out (#1972), and that
+// the existing-file policy, of the destination as it is then, neither keeps
+// nor refuses, alone or with the whole restore (existingDecided). A
+// destDir that isn't there holds nothing to keep or refuse.
+func (se *SelectiveExtractor) writes(destDir string, entries []*FileEntry) map[string]bool {
+	leftOut := se.copiesLeftOut(entries)
+	root, err := os.OpenRoot(destDir)
+	if err == nil {
+		defer func() { _ = root.Close() }()
+	}
+	written := make(map[string]bool)
+	for _, e := range stored(entries) {
+		if e == nil || leftOut[e.Path] {
+			continue
+		}
+		var unwritable *unwritableError
+		if _, err := se.restorePath(destDir, e.Path); errors.As(err, &unwritable) {
+			continue
+		}
+		if root != nil {
+			skip, refused, err := se.existingDecided(root, destDir, []*FileEntry{e})
+			if err != nil || skip[0] || refused[0] != nil {
+				continue
+			}
+		}
+		written[e.Path] = true
+	}
+	return written
 }
 
 // probeFailedError is a collision refusal, err, each of whose collisions

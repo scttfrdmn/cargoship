@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 
 	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/restore"
 )
 
 // TestGlacierPreflight_ARefusalLeavesNoProbeThere_3185 pins the probes a
@@ -173,8 +175,12 @@ func TestGlacierPreflight_RetrievesByNoProbe_3185(t *testing.T) {
 // ProbeDestination call fails this test: the probe isn't asked, and the
 // older name is kept. An answer a failed probe assumed is no answer: the
 // older name, there, is kept, as the write keeps it on a destination that
-// keeps case, and its chunk isn't read. Where the probe answered, the older
-// name is superseded, and its chunk is judged among those read.
+// keeps case. Where the probe answered, the older name is superseded.
+//
+// Round 3: either way, its chunk isn't among the keys the download judges,
+// nor the name among the files it reads. The restore didn't retrieve that
+// chunk: a dry run, which no answer decides, keeps the older name there.
+// Round 2's download judged it where the probe answered.
 func TestDownloadReads_ProbesTheDestination_3185(t *testing.T) {
 	targets := []string{older3185, newer3185}
 	for _, probe := range caseProbes3185 {
@@ -182,10 +188,89 @@ func TestDownloadReads_ProbesTheDestination_3185(t *testing.T) {
 			dest := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(dest, "Readme.md"), []byte("cargoship-test 3185"), 0o600))
 			se, asked := probedExtractor3185(probe.answer)
-			skipped, keys := downloadReads(se, targets, dest, nil)
+			skipped, keys, reads := downloadReads(se, targets, dest, nil)
 			assert.Equal(t, 1, *asked, "the download asks the destination's probes")
 			assert.Equal(t, probe.failed, slices.Contains(skipped, older3185))
-			assert.Equal(t, !probe.failed, slices.Contains(keys, k1Of3185))
+			assert.NotContains(t, keys, k1Of3185, "the restore didn't retrieve the older name's chunk")
+			assert.NotContains(t, reads, older3185, "nor does the download read it")
+		})
+	}
+}
+
+// headsS3 is an S3 whose every object is in class, or whose every HEAD
+// fails with err, and that records each key a HEAD asks of.
+type headsS3 struct {
+	class s3types.StorageClass
+	err   error
+	heads []string
+}
+
+func (f *headsS3) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
+	f.heads = append(f.heads, aws.ToString(in.Key))
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &s3.HeadObjectOutput{StorageClass: f.class, ContentLength: aws.Int64(1 << 30)}, nil
+}
+
+func (f *headsS3) RestoreObject(context.Context, *s3.RestoreObjectInput, ...func(*s3.Options)) (*s3.RestoreObjectOutput, error) {
+	return nil, errors.New("headsS3: nothing to restore")
+}
+
+// TestDownload_JudgesOnlyTheKeysTheRestoreRetrieved_3185 pins round 3 of
+// #3185: a restore uses one key set, the chunks of RetrievedTargets, which
+// no answer of the destination's probes decides, but for what is kept. Its
+// pre-flight retrieves and prices them, and saves them with the job, and
+// `restore jobs download` HEADs, prices and counts those and no other. Round
+// 2's download judged the chunks of every target but those it kept, by its
+// own probe's answers, so with the older name of a case-only rename at the
+// destination and a probe that finds case ignored, it HEADed the older
+// name's chunk, which the restore hadn't retrieved. It listed that chunk as
+// one whose read the restore didn't price, S3 billing it, and a HEAD of it
+// that failed counted the superseded file as one a retry reads.
+func TestDownload_JudgesOnlyTheKeysTheRestoreRetrieved_3185(t *testing.T) {
+	targets := []string{older3185, newer3185}
+	for _, tc := range []struct {
+		name string
+		s3   *headsS3
+	}{
+		{name: "objects S3 bills each read of", s3: &headsS3{class: s3types.StorageClassStandardIa}},
+		{name: "objects it can't HEAD", s3: &headsS3{err: errors.New("cargoship-test 3185: HEAD refused")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dest := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dest, "Readme.md"), []byte("cargoship-test 3185"), 0o600))
+			// The restore's pre-flight: the keys no probe's answer decides,
+			// priced, as its job records them.
+			pre := manifest.NewSelectiveExtractor(caseRename3185(), nil, 0).SetNewestNameWins(true).
+				SetExisting(manifest.ExistingSkip)
+			retrieved := pre.ChunkKeysForPaths(pre.RetrievedTargets(targets, dest))
+			job := &restore.Job{ID: "j3185", ChunkKeys: retrieved, ReadClasses: map[string]string{}}
+			for _, k := range retrieved {
+				job.ReadClasses[k] = string(s3types.StorageClassStandardIa)
+			}
+
+			se, _ := probedExtractor3185(caseProbes3185[0].answer) // the download's probe finds case ignored
+			_, keys, reads := downloadReads(se, targets, dest, nil)
+			guard := manifest.NewManifestStorageGuard(nil, "b", "", "v2")
+			var out bytes.Buffer
+			judged := judgeDownload(context.Background(), &out, s3pkg.NewGlacierRestorer(tc.s3, 0), guard, "b", job, keys)
+			if _, err := os.Stat(filepath.Join(dest, "README.md")); err != nil {
+				// Where the destination tells case apart, the newer name is
+				// retrieved and read, so the download HEADs its chunk. (On a
+				// macOS volume, Readme.md is README.md too, and is kept.)
+				assert.Contains(t, tc.s3.heads, k2Of3185, "the download HEADs the newer name's chunk")
+			}
+			assert.Subset(t, retrieved, tc.s3.heads, "the download HEADs only keys the restore retrieved")
+			assert.Subset(t, retrieved, judged.unchecked)
+			assert.NotContains(t, out.String(), "didn't price", "nor says the restore didn't price a read")
+			assert.Subset(t, retrieved, se.ChunkKeysForPaths(reads), "the files it reads read only keys the restore retrieved")
+			assert.NotContains(t, reads, older3185, "nor is the superseded name among them")
+			var retried int64 // each file it reads, where no HEAD answered
+			if tc.s3.err != nil {
+				retried = int64(len(reads))
+			}
+			assert.Equal(t, retried, filesReading(se, reads, nil, judged.unchecked), "a retry reads only files it writes")
 		})
 	}
 }

@@ -36,6 +36,7 @@ func (keyTargets) ProbeDestination([]string, string) *manifest.SelectiveExtracto
 func (keyTargets) UnwritableTargets([]string, string) []manifest.RefusedTarget    { return nil }
 func (keyTargets) SkippedTargets([]string, string) []string                       { return nil }
 func (keyTargets) RetrievedTargets(targets []string, _ string) []string           { return targets }
+func (keyTargets) WrittenTargets(targets []string, _ string) []string             { return targets }
 func (keyTargets) ChunkKeysForPaths(paths []string) []string                      { return paths }
 func (keyTargets) RestoreRefusal(context.Context, []string, string) error         { return nil }
 func (keyTargets) CompactedRootErr([]string) error                                { return nil }

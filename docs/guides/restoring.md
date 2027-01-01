@@ -222,10 +222,19 @@ it:
   download` asks again, and writes by its own answers. The files a probe makes
   to ask are removed. A probe that fails gives no answer: the checks judge the
   older name as a dry run does, and the restore asks again before it requests
-  a retrieval from Glacier, and before it writes. If that probe fails too, and the older name would be left out only because of
-  the answer the restore assumed, the restore is refused. The refusal names the
-  pair and the probe's error, and nothing is written. No file is left out on a
-  guess.
+  a retrieval from Glacier, and before it writes. If that probe fails too, and
+  the restore would write a name of a pair whose older name only the answer it
+  assumed leaves out, the restore is refused. The refusal names the pair and
+  the probe's error, and nothing is written. Make the destination writable, so
+  its probe can answer, and restore again, or restore the names of the pair
+  separately. No file is left out on a guess. Where the restore would write
+  neither name of the pair, as when `--skip-existing` keeps both, the assumed
+  answer decides nothing, and the restore goes on, writing neither.
+- **`restore jobs download` checks and reads only chunks the restore
+  retrieved.** It checks (HEADs), prices and counts the chunks the restore
+  retrieved, less those of the files `--skip-existing` keeps, and reads some of
+  them. A name that its own probe's answers leave out is neither read nor
+  counted as a file to read again.
 
 A `--dry-run` writes nothing at the destination, so it can't ask: it leaves out
 only a name that every answer leaves out, and its lists can name both the older
@@ -1052,16 +1061,17 @@ destination that is briefly full or read-only, the restore assumes the
 platform's usual answer: macOS and Windows filesystems ignore case, and a
 Windows volume makes short names. Two files at one path only by such an
 answer don't fail the job, nor, under `--newest-name-wins`, does an older name
-that such an answer alone would leave out
+that such an answer alone would leave out, where the restore would write a
+name of the pair
 ([#3185](https://github.com/scttfrdmn/cargoship/issues/3185)). The check leaves
 it pending and names the probe's error, so you can check it again once the
 destination can be written, or run the restore again to another destination.
 A download refused the same way leaves a ready job ready, names the probe's
 error, and says to download it again once the destination can be written, or
-to another destination with `--output`. Its retrieval is paid for, and the restored copies expire, so it
-isn't thrown away. Some probes fail on a destination however often they are
-made, such as the short-name probe on some network shares, so another
-destination is the way on.
+to another destination with `--output`. Its retrieval is paid for, and the
+restored copies expire, so it isn't thrown away. Some probes fail on a
+destination however often they are made, such as the short-name probe on some
+network shares, so another destination is the way on.
 
 ### Chunks whose reads would be refused {#refused-chunks}
 

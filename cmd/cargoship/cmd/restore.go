@@ -1207,16 +1207,18 @@ func dryRunReadRefusal(ctx context.Context, w io.Writer, storage *manifest.Manif
 
 // dryRunObjects is the HEADs, through gr, of the objects in bucket a dry run
 // of a read of targets of se to destDir would read: none of the files the
-// destination refuses, nor of those --skip-existing keeps (keysPast, the
-// #2634 review). A destDir of "" refuses and keeps nothing.
+// destination refuses, nor of those --skip-existing keeps (the #2634
+// review), nor, under --newest-name-wins, of a name every answer of the
+// destination's probes supersedes: those of RetrievedTargets, the one key
+// set a restore uses (#3185 round 3). A destDir of "" refuses and keeps
+// nothing.
 func dryRunObjects(ctx context.Context, gr *s3pkg.GlacierRestorer, bucket string, se restoreTargets, targets []string,
 	destDir string) (*s3pkg.AccessibilityReport, error) {
-	var refused []manifest.RefusedTarget
-	var kept []string
+	read := targets
 	if destDir != "" {
-		refused, kept = se.UnwritableTargets(targets, destDir), se.SkippedTargets(targets, destDir)
+		read = se.RetrievedTargets(targets, destDir)
 	}
-	keys := keysPast(se, targets, refused, kept)
+	keys := se.ChunkKeysForPaths(read)
 	if len(keys) == 0 {
 		return &s3pkg.AccessibilityReport{}, nil
 	}
@@ -1316,6 +1318,7 @@ type restoreTargets interface {
 	UnwritableTargets(targets []string, destDir string) []manifest.RefusedTarget
 	SkippedTargets(targets []string, destDir string) []string
 	RetrievedTargets(targets []string, destDir string) []string
+	WrittenTargets(targets []string, destDir string) []string
 	ChunkKeysForPaths(paths []string) []string
 	RestoreRefusal(ctx context.Context, targets []string, destDir string) error
 	CompactedRootErr(targets []string) error
@@ -1420,7 +1423,9 @@ func printRefusedChunks(w io.Writer, refused []s3pkg.RefusedObject, dryRun bool)
 
 // keysPast is the chunk keys targets need, through se, but for those only
 // refused targets need, and only skipped ones, the targets --skip-existing
-// keeps (#2234).
+// keeps (#2234). #3185 round 3: `restore jobs download` takes it of
+// RetrievedTargets (downloadReads), the key set the restore retrieved, for
+// the files its own probe's answers keep, and those it refuses unread.
 func keysPast(se restoreTargets, targets []string, refused []manifest.RefusedTarget, skipped []string) []string {
 	if len(refused) == 0 && len(skipped) == 0 {
 		return se.ChunkKeysForPaths(targets)
