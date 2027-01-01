@@ -595,9 +595,10 @@ func NewDeleteCmd() *cobra.Command {
 			// #3166 review round 12: a look that fails refuses the delete
 			// whatever the flags. --allow-nested-uploads went on past it,
 			// and deleted what it couldn't see, a later release's too.
+			// Round 13: with the way on from what stopped it (nestedLookWay).
 			if err := nested.look(ctx, s3Client, bucket, objectKeys, mpuKeys(open.stale), nestedSaw, false); err != nil {
 				return fmt.Errorf("unable to look for an upload stored inside the roots of upload %s, so nothing was "+
-					"deleted: %w. %s", named, err, nestedLookRetry)
+					"deleted: %w. %s", named, err, nestedLookWay(false, bucket, err))
 			}
 			touched := nested.touching(slices.Concat(objectKeys, mpuKeys(open.stale)))
 			// #3166 review round 11, rule A: and no nested root holds a
@@ -617,8 +618,7 @@ func NewDeleteCmd() *cobra.Command {
 				if allowUnreadable {
 					return nil
 				}
-				return nestedUnreadableRefusal(refusing, nestedJudge.unreadable, "; or, to delete them unjudged, pass "+
-					"--allow-unreadable as well")
+				return nestedUnreadableRefusal(refusing, false, bucket, nestedJudge.unreadable)
 			}
 
 			// #1891: and the files it takes out of its dataset. Nothing
@@ -996,7 +996,7 @@ func NewDeleteCmd() *cobra.Command {
 			if err := nested.look(ctx, s3Client, bucket, objectKeys, mpuKeys(open.stale), nestedSeen{
 				multiparts: openKeys(open, keptOpen), multipartRoots: nestedMPURoots}, true); err != nil {
 				return fmt.Errorf("unable to re-check for an upload stored inside the roots of upload %s just before "+
-					"the delete, so nothing was deleted: %w. %s", named, err, nestedLookRetry)
+					"the delete, so nothing was deleted: %w. %s", named, err, nestedLookWay(false, bucket, err))
 			}
 			touched = nested.touching(slices.Concat(objectKeys, mpuKeys(open.stale)))
 			nestedJudge = nestedRead.judge(ctx, touched)

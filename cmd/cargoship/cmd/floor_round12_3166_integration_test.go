@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/floor/floortest"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -72,6 +73,12 @@ func laterAtTheRelook3166(t *testing.T, e *uploadEmulator, root, key string, bod
 	}}
 }
 
+// listGrant3166 is the way on from S3 refusing the listing of root in
+// bucket (nestedWayOn, #3166 review round 13).
+func listGrant3166(bucket, root string) string {
+	return fmt.Sprintf("allow s3:ListBucket on bucket %q for the prefix %q, then run it again", bucket, root)
+}
+
 // isGetOf3166 picks a GET of key, as a manifest's read is.
 func isGetOf3166(key string) func(*http.Request) bool {
 	return func(r *http.Request) bool {
@@ -109,7 +116,10 @@ func TestDelete_ANestedLookThatFailsIsRefusedWhateverTheFlags(t *testing.T) {
 			assert.Contains(t, msg, "unable to re-check for an upload stored inside the roots of upload")
 			assert.Contains(t, msg, "so nothing was deleted")
 			assert.Contains(t, msg, "s3://"+e.bucket+"/"+n.bRoot(), "it names what it couldn't list")
-			assert.Contains(t, msg, nestedLookRetry)
+			assert.Contains(t, msg, nestedLookFact+": "+listGrant3166(e.bucket, n.bRoot()),
+				"round 13: a listing S3 refuses names the grant on that root")
+			floortest.AssertEachWayOnOnce(t, msg, listGrant3166(e.bucket, n.bRoot()))
+			assert.NotContains(t, msg, "retry once S3 lists it")
 			assert.NotContains(t, out, "Unable to look again", "no warning goes on past it")
 			assert.ElementsMatch(t, append(slices.Clone(before), bManifest), e.keys(t, n.prefix),
 				"nothing is deleted:\n%s", out)
@@ -138,7 +148,10 @@ func TestDelete_ANestedManifestItCantReadNeedsAllowUnreadable(t *testing.T) {
 		assert.Contains(t, msg, "whose manifest it couldn't read, so it can't tell whether a later release stored the "+
 			"upload there, and --"+allowNestedUploadsFlag+" alone doesn't delete one it can't judge")
 		assert.Contains(t, msg, "\nupload "+n.b+": download manifest s3://"+e.bucket+"/"+bManifest+": ", "it names the manifest")
-		assert.Contains(t, msg, "pass --allow-unreadable as well")
+		assert.Contains(t, msg, "; allow s3:GetObject on s3://"+e.bucket+"/"+bManifest+", then run it again",
+			"round 13: a GET S3 refuses names the grant on that key")
+		floortest.AssertEachWayOnOnce(t, msg, "allow s3:GetObject")
+		assert.NotContains(t, msg, "pass --allow-unreadable as well", "no grant is missing for a damaged one")
 		assert.Equal(t, before, e.keys(t, n.prefix), "%v: nothing is deleted", args)
 	}
 
@@ -173,14 +186,15 @@ func TestPrune_ANestedLookThatFailsIsRefusedWhateverTheFlags(t *testing.T) {
 		assert.Contains(t, err.Error(), "refusing to prune dataset "+n.v2.DatasetID+", so nothing was changed: unable to "+
 			"look for an upload stored inside the roots of the versions it removes")
 		assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+n.v1Root(), "it names what it couldn't list")
-		assert.Contains(t, err.Error(), nestedLookRetry)
+		assert.Contains(t, err.Error(), nestedLookFact+": "+listGrant3166(e.bucket, n.v1Root()))
+		floortest.AssertEachWayOnOnce(t, err.Error(), listGrant3166(e.bucket, n.v1Root()))
 		assert.Equal(t, before, e.keys(t, n.prefix), "nothing is changed")
 
 		stdout, stderr, err = e.pruneSplit(t, n.prefix, n.v2.DatasetID, 1, "--dry-run", "--"+allowNestedUploadsFlag)
 		t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)
 		require.NoError(t, err, "a dry run says it, and goes on")
 		assert.Contains(t, stderr, "The prune refuses unless it can, whatever its flags, --"+allowNestedUploadsFlag+
-			" included")
+			" included: "+listGrant3166(e.bucket, n.v1Root()))
 	})
 	t.Run("the look just before the deletes", func(t *testing.T) {
 		e := newUploadEmulator(t)
@@ -201,7 +215,8 @@ func TestPrune_ANestedLookThatFailsIsRefusedWhateverTheFlags(t *testing.T) {
 		assert.Contains(t, err.Error(), "so nothing was deleted (the compacted versions are valid): unable to look again "+
 			"for an upload stored inside the roots of the versions it removes")
 		assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+n.bRoot(), "it names what it couldn't list")
-		assert.Contains(t, err.Error(), nestedLookRetry)
+		assert.Contains(t, err.Error(), nestedLookFact+": "+listGrant3166(e.bucket, n.bRoot()))
+		floortest.AssertEachWayOnOnce(t, err.Error(), listGrant3166(e.bucket, n.bRoot()))
 		left := e.keys(t, n.prefix)
 		assert.Contains(t, left, chunk, "B's chunk is kept")
 		assert.Contains(t, left, bManifest, "and the later release's manifest beside it")
@@ -235,7 +250,8 @@ func TestPrune_ANestedManifestItCantReadIsRefusedWithTheFlag(t *testing.T) {
 		assert.Contains(t, msg, "refusing to prune dataset "+n.v2.DatasetID+", so nothing was changed")
 		assert.Contains(t, msg, "--"+allowNestedUploadsFlag+" alone doesn't delete one it can't judge")
 		assert.Contains(t, msg, "\nupload "+n.b.UploadID+": download manifest s3://"+e.bucket+"/"+bManifest+": ")
-		assert.Contains(t, msg, "prune has no --allow-unreadable to delete them unjudged")
+		assert.Contains(t, msg, "; allow s3:GetObject on s3://"+e.bucket+"/"+bManifest+", then run it again")
+		floortest.AssertEachWayOnOnce(t, msg, "allow s3:GetObject")
 		assert.Equal(t, before, e.keys(t, n.prefix), "%v: nothing is changed", args)
 	}
 }
@@ -247,7 +263,7 @@ func TestPrune_ANestedManifestItCantReadIsRefusedWithTheFlag(t *testing.T) {
 // listing denied, the delete is refused, exit 1, whatever the flags, and
 // nothing is deleted: its own listing of that root refuses it first (#2132),
 // and the nested look, past it, refuses as the one just before the deletes
-// does (nestedLookRetry).
+// does (nestedLookWay).
 func TestDelete_ADeniedListingAtTheFirstLookDeletesNothing(t *testing.T) {
 	for i, args := range deleteFlags3166 {
 		t.Run(strings.Join(args[1:], " "), func(t *testing.T) {

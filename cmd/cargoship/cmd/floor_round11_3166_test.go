@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -93,39 +93,49 @@ func TestFloorRefusals_TheCheckAfterTheDeletesShowsAPartialsFactUnderItsDontResu
 	}
 }
 
-// TestNestedFloor_JudgesEachRootsManifests pins item 2's read, as round 12
-// has it: each nested root a command touches has its final manifest, then
-// its partial one, read. A later release's makes the root one of later; one
-// whose read fails for another reason, one of unreadable, as it may be a
-// later release's too; a pre-floor one, or one gone since the listing, is
-// judged, and the flag deletes it.
+// TestNestedFloor_JudgesEachRootsManifests pins item 2's read, as rounds 12
+// and 13 have it: each nested root a command touches has each manifest it
+// holds read at the key listed, the final ones first. A later release's
+// makes the root one of later; one whose read fails for another reason, one
+// of unreadable, as it may be a later release's too; a pre-floor one, or
+// one gone since the listing by its GET and its HEAD, is judged, and the
+// flag deletes it. A GET's no such key alone is no answer of gone.
 func TestNestedFloor_JudgesEachRootsManifests(t *testing.T) {
 	type read struct {
-		prefix, id string
-		partial    bool
+		key          string
+		id           string
+		sealedBeside bool
 	}
 	var reads []read
-	denied := errors.New("AccessDenied")
-	errs := map[read]error{
-		{"p", "L", false}:  laterManifest3166(t, "L"),
-		{"p", "B", false}:  belowManifest3166(t, "B"),
-		{"p", "D", false}:  denied,
-		{"p", "D", true}:   laterManifest3166(t, "D"),
-		{"p", "P", true}:   laterManifest3166(t, "P"),
-		{"p", "LP", false}: laterManifest3166(t, "LP"),
-		{"p", "LP", true}:  laterManifest3166(t, "LP"),
-		{"p", "U", false}:  denied,
-		{"p", "UB", false}: denied,
-		{"p", "UB", true}:  belowPartial3166(t, "UB"),
-		{"p", "G", false}:  &s3types.NoSuchKey{},
+	at := func(id, name string) string { return "/p/uploads/A/sub/uploads/" + id + "/" + name }
+	denied := func(id string) error {
+		return &manifest.ListedManifestError{Bucket: "b", Key: at(id, manifest.ManifestFileNameGZ),
+			Fault: manifest.ListedGetDenied, Err: errors.New("AccessDenied")}
 	}
-	f := &nestedFloor{bucket: "b", read: func(_ context.Context, prefix, id string, partial bool) error {
-		r := read{prefix, id, partial}
-		reads = append(reads, r)
-		return errs[r]
+	gone := &manifest.ListedManifestError{Bucket: "b", Key: at("G", manifest.ManifestFileNameGZ),
+		Fault: manifest.ListedGone, Err: errors.New("gone")}
+	errs := map[string]error{
+		at("L", manifest.ManifestFileNameGZ):                 laterManifest3166(t, "L"),
+		at("B", manifest.ManifestFileNameGZ):                 belowManifest3166(t, "B"),
+		at("D", manifest.EncryptedManifestFileNameGZ):        denied("D"),
+		at("D", manifest.PartialManifestFileNameGZ):          laterManifest3166(t, "D"),
+		at("P", manifest.PartialEncryptedManifestFileNameGZ): laterManifest3166(t, "P"),
+		at("LP", manifest.ManifestFileNameGZ):                laterManifest3166(t, "LP"),
+		at("LP", manifest.PartialManifestFileNameGZ):         laterManifest3166(t, "LP"),
+		at("U", manifest.ManifestFileNameGZ):                 denied("U"),
+		at("UB", manifest.ManifestFileNameGZ):                denied("UB"),
+		at("UB", manifest.PartialManifestFileNameGZ):         belowPartial3166(t, "UB"),
+		at("G", manifest.ManifestFileNameGZ):                 gone,
+		at("NK", manifest.ManifestFileNameGZ):                &s3types.NoSuchKey{},
+		at("S", manifest.ManifestFileNameGZ):                 nil,
+		at("S", manifest.EncryptedManifestFileName):          nil,
+	}
+	f := &nestedFloor{bucket: "b", read: func(_ context.Context, key, id string, sealedBeside bool) error {
+		reads = append(reads, read{key, id, sealedBeside})
+		return errs[key]
 	}}
 	root := func(id string, names ...string) nestedTouch {
-		n := nestedTouch{root: "p/uploads/" + id + "/"}
+		n := nestedTouch{root: "/p/uploads/A/sub/uploads/" + id + "/"}
 		for _, name := range names {
 			n.objects = append(n.objects, n.root+name)
 		}
@@ -134,32 +144,46 @@ func TestNestedFloor_JudgesEachRootsManifests(t *testing.T) {
 	j := f.judge(context.Background(), nestedTouched{roots: []nestedTouch{
 		root("L", manifest.ManifestFileNameGZ, "shard-0/c1"),
 		root("B", manifest.ManifestFileNameGZ),
-		root("D", manifest.EncryptedManifestFileNameGZ, manifest.PartialManifestFileNameGZ),
+		root("D", manifest.PartialManifestFileNameGZ, manifest.EncryptedManifestFileNameGZ),
 		root("P", manifest.PartialEncryptedManifestFileNameGZ),
 		root("LP", manifest.ManifestFileNameGZ, manifest.PartialManifestFileNameGZ),
-		root("N", "shard-0/c1"),
+		root("N", "shard-0/c1", manifest.ManifestFileNameGZ+".backup"),
 		root("U", manifest.ManifestFileNameGZ),
 		root("UB", manifest.ManifestFileNameGZ, manifest.PartialManifestFileNameGZ),
 		root("G", manifest.ManifestFileNameGZ),
+		root("NK", manifest.ManifestFileNameGZ),
+		root("S", manifest.ManifestFileNameGZ, manifest.EncryptedManifestFileName),
 	}})
 	require.Len(t, j.later, 4)
-	assert.Equal(t, "upload L: "+laterManifest3166(t, "L").Error(), j.later[0].Error(), "its read names the object")
-	assert.Equal(t, "upload D, its partial manifest s3://b/p/uploads/D/"+manifest.PartialManifestFileNameGZ+": "+
+	assert.Equal(t, "upload L, its manifest s3://b/"+at("L", manifest.ManifestFileNameGZ)+": "+
+		laterManifest3166(t, "L").Error(), j.later[0].Error(), "each names the key listed")
+	assert.Equal(t, "upload D, its partial manifest s3://b/"+at("D", manifest.PartialManifestFileNameGZ)+": "+
 		laterManifest3166(t, "D").Error(), j.later[1].Error(), "a later release's partial outweighs a final it can't read")
-	assert.Contains(t, j.later[2].Error(), "upload P, its partial manifest s3://b/p/uploads/P/"+
-		manifest.PartialEncryptedManifestFileNameGZ+": ")
-	assert.Equal(t, "upload LP: "+laterManifest3166(t, "LP").Error(), j.later[3].Error(), "one refusal for each root")
+	assert.Contains(t, j.later[2].Error(), "upload P, its partial manifest s3://b/"+
+		at("P", manifest.PartialEncryptedManifestFileNameGZ)+": ")
+	assert.Equal(t, "upload LP, its manifest s3://b/"+at("LP", manifest.ManifestFileNameGZ)+": "+
+		laterManifest3166(t, "LP").Error(), j.later[3].Error(), "one refusal for each root")
 	for _, err := range j.later {
 		assert.ErrorIs(t, err, floor.ErrNewer)
 	}
-	require.Len(t, j.unreadable, 2)
-	assert.Equal(t, "upload U, its manifest s3://b/p/uploads/U/"+manifest.ManifestFileNameGZ+": AccessDenied",
-		j.unreadable[0].Error())
-	assert.Equal(t, "upload UB, its manifest s3://b/p/uploads/UB/"+manifest.ManifestFileNameGZ+": AccessDenied",
-		j.unreadable[1].Error(), "a pre-floor partial doesn't judge a final it can't read")
-	assert.Equal(t, []read{{"p", "L", false}, {"p", "B", false}, {"p", "D", false}, {"p", "D", true},
-		{"p", "P", true}, {"p", "LP", false}, {"p", "U", false}, {"p", "UB", false}, {"p", "UB", true},
-		{"p", "G", false}}, reads, "a root with no manifest is not read")
+	require.Len(t, j.unreadable, 3)
+	for i, tc := range []struct{ id, text string }{
+		{"U", "AccessDenied"}, {"UB", "AccessDenied"}, {"NK", (&s3types.NoSuchKey{}).Error()},
+	} {
+		u := j.unreadable[i]
+		assert.Equal(t, "/p/uploads/A/sub/uploads/"+tc.id+"/", u.root)
+		assert.Equal(t, at(tc.id, manifest.ManifestFileNameGZ), u.key)
+		assert.Equal(t, "upload "+tc.id+", its manifest s3://b/"+u.key+": "+tc.text, u.err.Error())
+	}
+	assert.Equal(t, []read{
+		{at("L", manifest.ManifestFileNameGZ), "L", false}, {at("B", manifest.ManifestFileNameGZ), "B", false},
+		{at("D", manifest.EncryptedManifestFileNameGZ), "D", true}, {at("D", manifest.PartialManifestFileNameGZ), "D", true},
+		{at("P", manifest.PartialEncryptedManifestFileNameGZ), "P", false}, {at("LP", manifest.ManifestFileNameGZ), "LP", false},
+		{at("U", manifest.ManifestFileNameGZ), "U", false}, {at("UB", manifest.ManifestFileNameGZ), "UB", false},
+		{at("UB", manifest.PartialManifestFileNameGZ), "UB", false}, {at("G", manifest.ManifestFileNameGZ), "G", false},
+		{at("NK", manifest.ManifestFileNameGZ), "NK", false},
+		{at("S", manifest.EncryptedManifestFileName), "S", true}, {at("S", manifest.ManifestFileNameGZ), "S", true},
+	}, reads, "each manifest is read at the key listed, sealed finals first; a root with none is not read")
 
 	var none *nestedFloor
 	assert.Equal(t, nestedJudged{}, none.judge(context.Background(), nestedTouched{roots: []nestedTouch{root("L",
@@ -175,16 +199,76 @@ func TestNestedFloor_JudgesEachRootsManifests(t *testing.T) {
 	assert.Contains(t, msg, "No flag of this release's deletes past it, --allow-nested-uploads included")
 	assert.NotContains(t, msg, "--allow-unreadable")
 
-	assert.NoError(t, nestedUnreadableRefusal("refusing to delete upload A", nil, ""))
-	err = nestedUnreadableRefusal("refusing to delete upload A, so nothing was deleted", j.unreadable, "; or pass X")
+	assert.NoError(t, nestedUnreadableRefusal("refusing to delete upload A", false, "b", nil))
+	err = nestedUnreadableRefusal("refusing to delete upload A, so nothing was deleted", false, "b", j.unreadable)
 	require.Error(t, err)
 	msg = err.Error()
 	t.Log(msg)
-	assert.Contains(t, msg, "2 upload root(s) inside its own, uploads/<id>/ below it, whose manifest it couldn't "+
+	assert.Contains(t, msg, "3 upload root(s) inside its own, uploads/<id>/ below it, whose manifest it couldn't "+
 		"read, so it can't tell whether a later release stored the upload there, and --allow-nested-uploads alone "+
-		"doesn't delete one it can't judge:\nupload U, its manifest s3://b/p/uploads/U/")
-	assert.True(t, strings.HasSuffix(msg, "Fix what stops each read (s3:GetObject, or kms:Decrypt on its key) and "+
-		"retry; or pass X"), msg)
+		"doesn't delete one it can't judge:\nupload U, its manifest s3://b//p/uploads/A/sub/uploads/U/")
+	floortest.AssertEachWayOnOnce(t, msg, "allow s3:GetObject on s3://b/"+at("U", manifest.ManifestFileNameGZ),
+		"allow s3:GetObject on s3://b/"+at("UB", manifest.ManifestFileNameGZ), "retry once S3 serves it")
+	assert.NotContains(t, msg, "Fix what stops each read", "no way on is given that its kind doesn't take")
+}
+
+// TestNestedWayOn_GivesTheWayOnFromWhatStoppedTheLook pins #3166 review
+// round 13: each nested-look refusal gives the way on for what stopped it,
+// from one helper. A listing S3 refuses names the grant on that root, a
+// manifest whose GET S3 refuses the grant on its key, a sealed one KMS
+// won't unwrap kms:Decrypt; one read whole that isn't a manifest is delete's
+// --allow-unreadable, and prune's delete first; anything else is a retry.
+func TestNestedWayOn_GivesTheWayOnFromWhatStoppedTheLook(t *testing.T) {
+	deniedAPI := &smithy.GenericAPIError{Code: "AccessDenied", Message: "denied"}
+	slow := &smithy.GenericAPIError{Code: "SlowDown", Message: "slow down"}
+	listed := func(fault manifest.ListedFault, key string) error {
+		return fmt.Errorf("upload B: %w", &manifest.ListedManifestError{Bucket: "b", Key: key, Fault: fault,
+			Err: errors.New("read")})
+	}
+	const partial = "p/uploads/A/x/uploads/B/" + manifest.PartialManifestFileNameGZ
+	const final = "p/uploads/A/x/uploads/B/" + manifest.ManifestFileNameGZ
+	for _, tc := range []struct {
+		name  string
+		prune bool
+		err   error
+		way   string
+	}{
+		{"a listing S3 refuses", false, &nestedListError{root: "x/y/uploads/A/", err: fmt.Errorf("list: %w", deniedAPI)},
+			`allow s3:ListBucket on bucket "b" for the prefix "x/y/uploads/A/", then run it again`},
+		{"a multipart listing S3 refuses", true, &nestedListError{root: "p/uploads/A/", multiparts: true, err: deniedAPI},
+			`allow s3:ListBucketMultipartUploads on bucket "b" for the prefix "p/uploads/A/", then run it again`},
+		{"a listing S3 throttles", false, &nestedListError{root: "p/uploads/A/", err: slow}, "retry once S3 lists it"},
+		{"a GET S3 refuses", false, listed(manifest.ListedGetDenied, final),
+			"allow s3:GetObject on s3://b/" + final + ", then run it again"},
+		{"a Decrypt KMS refuses", true, listed(manifest.ListedKMSDenied, final),
+			"allow kms:Decrypt on the KMS key that sealed s3://b/" + final + ", then run it again"},
+		{"a read that may pass", true, listed(manifest.ListedPassing, final), "retry once S3 and KMS serve it"},
+		{"a damaged manifest, for delete", false, listed(manifest.ListedDamaged, final),
+			"pass --allow-unreadable as well, which deletes it unjudged"},
+		{"a damaged partial manifest, for prune", true, listed(manifest.ListedDamaged, partial),
+			"delete the upload stored there first, unjudged, with `cargoship delete s3://b/p/uploads/A/x/uploads/B " +
+				"--allow-unreadable`, then prune again"},
+		{"a damaged final manifest, for prune", true, listed(manifest.ListedDamaged, final),
+			"no cargoship command deletes an upload whose final manifest it can't read, so remove that object first, " +
+				"unjudged, with aws s3api delete-object --bucket b --key " + final + ", then prune again"},
+		{"another failure", false, errors.New("other"), "retry once S3 serves it"},
+	} {
+		assert.Equal(t, tc.way, nestedWayOn(tc.prune, "b", tc.err), tc.name)
+	}
+	assert.Equal(t, nestedLookFact+": retry once S3 lists it", nestedLookWay(false, "b",
+		&nestedListError{root: "p/", err: slow}))
+
+	u := func(id string, fault manifest.ListedFault) nestedUnread {
+		root := "p/uploads/A/uploads/" + id + "/"
+		return nestedUnread{root: root, key: root + manifest.ManifestFileNameGZ, err: listed(fault, root+manifest.ManifestFileNameGZ)}
+	}
+	out := nestedWays(false, "b", []nestedUnread{u("C", manifest.ListedDamaged), u("D", manifest.ListedGetDenied),
+		u("E", manifest.ListedDamaged)})
+	t.Log(out)
+	assert.Equal(t, "upload B: read\nupload B: read; allow s3:GetObject on s3://b/p/uploads/A/uploads/D/"+
+		manifest.ManifestFileNameGZ+", then run it again\nupload B: read\nFor each of s3://b/p/uploads/A/uploads/C/, "+
+		"s3://b/p/uploads/A/uploads/E/: pass --allow-unreadable as well, which deletes it unjudged", out)
+	floortest.AssertEachWayOnOnce(t, out, "pass --allow-unreadable as well", "allow s3:GetObject")
 }
 
 // TestNestedRootUpload pins where a nested root's manifests are read from.

@@ -345,10 +345,15 @@ site's uploads/x/manifest.json, is refused too: the refusal names each such
 file a pruned version's manifest names, and says how to tell who wrote it
 (aws s3api head-object, or CloudTrail). --allow-nested-uploads prunes as
 v0.55.0 did, and names each such root once it is done. It reads each
-manifest there, final and partial, first: one a later release wrote is
-refused whatever the flags, and the refusal says to upgrade cargoship; one
-it can't read for another reason is refused too, as prune has no
---allow-unreadable; one a release before v0.58.0 wrote is pruned with the
+manifest there, final and partial, first, at the key it listed: one a
+later release wrote is refused whatever the flags, and the refusal says to
+upgrade cargoship; one it can't read for another reason is refused too, as
+prune has no --allow-unreadable, and the refusal names what gets past it:
+the grant S3 or KMS refused, or a retry, or, for an object that isn't a
+manifest at all, the delete of that upload first, with cargoship delete
+--allow-unreadable for a partial manifest, or, as no cargoship command
+deletes an upload whose final manifest it can't read, the removal of that
+object by hand; one a release before v0.58.0 wrote is pruned with the
 rest. The budget entries of
 an upload stored there close with what was deleted only in a budget store
 here that records them at that location; one in another store, such as
@@ -357,7 +362,8 @@ To tell, prune lists the roots of the versions it removes, one LIST per
 1,000 of their objects, and just before it deletes, each such root an
 object it deletes is in. A dry run that can't list them says so and goes
 on; the prune refuses then, whatever its flags, --allow-nested-uploads
-included: retry once S3 lists them.
+included: the refusal names the s3:ListBucket on that root S3 refused, or
+says to retry once S3 lists it.
 
 Prune also deletes the chunks a balance of a version it removes wrote under
 that version's root (shard-N/chunk-rebalance-M) that no manifest names: those

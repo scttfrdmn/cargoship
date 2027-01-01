@@ -372,7 +372,13 @@ func TestDelete_RefusesOverAnUploadInsideItsRootedRoot(t *testing.T) {
 	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+root)
 	assert.Equal(t, before, allBucketKeys(t, e), "a refused delete deletes nothing:\n%s", out)
 
-	deletedWithFlag2877(t, url, e.bucket, root)
+	// #3166 review round 13: read at the key listed, under /PREFIX/, its
+	// manifest, which isn't one, needs --allow-unreadable as well. It was
+	// read at PREFIX/..., which answered NoSuchKey, taken for gone, and the
+	// flag alone deleted it.
+	e.unjudgedNested3166(t, url, "/"+prefix, root+manifest.ManifestFileNameGZ)
+	assert.Equal(t, before, allBucketKeys(t, e), "a refused delete deletes nothing")
+	deletedWithFlag2877(t, url, e.bucket, root, "--allow-unreadable")
 	assert.NotContains(t, allBucketKeys(t, e), root+manifest.ManifestFileNameGZ, "the flag deletes as v0.55.0 did")
 }
 

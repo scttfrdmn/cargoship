@@ -69,11 +69,11 @@ func lookForPrunedNested(ctx context.Context, errW io.Writer, client s3.ListObje
 		if !dryRun {
 			return nil, fmt.Errorf("refusing to prune dataset %s, so nothing was changed: unable to look for an upload stored "+
 				"inside the roots of the versions it removes (%s): %w. %s", datasetID, nestedUploadsIssue, err,
-				nestedLookRetry)
+				nestedLookWay(true, bucket, err))
 		}
 		_, _ = fmt.Fprintf(errW, "⚠️  Unable to look for an upload stored inside the roots of the versions it "+
-			"removes (%s): %v. The prune refuses unless it can, whatever its flags, --%s included\n", nestedUploadsIssue,
-			err, allowNestedUploadsFlag)
+			"removes (%s): %v. The prune refuses unless it can, whatever its flags, --%s included: %s\n",
+			nestedUploadsIssue, err, allowNestedUploadsFlag, nestedWayOn(true, bucket, err))
 	}
 	p.touched = p.touching(deletionKeys)
 	p.judged = p.floor.judge(ctx, p.touched)
@@ -88,7 +88,7 @@ func (p *prunedNested) lookAgain(ctx context.Context, errW io.Writer, client s3.
 	if err := p.lookObjects(ctx, client, p.bucket, deletionKeys, nestedSeen{}, true); err != nil {
 		return fmt.Errorf("refusing to prune dataset %s, so nothing was deleted (the compacted versions are valid): "+
 			"unable to look again for an upload stored inside the roots of the versions it removes (%s): %w. %s",
-			p.datasetID, nestedUploadsIssue, err, nestedLookRetry)
+			p.datasetID, nestedUploadsIssue, err, nestedLookWay(true, p.bucket, err))
 	}
 	p.touched = p.touching(deletionKeys)
 	p.judged = p.floor.judge(ctx, p.touched)
@@ -101,7 +101,9 @@ func (p *prunedNested) lookAgain(ctx context.Context, errW io.Writer, client s3.
 // #3166 review round 11: a nested root whose manifest a later release wrote
 // refuses it whatever the flags (nestedLaterRefusal). Round 12: and, with
 // --allow-nested-uploads, one whose manifest it couldn't read, as prune has
-// no --allow-unreadable (nestedUnreadableRefusal).
+// no --allow-unreadable (nestedUnreadableRefusal). Round 13: one read whole
+// that isn't a manifest gives the delete that deletes it first
+// (nestedDamagedWay), as no grant or retry reads it.
 func (p *prunedNested) refusal(changed string) error {
 	refusing := fmt.Sprintf("refusing to prune dataset %s, so %s", p.datasetID, changed)
 	if err := nestedLaterRefusal(refusing, p.judged.later); err != nil {
@@ -110,7 +112,7 @@ func (p *prunedNested) refusal(changed string) error {
 	if !p.allow {
 		return p.touched.refusal(p.bucket, refusing, "dataset "+p.datasetID+"'s", p.named)
 	}
-	return nestedUnreadableRefusal(refusing, p.judged.unreadable, ": prune has no --allow-unreadable to delete them unjudged")
+	return nestedUnreadableRefusal(refusing, true, p.bucket, p.judged.unreadable)
 }
 
 // prunedOwnRoots returns the roots of the versions plan prunes, read under

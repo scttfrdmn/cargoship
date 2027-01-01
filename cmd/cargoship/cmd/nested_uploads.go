@@ -389,15 +389,33 @@ func (n *nestedUploads) lookObjects(ctx context.Context, client s3.ListObjectsV2
 			}
 		}
 	}
-	listed, err := listObjectsUnder(ctx, client, bucket, roots)
-	if err != nil {
-		return err
-	}
-	for k := range listed {
-		n.object(k)
+	for _, r := range roots {
+		listed, err := listObjectsUnder(ctx, client, bucket, []string{r})
+		if err != nil {
+			return &nestedListError{root: r, err: err}
+		}
+		for k := range listed {
+			n.object(k)
+		}
 	}
 	return nil
 }
+
+// nestedListError is a nested look's listing that failed, err, which names
+// it: of the objects under root, or, multiparts, of the multipart uploads
+// there. #3166 review round 13: what it failed by decides the way on from
+// it (nestedWayOn), as a retry is none from S3 refusing a policy's listing.
+type nestedListError struct {
+	root       string
+	multiparts bool
+	err        error
+}
+
+// Error implements error.
+func (e *nestedListError) Error() string { return e.err.Error() }
+
+// Unwrap returns the listing's error.
+func (e *nestedListError) Unwrap() error { return e.err }
 
 // lookMultiparts takes in the multipart uploads seen lists, and lists, in
 // bucket, those under each of n's own roots that one of objectKeys, or of
@@ -421,7 +439,8 @@ func (n *nestedUploads) lookMultiparts(ctx context.Context, client s3.ListMultip
 		for p.HasMorePages() {
 			page, err := p.NextPage(ctx)
 			if err != nil {
-				return fmt.Errorf("list the multipart uploads under s3://%s/%s: %w", bucket, o, err)
+				return &nestedListError{root: o, multiparts: true,
+					err: fmt.Errorf("list the multipart uploads under s3://%s/%s: %w", bucket, o, err)}
 			}
 			for _, u := range page.Uploads {
 				if k := aws.ToString(u.Key); strings.HasPrefix(k, o) {
