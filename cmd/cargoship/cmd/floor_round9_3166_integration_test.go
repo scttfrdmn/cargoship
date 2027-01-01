@@ -101,12 +101,11 @@ func TestDelete_ALaterReleasesManifestsGiveTheUpgradeOnce(t *testing.T) {
 			floortest.AssertEachWayOnOnce(t, msg, floor.NewerWayOn, "upgrade cargoship")
 			assert.Contains(t, msg, tc.after)
 			// Fixing access does nothing for a later release's manifest.
+			// Round 10, rule A: and no flag deletes past it.
+			assert.Contains(t, msg, "No flag of this release's deletes past a later release's manifest")
+			assert.NotContains(t, msg, "--allow-unreadable")
 			if tc.damaged == 0 {
-				assert.Contains(t, msg, "); re-run with --allow-unreadable to delete it anyway")
 				assert.NotContains(t, msg, "fix access")
-			} else {
-				assert.Contains(t, msg, "); for those a release before v0.58.0 or a later release didn't write, fix "+
-					"access and retry, or re-run with --allow-unreadable")
 			}
 			assert.NotEmpty(t, e.keys(t, prefix+"/uploads/"+ids[0]), "the upload is kept")
 		})

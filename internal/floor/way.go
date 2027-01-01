@@ -28,6 +28,18 @@ func (e *wayError) Unwrap() error { return e.err }
 // it: "<err>; <way>". WayOn of it is way.
 func WithWay(err error, way string) error { return &wayError{err: err, way: way} }
 
+// ReWay returns err, a refusal with a way on (WithWay), with way as its way
+// on in place of the one it gives: its text is Fact(err), then way.
+func ReWay(err error, way string) error { return WithWay(&factError{err: err}, way) }
+
+// factError is err's text without the way on it gives (Fact).
+type factError struct{ err error }
+
+func (e *factError) Error() string { return Fact(e.err) }
+
+// Unwrap returns err.
+func (e *factError) Unwrap() error { return e.err }
+
 // WayOn returns the way on err gives (WithWay), or "" for none.
 func WayOn(err error) string {
 	var w *wayError
@@ -93,11 +105,11 @@ func List(items []error, shown int) (named, after []string) {
 }
 
 // wroteIt says what wrote what err, a floor refusal, refuses: a later
-// release for ErrNewer's, or for one whose way on is NewerWayOn, as a
-// manifest a later release's format feature marks is (#3166 review round
-// 9), and a release before v0.58.0 otherwise.
+// release for ErrNewer's, a manifest's a later release's format feature
+// marks included (Later, #3166 review round 10, rule G), and a release
+// before v0.58.0 otherwise.
 func wroteIt(err error) string {
-	if errors.Is(err, ErrNewer) || WayOn(err) == NewerWayOn {
+	if errors.Is(err, ErrNewer) {
 		return "a later release wrote"
 	}
 	return "a release before " + Release + " wrote"

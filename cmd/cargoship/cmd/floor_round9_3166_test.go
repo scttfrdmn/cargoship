@@ -86,25 +86,31 @@ func TestFloorRefusals_ALaterReleasesManifestsGiveTheUpgradeOnce(t *testing.T) {
 
 // TestFloorRefusals_DeletesGuardDoesntSayToFixAccessForALaterRelease pins
 // round 9 for delete's guard: of a manifest a later release wrote, it said
-// to fix access and retry, which does nothing for it.
+// to fix access and retry, which does nothing for it. Round 10, rule A: nor
+// does it offer --allow-unreadable, which deleted an upload a later
+// release's version may build on, and no flag gets past it.
 func TestFloorRefusals_DeletesGuardDoesntSayToFixAccessForALaterRelease(t *testing.T) {
 	later := unreadableManifest{UploadID: "later", Err: laterManifest3166(t, "later")}
 	damaged := unreadableManifest{UploadID: "damaged", Err: errors.New("AccessDenied")}
 	for _, tc := range []struct {
 		name       string
 		unreadable []unreadableManifest
-		way        string
 	}{
-		{"a later release's alone", []unreadableManifest{later}, "); re-run with --allow-unreadable to delete it anyway"},
-		{"beside another", []unreadableManifest{later, damaged}, "); for those a release before v0.58.0 or a later " +
-			"release didn't write, fix access and retry, or re-run with --allow-unreadable to delete it anyway"},
+		{"a later release's alone", []unreadableManifest{later}},
+		{"beside another", []unreadableManifest{later, damaged}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			err := (&deleteGuard{unreadable: tc.unreadable}).refusal("u1", guardOverrides{})
-			require.Error(t, err)
-			msg := err.Error()
-			assert.Contains(t, msg, tc.way)
-			floortest.AssertEachWayOnOnce(t, msg, floor.NewerWayOn)
-		})
+		for _, o := range []guardOverrides{{}, {unreadable: true}, {unreadable: true, dependents: true}} {
+			t.Run(fmt.Sprintf("%s, %+v", tc.name, o), func(t *testing.T) {
+				err := (&deleteGuard{unreadable: tc.unreadable}).refusal("u1", o)
+				require.Error(t, err, "a flag got past a later release's manifest")
+				msg := err.Error()
+				t.Log(msg)
+				assert.Contains(t, msg, "refusing to delete u1, so nothing was deleted")
+				assert.Contains(t, msg, "No flag of this release's deletes past a later release's manifest")
+				assert.NotContains(t, msg, "--allow-unreadable")
+				assert.NotContains(t, msg, "fix access")
+				floortest.AssertEachWayOnOnce(t, msg, floor.NewerWayOn)
+			})
+		}
 	}
 }

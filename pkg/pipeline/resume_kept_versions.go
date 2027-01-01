@@ -14,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
@@ -297,11 +298,17 @@ func refuseNamedResume(ctx context.Context, config *PipelineConfig, names otherN
 				"versions it removed; if one names this upload's, %s\n", b, manifest.UploadsPrefix(prefix), id, err, then)
 			return nil
 		}
+		// #3166 review round 10, rule H: fixing the access is no way on from
+		// a manifest the format floor refuses, whose refusal gives its own.
+		fix := "fix the access and retry, or "
+		if floor.Refused(err) {
+			fix = ""
+		}
 		return fmt.Errorf("refusing to resume upload %s: %s, and the manifests stored there couldn't all be read to "+
 			"check that none names an object stored under its ID, as a version `cargoship dataset prune` compacted "+
 			"names the objects of the versions it removed (%w). A run under its ID would store its files over such an "+
-			"object, and remove those its own manifest doesn't name. Nothing was stored; fix the access and retry, or "+
-			"%s", id, stored, err, namedRemedy(config))
+			"object, and remove those its own manifest doesn't name. Nothing was stored; %s%s", id, stored, err, fix,
+			namedRemedy(config))
 	}
 	roots := resumeRoots(prefix, id)
 	var keys, by []string

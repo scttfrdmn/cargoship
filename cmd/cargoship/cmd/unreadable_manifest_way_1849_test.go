@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
@@ -78,7 +79,10 @@ func TestUnreadableManifestRefusals_NameNoFullVersion(t *testing.T) {
 // the order named (N1), and objects another upload uses stay (N2).
 func TestUnreadableManifestsWay_SaysWhatARemovalGivesUp(t *testing.T) {
 	damaged := errors.New("manifest exists but could not be parsed: gzip: invalid header")
-	newer := fmt.Errorf("%w: its manifest requires the format feature(s) \"future\"", manifest.ErrNeedsNewerCargoship)
+	// #3166 review round 10, rule G: as the manifest's reader refuses it,
+	// a later release's refusal (floor.Later).
+	newer := floor.Later(fmt.Errorf("%w: its manifest requires the format feature(s) \"future\"",
+		manifest.ErrNeedsNewerCargoship))
 	many := make([]string, manifest.MaxNamedSkipped+2)
 	for i := range many {
 		many[i] = fmt.Sprintf("d%02d", i)

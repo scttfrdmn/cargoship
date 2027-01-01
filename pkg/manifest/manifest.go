@@ -1487,7 +1487,8 @@ func checkCurrentVersion(v string) error {
 
 // ErrNeedsNewerCargoship is returned, wrapped, for a manifest that requires a
 // format feature this build doesn't know (#1504), or that is a newer major
-// format version than it reads (#921, #1582).
+// format version than it reads (#921, #1582). #3166 review round 10, rule G:
+// the refusal is a later release's, floor.ErrNewer, as well (floor.Later).
 var ErrNeedsNewerCargoship = errors.New("this archive needs a newer cargoship")
 
 // knownFeature reports whether this build reads manifests that use the format
@@ -1544,9 +1545,10 @@ func checkRequiredFeatures(names []string) error {
 		quoted = append(quoted, strconv.Quote(name))
 	}
 	// #3166 review round 9: the way on through floor.WithWay, so a list of
-	// such refusals states it once (floor.List).
-	return floor.WithWay(fmt.Errorf("%w: its manifest requires the format feature(s) %s, which this version doesn't "+
-		"understand", ErrNeedsNewerCargoship, strings.Join(quoted, ", ")), floor.NewerWayOn)
+	// such refusals states it once (floor.List). Round 10, rule G: a later
+	// release's refusal, floor.ErrNewer, as well (floor.Later).
+	return floor.Later(fmt.Errorf("%w: its manifest requires the format feature(s) %s, which this version doesn't "+
+		"understand", ErrNeedsNewerCargoship, strings.Join(quoted, ", ")))
 }
 
 // featuresInUse returns the format_features and required_features ToJSON
@@ -1621,8 +1623,8 @@ func checkMajorVersion(v string) error {
 		return nil
 	}
 	if major > supportedMajorVersion {
-		return floor.WithWay(fmt.Errorf("%w: manifest format version %s is newer than this cargoship reads (%d.x)",
-			ErrNeedsNewerCargoship, v, supportedMajorVersion), floor.NewerWayOn) // #3166 review round 9
+		return floor.Later(fmt.Errorf("%w: manifest format version %s is newer than this cargoship reads (%d.x)",
+			ErrNeedsNewerCargoship, v, supportedMajorVersion)) // #3166 review rounds 9 and 10
 	}
 	return nil
 }
@@ -2109,9 +2111,11 @@ func downloadManifestWithSource(ctx context.Context, s3Client *s3.Client, kmsCli
 				return nil, ManifestSource{}, err
 			}
 			m, keyID, err := openEncryptedManifest(ctx, kmsClient, data, strings.HasSuffix(name, ".gz"), expected)
-			if err != nil && (errors.Is(err, floor.ErrBelow) || errors.Is(err, floor.ErrNewer)) {
+			if floor.Refused(err) {
 				// #3166: decrypted, or refused before, as the format floor
 				// refuses it: the key and the access to it are not at fault.
+				// Round 10, rule G: a later release's format feature or
+				// major version too (floor.Later), which got this KMS advice.
 				return nil, ManifestSource{}, fmt.Errorf("encrypted manifest s3://%s/%s: %w", bucket, key, err)
 			}
 			if err != nil {
@@ -2200,7 +2204,7 @@ func DownloadPartialManifestFromS3(ctx context.Context, s3Client *s3.Client, buc
 		return nil, fmt.Errorf("failed to download partial manifest from S3: %w", err)
 	}
 
-	m, err := FromJSONCompressed(data)
+	m, err := parsePartialCompressed(data)
 	if err != nil {
 		return nil, err
 	}

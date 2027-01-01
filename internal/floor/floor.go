@@ -83,6 +83,55 @@ func ManifestRefusal(what string) error {
 	return WithWay(Refusal(what), ManifestWayOn)
 }
 
+// PartialManifestWayOn is the way on from the partial manifest of an
+// interrupted upload a release before v0.58.0 wrote (PartialManifestRefusal):
+// that upload has no final manifest to restore, so the way on is to finish
+// it, or delete it, with that release. #3166 review round 10: a partial
+// manifest was given ManifestWayOn.
+const PartialManifestWayOn = "finish the upload with that release's signed binary (still downloadable), with " +
+	"`cargoship upload --resume` or `cargoship resume <upload-id>`, or delete it with that release's `cargoship delete`"
+
+// PartialManifestRefusal is err, the refusal of a partial manifest, with
+// the way on from a partial manifest a release before v0.58.0 wrote
+// (PartialManifestWayOn) in place of a manifest's: an interrupted upload has
+// no final manifest to restore. Any other err is returned as it is, a later
+// release's refusal (ErrNewer) with its way on, to upgrade.
+func PartialManifestRefusal(err error) error {
+	if !errors.Is(err, ErrBelow) || WayOn(err) != ManifestWayOn {
+		return err
+	}
+	return ReWay(err, PartialManifestWayOn)
+}
+
+// Refused reports whether err is a format floor refusal: of what a release
+// before v0.58.0 wrote (ErrBelow), or a later release (ErrNewer). #3166
+// review round 10, rule H: the one predicate that decides access advice.
+// Advice to fix access, to check a KMS key or the access to it, or to
+// delete anyway (--allow-unreadable) is for an error that isn't one: the
+// access is not at fault, and what another release wrote is that release's
+// to read.
+func Refused(err error) bool {
+	return errors.Is(err, ErrBelow) || errors.Is(err, ErrNewer)
+}
+
+// Later returns err, the refusal of what a later release wrote that this
+// release finds by other than its marker (Check), as a manifest's format
+// feature it doesn't know, or its newer major version, as a later release's
+// refusal: errors.Is(Later(err), ErrNewer) is true, as it is for each error
+// err wraps, and its way on is NewerWayOn. Its text is err's, then that way
+// on. #3166 review round 10, rule G: there is one "a later release wrote
+// this" error, so every reader that asks whether a later release wrote
+// what it refuses asks errors.Is(err, ErrNewer), of a manifest too.
+func Later(err error) error { return WithWay(&laterError{err: err}, NewerWayOn) }
+
+// laterError is Later's refusal, without its way on.
+type laterError struct{ err error }
+
+func (e *laterError) Error() string { return e.err.Error() }
+
+// Unwrap returns err and ErrNewer.
+func (e *laterError) Unwrap() []error { return []error{e.err, ErrNewer} }
+
 // Check returns nil when mark, the marker what records, is Mark. It returns
 // Refusal(what) for no marker, and the refusal of a later floor (ErrNewer)
 // for any other.

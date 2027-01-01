@@ -4031,12 +4031,16 @@ func previousManifestReadError(bucket, prefix string, err error) error {
 		return fmt.Errorf("sync refused: %w. Rerun with --force to upload every file as a full version that doesn't "+
 			"build on it", err)
 	}
-	way := "Fix the access or the damaged manifest, or rerun with --force to upload everything as a new full version"
+	way := " Fix the access or the damaged manifest, or rerun with --force to upload everything as a new full version"
 	if u := (*manifest.UnreadableManifestsError)(nil); errors.As(err, &u) { // #1849
-		way = unreadableManifestsWay(u, "sync to this prefix")
+		way = " " + unreadableManifestsWay(u, "sync to this prefix")
+	} else if floor.Refused(err) {
+		// #3166 review round 10, rule H: the format floor's refusal gives
+		// its way on, and the access is not at fault.
+		way = ""
 	}
 	return fmt.Errorf("cannot read the previous sync state under s3://%s/%s: %w. "+
-		"Refusing to treat it as a first sync: that would re-upload everything as a new chain and hide the problem. %s",
+		"Refusing to treat it as a first sync: that would re-upload everything as a new chain and hide the problem.%s",
 		bucket, prefix, err, way)
 }
 
@@ -4048,7 +4052,8 @@ func previousManifestReadError(bucket, prefix string, err error) error {
 // Both sync and a ghostship cycle named that full version.
 //
 // The way is to make each manifest readable. One a newer cargoship wrote
-// (manifest.ErrNeedsNewerCargoship) isn't damaged, so its way is that
+// (floor.ErrNewer, a later format's included since #3166 review round 10,
+// rule G) isn't damaged, so its way is that
 // cargoship, not its removal (#1849 review). One that can't be repaired can
 // be removed by hand. That gives up its version and, as the review found,
 // every later version that builds on it, since none of them restores
@@ -4078,7 +4083,7 @@ func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) 
 	var others int
 	var givesUp, mayGiveUp waysNamed
 	for _, m := range u.Manifests {
-		if errors.Is(m.Err, manifest.ErrNeedsNewerCargoship) {
+		if errors.Is(m.Err, floor.ErrNewer) {
 			newer = append(newer, m.UploadID)
 			continue
 		}

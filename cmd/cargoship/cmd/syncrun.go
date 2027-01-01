@@ -4131,7 +4131,7 @@ func ownChunks(v *syncParent, entry *manifest.Manifest, recorded map[string][]st
 // version. #3166 review round 2: not for a record the format floor refuses,
 // which fails the cycle, as refusedCacheRecords fails it first.
 func unusableRewrites(p syncRunParams, err error) (cachedParentCheck, error) {
-	if floorRefused(err) {
+	if floor.Refused(err) {
 		return cachedParentCheck{}, cacheFloorRefusal(p, err)
 	}
 	cause := fmt.Sprintf("the record of the versions this writer found rewritten since it cached them, and "+
@@ -4741,7 +4741,7 @@ func refusedCacheRecords(p syncRunParams) error {
 	_, rewrites := p.manifestCache.LoadRewrites(k)
 	var refused []error
 	for _, err := range []error{entry, asWritten, pending, scan, rewrites} {
-		if floorRefused(err) {
+		if floor.Refused(err) {
 			refused = append(refused, err)
 		}
 	}
@@ -4783,16 +4783,30 @@ func cacheFloorRefusal(p syncRunParams, err error) error {
 		dir = "the manifest cache directory, " + agentPath(p.manifestCache.Dir())
 	}
 	force := fleetForceSync(p, "for a new full version of the dataset")
+	uploads := belowUploadsStep(p)
 	if newer == 0 {
-		return fmt.Errorf("%w. To go on with this release, move each file named here out of %s; then %s", refused,
-			dir, force)
+		return fmt.Errorf("%w. To go on with this release, move each file named here out of %s. %s. Then %s", refused,
+			dir, uploads, force)
 	}
 	// #3166 review round 8: a later release's record refuses every cycle
 	// of this release, --force too, until cargoship is upgraded, as its
 	// refusal says. The step for the others comes after that.
 	return fmt.Errorf("%w. After upgrading, move the %s named here as written by a release before %s, which no "+
-		"later release reads either, out of %s; then %s", refused, plural(below, "file", "files"), floor.Release, dir,
-		force)
+		"later release reads either, out of %s. %s. Then %s", refused, plural(below, "file", "files"), floor.Release,
+		dir, uploads, force)
+}
+
+// belowUploadsStep is the step of cacheFloorRefusal's way on for the uploads
+// a release before v0.58.0 stored under p's prefix, which it doesn't list,
+// as it reads nothing in S3 before it refuses (#3166 review round 10). The
+// full version `cargoship sync --force` stores goes past them, a new dataset
+// when it can't read them, but every cycle after it of a writer that may
+// list the manifests there is refused while one can't be read
+// (unreadableManifestsWay), so they go first, with that release.
+func belowUploadsStep(p syncRunParams) string {
+	return fmt.Sprintf("If s3://%s/%s still holds uploads a release before %s stored, remove each with that release's "+
+		"`cargoship delete` too, after restoring what you need from it with that release: a cycle that may list the "+
+		"manifests there is refused while one can't be read", p.bucket, p.prefix, floor.Release)
 }
 
 // refusedCacheEntry is the refusal of p's manifest cache entry that one of
@@ -4806,7 +4820,7 @@ func cacheFloorRefusal(p syncRunParams, err error) error {
 // such an entry first. nil when none does, and the full sync goes on.
 func refusedCacheEntry(p syncRunParams, errs ...error) error {
 	for _, e := range errs {
-		if floorRefused(e) {
+		if floor.Refused(e) {
 			return cacheFloorRefusal(p, e)
 		}
 	}

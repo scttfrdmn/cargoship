@@ -217,7 +217,7 @@ func (s *Store) UpdateLastScan(k Key, update func(cur LastScan, ok bool) (LastSc
 	}()
 	cur, ok, lerr := s.LoadLastScan(k)
 	switch {
-	case errors.Is(lerr, floor.ErrBelow) || errors.Is(lerr, floor.ErrNewer):
+	case floor.Refused(lerr):
 		return lerr
 	case lerr != nil:
 		cur, ok = LastScan{}, false

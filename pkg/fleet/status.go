@@ -54,18 +54,33 @@ func (e *UnreadableHeartbeatsError) Error() string {
 		parts = append(parts, fmt.Sprintf("%s: %s", ids[i], text))
 	}
 	hint := " (a fleet with a KMS key needs kms:Decrypt on it to read them)"
-	if e.floorOnly() {
+	switch {
+	case e.floorOnly():
 		hint = "" // #3166: each was read, and is refused for what wrote it
+	case e.floorAny():
+		// #3166 review round 10, rule H: not of those the floor refused.
+		hint = " (a fleet with a KMS key needs kms:Decrypt on it to read those the format floor didn't refuse)"
 	}
 	return fmt.Sprintf("could not read the heartbeat of %d writer(s)%s: %s", len(ids), hint,
 		strings.Join(append(parts, after...), "; "))
 }
 
-// floorOnly reports whether every heartbeat e names was refused by the
-// format floor (#3166): floor.ErrBelow or floor.ErrNewer.
+// floorAny reports whether the format floor refused a heartbeat e names
+// (#3166): floor.ErrBelow or floor.ErrNewer.
+func (e *UnreadableHeartbeatsError) floorAny() bool {
+	for _, err := range e.Writers {
+		if floor.Refused(err) {
+			return true
+		}
+	}
+	return false
+}
+
+// floorOnly reports whether the format floor refused every heartbeat e
+// names.
 func (e *UnreadableHeartbeatsError) floorOnly() bool {
 	for _, err := range e.Writers {
-		if !errors.Is(err, floor.ErrBelow) && !errors.Is(err, floor.ErrNewer) {
+		if !floor.Refused(err) {
 			return false
 		}
 	}

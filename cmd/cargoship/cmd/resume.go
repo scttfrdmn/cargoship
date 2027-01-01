@@ -533,7 +533,7 @@ func cleanedStatesResult(count int, kind string, err error) error {
 	case errors.Is(err, resume.ErrNotRemoved):
 		termsafe.Printf("⚠️  Removed %d %s upload state(s), but not all\n", count, kind)
 		return fmt.Errorf("resume clean: %w", err)
-	case floorRefused(err):
+	case floor.Refused(err):
 		termsafe.Printf("⚠️  Removed %d %s upload state(s), and left each state and parent snapshot the format floor "+
 			"refused\n", count, kind)
 		return fmt.Errorf("resume clean: %w", err)
@@ -1401,9 +1401,15 @@ func judgeResumedVersion(ctx context.Context, warn io.Writer, client *s3.Client,
 				"this upload's\n", id, role.name, err)
 			return judgedVersion{}, nil
 		case err != nil:
+			// #3166 review round 10, rule H: fixing it is no way on from a
+			// manifest the format floor refuses, whose refusal gives its own.
+			fix := "fix it and retry, or "
+			if floor.Refused(err) {
+				fix = ""
+			}
 			return judgedVersion{}, fmt.Errorf("upload refused: read the manifest of upload %s, %s: %w. Until it can be "+
-				"read, a version built on it might not restore the files it doesn't change; fix it and retry, or %s", id,
-				role.name, err, way.full())
+				"read, a version built on it might not restore the files it doesn't change; %s%s", id, role.name, err,
+				fix, way.full())
 		}
 	}
 	if err := refuseIncrementalDowngrade(prev, state.KMSKeyID, state.EncryptManifest, way); err != nil {
@@ -1501,7 +1507,7 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 	saved, err := resume.LoadParentSnapshot(state.UploadID)
 	var why string
 	switch {
-	case floorRefused(err): // #3166 review round 4: a refusal, as keepResumedState's, not one to take anew
+	case floor.Refused(err): // #3166 review round 4: a refusal, as keepResumedState's, not one to take anew
 		return nil, fmt.Errorf("can't resume upload %s: %w", state.UploadID, resume.ParentSnapshotFloorRefusal(state.UploadID, err))
 	case err != nil:
 		// #1625 review: it failed every resume of the upload the same way.
@@ -2145,10 +2151,10 @@ func keepResumedState(w io.Writer, st *resume.UploadState) error {
 	// whose parent snapshot it refuses, which the resume reads
 	// (resumedParent), before this, its first write: the resume warned of
 	// the snapshot as one it couldn't read, and saved a new one over it.
-	if _, err := resume.LoadState(st.UploadID); floorRefused(err) {
+	if _, err := resume.LoadState(st.UploadID); floor.Refused(err) {
 		return fmt.Errorf("can't resume upload %s: %w", st.UploadID, resume.FloorRefusal(st.UploadID, err))
 	}
-	if _, err := resume.LoadParentSnapshot(st.UploadID); floorRefused(err) {
+	if _, err := resume.LoadParentSnapshot(st.UploadID); floor.Refused(err) {
 		return fmt.Errorf("can't resume upload %s: %w", st.UploadID, resume.ParentSnapshotFloorRefusal(st.UploadID, err))
 	}
 	if err := resume.SaveState(st); err != nil {

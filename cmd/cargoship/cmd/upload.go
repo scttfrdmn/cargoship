@@ -1323,6 +1323,11 @@ Examples:
 				datasetID, versionOrdinal, heads = versionFromHead(ctx, cmd.ErrOrStderr(), plan, func(lctx context.Context) ([]*manifest.Manifest, error) {
 					return manifest.ListAllManifestsWithDecryption(lctx, guarded.s3, guarded.kmsClient(), guarded.bucket, guarded.prefix)
 				})
+				// #3166 review round 10: nor past a manifest the format floor
+				// refuses, which may be one, as sync is refused on it.
+				if err := refuseFloorUnread(heads.unread); err != nil {
+					return err
+				}
 				// #1652 review: and so no weaker than any version it follows as
 				// HEAD, nor than a manifest that can't be read, which may be one.
 				if resumed == nil {
@@ -3169,12 +3174,16 @@ func versionFromHead(ctx context.Context, warn io.Writer, plan *incrementalPlan,
 	switch {
 	case errors.As(err, &unreadable):
 		// The rest were read; one of these could be a newer version.
-		_, _ = fmt.Fprintf(warn, "⚠️  %d manifest(s) under the destination can't be read, so this version's number "+
-			"may repeat one of theirs: %v\n", len(unreadable.Manifests), err)
 		for _, u := range unreadable.Manifests {
 			if u.UploadID != plan.prevUploadID {
 				heads.unread = append(heads.unread, u)
 			}
+		}
+		// #3166 review round 10: one the format floor refuses is
+		// refuseFloorUnread's refusal, not a warning.
+		if !slices.ContainsFunc(heads.unread, func(u manifest.UnreadableManifest) bool { return floor.Refused(u.Err) }) {
+			_, _ = fmt.Fprintf(warn, "⚠️  %d manifest(s) under the destination can't be read, so this version's number "+
+				"may repeat one of theirs: %v\n", len(unreadable.Manifests), err)
 		}
 	case err != nil:
 		_, _ = fmt.Fprintf(warn, "⚠️  the destination's versions can't be listed (%v), so this upload is numbered %d, "+
@@ -4181,6 +4190,44 @@ func refuseHeadDowngrade(heads []*manifest.Manifest, prevUploadID, kmsKeyID stri
 	return nil
 }
 
+// refuseFloorUnread is `upload --incremental`'s refusal of the manifests
+// under the destination, unread, that the format floor refuses (#3166
+// review round 10): any may be a version of this dataset that the upload
+// would follow as its newest, and sync is refused on them
+// (unreadableManifestsWay). versionFromHead warned of them, and the upload
+// went on, or refuseUnreadHeadDowngrade refused it as a usage error, exit 2,
+// saying to make the manifest readable. Each refusal gives its way on, once
+// (floor.Join); this adds the step before the next run, as sync's does.
+func refuseFloorUnread(unread []manifest.UnreadableManifest) error {
+	var refused []error
+	var below []string
+	for _, u := range unread {
+		if !floor.Refused(u.Err) {
+			continue
+		}
+		refused = append(refused, fmt.Errorf("upload %s: %w", u.UploadID, u.Err))
+		if errors.Is(u.Err, floor.ErrBelow) {
+			below = append(below, u.UploadID)
+		}
+	}
+	if len(refused) == 0 {
+		return nil
+	}
+	step := ""
+	if len(below) > 0 {
+		what := "the upload"
+		if len(below) > 1 {
+			what = "each such upload"
+		}
+		step = fmt.Sprintf("\nA release before %s wrote the manifest of %s: before the next `cargoship upload "+
+			"--incremental` to this destination, also remove %s with that release's `cargoship delete`", floor.Release,
+			uploadsNamed(below), what)
+	}
+	return fmt.Errorf("upload refused: %d manifest(s) under the destination can't be read, and any of them may be a "+
+		"version of this dataset that this upload would follow as its newest:\n%w%s", len(refused),
+		floor.Join(refused...), step)
+}
+
 // refuseUnreadHeadDowngrade is refuseHeadDowngrade for the manifests under
 // the destination that couldn't be read (datasetHeads.unread, #1652 review):
 // any may be a version the new one follows as HEAD, an encrypted manifest
@@ -4432,8 +4479,14 @@ func judgeIncrementalParentRead(ctx context.Context, store syncManifestStore, pr
 		return nil, fmt.Errorf("upload refused: %w. %s; or, to back up this source now, %s", err, rootedReadWays(rr),
 			rootedFullNow)
 	}
+	// #3166 review round 10, rule H: fixing it is no way on from a version
+	// the format floor refuses, whose refusal gives its own.
+	fix := "fix it and retry, or "
+	if floor.Refused(err) {
+		fix = ""
+	}
 	return nil, fmt.Errorf("upload refused: %w. Until that is fixed, a version built on it might not restore the files it "+
-		"doesn't change; fix it and retry, or %s", err, way.full())
+		"doesn't change; %s%s", err, fix, way.full())
 }
 
 // uploadManifestExists reports whether upload uploadID has a final manifest,

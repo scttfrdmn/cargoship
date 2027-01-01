@@ -146,8 +146,14 @@ func releasedManifests(t *testing.T) map[string][]byte {
 // which it says once. exact, when not "", is the whole text it must be.
 func requireFloorRefusal(t *testing.T, err error, exact string) {
 	t.Helper()
+	requireFloorRefusalOf(t, err, exact, floor.ManifestRefusal("manifest").Error())
+}
+
+// requireFloorRefusalOf is requireFloorRefusal of a refusal that ends with
+// want: a partial manifest's gives its own way on (#3166 review round 10).
+func requireFloorRefusalOf(t *testing.T, err error, exact, want string) {
+	t.Helper()
 	require.Error(t, err)
-	want := floor.ManifestRefusal("manifest").Error()
 	assert.True(t, errors.Is(err, floor.ErrBelow), "%v", err)
 	assert.False(t, errors.Is(err, ErrNeedsNewerCargoship), "%v", err)
 	assert.True(t, strings.HasSuffix(err.Error(), want), "%v", err)
@@ -182,6 +188,9 @@ func TestFloor_EachManifestReaderRefusesOneV057Wrote(t *testing.T) {
 		name string
 		// exact is the whole refusal, where the reader adds nothing to it.
 		exact string
+		// partial is a reader of a partial manifest, whose way on is
+		// floor.PartialManifestWayOn (#3166 review round 10).
+		partial bool
 		// read writes the manifest, as v0.57.0 did when v057 is set, and
 		// reads it back with the reader under test.
 		read func(t *testing.T, v057 bool) (*Manifest, error)
@@ -256,7 +265,7 @@ func TestFloor_EachManifestReaderRefusesOneV057Wrote(t *testing.T) {
 					DownloadOptions{RootedLocation: true})
 				return got, err
 			}},
-		{name: "a partial manifest, DownloadPartialManifestFromS3",
+		{name: "a partial manifest, DownloadPartialManifestFromS3", partial: true,
 			read: func(t *testing.T, v057 bool) (*Manifest, error) {
 				store := &noConditionalStore{objects: map[string][]byte{}}
 				data, err := partialSnapshot(t, floorManifest(false), v057).Compressed()
@@ -290,7 +299,7 @@ func TestFloor_EachManifestReaderRefusesOneV057Wrote(t *testing.T) {
 				}
 				return DecryptManifestObject(ctx, k, store.objects[key(EncryptedManifestFileNameGZ)], true, floorUploadID)
 			}},
-		{name: "an encrypted partial manifest, DownloadPartialManifestFromS3WithDecryption",
+		{name: "an encrypted partial manifest, DownloadPartialManifestFromS3WithDecryption", partial: true,
 			read: func(t *testing.T, v057 bool) (*Manifest, error) {
 				store := &noConditionalStore{objects: map[string][]byte{}}
 				k := &fakeKMS{}
@@ -304,7 +313,15 @@ func TestFloor_EachManifestReaderRefusesOneV057Wrote(t *testing.T) {
 			t.Run("as v0.57.0 wrote it", func(t *testing.T) {
 				m, err := tc.read(t, true)
 				assert.Nil(t, m)
-				requireFloorRefusal(t, err, tc.exact)
+				want := floor.ManifestRefusal("manifest")
+				if tc.partial {
+					want = floor.PartialManifestRefusal(want)
+				}
+				requireFloorRefusalOf(t, err, tc.exact, want.Error())
+				if tc.partial {
+					assert.NotContains(t, err.Error(), floor.ManifestWayOn, "an interrupted upload has no final "+
+						"manifest to restore")
+				}
 			})
 			t.Run("as this build writes it", func(t *testing.T) {
 				m, err := tc.read(t, false)

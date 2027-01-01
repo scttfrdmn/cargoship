@@ -181,11 +181,14 @@ func TestFloorRefusals_ACacheGivesEachRecordItsWayOn(t *testing.T) {
 		// #3166 review round 8, item 4: the later release's record refuses
 		// every cycle of this release, --force too, so the move and the
 		// --force come after the upgrade, which its refusal states, once.
+		// Round 10: and the step for the uploads that release stored,
+		// before the --force, whose next cycle is refused while one is left.
 		assert.Contains(t, msg, ". After upgrading, move the file named here as written by a release before v0.58.0, "+
 			"which no later release reads either, out of the manifest cache directory, "+agentPath(store.Dir())+
-			"; then run `")
+			". If s3://"+p.bucket+"/"+p.prefix+" still holds uploads a release before v0.58.0 stored, remove each "+
+			"with that release's `cargoship delete` too")
 		assert.Contains(t, msg, "cargoship sync --force")
-		floortest.AssertEachWayOnOnce(t, msg, "upgrade cargoship", "; then run `")
+		floortest.AssertEachWayOnOnce(t, msg, "upgrade cargoship", ". Then run `", "that release's `cargoship delete`")
 		assert.Less(t, strings.Index(msg, "upgrade cargoship"), strings.Index(msg, "After upgrading, move"))
 		assert.NotContains(t, msg, "To go on", "no way on this release can't complete")
 		assert.NotContains(t, msg, manifestWayOn)
@@ -197,9 +200,10 @@ func TestFloorRefusals_ACacheGivesEachRecordItsWayOn(t *testing.T) {
 		require.ErrorIs(t, err, floor.ErrBelow)
 		msg := err.Error()
 		assert.Contains(t, msg, file+": "+floor.Message+". To go on with this release, move each file named here "+
-			"out of the directory it is in; then run `")
+			"out of the directory it is in. If s3://b/writers/w1 still holds uploads a release before v0.58.0 "+
+			"stored, remove each with that release's `cargoship delete` too")
 		assert.Contains(t, msg, "cargoship sync --force")
-		floortest.AssertEachWayOnOnce(t, msg, "; then run `")
+		floortest.AssertEachWayOnOnce(t, msg, ". Then run `", "that release's `cargoship delete`")
 	})
 }
 

@@ -161,7 +161,7 @@ func (p *configPuller) baseline() (ref *configReference, fallback *adoptedConfig
 		b.Version, p.store.Path(p.control(), p.writerID))
 	cfg, _, pErr := unmarshalGhostshipConfig(b.Config)
 	switch {
-	case floorRefused(pErr):
+	case floor.Refused(pErr):
 		return nil, nil, "", p.floorBaseline(what, pErr)
 	case pErr != nil:
 		return nil, nil, "", p.untrustedBaseline(fmt.Errorf("%s: %w", what, pErr))

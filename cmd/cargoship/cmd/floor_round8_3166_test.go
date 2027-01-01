@@ -65,7 +65,7 @@ func TestFloorRefusals_ACacheOfTwoLaterReleasesRecordsAndOneBefore(t *testing.T)
 				return
 			}
 			require.ErrorIs(t, err, floor.ErrBelow)
-			floortest.AssertEachWayOnOnce(t, msg, "; then run `")
+			floortest.AssertEachWayOnOnce(t, msg, ". Then run `") // round 10: a sentence of its own
 			assert.Less(t, strings.Index(msg, upgrade3166), strings.Index(msg, "After upgrading, move the file named "+
 				"here as written by a release before v0.58.0"), "the upgrade, then the move")
 		})

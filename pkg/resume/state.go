@@ -424,7 +424,7 @@ func (e floorWayError) Unwrap() error { return e.error }
 // floorRefusalAt is floorRefusalOf of file, the file of upload uploadID
 // that err, its read, refused; nil when err isn't the floor's refusal.
 func floorRefusalAt(uploadID string, err error, file, with string) error {
-	if !errors.Is(err, floor.ErrNewer) && !errors.Is(err, floor.ErrBelow) {
+	if !floor.Refused(err) {
 		return nil
 	}
 	if errors.As(err, new(floorWayError)) {

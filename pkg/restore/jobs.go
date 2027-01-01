@@ -232,7 +232,7 @@ func (e *UnreadableJobsError) text(name func(string) string) string {
 	descs := make([]string, len(e.Files), len(e.Files)+len(after))
 	for i, f := range e.Files {
 		descs[i] = f.describe(name)
-		if floorRefused(f.Err) {
+		if floor.Refused(f.Err) {
 			descs[i] = name(refusals[i]) // #3166: it names the job and its file
 		}
 	}
@@ -245,11 +245,6 @@ func (e *UnreadableJobsError) text(name func(string) string) string {
 	return fmt.Sprintf("%d restore jobs can't be read. %s", len(e.Files), strings.Join(descs, ". "))
 }
 
-// floorRefused reports whether err is the format floor's refusal (#3166).
-func floorRefused(err error) bool {
-	return errors.Is(err, floor.ErrBelow) || errors.Is(err, floor.ErrNewer)
-}
-
 // describe says why f can't be read and what to do, with its ID, its path
 // and its error as name returns them. Only a torn file is blamed on a torn
 // write, with advice to remove it once its restore is saved again (#3006
@@ -258,7 +253,7 @@ func floorRefused(err error) bool {
 // it, and its retrieval paid for again.
 func (f UnreadableJob) describe(name func(string) string) string {
 	why := name(fmt.Sprint(f.Err))
-	if floorRefused(f.Err) {
+	if floor.Refused(f.Err) {
 		return why // #3166: it names the job and its file
 	}
 	if !f.Torn {

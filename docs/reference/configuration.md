@@ -244,8 +244,9 @@ the file, with the floor's fact and the way on from it:
 top-level line `format_floor: v0.58` to it``. `config --validate` and `config --show`
 report it the same way, exit `1`: it is a file an older release read, not the
 mistake in a file that exits `2`. Add the line at the top of the file
-(`cargoship config --edit` opens it), or write the file again with
-`cargoship setup`. Any value but `v0.58` is a later release's floor, refused,
+(`cargoship config --edit` opens it). `cargoship setup` refuses such a file,
+as it refuses any configuration it can't read, so add the line before you run
+it. Any value but `v0.58` is a later release's floor, refused,
 exit `1`, with `written by a later release than this one; upgrade cargoship to
 read it`.
 

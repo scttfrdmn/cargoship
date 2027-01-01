@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
@@ -706,7 +707,7 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 func validationRefused(err error, warnings []string, then string) error {
 	termsafe.Printf("❌ %v\n\n", err)
 	printValidationSummary([]string{err.Error()}, warnings)
-	if floorRefused(err) {
+	if floor.Refused(err) {
 		return fmt.Errorf("configuration validation failed: %w%s", err, then)
 	}
 	return fmt.Errorf("%w: configuration validation failed: %w%s", ErrUsage, err, then)
@@ -815,7 +816,7 @@ func readShownConfig(manager *config.Manager) (shownConfig, error) {
 		if configFile != "" {
 			edit, validate = edit+" --file "+configFile, validate+" --file "+configFile
 		}
-		if floorRefused(err) { // #3166: exit 1, as every command's refusal of the file
+		if floor.Refused(err) { // #3166: exit 1, as every command's refusal of the file
 			return shownConfig{}, fmt.Errorf("%w; %s", err, refusedBy(configFile))
 		}
 		return shownConfig{}, fmt.Errorf("%w: %w; %s: fix it ('%s' opens it), and see '%s'", ErrUsage, err,

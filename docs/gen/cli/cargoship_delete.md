@@ -68,6 +68,15 @@ prefix it is read under with a leading slash is refused, as its keys name
 the original's objects under /PREFIX/uploads/&lt;id&gt;/
 (https://github.com/scttfrdmn/cargoship/issues/2514).
 
+A manifest a later release wrote (its format floor, or a format feature this
+release doesn't know) is refused whatever the flags, and the refusal says to
+upgrade cargoship: the upload's own, final or partial, one in the version
+chain it builds on, and one under the prefix, which may build on it.
+--allow-unreadable and --allow-dependents don't get past it. One a release
+before v0.58.0 wrote is refused with the way on from it, and, as another
+manifest that can't be read, --allow-unreadable goes past it where it goes
+past one (https://github.com/scttfrdmn/cargoship/issues/3166).
+
 A run that stopped before it saved any manifest (a sync that was interrupted
 or crashed, a failed ghostship cycle) leaves only its objects under
 uploads/&lt;id&gt;/. Delete finds them by
@@ -365,7 +374,7 @@ cargoship delete [s3://bucket/prefix/uploads/upload-id] [flags]
       --allow-outside-objects        Also delete the objects the manifest names outside the upload's own uploads/<id>/, which delete otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>, and a chunk at the key a balance before #1637 stored it at outside every upload root. Check the manifest is genuine first: a planted one can name any object of the bucket. Never deletes another upload's, whose manifest is stored in its root, nor any object in another upload root, uploads/<id>/, whatever the segment (#2781): those are left in place
       --allow-relocated              Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed
       --allow-undated-replacement    Delete the upload even though delete can't store again, with the time --as-of counts it from, a full version (sync --force) that counts from the upload's time: one whose manifest is encrypted (--encrypt-manifest), at a key a release before v0.44.0 wrote, changed since delete read it, or whose write S3 refuses. --as-of, and dataset diff with a date, then count that version from its own time, which may be behind, so a date before the upload can take it, or a version built on it (#3053)
-      --allow-unreadable             Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/; for a version whose chain can't be read, judge its manifest by its own data alone
+      --allow-unreadable             Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/; for a version whose chain can't be read, judge its manifest by its own data alone. None of these goes past a manifest a later release wrote, which is refused whatever the flags (#3166)
   -b, --bucket string                S3 bucket name (or provide S3 URL as argument)
       --dry-run                      Show what would be deleted without actually deleting
   -h, --help                         help for delete

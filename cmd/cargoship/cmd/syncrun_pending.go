@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go/middleware"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -180,7 +181,7 @@ type pendingSettle struct {
 // refuses, which fails the cycle, as refusedCacheRecords fails it first.
 func unreadPending(p syncRunParams, prev previousManifestResolution, err error) (
 	previousManifestResolution, pendingSettle, error) {
-	if floorRefused(err) {
+	if floor.Refused(err) {
 		return prev, pendingSettle{}, cacheFloorRefusal(p, err)
 	}
 	return prev, pendingSettle{warning: fmt.Sprintf("%v. Remove it: until then, a version a cycle couldn't confirm "+

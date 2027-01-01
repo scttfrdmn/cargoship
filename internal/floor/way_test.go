@@ -46,7 +46,7 @@ func TestList(t *testing.T) {
 	newer := func(id string) error { return Check(id, "v0.59") }
 	other := errors.New("damaged")
 	unique := WithWay(Refusal("state u"), "its file is f, which `cargoship resume clean u` removes")
-	laterFormat := func(id string) error { return WithWay(fmt.Errorf("%s: needs a newer cargoship", id), NewerWayOn) }
+	laterFormat := func(id string) error { return Later(fmt.Errorf("%s: needs a newer cargoship", id)) }
 	for _, tc := range []struct {
 		name         string
 		items        []error
@@ -62,8 +62,8 @@ func TestList(t *testing.T) {
 		{"one named, one counted", []error{below("a"), below("b")}, 1, []string{"a: manifest: " + Message},
 			[]string{"for each one a release before v0.58.0 wrote: " + ManifestWayOn}},
 		// #3166 review round 9: a later release's manifest, which a format
-		// feature this release doesn't know marks, isn't ErrNewer, and its
-		// way on is NewerWayOn.
+		// feature this release doesn't know marks, with its way on,
+		// NewerWayOn. Round 10, rule G: it is ErrNewer's (Later).
 		{"a later release's format, twice", []error{laterFormat("x"), laterFormat("y")}, 1,
 			[]string{"x: needs a newer cargoship"}, []string{"for each one a later release wrote: " + NewerWayOn}},
 		{"each its own, and a later release's twice", []error{unique, newer("x"), newer("y")}, 5,
@@ -105,5 +105,75 @@ func TestJoin(t *testing.T) {
 	}
 	if Join(nil, nil) != nil {
 		t.Error("Join of nils isn't nil")
+	}
+}
+
+// TestLater pins rule G (#3166 review round 10): a later release's refusal
+// found by other than the marker is ErrNewer's, and still the error it
+// wraps, with its text as it was and NewerWayOn once.
+func TestLater(t *testing.T) {
+	own := errors.New("this archive needs a newer cargoship")
+	err := Later(fmt.Errorf("%w: its manifest requires the format feature(s) \"x\"", own))
+	if !errors.Is(err, ErrNewer) || !errors.Is(err, own) || errors.Is(err, ErrBelow) {
+		t.Errorf("Later = %v: want ErrNewer and the error it wraps, not ErrBelow", err)
+	}
+	want := "this archive needs a newer cargoship: its manifest requires the format feature(s) \"x\"; " + NewerWayOn
+	if err.Error() != want || WayOn(err) != NewerWayOn || !Refused(err) {
+		t.Errorf("Later = %q (way on %q), want %q", err, WayOn(err), want)
+	}
+	if got := wroteIt(fmt.Errorf("manifest of u: %w", err)); got != "a later release wrote" {
+		t.Errorf("wroteIt = %q", got)
+	}
+}
+
+// TestRefused pins rule H's one predicate (#3166 review round 10): a
+// refusal of either floor, wrapped or joined, and nothing else.
+func TestRefused(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{ManifestRefusal("manifest"), true},
+		{Check("x", "v0.59"), true},
+		{Later(errors.New("needs a newer cargoship")), true},
+		{fmt.Errorf("read: %w", Check("x", "")), true},
+		{Join(errors.New("damaged"), Check("x", "v0.59")), true},
+		{errors.New("AccessDenied"), false},
+		{nil, false},
+	} {
+		if got := Refused(tc.err); got != tc.want {
+			t.Errorf("Refused(%v) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}
+
+// TestPartialManifestRefusal pins a partial manifest's way on (#3166
+// review round 10): one a release before v0.58.0 wrote is to finish or
+// delete the interrupted upload with that release, in place of a final
+// manifest's, once; a later release's keeps its way on, to upgrade.
+func TestPartialManifestRefusal(t *testing.T) {
+	below := PartialManifestRefusal(fmt.Errorf("decrypt partial manifest: %w", ManifestRefusal("manifest")))
+	want := "decrypt partial manifest: manifest: " + Message + "; " + PartialManifestWayOn
+	if below.Error() != want || WayOn(below) != PartialManifestWayOn || !errors.Is(below, ErrBelow) {
+		t.Errorf("PartialManifestRefusal = %q (way on %q), want %q", below, WayOn(below), want)
+	}
+	if strings.Contains(below.Error(), ManifestWayOn) {
+		t.Errorf("%q gives a final manifest's way on", below)
+	}
+	if Fact(below) != "decrypt partial manifest: manifest: "+Message {
+		t.Errorf("Fact = %q", Fact(below))
+	}
+	later := Later(errors.New("needs a newer cargoship"))
+	if got := PartialManifestRefusal(later); got != later {
+		t.Errorf("PartialManifestRefusal(later) = %v, want it as it is", got)
+	}
+	damaged := errors.New("damaged")
+	if got := PartialManifestRefusal(damaged); got != damaged {
+		t.Errorf("PartialManifestRefusal(damaged) = %v", got)
+	}
+	named, after := List([]error{below, below}, 2)
+	if len(named) != 2 || len(after) != 1 || after[0] != "for each one a release before v0.58.0 wrote: "+
+		PartialManifestWayOn {
+		t.Errorf("List = %q, %q", named, after)
 	}
 }

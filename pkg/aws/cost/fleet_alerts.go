@@ -86,10 +86,13 @@ func (m *Manager) NotifyUnreadableWriter(ctx context.Context, writerID string, r
 		writerID, threshold, readErr)
 	advice := "Give the monitor's identity s3:GetObject on writers/<id>/status.json and, for a fleet with a KMS key, " +
 		"kms:Decrypt on that key."
-	if way := floor.WayOn(readErr); way != "" {
+	if floor.Refused(readErr) { // #3166 review round 10, rule H: no access advice for it
 		what = fmt.Sprintf("the format floor refused writer %q's heartbeat, so it can't be checked against the %s "+
 			"threshold: %s", writerID, threshold, floor.Fact(readErr))
-		advice = strings.ToUpper(way[:1]) + way[1:] + "."
+		advice = "" // each heartbeat refusal gives its way on (fleet's heartbeatFloorRefusal)
+		if way := floor.WayOn(readErr); way != "" {
+			advice = strings.ToUpper(way[:1]) + way[1:] + "."
+		}
 	} else if !deniedAccess(readErr) {
 		advice = fmt.Sprintf("The read failed with %v, which isn't a permission refusal: check S3's health and the "+
 			"monitor's network, and whether it persists across passes.", readErr)
@@ -102,7 +105,7 @@ func (m *Manager) NotifyUnreadableWriter(ctx context.Context, writerID string, r
 		ProjectID:      writerID,
 		Description:    what,
 		StaleSeconds:   threshold.Seconds(),
-		Recommendation: advice + " Until it can read the heartbeat, a writer that stops isn't noticed.",
+		Recommendation: strings.TrimSpace(advice + " Until it can read the heartbeat, a writer that stops isn't noticed."),
 		ActionRequired: true,
 		condition:      conditionUnreadableWriter,
 	}

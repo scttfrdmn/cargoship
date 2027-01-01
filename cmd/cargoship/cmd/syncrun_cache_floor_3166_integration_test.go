@@ -137,7 +137,8 @@ func assertCacheFloorWay(t *testing.T, err error, p syncRunParams, path, mark st
 	assert.ErrorIs(t, err, floor.ErrBelow)
 	assert.Contains(t, err.Error(), path+": "+floor.Message, "the refusal names the record")
 	assert.Contains(t, err.Error(), "To go on with this release, move each file named here out of the manifest "+
-		"cache directory, "+p.manifestCache.Dir()+"; then run `")
+		"cache directory, "+p.manifestCache.Dir()+". If s3://") // #3166 review round 10: the uploads' step
+	assert.Contains(t, err.Error(), ". Then run `")
 	assert.Contains(t, err.Error(), "cargoship sync --force")
 }
 

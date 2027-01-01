@@ -79,7 +79,7 @@ func (c *cleanLocks) fresh(warn io.Writer, id string, qualifies func(*resume.Upl
 	switch {
 	case err == nil && qualifies(s):
 		return s
-	case floorRefused(err):
+	case floor.Refused(err):
 		c.refused = append(c.refused, resume.FloorRefusal(id, err))
 		if errors.Is(err, floor.ErrNewer) {
 			release = (*resume.UploadLock).Unlock

@@ -66,6 +66,15 @@ prefix it is read under with a leading slash is refused, as its keys name
 the original's objects under /PREFIX/uploads/<id>/
 (https://github.com/scttfrdmn/cargoship/issues/2514).
 
+A manifest a later release wrote (its format floor, or a format feature this
+release doesn't know) is refused whatever the flags, and the refusal says to
+upgrade cargoship: the upload's own, final or partial, one in the version
+chain it builds on, and one under the prefix, which may build on it.
+--allow-unreadable and --allow-dependents don't get past it. One a release
+before v0.58.0 wrote is refused with the way on from it, and, as another
+manifest that can't be read, --allow-unreadable goes past it where it goes
+past one (https://github.com/scttfrdmn/cargoship/issues/3166).
+
 A run that stopped before it saved any manifest (a sync that was interrupted
 or crashed, a failed ghostship cycle) leaves only its objects under
 uploads/<id>/. Delete finds them by
@@ -713,7 +722,9 @@ again deletes them with the version. Each listing is one LIST request per
 An interrupted upload (one with a partial manifest only) that builds on a
 version prune would remove, or names an object it would delete, stops the
 prune, in a dry run too: resume it, or delete it, first. So does one whose
-partial manifest can't be read; the refusal names the delete that removes it.
+partial manifest can't be read; the refusal names the delete that removes it,
+unless a later release wrote one of them: the way on from that one is to
+upgrade cargoship, and delete refuses while it is there.
 
 A dataset with a version whose manifest records a prefix with a leading
 slash, as a release before v0.44.0 recorded one for s3://BUCKET//PREFIX and

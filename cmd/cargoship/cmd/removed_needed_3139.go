@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -534,15 +535,37 @@ func (r removal) unjudgedRefusal(deleted int, unjudged []unjudgedUpload) error {
 	}
 	w := termsafe.Stderr()
 	var b strings.Builder
+	// #3166 review round 10: each way on from the format floor's refusals
+	// once (floor.List, rule F), and the advice to fix the read only for
+	// the others (rule H): what another release wrote that release reads.
+	errs := make([]error, len(unjudged))
+	refused := 0
+	for i, u := range unjudged {
+		errs[i] = u.err
+		if floor.Refused(u.err) {
+			refused++
+		}
+	}
+	named, after := floor.List(errs, len(errs))
 	then := "Fix what stops each read (s3:GetObject, or kms:Decrypt on its key), then run `cargoship verify --deep` " +
 		"on each version named here."
-	for _, u := range unjudged {
+	switch {
+	case refused == len(unjudged):
+		then = "Then run `cargoship verify --deep` on each version named here, with a release that reads it."
+	case refused > 0:
+		then = "Fix what stops the read of each one the format floor didn't refuse (s3:GetObject, or kms:Decrypt on its " +
+			"key); then run `cargoship verify --deep` on each version named here, with a release that reads it."
+	}
+	for i, u := range unjudged {
 		kind := ""
 		if u.partial {
 			kind = ", an interrupted upload"
 		}
 		_, _ = fmt.Fprintf(&b, "\n  - %s (%s)%s: %s", termsafe.LineFor(w, u.id),
-			termsafe.LineFor(w, uploadURL(r.bucket, r.prefix, u.id)), kind, termsafe.LineFor(w, fmt.Sprint(u.err)))
+			termsafe.LineFor(w, uploadURL(r.bucket, r.prefix, u.id)), kind, termsafe.LineFor(w, named[i]))
+	}
+	for _, a := range after {
+		_, _ = fmt.Fprintf(&b, "\n  %s.", strings.ToUpper(a[:1])+a[1:])
 	}
 	if slices.ContainsFunc(unjudged, func(u unjudgedUpload) bool {
 		return u.partial && !errors.Is(u.err, errPartialGone)

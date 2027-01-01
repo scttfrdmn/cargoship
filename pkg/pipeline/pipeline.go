@@ -318,7 +318,7 @@ func refusedLocalState(config *PipelineConfig) error {
 	if !config.UseRealS3 || !config.ResumeMode || config.ResumeUploadID == "" {
 		return nil
 	}
-	if _, err := resume.LoadState(config.ResumeUploadID); errors.Is(err, floor.ErrBelow) || errors.Is(err, floor.ErrNewer) {
+	if _, err := resume.LoadState(config.ResumeUploadID); floor.Refused(err) {
 		return fmt.Errorf("refusing to resume upload %s: %w", config.ResumeUploadID, err)
 	}
 	return nil
@@ -714,7 +714,7 @@ func (e *CompletedUploadError) Unwrap() error { return ErrUploadCompleted }
 // MarkErr it was a warning beside the upload found complete, and the run
 // exited 0. It isn't a *CompletedUploadError, so no caller takes it for one.
 func (e *CompletedUploadError) OrRefusal() error {
-	if !errors.Is(e.MarkErr, floor.ErrBelow) && !errors.Is(e.MarkErr, floor.ErrNewer) {
+	if !floor.Refused(e.MarkErr) {
 		return e
 	}
 	return fmt.Errorf("upload %s is stored (s3://%s/%s exists), but %w", e.UploadID, e.Bucket, e.Key, e.MarkErr)

@@ -148,7 +148,7 @@ The fact follows the name of what was refused, and then the way on from that
 kind, once; a refused read exits 1. A message that lists several refusals
 states each way on once: one that more than one of them gives, or one that
 a refusal it only counts gives, comes once after the list, as "for each one
-a release before v0.58.0 wrote:" and the way on. Only a manifest's way on is to restore the
+a release before v0.58.0 wrote:" and the way on. Only a final manifest's way on is to restore the
 data with that release and upload it again: "restore it with that release's
 signed binary (still downloadable), then upload it again". The release that
 wrote the data still reads it: its signed binary stays downloadable from the
@@ -157,19 +157,26 @@ kind's way on is in the table below.
 
 | What | The marker | Refused without it |
 |------|------------|--------------------|
-| A manifest: final, partial, and encrypted, once decrypted | `floor-v0.58` in `required_features` (and so in `format_features`) | Every read of it: restore, verify, info, sync's previous version, delete, prune, balance. The way on: restore it with that release's signed binary, then upload it again; before the next sync or agent cycle over its prefix, also remove its upload with that release's `cargoship delete` |
+| A manifest: final, and encrypted, once decrypted | `floor-v0.58` in `required_features` (and so in `format_features`) | Every read of it: restore, verify, info, sync's previous version, delete, prune, balance. The way on: restore it with that release's signed binary, then upload it again; before the next sync or agent cycle over its prefix, also remove its upload with that release's `cargoship delete` |
+| An interrupted upload's partial manifest, encrypted too | `floor-v0.58` in `required_features`, as a final manifest | Every read of it: `upload --resume`, `resume`, delete, prune. The upload has no final manifest to restore, so the way on: "finish the upload with that release's signed binary (still downloadable), with `cargoship upload --resume` or `cargoship resume <upload-id>`, or delete it with that release's `cargoship delete`". `cargoship delete --allow-unreadable` deletes every object under its `uploads/<id>/` too |
 | An encrypted manifest's envelope | `binding_version` 1 or later (identity binding, [#1426](https://github.com/scttfrdmn/cargoship/issues/1426)) | Before it is decrypted. The way on is a manifest's |
 | Resume state, the parent snapshot beside it | `"format_floor": "v0.58"` | `resume`, an upload that resumes, and `resume list` and `resume clean` (but `clean <id>`, which removes it), which list or clean the rest first, and a `resume clean` that reads it again under the upload's lock. Each names the state file. `upload` and `create`, which pass over it, warn of it. The way on: `cargoship resume clean <id>` removes it |
 | A restore job | `"format_floor": "v0.58"` | `restore jobs`, and a restore that continues a job. The way on: finish its restore with that release's signed binary, or remove the file |
-| The manifest cache: an entry, a pending version, a last scan, a rewrites record | `"format_floor": "v0.58"` | Every sync cycle, `--force` too, before it uploads or writes anything, the entry an agent before v0.52.0 kept under the watch path as written included, which the cycle no longer moves. For one a later release wrote, upgrade cargoship: until then it refuses every cycle, `--force` too. Then move each file the refusal names as written by a release before v0.58.0 out of the cache directory, and run the `cargoship sync --force` it gives |
+| The manifest cache: an entry, a pending version, a last scan, a rewrites record | `"format_floor": "v0.58"` | Every sync cycle, `--force` too, before it uploads or writes anything, the entry an agent before v0.52.0 kept under the watch path as written included, which the cycle no longer moves. For one a later release wrote, upgrade cargoship: until then it refuses every cycle, `--force` too. Then move each file the refusal names as written by a release before v0.58.0 out of the cache directory. If the prefix still holds uploads a release before v0.58.0 stored, remove each with that release's `cargoship delete` too, after restoring what you need from it with that release: a cycle that may list the manifests there is refused while one can't be read. Then run the `cargoship sync --force` the refusal gives |
 | A fleet heartbeat (`writers/<id>/status.json`) | `"format_floor": "v0.58"` | `fleet status`, `fleet monitor` and its alert, and the dashboard's Fleet view. `delete`'s live-writer check, which only warns, warns of it. Each names the heartbeat, with the way on: upgrade the writer's agent, or, for a later release's, cargoship. The Fleet view names five, by writer ID, and counts the rest, which `fleet status` names |
 | A config file (`.cargoship.yaml`) and a fleet config | the top-level line `format_floor: v0.58` | Every command that reads it. A config file that sets no key, as an empty one, needs none. The way on: add the line to it, a fleet config file given to `ghostship validate-config`, `sign-config` or `run --config` included. The signed config an agent pulls needs the line added, then to be signed again with `ghostship sign-config`, and published |
 | The fleet config an agent last adopted, saved in its baseline (`~/.cargoship/fleet-baseline/`) | the config's `format_floor: v0.58` | `ghostship run`, which names the baseline file: remove it, and the next pull adopts the signed config as a first adoption, with no rollback check against the removed one. `ghostship validate-config --baseline FILE` too: add the line to that local copy |
 
 A marker other than this release's is a later release's floor, refused with
-"written by a later release than this one; upgrade cargoship to read it". No
-refusal of what a later release wrote says to remove, move or clean it: the
-way on is to upgrade. A resume state and the parent snapshot beside it are
+"written by a later release than this one; upgrade cargoship to read it". So
+is a manifest that needs a format feature this release doesn't know, or is a
+newer major format version ("this archive needs a newer cargoship: …; upgrade
+cargoship to read it"). No refusal of what a later release wrote says to
+remove, move or clean it, or to fix access: the way on is to upgrade. No
+delete or prune deletes an upload, whatever its flags, while a later
+release's manifest is involved: the upload's own, final or partial, one in
+the chain it builds on, or one under its prefix, which may build on it.
+`--allow-unreadable` and `--allow-dependents` don't get past it. A resume state and the parent snapshot beside it are
 one unit, judged by the state file's floor. `resume clean`, an upload ID's
 included, keeps a later release's state with its parent snapshot, its lock
 file and its budget reservation, and fails; a state it removes goes with

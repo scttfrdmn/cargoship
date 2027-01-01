@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
@@ -1883,7 +1884,7 @@ func sweepOrphanedSnapshots(logger *slog.Logger) {
 		if e == nil {
 			continue
 		}
-		if floorRefused(e) { // #3166 review round 4: kept, and named by the floor
+		if floor.Refused(e) { // #3166 review round 4: kept, and named by the floor
 			logger.Warn("the format floor refused a parent snapshot no resume state is left for, so it is kept", "err", e)
 			continue
 		}

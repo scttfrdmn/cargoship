@@ -4031,9 +4031,10 @@ func selectOrdinal(members []*manifest.Manifest, datasetID string, n int) (*mani
 // unreadableSelected is dataset diff's refusal of a selector that names
 // upload id, whose manifest couldn't be read, err. #3166 review round 7:
 // the way on from one the format floor refused is its refusal's, a
-// manifest's, not to fix access (fixAccessWay).
+// manifest's, not to fix access (fixAccessWay). Round 10, rule H: and from
+// one a later release wrote (floor.Refused), whose refusal says to upgrade.
 func unreadableSelected(id string, err error) error {
-	if errors.Is(err, floor.ErrBelow) {
+	if floor.Refused(err) {
 		return fmt.Errorf("upload %s's manifest could not be read: %w", id, err)
 	}
 	return fmt.Errorf("upload %s's manifest could not be read (%v); fix access and retry", id, err)

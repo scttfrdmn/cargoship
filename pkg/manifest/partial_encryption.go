@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 )
@@ -113,13 +114,26 @@ func DecryptPartialManifestWithKey(ctx context.Context, kmsClient encryption.KMS
 	}
 	plain, keyID, err := encryption.DecryptManifestBytesWithKey(ctx, kmsClient, &sealed, partialIdentity(uploadID))
 	if err != nil {
-		return nil, "", fmt.Errorf("decrypt partial manifest: %w", err)
+		return nil, "", floor.PartialManifestRefusal(fmt.Errorf("decrypt partial manifest: %w", err))
 	}
 	m, err := parseManifestJSON(plain)
 	if err != nil {
-		return nil, "", err
+		return nil, "", floor.PartialManifestRefusal(err)
 	}
 	return m, keyID, nil
+}
+
+// parsePartialCompressed is FromJSONCompressed of data, a partial manifest:
+// the format floor's refusal of one a release before v0.58.0 wrote gives a
+// partial manifest's way on (floor.PartialManifestRefusal, #3166 review
+// round 10), as the interrupted upload it records has no final manifest to
+// restore.
+func parsePartialCompressed(data []byte) (*Manifest, error) {
+	m, err := FromJSONCompressed(data)
+	if err != nil {
+		return nil, floor.PartialManifestRefusal(err)
+	}
+	return m, nil
 }
 
 // DownloadPartialManifestFromS3WithDecryption loads the partial manifest of an
@@ -178,7 +192,7 @@ func DownloadRootedPartialManifestUnder(ctx context.Context, s3Client *s3.Client
 		if data, err = downloadS3Object(ctx, s3Client, bucket, root+PartialManifestFileNameGZ); err != nil {
 			return nil, fmt.Errorf("failed to download partial manifest from S3: %w", err)
 		}
-		if m, err = FromJSONCompressed(data); err != nil {
+		if m, err = parsePartialCompressed(data); err != nil {
 			return nil, err
 		}
 	}
@@ -247,7 +261,7 @@ func DownloadPartialManifestSealedUnder(ctx context.Context, s3Client *s3.Client
 			"(without --resume), and remove its resume state with `cargoship resume clean %s`",
 			ErrManifestDowngrade, uploadID, bucket, key, when, shellarg.Quote(uploadID))
 	}
-	m, err := FromJSONCompressed(data)
+	m, err := parsePartialCompressed(data)
 	if err != nil {
 		return nil, err
 	}

@@ -366,7 +366,9 @@ again deletes them with the version. Each listing is one LIST request per
 An interrupted upload (one with a partial manifest only) that builds on a
 version prune would remove, or names an object it would delete, stops the
 prune, in a dry run too: resume it, or delete it, first. So does one whose
-partial manifest can't be read; the refusal names the delete that removes it.
+partial manifest can't be read; the refusal names the delete that removes it,
+unless a later release wrote one of them: the way on from that one is to
+upgrade cargoship, and delete refuses while it is there.
 
 A dataset with a version whose manifest records a prefix with a leading
 slash, as a release before v0.44.0 recorded one for s3://BUCKET//PREFIX and

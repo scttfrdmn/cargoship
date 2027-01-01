@@ -118,8 +118,12 @@ func NewDeleteCmd() *cobra.Command {
 				if err == nil {
 					interrupted = &st
 					if st.unreadable != nil { // #1714
+						// #3166 review round 10: the fact alone, of a
+						// refusal by the format floor too, whose way on
+						// this delete doesn't take.
 						termsafe.Printf("   No final manifest: upload %s was interrupted, and its partial manifest can't be read (%v); "+
-							"--allow-unreadable is set, so every object under its uploads/%s/ is deleted\n", uploadID, st.unreadable, uploadID)
+							"--allow-unreadable is set, so every object under its uploads/%s/ is deleted\n", uploadID,
+							floor.Fact(st.unreadable), uploadID)
 						// #2511 review, N4: nor does it say whether it
 						// records "/p", so the rooted root isn't looked at.
 						// #2545: nor whether it was one to s3://b//p/.
@@ -1129,7 +1133,8 @@ func NewDeleteCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&allowUnreadable, "allow-unreadable", false,
 		"Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); "+
 			"for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/; "+
-			"for a version whose chain can't be read, judge its manifest by its own data alone")
+			"for a version whose chain can't be read, judge its manifest by its own data alone. None of these goes past a "+
+			"manifest a later release wrote, which is refused whatever the flags (#3166)")
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #2653
 	addTrustManifestKeyFlag(cmd, &trustKeys)            // #2653
 	cmd.Flags().BoolVar(&allowOutside, "allow-outside-objects", false,
@@ -2723,18 +2728,29 @@ func judgeDeleteTarget(ctx context.Context, warn io.Writer, s3Client *s3.Client,
 		_, _ = fmt.Fprintf(warn, "⚠️  upload %s links into another dataset (%v), so its manifest is judged by its own "+
 			"data alone\n", m.UploadID, err)
 		chain = []*manifest.Manifest{m}
+	case errors.Is(err, floor.ErrNewer):
+		// #3166 review round 10, rule A: a later release's version is
+		// refused whatever the flags, and its refusal says to upgrade.
+		return fmt.Errorf("refusing to delete upload %s, so nothing was deleted: delete judges its manifest as a read "+
+			"does, by the version chain it builds on, and that chain can't be read: %w", m.UploadID, err)
 	case allowUnreadable:
 		// #2663 review round 5, B7: consent, as for an upload whose own
 		// manifest can't be read (#1714), to judge it by its own data
 		// alone. Containment still applies (containedKeys).
 		_, _ = fmt.Fprintf(warn, "⚠️  the version chain upload %s builds on can't be read (%v), and --allow-unreadable "+
-			"is set, so its manifest is judged by its own data alone\n", m.UploadID, err)
+			"is set, so its manifest is judged by its own data alone\n", m.UploadID, floor.Fact(err))
 		chain = []*manifest.Manifest{m}
 	default:
+		// Rule H: fixing the read is no way on from a version the format
+		// floor refuses, whose refusal gives its own.
+		fix := "Fix what stops the read (the version's manifest, a role that may read it or use its KMS key) and " +
+			"retry, or, if"
+		if floor.Refused(err) {
+			fix = "If"
+		}
 		return fmt.Errorf("refusing to delete upload %s, so nothing was deleted: delete judges its manifest as a read "+
-			"does, by the version chain it builds on, and that chain can't be read: %w. Fix what stops the read (the "+
-			"version's manifest, a role that may read it or use its KMS key) and retry, or, if what it builds on is "+
-			"lost, --allow-unreadable deletes it judged by its own data alone, from its own roots", m.UploadID, err)
+			"does, by the version chain it builds on, and that chain can't be read: %w. %s what it builds on is "+
+			"lost, --allow-unreadable deletes it judged by its own data alone, from its own roots", m.UploadID, err, fix)
 	}
 	// #2663 review round 5, B6: a version read sealed whose content records
 	// no manifest encryption, which CargoShip never seals, is a plant, and
@@ -3253,7 +3269,9 @@ func (g *deleteGuard) report(uploadID string, o guardOverrides) {
 		// through this upload; deleting would strand it.
 		termsafe.Printf("\n⛔ %d upload manifest(s) here exist but could not be read, so whether they depend on %s is unknown:\n   %s\n",
 			len(g.unreadable), id, unreadableSummaryFor(w, g.unreadable))
-		if o.unreadable {
+		// #3166 review round 10, rule A: nothing goes past a later
+		// release's manifest, which refusal refuses whatever the flags.
+		if o.unreadable && laterReleases(g.unreadable) == 0 {
 			termsafe.Println("   --allow-unreadable set: proceeding anyway — any of them that depends on this upload WILL be corrupted.")
 		}
 	}
@@ -3293,6 +3311,9 @@ func (g *deleteGuard) report(uploadID string, o guardOverrides) {
 // ID in it is as termsafe.LineFor writes it to stderr, which shows it.
 func (g *deleteGuard) refusal(uploadID string, o guardOverrides) error {
 	w := termsafe.Stderr()
+	if err := laterReleaseRefusal(w, uploadID, g.unreadable); err != nil {
+		return err
+	}
 	if deps := g.dependents(); len(deps) > 0 && !o.dependents {
 		interrupted := ""
 		if len(g.interrupted) > 0 {
@@ -3458,18 +3479,54 @@ func unreadableSummaryFor(w io.Writer, u []unreadableManifest) string {
 	return strings.Join(append(parts, after...), "; ")
 }
 
-// otherRelease counts the manifests of u that another release wrote: one
-// before v0.58.0, which the format floor refuses (floor.ErrBelow), or a
-// later one, whose format this release doesn't read
-// (manifest.ErrNeedsNewerCargoship). Each one's refusal gives its way on.
+// otherRelease counts the manifests of u that another release wrote, which
+// the format floor refuses (floor.Refused): one before v0.58.0
+// (floor.ErrBelow), or a later one (floor.ErrNewer), a later format's
+// included (#3166 review round 10, rule G). Each one's refusal gives its way
+// on.
 func otherRelease(u []unreadableManifest) int {
 	n := 0
 	for _, m := range u {
-		if errors.Is(m.Err, floor.ErrBelow) || errors.Is(m.Err, manifest.ErrNeedsNewerCargoship) {
+		if floor.Refused(m.Err) {
 			n++
 		}
 	}
 	return n
+}
+
+// laterReleases counts the manifests of u a later release wrote
+// (floor.ErrNewer).
+func laterReleases(u []unreadableManifest) int {
+	n := 0
+	for _, m := range u {
+		if errors.Is(m.Err, floor.ErrNewer) {
+			n++
+		}
+	}
+	return n
+}
+
+// laterReleaseRefusal is the refusal to delete uploadID while manifests of u,
+// those under the prefix that couldn't be read, are a later release's
+// (floor.ErrNewer), or nil when none is. #3166 review round 10, rule A: such
+// a version may build on the upload, and only a release that reads it can
+// tell, so no flag gets past it, --allow-unreadable and --allow-dependents
+// included. It said to re-run with --allow-unreadable, which deleted an
+// upload a later release's version may build on. Each manifest's refusal
+// says to upgrade (unreadableSummaryFor); this adds delete's step alone.
+func laterReleaseRefusal(w io.Writer, uploadID string, u []unreadableManifest) error {
+	n := laterReleases(u)
+	if n == 0 {
+		return nil
+	}
+	which := "the one a later release wrote builds"
+	if n > 1 {
+		which = "those a later release wrote build"
+	}
+	return fmt.Errorf("refusing to delete %s, so nothing was deleted: %d upload manifest(s) under this prefix could not "+
+		"be read, so whether %s on it can't be told (%s). No flag of this release's deletes past a later release's "+
+		"manifest: run the delete again with the upgraded cargoship", termsafe.LineFor(w, uploadID), len(u), which,
+		unreadableSummaryFor(w, u))
 }
 
 // fixAccessWay is the way on from the manifests of u that can't be read
@@ -3654,10 +3711,23 @@ func loadInterruptedUpload(ctx context.Context, s3Client *s3.Client, kmsClient *
 	case err == nil:
 	case manifest.IsNotFound(err):
 		return st, nil, fmt.Errorf("upload %s has no final manifest, and its partial manifest can't be read: %w", uploadID, err)
+	case errors.Is(err, floor.ErrNewer):
+		// #3166 review round 10, rule A: a later release's partial
+		// manifest is refused whatever the flags, and its refusal says to
+		// upgrade. --allow-unreadable deleted every object under
+		// uploads/<id>/ of the upload that release was running.
+		return st, nil, refusedLoad{fmt.Errorf("refusing to delete upload %s, so nothing was deleted: it has no final "+
+			"manifest, and its partial manifest can't be read: %w", uploadID, err)}
 	case !allowUnreadable:
-		return st, nil, fmt.Errorf("upload %s has no final manifest, and its partial manifest can't be read: %w. Fix the access "+
-			"and retry, or, if the upload is abandoned, re-run with --allow-unreadable to delete every object under its "+
-			"uploads/%s/", uploadID, err, uploadID)
+		// Rule H: fixing the access is no way on from a partial manifest
+		// the format floor refuses, whose refusal gives its own.
+		fix := "Fix the access and retry, or, if"
+		if floor.Refused(err) {
+			fix = "If"
+		}
+		return st, nil, fmt.Errorf("upload %s has no final manifest, and its partial manifest can't be read: %w. %s the "+
+			"upload is abandoned, re-run with --allow-unreadable to delete every object under its uploads/%s/",
+			uploadID, err, fix, uploadID)
 	default:
 		st.unreadable = err
 		return st, &manifest.Manifest{UploadID: uploadID, Bucket: bucket, Prefix: prefix}, nil
@@ -4782,7 +4852,7 @@ func liveWriterWarning(ctx context.Context, w io.Writer, client writerStatusAPI,
 	}
 	st, found, err := fleet.ReadWriterStatus(ctx, client, bucket, prefix)
 	switch {
-	case floorRefused(err): // #3166 review round 5: a warning, as of a heartbeat it reads, by the floor
+	case floor.Refused(err): // #3166 review round 5: a warning, as of a heartbeat it reads, by the floor
 		return fmt.Sprintf("\n⚠️  The format floor refused writer %s's heartbeat, so it isn't known whether the writer "+
 			"uses this upload: %v\n", id, err)
 	case err != nil:
@@ -5000,11 +5070,22 @@ func readPartialManifests(ctx context.Context, s3Client *s3.Client, kmsClient *k
 // #3054: each upload ID, the one a partial manifest records, an error and a
 // command are written as termsafe.LineFor writes them to stderr, so a row
 // is one line.
+//
+// #3166 review round 10: one the format floor refuses gives its refusal's
+// way on, each once (floor.List), and no advice to fix the access (rule H).
+// A later release's is to upgrade, and no delete (rule A), nor, while one is
+// here, this release's delete of another, which refuses while it is.
 func unreadablePartialsRefusal(bucket, prefix string, unreadable []unreadableManifest) error {
 	w := termsafe.Stderr()
 	line := func(s string) string { return termsafe.LineFor(w, s) }
+	errs := make([]error, len(unreadable))
+	for i, u := range unreadable {
+		errs[i] = u.Err
+	}
+	named, after := floor.List(errs, len(errs))
+	later := laterReleases(unreadable) > 0
 	var b strings.Builder
-	for _, u := range unreadable {
+	for i, u := range unreadable {
 		url, id := uploadURL(bucket, prefix, u.UploadID), line(u.UploadID)
 		var mismatch *manifest.UploadIDMismatchError
 		if errors.As(u.Err, &mismatch) && namesOthersRootedRoots(mismatch.Recorded, u.Prefix, prefix, u.UploadID) {
@@ -5022,9 +5103,24 @@ func unreadablePartialsRefusal(bucket, prefix string, unreadable []unreadableMan
 				id, line(mismatch.Recorded), line(shellArg(url)), id)
 			continue
 		}
-		_, _ = fmt.Fprintf(&b, "\n  - %s: %s. Fix the access (s3:GetObject, or kms:Decrypt on its key) and run prune "+
-			"again, or, if the upload is abandoned, delete it: `cargoship delete %s --allow-unreadable` removes every "+
-			"object under its uploads/%s/.", id, line(fmt.Sprint(u.Err)), line(shellArg(url)), id)
+		del := fmt.Sprintf("`cargoship delete %s --allow-unreadable` removes every object under its uploads/%s/",
+			line(shellArg(url)), id)
+		switch refused := floor.Refused(u.Err); {
+		case refused && later:
+			_, _ = fmt.Fprintf(&b, "\n  - %s: %s.", id, line(named[i]))
+		case refused:
+			_, _ = fmt.Fprintf(&b, "\n  - %s: %s. If the upload is abandoned, this release deletes it too: %s.", id,
+				line(named[i]), del)
+		case later:
+			_, _ = fmt.Fprintf(&b, "\n  - %s: %s. Fix the access (s3:GetObject, or kms:Decrypt on its key) and run "+
+				"prune again.", id, line(named[i]))
+		default:
+			_, _ = fmt.Fprintf(&b, "\n  - %s: %s. Fix the access (s3:GetObject, or kms:Decrypt on its key) and run "+
+				"prune again, or, if the upload is abandoned, delete it: %s.", id, line(named[i]), del)
+		}
+	}
+	for _, a := range after {
+		_, _ = fmt.Fprintf(&b, "\n  %s.", strings.ToUpper(a[:1])+a[1:])
 	}
 	return fmt.Errorf("refusing to prune: %d interrupted upload(s)' partial manifest(s) could not be read, so whether one "+
 		"builds on a version this prune removes can't be ruled out:%s", len(unreadable), b.String())
