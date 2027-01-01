@@ -89,6 +89,13 @@ type RestoreStats struct {
 	// --skip-existing kept when the objects the restore reads were judged
 	// (SetKeptTargets), and that had gone since (#2475).
 	KeptGone int64
+	// MergedRefused is how many of Failed failed, unread, as files a prune
+	// before v0.52.0 merged into the version whose read couldn't tell they
+	// are the dataset's (CompactedRootRefused, #2689 review round 12, 2):
+	// the write's own count of them, which a list made before it can't give
+	// (#3185 round 7), as the write asks the destination again, and the
+	// destination can change in between.
+	MergedRefused int64
 	// Canceled is how many of Failed a restore's cancellation stopped, as a
 	// signal stops restore and download (#2619): those that failed, once
 	// the restore's context was cancelled (canceled), because their S3 read
@@ -1680,14 +1687,19 @@ func (se *SelectiveExtractor) unwritableOf(targets []string, destDir string, all
 // as a chunk's stream wrote it, it stopped the stream, and failed the files
 // after it too. Then aliased, its refusal as a name Windows opens as
 // another's (#2071 step 3), and merged, a merged file's whose read couldn't
-// tell it is the dataset's (CompactedRootRefused).
-func (se *SelectiveExtractor) refusedUnfetched(destDir string, entry *FileEntry, aliased, merged error) error {
+// tell it is the dataset's (CompactedRootRefused), which stats counts
+// (MergedRefused, #3185 round 7).
+func (se *SelectiveExtractor) refusedUnfetched(stats *RestoreStats, destDir string, entry *FileEntry, aliased,
+	merged error) error {
 	var unwritable *unwritableError
 	if _, err := se.restorePath(destDir, entry.Path); errors.As(err, &unwritable) {
 		return err
 	}
 	if aliased != nil {
 		return aliased
+	}
+	if merged != nil {
+		stats.MergedRefused++
 	}
 	return merged
 }
@@ -2172,7 +2184,7 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 			}
 			continue
 		}
-		if err := se.refusedUnfetched(destDir, entry, aliased[i], merged[target]); err != nil {
+		if err := se.refusedUnfetched(stats, destDir, entry, aliased[i], merged[target]); err != nil {
 			se.noteFailure(stats, 1, err)
 			continue
 		}

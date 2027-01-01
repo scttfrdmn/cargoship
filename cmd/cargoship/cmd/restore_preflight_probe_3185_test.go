@@ -449,39 +449,51 @@ func TestDownload_AMergedFileItDoesntWriteIsNoRetry_3185(t *testing.T) {
 	}
 }
 
-// TestDownload_NamesOnlyTheMergedFilesItWrites_3185 pins round 6 of #3185: a
-// download names as failing only the merged files it writes, those a prune
-// before v0.52.0 merged into the version, whose reads it refuses
-// (CompactedRootRefused, #2689 review round 12, 2). It named each merged
-// target before it knew which it writes, so the older name of a case-only
-// rename that --newest-name-wins supersedes, which BatchRestore counts as
-// Superseded, was said to fail, and the warning's count was more than the
-// one its ready text (mergedReadyWhy) gives. The merged files are given as
+// TestDownload_NamesEveryMergedFileBeforeItWrites_3185 pins round 7 of
+// #3185: before it writes, a download names each of its targets that a
+// prune before v0.52.0 merged into the version, whose reads it refuses
+// (CompactedRootRefused, #2689 review round 12, 2), in words true of each:
+// each one it writes fails, and nothing is fetched for any of them. An
+// exact count comes only from the write's own result (MergedRefused). Round
+// 6 named only those of the files it then expected to write, as files that
+// will fail, and missed one the write still refuses: here one --skip-existing
+// kept that is gone by the time it would be read, and one whose name the
+// destination refuses (UnwritableTargets). Round 5 named the superseded
+// name too, as a file that will fail. The merged files are given as
 // CompactedRootRefused gives them.
-func TestDownload_NamesOnlyTheMergedFilesItWrites_3185(t *testing.T) {
-	const f00 = "/src/f00.bin"
+func TestDownload_NamesEveryMergedFileBeforeItWrites_3185(t *testing.T) {
+	const f00, nested = "/src/f00.bin", "/src/d/f.bin"
+	caseIgnored := func(*os.Root) (bool, error) { return true, nil }
+	failed := func(*os.Root) (bool, error) {
+		return true, errors.New("cargoship-test 3185: probe: read-only file system")
+	}
 	for _, tc := range []struct {
-		name    string
-		written bool // a merged file the download writes as well
+		name   string
+		merged string
+		probe  func(*os.Root) (bool, error)
+		skip   bool   // --skip-existing
+		there  string // a file at the destination when the download judges its reads
 	}{
-		{name: "the merged file superseded"},
-		{name: "and a merged file written", written: true},
+		{name: "superseded by a newer name", merged: older3185, probe: caseIgnored},
+		{name: "kept when its reads are judged", merged: f00, probe: caseIgnored, skip: true, there: "f00.bin"},
+		{name: "the write asks the destination again", merged: older3185, probe: failed},
+		{name: "its name refused by the destination", merged: nested, probe: caseIgnored, there: "d"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m, targets := caseRenameWide3185(1)
+			m, targets := caseRenameWide3185(1, manifest.FileEntry{Path: nested, Size: 1, S3Key: "uploads/v2/d/f.bin"})
 			dest := t.TempDir()
+			if tc.there != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(dest, tc.there), []byte("cargoship-test 3185"), 0o600))
+			}
+			policy := manifest.ExistingRefuse
+			if tc.skip {
+				policy = manifest.ExistingSkip
+			}
 			guard := manifest.NewManifestStorageGuard(nil, "b", "", "v2").FailReads() // as the download's
-			se := manifest.NewSelectiveExtractor(m, guard, 0).SetBucket("b").SetNewestNameWins(true).
-				SetDestinationProbes(func(*os.Root) (bool, error) { return true, nil }, // case ignored
-					func(*os.Root) (bool, error) { return false, nil })
-			mergedOf := func(p string) manifest.RefusedTarget {
-				return manifest.RefusedTarget{Target: p, Path: p,
-					Err: fmt.Errorf("%s: cargoship-test 3185: merged, and its read couldn't tell it is the dataset's", p)}
-			}
-			merged := []manifest.RefusedTarget{mergedOf(older3185)}
-			if tc.written {
-				merged = append(merged, mergedOf(f00))
-			}
+			se := manifest.NewSelectiveExtractor(m, guard, 0).SetBucket("b").SetNewestNameWins(true).SetExisting(policy).
+				SetDestinationProbes(tc.probe, func(*os.Root) (bool, error) { return false, nil })
+			merged := []manifest.RefusedTarget{{Target: tc.merged, Path: tc.merged,
+				Err: fmt.Errorf("%s: cargoship-test 3185: merged, and its read couldn't tell it is the dataset's", tc.merged)}}
 			retrieved := se.ChunkKeysForPaths(se.RetrievedTargets(targets, dest))
 			job := &restore.Job{ID: "j3185", ChunkKeys: retrieved, ReadClasses: map[string]string{}}
 			for _, k := range retrieved {
@@ -492,17 +504,11 @@ func TestDownload_NamesOnlyTheMergedFilesItWrites_3185(t *testing.T) {
 			judged := judgeDownload(context.Background(), io.Discard, s3pkg.NewGlacierRestorer(standardS3{}, 0), guard, "b",
 				job, keys)
 			var out bytes.Buffer
-			_, refused := downloadRefusals(&out, se, written, merged, judged.unchecked)
-			assert.NotContains(t, out.String(), older3185, "the merged file superseded isn't said to fail")
-			if !tc.written {
-				assert.Empty(t, out.String())
-				assert.Empty(t, refused)
-				return
-			}
-			assert.Contains(t, out.String(), "⚠️  1 file(s) will fail, so nothing is requested or fetched for them:\n     "+
-				f00+": ", "the merged file written is")
-			assert.Contains(t, mergedReadyWhy(len(judged.unchecked), 0, len(refused)),
-				"1 file(s) a prune before v0.52.0 merged into the version were refused", "and the ready text counts the same")
+			downloadRefusals(&out, se, written, merged, judged.unchecked)
+			assert.Contains(t, out.String(), "⚠️  1 file(s) a prune before v0.52.0 merged into the version can't be read, "+
+				"as the read of the manifest couldn't tell each is the dataset's: each one this download writes fails, "+
+				"and nothing is requested or fetched for any of them:\n     "+tc.merged+": ", "the file is named")
+			assert.NotContains(t, out.String(), "will fail", "with no claim that any count of them fails")
 		})
 	}
 }

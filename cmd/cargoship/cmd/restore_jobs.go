@@ -817,18 +817,44 @@ func onlyUncheckedOr(stats *manifest.RestoreStats, n int64, refused map[string]b
 	return true
 }
 
-// downloadRefusals is retryableFiles, the files of written the download
-// fails that a retry can restore, with refused, the files of merged it
-// writes, which it names on w as files that will fail (printRefused). #3185
-// round 6: it named every one of merged, before retryableFiles, so a file
-// --newest-name-wins supersedes, or --skip-existing keeps, was said to fail
-// though it doesn't, and the count said differed from the one the ready
-// text (mergedReadyWhy) gives of refused.
+// downloadRefusals names on w each of merged, the files a prune before
+// v0.52.0 merged into the version whose reads the download refuses
+// (printMerged), and is retryableFiles of written. #3185 round 7: a message
+// before the write may name more files than fail, worded so that it is true
+// of each, and an exact count comes only from the write's own result
+// (RestoreStats.MergedRefused). Round 6 named only those of written, as
+// files that will fail, and missed a file the write still refuses: one
+// --skip-existing kept that was gone by the time it would be read, one the
+// write asks the destination about again and writes, or one the
+// destination's name rules refuse (UnwritableTargets).
 func downloadRefusals(w io.Writer, se restoreTargets, written []string, merged []manifest.RefusedTarget,
 	unchecked []string) (int64, []manifest.RefusedTarget) {
-	n, refused := retryableFiles(se, written, merged, unchecked)
-	printRefused(w, refused, false)
-	return n, refused
+	printMerged(w, merged)
+	return retryableFiles(se, written, merged, unchecked)
+}
+
+// printMerged says on w which of the download's targets are files a prune
+// before v0.52.0 merged into the version, whose reads it refuses, as their
+// manifest's read couldn't tell they are the dataset's (merged), with why,
+// which names the listing that failed: the first maxListedCopies of them,
+// and how many more. It claims of each only what holds of each: the
+// download fails it if it writes it, and fetches nothing for it. One it
+// doesn't write, as a newer name supersedes it or --skip-existing keeps
+// it, doesn't fail.
+func printMerged(w io.Writer, merged []manifest.RefusedTarget) {
+	if len(merged) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "⚠️  %d file(s) a prune before v0.52.0 merged into the version can't be read, as the read of "+
+		"the manifest couldn't tell each is the dataset's: each one this download writes fails, and nothing is requested "+
+		"or fetched for any of them:\n", len(merged))
+	for i, r := range merged {
+		if i == maxListedCopies {
+			_, _ = fmt.Fprintf(w, "     and %d more\n", len(merged)-i)
+			break
+		}
+		_, _ = fmt.Fprintf(w, "     %s\n", r.Err)
+	}
 }
 
 // downloadStaysReady reports whether a download whose files failed leaves
@@ -878,8 +904,10 @@ func readyWhy(unchecked int, gone int64) string {
 }
 
 // mergedReadyWhy is readyWhy of a download that also failed merged files it
-// refused (CompactedRootRefused, #2689 review round 12, 2), merged of them.
-func mergedReadyWhy(unchecked int, gone int64, merged int) string {
+// refused (CompactedRootRefused, #2689 review round 12, 2), merged of them:
+// the write's own count (RestoreStats.MergedRefused, #3185 round 7), not
+// the count of a list made before it.
+func mergedReadyWhy(unchecked int, gone, merged int64) string {
 	if merged == 0 {
 		return readyWhy(unchecked, gone)
 	}
@@ -1365,7 +1393,7 @@ again once the destination can be written, or to another destination with
 			if outcome != nil && downloadStaysReady(stats, judged, retryable, merged) {
 				job.Status, job.Error, job.CompletedAt = restore.JobStatusReady, "", nil
 				outcome = fmt.Errorf("%w; %s, so the job stays ready: %s", outcome, mergedReadyWhy(len(judged.unchecked),
-					stats.KeptGone, len(merged)), downloadRetry(job, stats))
+					stats.KeptGone, stats.MergedRefused), downloadRetry(job, stats))
 			}
 			if err := store.Save(job); err != nil {
 				termsafe.Printf("⚠️  could not save final job status: %v\n", err)
