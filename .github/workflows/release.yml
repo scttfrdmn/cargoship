@@ -25,19 +25,30 @@ on:
 # load-bearing again when `.goreleaser.yml` gained a `dockers_v2:` stanza that
 # pushes the fleet-agent image to ghcr.io/scttfrdmn/cargoship for NAS deployment
 # (see docs/enterprise/qnap.md). GHCR authenticates with GITHUB_TOKEN, so the push
-# cannot happen without it — but only the goreleaser job pushes, so only that job
-# gets it.
+# cannot happen without it. Two jobs push: goreleaser, the candidate's image, and
+# channels, which tags it as the release once the release is published (#3119).
 #
 # Least privilege matters more than usual right here, because the block above argues
 # for *widening* permissions with id-token: write — an argument that is only as
 # strong as the claim that everything else in this list is justified. So,
-# explicitly: contents: write creates the release and lets the later jobs download
-# and promote it, id-token: write enables keyless signing, packages: write pushes
-# the container image. Nothing else is granted, and the last two are scoped to the
-# one job that needs them.
+# explicitly: contents: write creates the release and lets the later jobs download,
+# attach the verification report to and promote it; id-token: write enables
+# keyless signing, and the real-AWS lane's OIDC role; packages: write pushes the
+# container image; actions: read lets the real-AWS lane read its report artifact,
+# and actions: write lets the docs job start the docs deploy. Each but contents:
+# write is scoped to the jobs that need it.
 #
-# contents: write stays workflow-level: all three jobs need it (draft creation,
-# downloading the draft's assets, promotion).
+# The order (#3119): goreleaser builds the draft and verifies it; notarization
+# and the real-AWS lane (real-aws-integration.yml, called) test the draft's own
+# artifacts; publish promotes the draft only when both pass; channels and docs
+# then publish what points at the release. A failure anywhere before publish
+# leaves the draft unpublished, and nothing points at it: the cask, the Scoop
+# manifest, the image's version and latest tags and the docs site all wait for
+# publish. The real-AWS lane's report is attached to the draft either way, so a
+# failed candidate keeps its evidence.
+#
+# contents: write stays workflow-level: most jobs need it (draft creation,
+# downloading the draft's assets, attaching the report, promotion).
 permissions:
   contents: write
 
@@ -55,6 +66,20 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+
+      # The trigger takes any v*.*.* tag, but the real-AWS lane's guard and
+      # attach-report, and the docs deploy, take only what release-tag-ok.sh
+      # does. Checked here, before anything is built, a tag they would refuse
+      # fails the release without a draft, rather than leave a draft that can
+      # never be published (#3119). The message doesn't echo the tag.
+      - name: Check the tag is a release tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! bash scripts/ci/release-tag-ok.sh "$TAG"; then
+            echo "::error title=Not a release tag::the pushed tag is not vX.Y.Z or vX.Y.Z-PRERELEASE (letters, digits, dots and hyphens; no +build metadata). Nothing was built. Push a tag of that form."
+            exit 1
+          fi
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -119,10 +144,13 @@ jobs:
       # purpose: a local `goreleaser release` should not silently produce drafts,
       # and this way the draft state lives next to the step that clears it.
       #
-      # The Homebrew tap and Scoop bucket still publish in THIS run, which is a
-      # deliberate choice rather than an oversight. Deferring them to a second
-      # goreleaser invocation after promotion does not work, and I checked rather
-      # than assumed:
+      # The Homebrew cask and the Scoop manifest do NOT publish in this run
+      # (#3119). A draft may now stay unpublished for good, when the real-AWS
+      # lane fails, and a cask pushed from it would send `brew install` to a
+      # release nobody can download. So `skip_upload: true` in .goreleaser.yml
+      # makes goreleaser write them to dist/ only, this job hands them over as
+      # the tap-manifests artifact, and the channels job pushes them once the
+      # release is published. Not a second goreleaser run, which can't work:
       #
       #   * there is no `goreleaser publish` or `goreleaser continue` subcommand —
       #     `goreleaser publish --help` prints the *release* help, because the root
@@ -135,14 +163,10 @@ jobs:
       #     re-upload the assets whose signature was just verified — turning a
       #     safety measure into the thing that breaks the release
       #
-      # Publishing the taps here is safe because the formula is correct
-      # independently of draft state: it pins `releases/download/<tag>/…` URLs, and
-      # the tag is fixed before this workflow starts. Those URLs simply begin
-      # resolving when the release is promoted seconds later. The failure mode is a
-      # brief 404 for anyone who runs `brew install` inside the verification window,
-      # not a wrong formula — and if verification fails, a formula pointing at a
-      # release that was never published is a far better outcome than the previous
-      # behaviour, where the artifacts themselves were already public.
+      # The cask's skip is goreleaser's own check, before it reads the tap token
+      # (internal/pipe/cask's doPublish, v2.20.7), so this step no longer gets
+      # the tap tokens. The image pushes here under its -candidate tag only;
+      # channels gives it the version and latest tags.
       # A release must not silently ship unnotarized darwin binaries. The
       # `notarize:` stanza is gated on `isEnvSet "MACOS_SIGN_P12"` so that forks
       # and local snapshot builds work without credentials — which means a
@@ -184,8 +208,6 @@ jobs:
           args: release --clean --draft
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
-          SCOOP_BUCKET_GITHUB_TOKEN: ${{ secrets.SCOOP_BUCKET_GITHUB_TOKEN }}
           # Consumed by the notarize: stanza in .goreleaser.yml. The .p12 and the
           # .p8 are base64 so they survive as environment variables; goreleaser
           # decodes both. Never logged — goreleaser masks them, and the check
@@ -250,6 +272,40 @@ jobs:
             echo "${checked}/${expected} digests confirmed; $(grep -c 'sbom.json' checksums.txt) SBOM(s) attached."
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # The real-AWS lane tests the draft's own linux/amd64 binary (#3119): the
+      # archive just downloaded back from the draft and verified, with the
+      # signed checksums.txt and its bundle, so the lane can verify it again
+      # itself. Handed over as an artifact rather than downloaded by the lane,
+      # since reading a draft takes contents: write, which the job that runs
+      # the whole test suite with AWS credentials shouldn't hold.
+      - name: Hand the draft's linux binary to the real-AWS lane
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          archive="cargoship_${TAG#v}_linux_x86_64.tar.gz"
+          mkdir candidate
+          cp "verify/${archive}" verify/checksums.txt verify/checksums.txt.sigstore.json candidate/
+
+      - name: Upload the release candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-candidate
+          path: candidate/
+          if-no-files-found: error
+
+      # What goreleaser wrote to dist/ in place of pushing (skip_upload: true,
+      # see the GoReleaser step): the channels job pushes these once the
+      # release is published.
+      - name: Upload the cask and the Scoop manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tap-manifests
+          path: |
+            dist/homebrew/Casks/cargoship.rb
+            dist/scoop/cargoship.json
+          if-no-files-found: error
+
   # Prove the darwin artifacts are actually notarized, before promotion (#381).
   #
   # A separate job because this is the one thing that CANNOT run on ubuntu:
@@ -294,12 +350,31 @@ jobs:
             echo "::endgroup::"
           done
 
+  # The real-AWS lane against the draft's own artifacts (#3119): the suite, and
+  # tests/artifact with the draft's linux/amd64 binary. It attaches its report
+  # to the draft, PASSED or FAILED, and fails when the suite does, when the
+  # release's binary wasn't the one tested, or when the report wasn't attached.
+  # Its jobs show as "Real-AWS verification / …" in the run.
+  real-aws:
+    name: Real-AWS verification
+    needs: goreleaser
+    uses: ./.github/workflows/real-aws-integration.yml
+    permissions:
+      contents: write # attach the report to the draft
+      id-token: write # assume the CI role by OIDC
+      actions: read   # read the run's report artifact
+    with:
+      release_tag: ${{ github.ref_name }}
+    secrets:
+      AWS_CI_ROLE_ARN: ${{ secrets.AWS_CI_ROLE_ARN }}
+
   publish:
-    needs: notarization
+    needs: [notarization, real-aws]
     runs-on: ubuntu-latest
     steps:
       # Only now is the release public. Everything above can fail without a user
-      # ever seeing an unverifiable artifact, which is the entire point of #360.
+      # ever seeing an unverifiable artifact, which is the entire point of #360,
+      # or one that failed the real-AWS lane (#3119): this job needs both.
       #
       # `prerelease: auto` in .goreleaser.yml already marked the draft as a
       # prerelease if the tag has a suffix; --draft=false alone does not touch that
@@ -325,3 +400,105 @@ jobs:
             draft=false*) ;;
             *) echo "::error::release $TAG is still a draft after promotion"; exit 1 ;;
           esac
+
+  # What points at the release, published only once the release is (#3119):
+  # the Homebrew cask, the Scoop manifest and the image's version and latest
+  # tags. goreleaser wrote the cask and the manifest to dist/ and pushed the
+  # image as <version>-candidate, in the draft run. A prerelease gets neither
+  # the cask, the manifest nor latest, as skip_upload: auto gave it before.
+  channels:
+    name: Publish the cask, the Scoop manifest and the image tags
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # tag the image in GHCR
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # For scripts/ci/push-tap-file.sh, which pushes through the Contents API
+      # with the tap token, not git, so the job's token isn't left in .git/config.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the cask and the Scoop manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tap-manifests
+          path: tap-manifests
+
+      - name: Check whether the release is a prerelease
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          pre="$(gh release view "$TAG" --json isPrerelease --jq .isPrerelease)"
+          echo "prerelease=${pre}" >> "$GITHUB_OUTPUT"
+          echo "${TAG}: prerelease=${pre}"
+
+      # The Contents API, as goreleaser commits to a tap, with its author. An
+      # unchanged file is left alone, so a re-run commits nothing twice.
+      - name: Push the Homebrew cask
+        if: steps.release.outputs.prerelease == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+        run: bash scripts/ci/push-tap-file.sh scttfrdmn/homebrew-tap Casks/cargoship.rb tap-manifests/homebrew/Casks/cargoship.rb "Brew cask update for cargoship version ${TAG}"
+
+      - name: Push the Scoop manifest
+        if: steps.release.outputs.prerelease == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.SCOOP_BUCKET_GITHUB_TOKEN }}
+        run: bash scripts/ci/push-tap-file.sh scttfrdmn/scoop-bucket cargoship.json tap-manifests/scoop/cargoship.json "Scoop update for cargoship version ${TAG}"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The candidate's manifest list, copied as it is under the release's
+      # tags: no rebuild, so both platforms' images are the ones the draft run
+      # built from the verified binaries.
+      - name: Tag the image as the release
+        env:
+          PRERELEASE: ${{ steps.release.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          image=ghcr.io/scttfrdmn/cargoship
+          ver="${TAG#v}"
+          tags=(--tag "${image}:${ver}")
+          if [ "$PRERELEASE" = false ]; then
+            tags+=(--tag "${image}:latest")
+          fi
+          docker buildx imagetools create "${tags[@]}" "${image}:${ver}-candidate"
+          docker buildx imagetools inspect "${image}:${ver}"
+
+  # The docs site's root tree is the newest published stable release's
+  # (docs.yml). A tag push only builds it, as its release is still a draft
+  # then, so the deploy is started here, once the release is published
+  # (#3119). It must be the first deploy of the commit, or Pages keeps serving
+  # the stale one (#898): see the pending check in docs.yml. The run is told
+  # which release it is for, and fails rather than deploy until its release
+  # read lists that release (scripts/ci/docs-release-read.sh), so a listing
+  # that lags the publish can't deploy the previous root.
+  docs:
+    name: Deploy the documentation
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write # start the Deploy Documentation workflow
+    steps:
+      - name: Start the docs deploy
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh workflow run docs.yml --ref main -f release_tag="$TAG"

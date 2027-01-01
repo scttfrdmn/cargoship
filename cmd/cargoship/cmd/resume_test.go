@@ -231,7 +231,7 @@ func TestCleanCompletedStates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	n, err := cleanCompletedStates(io.Discard)
+	n, err := cleanCompletedStates(io.Discard, cleanLock)
 	if err != nil || n != 1 {
 		t.Fatalf("cleanCompletedStates = %d, %v; want 1, nil", n, err)
 	}

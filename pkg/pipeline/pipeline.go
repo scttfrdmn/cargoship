@@ -285,7 +285,7 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 	// #1011: it records the upload's settings so `cargoship resume` rebuilds the
 	// same upload.
 	if config.EnableLocalState && config.UseRealS3 {
-		p.uploadState = localUploadState(config)
+		p.uploadState, p.resumedCycle = localUploadState(config)
 	}
 
 	return p, nil
@@ -332,16 +332,30 @@ func refusedLocalState(config *PipelineConfig) error {
 // records another source or destination. A run that resumes nothing, the
 // #1439 one under a resume ID with no saved progress in S3 included, starts a
 // new state.
-func localUploadState(config *PipelineConfig) *resume.UploadState {
-	if !config.ResumeMode || config.ResumeUploadID == "" {
-		return NewUploadState(config)
+//
+// It returns too the cycle the state saved under the resume ID records, as
+// it is read here, before the run saves any (Pipeline.resumedCycle): the
+// #3154 review, round 8. The new state a run starts records the run's
+// cycle, which `upload --resume` of a cycle's state, or a start-over,
+// doesn't set, so its saves overwrite the cycle the upload was. Round 9:
+// only a state of this source and destination says what cycle this upload
+// is, so one recording another's returns "".
+func localUploadState(config *PipelineConfig) (*resume.UploadState, string) {
+	if config.ResumeUploadID == "" {
+		return NewUploadState(config), ""
 	}
 	st, err := resume.LoadState(config.ResumeUploadID)
+	ours := err == nil && st.Bucket == config.S3Bucket && st.Prefix == config.S3Prefix &&
+		sameSourcePath(st.SourceDir, config.SourcePath)
+	var cycle string
+	if ours && st.Settings != nil {
+		cycle = st.Settings.Cycle
+	}
 	switch {
-	case err == nil && st.Bucket == config.S3Bucket && st.Prefix == config.S3Prefix &&
-		sameSourcePath(st.SourceDir, config.SourcePath):
+	case !config.ResumeMode:
+	case ours:
 		keepRunProject(st, config)
-		return st
+		return st, cycle
 	case err == nil:
 		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  The local resume state of upload %s records another source or destination, so "+
 			"this run saves a new one\n", config.ResumeUploadID)
@@ -349,7 +363,7 @@ func localUploadState(config *PipelineConfig) *resume.UploadState {
 		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Can't read the local resume state of upload %s (%v), so this run saves a new one\n",
 			config.ResumeUploadID, err)
 	}
-	return NewUploadState(config)
+	return NewUploadState(config), cycle
 }
 
 // keepRunProject records config's project, with its tags, in st, the state
@@ -1830,11 +1844,14 @@ func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent
 	p.mu.Unlock()
 	// On stderr, as an error is: it used to go to stdout. Not every caller
 	// prints result.Errors, so the line stays.
-	_, _ = fmt.Fprintf(termsafe.Stderr(), "Error: the final manifest wasn't written, so the uploaded chunks can't be restored: %v\n", err)
+	_, _ = fmt.Fprintln(termsafe.Stderr(), p.manifestNotWritten(err))
 	// #1899: every file was stored, and nothing is at the manifest's key, so
 	// the run keeps what a resume needs to write it, as a failed chunk's run
 	// does. Not under another upload's ID (storedOther): its partial manifest
-	// and local state are that upload's.
+	// and local state are that upload's. The #3154 review, round 5, 1: nor
+	// a resume's that found a final manifest stored at the key. Its local
+	// state is what its savers left, and it deletes none: its error names
+	// what to run by the state it finds (storedWhileResuming).
 	if stored == storedNone {
 		p.keepResumeState(ctx, true)
 	}

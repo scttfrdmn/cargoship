@@ -237,7 +237,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			// refused before it stores anything doesn't say how it frames.
 			var frameWarn bytes.Buffer
 			cfg := newResumePipelineConfig(state, incrementalGuard(parent, s3Client, role, numbered), kmsClient, &frameWarn)
-			cfg.ReadKMSClient = readKMS // #2381 review: the other uploads' manifests, encrypted ones too
+			cfg.ReadKMSClient, cfg.TrustFlags = readKMS, flags // #2381 review; #3154 review, round 4: the flags its errors name
 			if err := replanResume(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, cfg, state.SourceDir,
 				way, judged, trusted); err != nil {
 				return err
@@ -459,8 +459,8 @@ Examples:
   # Remove one upload's state
   cargoship resume clean 20260721-a1b2c3d4e5f60718
 
-State files are stored in ~/.cargoship/state/
-Each file is typically 10-50 KB.
+State files, typically 10-50 KB, and lock files are in ~/.cargoship/state/.
+It removes an upload's lock file with its state, under its lock, and keeps both while a run here holds it.
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var maxAge time.Duration
@@ -472,7 +472,7 @@ Each file is typically 10-50 KB.
 				return fmt.Errorf("%w: --completed and --older-than each choose which states to remove; give one", ErrUsage)
 			}
 			if len(args) == 1 {
-				return cleanUploadState(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), os.Hostname, args[0],
+				return cleanUploadState(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), os.Hostname, cleanLock, args[0],
 					cleanCompleted || olderThan != "")
 			}
 			if olderThan != "" {
@@ -496,9 +496,9 @@ Each file is typically 10-50 KB.
 			var count int
 			if cleanCompleted {
 				kind = "completed"
-				count, err = cleanCompletedStates(cmd.ErrOrStderr())
+				count, err = cleanCompletedStates(cmd.ErrOrStderr(), cleanLock)
 			} else {
-				count, err = cleanOldStates(cmd.Context(), cmd.ErrOrStderr(), os.Hostname, maxAge)
+				count, err = cleanOldStates(cmd.Context(), cmd.ErrOrStderr(), os.Hostname, cleanLock, maxAge)
 				var kept *keptStatesError
 				if errors.As(err, &kept) {
 					return err
@@ -554,7 +554,17 @@ func cleanedStatesResult(count int, kind string, err error) error {
 // (markRemovedStates). #3046 review: first, and the state is removed only
 // once the mark is made: a mark that fails keeps the state, which its
 // reservation still says to resume, and is the error.
-func cleanUploadState(ctx context.Context, w, warn io.Writer, hostname func() (string, error), id string, filtered bool) error {
+//
+// #3159: before the mark, it takes the lock of the upload's runs
+// (cleanLock, as lock), and releasing it once the state is removed removes
+// the lock file. One a run on this machine holds, or one it can't take,
+// keeps the state and the lock file, and is the error. Review, round 2:
+// what it does it decides from a read of the state made holding the lock.
+// From one made before, a run that completed the upload in between had its
+// reservation marked as one whose unfinished state was removed. A state
+// gone by then is the error, as one it never found is.
+func cleanUploadState(ctx context.Context, w, warn io.Writer, hostname func() (string, error), lock cleanLocker, id string,
+	filtered bool) error {
 	if filtered {
 		return fmt.Errorf("%w: an upload ID names the one state to remove, and --completed and --older-than choose "+
 			"states another way; give one", ErrUsage)
@@ -562,10 +572,20 @@ func cleanUploadState(ctx context.Context, w, warn io.Writer, hostname func() (s
 	if err := resume.ValidateUploadID(id); err != nil {
 		return fmt.Errorf("%w: %w", ErrUsage, err)
 	}
+	if _, err := resume.LoadState(id); errors.Is(err, resume.ErrStateNotFound) {
+		return fmt.Errorf("remove the resume state of upload %s: %w", id, err)
+	}
+	// #3159: and its lock file, under its lock, which a run that holds it
+	// keeps, as one it can't take does.
+	l, _, err := lock(id)
+	if err != nil {
+		return fmt.Errorf("kept the resume state of upload %s: %w", id, err)
+	}
+	defer func() { _ = l.Release() }()
 	state, err := resume.LoadState(id)
 	if err != nil {
 		if errors.Is(err, resume.ErrStateNotFound) {
-			return fmt.Errorf("remove the resume state of upload %s: %w", id, err)
+			return fmt.Errorf("remove the resume state of upload %s: it was removed meanwhile: %w", id, err)
 		}
 		_, _ = fmt.Fprintf(warn, "⚠️  The local resume state of upload %s can't be read (%v); removing it anyway\n", id, err)
 	}
@@ -628,20 +648,39 @@ func removedStateOf(id string, state *resume.UploadState) cost.RemovedResumeStat
 // of each state it couldn't remove is cleared (stateMarks.settle). A state
 // the format floor refused is left, and named in the error
 // (refuseFloorStates, #3166).
-func cleanOldStates(ctx context.Context, warn io.Writer, hostname func() (string, error), maxAge time.Duration) (int, error) {
+//
+// #3159: it takes the lock of the runs of each upload whose state it would
+// remove, before the marks, and holds it until the states are removed;
+// releasing it removes the lock file. One a run on this machine holds keeps
+// the state and the lock file, as such a reservation does, and warn says
+// so; one it can't take does too, and the clean fails as for a state it
+// couldn't remove. Review, round 2: the listing chooses the states, and
+// each is judged, completed or of age, on a read made holding its lock
+// (cleanLocks.fresh, with lock), so a run that completed the upload, or
+// stored its state again, since the listing is judged on what it stored.
+func cleanOldStates(ctx context.Context, warn io.Writer, hostname func() (string, error), lock cleanLocker,
+	maxAge time.Duration) (int, error) {
 	states, skipped, err := resume.ListStates()
 	if err != nil {
 		return 0, fmt.Errorf("failed to list states: %w", err)
 	}
 	refused := refuseFloorStates(warn, skipped) // #3166 review round 2
 	cutoff := time.Now().Add(-maxAge)
+	chosen := func(s *resume.UploadState) bool { return s.IsComplete() || s.StartTime.Before(cutoff) }
 	var remove []string
 	var unfinished []cost.RemovedResumeState
-	for _, s := range states {
+	locks := cleanLocks{lock: lock}
+	defer locks.release()
+	for _, listed := range states {
+		var s *resume.UploadState
+		if chosen(listed) {
+			s = locks.fresh(warn, listed.UploadID, chosen)
+		}
 		switch {
+		case s == nil:
 		case s.IsComplete():
 			remove = append(remove, s.UploadID)
-		case s.StartTime.Before(cutoff):
+		default:
 			unfinished = append(unfinished, removedStateOf(s.UploadID, s))
 		}
 	}
@@ -658,7 +697,7 @@ func cleanOldStates(ctx context.Context, warn io.Writer, hostname func() (string
 		remove = append(remove, s.UploadID)
 	}
 	removed, err := resume.RemoveStates(remove, maxAge, warn)
-	return len(removed), errors.Join(err, marks.settle(warn, removed), refused)
+	return len(removed), errors.Join(err, marks.settle(warn, removed), locks.err(), refused)
 }
 
 // keptStatesError is the error of a clean that removed no state.
@@ -803,7 +842,17 @@ func markRemovedStates(ctx context.Context, hostname func() (string, error), rem
 // error carries the first. A failed resume keeps what it stored and its
 // state, so running it again continues it, with flags, the trust flags it
 // was given (resumeTrust, #2620 review).
+//
+// The #3154 review, round 2: of a final manifest stored at the upload's key
+// as the resume ran, it added that advice, though a resume run again finds
+// that manifest and says the upload completed, which only verify --deep can
+// say. That error is returned as it is (storedWhileResuming), and names
+// the trust flags the resume was given (round 3, 1), which the pipeline
+// puts in it (round 4, 1: PipelineConfig.TrustFlags).
 func resumeFailure(warn io.Writer, uploadID, flags string, result *pipeline.Result) error {
+	if s := storedWhileResuming(result); s != nil {
+		return s
+	}
 	if len(result.Errors) == 0 {
 		return fmt.Errorf("resume of upload %s did not complete, and reported no error", uploadID)
 	}
@@ -818,6 +867,45 @@ func resumeFailure(warn io.Writer, uploadID, flags string, result *pipeline.Resu
 	return fmt.Errorf("resume of upload %s failed with %d error(s), the first: %w. What it stored and its state are kept: "+
 		"fix the cause and run `cargoship resume %s%s` again", uploadID, len(result.Errors), result.Errors[0],
 		shellArg(uploadID), flags)
+}
+
+// storedWhileResuming returns the error of result's resume whose final
+// manifest's write found a final manifest stored at the upload's key while
+// it ran, nil when it has none (pipeline.ManifestStoredWhileResumingError,
+// #3154). Each command that resumes returns it as it is: it says how to
+// judge that manifest, and a command's own advice to run the resume again
+// would have the resume say the upload completed, unjudged.
+//
+// The #3154 review, round 4, 1: the pipeline builds it complete, with the
+// trust flags the resume was given (PipelineConfig.TrustFlags), so the
+// pipeline's own print of it, the command's list of the run's errors and
+// this one are the same. Round 3 added them here, to this one alone, so
+// stderr named the commands bare first.
+func storedWhileResuming(result *pipeline.Result) error {
+	if result == nil {
+		return nil
+	}
+	for _, err := range result.Errors {
+		var s *pipeline.ManifestStoredWhileResumingError
+		if errors.As(err, &s) {
+			return s
+		}
+	}
+	return nil
+}
+
+// pipelineFailure is the error of an upload or create upload run whose
+// pipeline completed with errors, with what its cleanup left in S3 (#1359),
+// or a resume's of a final manifest stored while it ran, as it is
+// (storedWhileResuming).
+func pipelineFailure(result *pipeline.Result) error {
+	if s := storedWhileResuming(result); s != nil {
+		return s
+	}
+	if cerr := result.CleanupError(); cerr != nil {
+		return fmt.Errorf("pipeline completed with %d errors; %w", len(result.Errors), cerr)
+	}
+	return fmt.Errorf("pipeline completed with %d errors", len(result.Errors))
 }
 
 // resumeInterruptedError is a `cargoship resume` that SIGINT or SIGTERM
@@ -1194,13 +1282,23 @@ func resumeGuards(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 	return parent, numbered, judged, nil
 }
 
+// keepResumedRun gives config, upload --resume's pipeline config of state's
+// upload, what the run keeps of it: the provenance it was started with
+// (pipeline.KeepRecordedProvenance, #2202), and the trust flags this run was
+// given, as each `cargoship resume` it names repeats them (resumeTrust).
+// The errors the pipeline builds name them (#3154 review, round 4, 1).
+func keepResumedRun(config *pipeline.PipelineConfig, state *resume.UploadState, given prevFile) {
+	pipeline.KeepRecordedProvenance(config, state)
+	config.TrustFlags = resumeTrust(state, given)
+}
+
 // resumeTrust is the trust flags given, the --trust-plaintext-manifest and
 // --trust-manifest-key of a `cargoship resume` of state's upload, as that
 // command takes them (resumeTrustFlags): none for an upload that builds on no
 // version, which refuses them (resumeTrustApplies).
 func resumeTrust(state *resume.UploadState, given prevFile) string {
 	prev := ""
-	if state.Settings != nil {
+	if state != nil && state.Settings != nil {
 		prev = state.Settings.PreviousUploadID
 	}
 	return resumeTrustFlags(prev, given.trust, given.trustKeys)
@@ -2281,7 +2379,14 @@ func makeProgressBar(percent float64, width int) string {
 // number it removed and an error that matches resume.ErrNotRemoved (#2319).
 // A state the format floor refused is left, and named in the error
 // (refuseFloorStates, #3166).
-func cleanCompletedStates(warn io.Writer) (int, error) {
+//
+// #3159: each under the lock of its upload's runs, which it releases once
+// done, which removes the lock file; one a run on this machine holds keeps
+// the state and the lock file, and warn says so, as does one it can't take,
+// which fails the clean too (cleanLocks). Review, round 2: each the
+// listing found completed is judged completed again on a read made holding
+// its lock (cleanLocks.fresh, with lock).
+func cleanCompletedStates(warn io.Writer, lock cleanLocker) (int, error) {
 	states, skipped, err := resume.ListStates()
 	if err != nil {
 		return 0, err
@@ -2289,8 +2394,10 @@ func cleanCompletedStates(warn io.Writer) (int, error) {
 	refused := refuseFloorStates(warn, skipped) // #3166 review round 2
 
 	count, failed := 0, 0
+	locks := cleanLocks{lock: lock}
+	defer locks.release()
 	for _, state := range states {
-		if state.IsComplete() {
+		if state.IsComplete() && locks.fresh(warn, state.UploadID, (*resume.UploadState).IsComplete) != nil {
 			if err := resume.DeleteState(state.UploadID); err != nil {
 				_, _ = fmt.Fprintf(warn, "⚠️  Warning: Failed to delete state %s: %v\n", state.UploadID, err)
 				failed++
@@ -2309,7 +2416,7 @@ func cleanCompletedStates(warn io.Writer) (int, error) {
 		}
 	}
 
-	return count, errors.Join(resume.NotRemovedError(failed), refused) // #2319
+	return count, errors.Join(resume.NotRemovedError(failed+locks.failed), refused) // #2319
 }
 
 // warnSkippedStates writes a warning line on w for each state file

@@ -1087,11 +1087,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 				}
 			}
 
-			// #1359: and what the cleanup left in S3.
-			if cerr := result.CleanupError(); cerr != nil {
-				return fmt.Errorf("pipeline completed with %d errors; %w", len(result.Errors), cerr)
-			}
-			return fmt.Errorf("pipeline completed with %d errors", len(result.Errors))
+			// #1359: and what the cleanup left in S3. #3154: a resume's error
+			// of a manifest stored while it ran as it is.
+			return pipelineFailure(result)
 		}
 
 		// #1249: record what this upload stored, so its project's quota and the

@@ -62,7 +62,7 @@ func TestLocalUploadState(t *testing.T) {
 
 	t.Run("a resumed run continues the saved state", func(t *testing.T) {
 		id := saveState(t, "b")
-		st := localUploadState(config(id, true))
+		st, _ := localUploadState(config(id, true))
 		assert.True(t, st.StartTime.Equal(start), "the upload's start time")
 		assert.Equal(t, int64(7), st.CompletedFiles)
 		require.NotNil(t, st.Settings)
@@ -70,19 +70,19 @@ func TestLocalUploadState(t *testing.T) {
 	})
 	t.Run("a fresh run starts a new state", func(t *testing.T) {
 		id := saveState(t, "b")
-		st := localUploadState(config(id, false))
+		st, _ := localUploadState(config(id, false))
 		assert.False(t, st.StartTime.Equal(start))
 		assert.Zero(t, st.CompletedFiles)
 	})
 	t.Run("a resumed run with no saved state starts one", func(t *testing.T) {
 		id := fmt.Sprintf("u-1722-none-%d", time.Now().UnixNano())
-		st := localUploadState(config(id, true))
+		st, _ := localUploadState(config(id, true))
 		assert.Equal(t, id, st.UploadID)
 		assert.Zero(t, st.CompletedFiles)
 	})
 	t.Run("a saved state of another destination isn't continued", func(t *testing.T) {
 		id := saveState(t, "other-bucket")
-		st := localUploadState(config(id, true))
+		st, _ := localUploadState(config(id, true))
 		assert.Equal(t, "b", st.Bucket)
 		assert.Zero(t, st.CompletedFiles)
 	})
@@ -91,7 +91,7 @@ func TestLocalUploadState(t *testing.T) {
 		dir, err := resume.GetStateDir()
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(filepath.Join(dir, id+resume.StateFileExtension), []byte("{"), 0o600))
-		st := localUploadState(config(id, true))
+		st, _ := localUploadState(config(id, true))
 		assert.Equal(t, id, st.UploadID)
 		assert.Zero(t, st.CompletedFiles)
 	})
@@ -103,7 +103,7 @@ func TestLocalUploadState(t *testing.T) {
 		id := saveState(t, "b")
 		cfg := config(id, true)
 		cfg.ProjectID, cfg.Tags = "q", map[string]string{"env": "x"}
-		st := localUploadState(cfg)
+		st, _ := localUploadState(cfg)
 		require.NotNil(t, st.Settings)
 		assert.Equal(t, "q", st.Settings.ProjectID)
 		assert.Equal(t, map[string]string{"env": "x"}, st.Settings.Tags)
@@ -116,7 +116,7 @@ func TestLocalUploadState(t *testing.T) {
 			Bucket: "b", Prefix: "p", Settings: &resume.UploadSettings{ProjectID: "p1", Tags: map[string]string{"env": "y"}}}))
 		cfg := config(id, true)
 		cfg.ProjectID, cfg.Tags = "q", map[string]string{"env": "x"}
-		st := localUploadState(cfg)
+		st, _ := localUploadState(cfg)
 		assert.Equal(t, "p1", st.Settings.ProjectID)
 		assert.Equal(t, map[string]string{"env": "y"}, st.Settings.Tags)
 	})
@@ -127,7 +127,8 @@ func TestLocalUploadState(t *testing.T) {
 			Bucket: "b", Prefix: "p"}))
 		cfg := config(id, true)
 		cfg.ProjectID = "q"
-		assert.Nil(t, localUploadState(cfg).Settings, "a state saved before #1011 records none")
+		st, _ := localUploadState(cfg)
+		assert.Nil(t, st.Settings, "a state saved before #1011 records none")
 	})
 }
 

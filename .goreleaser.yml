@@ -257,7 +257,10 @@ homebrew_casks:
     # No `directory:`; casks must live in Casks/, which is the default.
     homepage: https://github.com/scttfrdmn/cargoship
     description: High-performance S3 upload tool with intelligent sharding and compression
-    skip_upload: auto
+    # Written to dist/homebrew/Casks/ only: release.yml's channels job pushes it
+    # once the release is published, as a draft may stay unpublished when the
+    # real-AWS lane fails (#3119). That job skips a prerelease, as `auto` did.
+    skip_upload: true
     # The formula never installed completions, though the completion guide said
     # Homebrew did. cobra generates them from the binary, so they always match it.
     generate_completions_from_executable:
@@ -281,7 +284,9 @@ scoops:
     description: High-performance S3 upload tool with intelligent sharding and compression
     # Apache-2.0, matching LICENSE — this also said MIT.
     license: Apache-2.0
-    skip_upload: auto
+    # Written to dist/scoop/ only, and pushed by release.yml's channels job once
+    # the release is published, as the cask is (#3119).
+    skip_upload: true
 
 # Container image for the FLEET agent (`cargoship ghostship run`) — the deployable
 # unit for a NAS/lab-box writer. See docker/Dockerfile.fleet and docs/enterprise/qnap.md.
@@ -295,9 +300,11 @@ scoops:
 # in-image `go build` and no QEMU-emulated compile; QEMU+buildx still have to be
 # registered in the workflow so the arm64 layers can be assembled on an amd64 runner.
 #
-# NOTE: images push during the DRAFT release run, like the taps. A tag-based image
-# reference is correct independently of draft state, and goreleaser gives no way to
-# defer only the push (see the release-provenance notes on skip_upload).
+# The image pushes during the DRAFT release run, as goreleaser gives no way to defer
+# only the push, but under a -candidate tag alone (#3119): a draft may stay
+# unpublished when the real-AWS lane fails, and `latest` must not move to it.
+# release.yml's channels job copies the candidate's manifest list to the version and
+# latest tags once the release is published, with no rebuild.
 dockers_v2:
   - id: cargoship
     ids: [cargoship]
@@ -305,8 +312,7 @@ dockers_v2:
     images:
       - ghcr.io/scttfrdmn/cargoship
     tags:
-      - "{{ .Version }}"
-      - latest
+      - "{{ .Version }}-candidate"
     # Synology/QNAP ship both older Intel boxes and newer ARM ones, so a NAS
     # operator must be able to `docker pull` one reference and get the right arch.
     platforms:

@@ -136,10 +136,17 @@ func TestEstimate_NoContractTextUnchanged(t *testing.T) {
 }
 
 // seedDiscountedStore writes a store holding a $10-list, $8-net record for p1
-// and a $5 one for p2, and p1's budget.
+// and a $5 one for p2, and p1's budget. The records are dated an hour back,
+// but no earlier than the start of today in the clock's zone, so they fall
+// in the current day, week and month that `cost --period` counts from
+// (#3214: in a month's first hour they fell in the month before).
 func seedDiscountedStore(t *testing.T) {
 	t.Helper()
-	now := time.Now().Add(-time.Hour)
+	clock := time.Now()
+	now := clock.Add(-time.Hour)
+	if today := time.Date(clock.Year(), clock.Month(), clock.Day(), 0, 0, 0, 0, clock.Location()); now.Before(today) {
+		now = today
+	}
 	state := cost.LedgerState{
 		Version: cost.StoreVersion,
 		ProjectBudgets: map[string]cargoconfig.ProjectBudget{

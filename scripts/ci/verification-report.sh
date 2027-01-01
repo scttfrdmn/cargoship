@@ -16,10 +16,14 @@
 #   -v <ver>    version string, e.g. v0.15.0 (required)
 #   -d <date>   ISO date stamp (required; passed in — the workflow owns the clock)
 #   -c <sha>    commit SHA (optional)
+#   -a <name>   the release archive whose binary the run tested (optional, the
+#               Release workflow's: cargoship_<ver>_linux_x86_64.tar.gz)
+#   -s <sha>    that binary's SHA-256, in hex (required with -a)
 #   -o <file>   output markdown path (default: stdout)
 #
 # Exit codes: 0 = report written (suite passed); 1 = usage/parse error;
-# 2 = the parsed log shows FAILs (the report is still written, marked FAILED).
+# 2 = the parsed log shows FAILs, or with -a the release binary's round-trip
+# didn't pass (the report is still written, marked FAILED).
 
 set -euo pipefail
 
@@ -27,23 +31,28 @@ LOG=""
 VERSION=""
 DATESTAMP=""
 COMMIT=""
+ARCHIVE=""
+BINARY_SHA=""
 OUT=""
 
 usage() {
   cat <<EOF
-Usage: $0 -i <test-log> -v <version> -d <iso-date> [-c <commit>] [-o <out.md>]
+Usage: $0 -i <test-log> -v <version> -d <iso-date> [-c <commit>]
+          [-a <release-archive> -s <binary-sha256>] [-o <out.md>]
 
 Generate a dated per-release integrity verification report from real-AWS
 integration test output.
 EOF
 }
 
-while getopts "i:v:d:c:o:h" opt; do
+while getopts "i:v:d:c:a:s:o:h" opt; do
   case "$opt" in
     i) LOG="$OPTARG" ;;
     v) VERSION="$OPTARG" ;;
     d) DATESTAMP="$OPTARG" ;;
     c) COMMIT="$OPTARG" ;;
+    a) ARCHIVE="$OPTARG" ;;
+    s) BINARY_SHA="$OPTARG" ;;
     o) OUT="$OPTARG" ;;
     h) usage; exit 0 ;;
     *) usage; exit 1 ;;
@@ -52,6 +61,11 @@ done
 
 if [ -z "$LOG" ] || [ -z "$VERSION" ] || [ -z "$DATESTAMP" ]; then
   echo "error: -i, -v, and -d are required" >&2
+  usage
+  exit 1
+fi
+if [ -n "$ARCHIVE" ] && [ -z "$BINARY_SHA" ]; then
+  echo "error: -a needs -s, the SHA-256 of the binary the run tested" >&2
   usage
   exit 1
 fi
@@ -103,14 +117,45 @@ WISO
 )
 fi
 
-# --- Parse per-package pass/fail from `go test` summary lines ----------------
-# Lines look like: "ok  \tgithub.com/.../pkg/pipeline\t105.336s"
-#              or:  "FAIL\tgithub.com/.../pkg/foo\t0.5s"
-pkg_ok=$(grep -cE '^ok[[:space:]]+github.com/scttfrdmn/cargoship' "$LOG" || true)
-pkg_fail=$(grep -cE '^FAIL[[:space:]]+github.com/scttfrdmn/cargoship' "$LOG" || true)
-pkg_ok=${pkg_ok:-0}
-pkg_fail=${pkg_fail:-0}
-
+# --- Release artifact evidence (#3119) ---------------------------------------
+# tests/artifact runs a built binary through upload, verify and restore --all,
+# and emits a DISTINCT marker per storage path (not summed into the fixed
+# corpus above):
+#   VERIFICATION_ARTIFACT source=release sha256=<hex> mode=direct files=10 bytes=…
+# source=release is the binary CARGOSHIP_RELEASE_BINARY named, the draft's own
+# in the Release workflow; source=build is one built from the tree. With -a,
+# the run was a release's: the section passes only when the test passed, and
+# every marker names the release binary with the SHA-256 given by -s, for both
+# storage paths. Anything else fails the report, as a release whose own binary
+# wasn't the one tested is not verified.
+art_result=""
+if grep -qE '^--- FAIL: TestReleaseBinaryRoundTrip \(' "$LOG"; then
+  art_result="FAIL"
+elif grep -qE '^--- PASS: TestReleaseBinaryRoundTrip \(' "$LOG"; then
+  art_result="PASS"
+fi
+art_markers=$(grep -F "VERIFICATION_ARTIFACT" "$LOG" || true)
+art_files=0
+art_bytes=0
+art_modes=""
+art_sources=""
+art_shas=""
+while IFS= read -r line; do
+  [ -z "$line" ] && continue
+  f=$(echo "$line" | sed -n 's/.*files=\([0-9]*\).*/\1/p')
+  b=$(echo "$line" | sed -n 's/.*bytes=\([0-9]*\).*/\1/p')
+  [ -n "$f" ] && art_files=$((art_files + f))
+  [ -n "$b" ] && art_bytes=$((art_bytes + b))
+  art_modes="$art_modes $(echo "$line" | sed -n 's/.*mode=\([a-z]*\).*/\1/p')"
+  art_sources="$art_sources $(echo "$line" | sed -n 's/.*source=\([a-z]*\).*/\1/p')"
+  art_shas="$art_shas $(echo "$line" | sed -n 's/.*sha256=\([0-9a-f]*\).*/\1/p')"
+done <<<"$art_markers"
+art_paths=""
+for p in direct chunked; do
+  case " $art_modes " in
+    *" $p "*) art_paths="${art_paths:+$art_paths, }$p" ;;
+  esac
+done
 # Human-readable byte size.
 human_bytes() {
   local b=$1
@@ -119,12 +164,62 @@ human_bytes() {
   elif [ "$b" -ge 1024 ]; then awk "BEGIN{printf \"%.2f KB\", $b/1024}"
   else echo "${b} B"; fi
 }
+
+artifact_ok=true
+artifact_section=""
+if [ -n "$ARCHIVE" ]; then
+  why=""
+  if [ "$art_result" != "PASS" ]; then
+    why="TestReleaseBinaryRoundTrip ${art_result:-did not report a result}"
+  elif [ "$art_paths" != "direct, chunked" ]; then
+    why="the round-trip covered ${art_paths:-no storage path}, not both"
+  else
+    for src in $art_sources; do
+      [ "$src" = release ] || why="the test ran a binary built from source, not the release's"
+    done
+    for sha in $art_shas; do
+      [ "$sha" = "$BINARY_SHA" ] || why="the test ran a binary with SHA-256 ${sha}, not the release's"
+    done
+  fi
+  if [ -z "$why" ]; then
+    art_line="- ✅ verified — the release's own binary round-tripped **${art_files}** files ($(human_bytes "$art_bytes"); ${art_paths}) byte-identical through \`upload\`, \`verify\` and \`restore --all\` on real S3."
+  else
+    artifact_ok=false
+    art_line="- ❌ not verified — ${why}. See CI."
+  fi
+  artifact_section=$(cat <<ART
+
+## Release artifact (#3119)
+
+- **Archive:** \`${ARCHIVE}\`, downloaded from the draft release and checked against its signed \`checksums.txt\`
+- **Binary SHA-256:** \`${BINARY_SHA}\`
+${art_line}
+ART
+)
+elif [ -n "$art_result" ]; then
+  artifact_section=$(cat <<ART
+
+## Built binary
+
+- TestReleaseBinaryRoundTrip: **${art_result}**, with a binary built from this commit's source (${art_paths:-no storage path}). This run tested no release artifact.
+ART
+)
+fi
+
+# --- Parse per-package pass/fail from `go test` summary lines ----------------
+# Lines look like: "ok  \tgithub.com/.../pkg/pipeline\t105.336s"
+#              or:  "FAIL\tgithub.com/.../pkg/foo\t0.5s"
+pkg_ok=$(grep -cE '^ok[[:space:]]+github.com/scttfrdmn/cargoship' "$LOG" || true)
+pkg_fail=$(grep -cE '^FAIL[[:space:]]+github.com/scttfrdmn/cargoship' "$LOG" || true)
+pkg_ok=${pkg_ok:-0}
+pkg_fail=${pkg_fail:-0}
+
 bytes_h=$(human_bytes "$total_bytes")
 
 status="PASSED"
 badge="✅"
 exit_code=0
-if [ "$pkg_fail" -gt 0 ]; then
+if [ "$pkg_fail" -gt 0 ] || [ "$artifact_ok" != true ]; then
   status="FAILED"
   badge="❌"
   exit_code=2
@@ -218,6 +313,7 @@ the source.
 | Storage paths exercised | ${storage_paths} |
 | Byte-identity failures | ${byte_identity} |
 ${writer_iso_section}
+${artifact_section}
 
 ## Integration suites (real S3)
 
@@ -242,6 +338,12 @@ CARGOSHIP_ENABLE_S3_INTEGRATION_TESTS=1 \\
 CARGOSHIP_ENABLE_AWS_INTEGRATION_TESTS=true \\
 CARGOSHIP_TEST_BUCKET=<your-bucket> AWS_REGION=us-east-1 \\
   go test -tags integration -run TestRoundTripProperty -v ./pkg/pipeline/
+# The release binary's round-trip, with the release's linux/amd64 archive
+# unpacked in the current directory (#3119):
+CARGOSHIP_ENABLE_S3_INTEGRATION_TESTS=1 \\
+CARGOSHIP_TEST_BUCKET=<your-bucket> AWS_REGION=us-east-1 \\
+CARGOSHIP_RELEASE_BINARY="\$PWD/cargoship" CARGOSHIP_RELEASE_VERSION=${VERSION#v} \\
+  go test -tags integration -run TestReleaseBinaryRoundTrip -v ./tests/artifact/
 \`\`\`
 
 ---

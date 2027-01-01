@@ -41,10 +41,12 @@ func TestPrune_TheLoserOfTwoCompactionsLeavesTheWinnersBackup(t *testing.T) {
 	var secondErr error
 	// Once the first prune has backed v2 up, and before its compaction
 	// lands, the second compacts v2 and stops before its check, and another
-	// command rewrites v2.
+	// command rewrites v2. The second runs as on another machine: on this
+	// one it would be refused, as the first holds the lock of v1's runs
+	// (#3186).
 	second := &raceStep{match: isManifestWrite(kept), run: func(*http.Request) {
 		nested.Store(true)
-		secondOut, secondErr = e.pruneKeeping(t, prefix, dataset, 1)
+		onAnotherMachine3186(t, func() { secondOut, secondErr = e.pruneKeeping(t, prefix, dataset, 1) })
 		nested.Store(false)
 		m := e.manifestOf(t, prefix, kept)
 		m.Hostname = "cargoship-test-1905-another-command"

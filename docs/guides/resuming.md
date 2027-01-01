@@ -1633,7 +1633,8 @@ happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
   Let that run finish, or stop it, and run the command again. A run that
   crashed or was killed holds no lock, since the system releases it as the
   process exits. It may leave the lock file, which is a few bytes and is
-  taken by the next run of that upload. If the message names a process that
+  taken by the next run of that upload, or removed with its state by
+  [`resume clean`](#cleaning-up). If the message names a process that
   isn't running, the state directory is on a file system that keeps a lock
   past its process, as some network file systems do: remove the file, as the
   message says, and run the command again. A refusal that names no process
@@ -1690,7 +1691,23 @@ happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
   file that a run left when it crashed, which no process holds, it takes
   and removes, as a run takes it. A run of the upload that starts as the
   dry run holds the lock is refused, naming the dry run's process: run it
-  again.
+  again. `cargoship dataset prune` takes the lock of each version it
+  prunes the same way ([#3186](https://github.com/scttfrdmn/cargoship/issues/3186)),
+  and the lock of each version it keeps whose manifest it stores again:
+  one it compacts, and one it stores again recording the time a read by
+  date counts it from. With `--allow-nested-uploads` it also takes the lock
+  of each upload stored in a root nested in a pruned version's root whose
+  objects it deletes with them. It takes them in one order, sorted by
+  upload ID, as delete does, so of two prunes, or a prune and a delete,
+  that need the same locks, one goes on and the other is refused. A run
+  that holds one, or a lock it can't take, refuses the prune, exit `1`,
+  before it compacts, stores or deletes anything:
+  `refusing to prune dataset <dataset-id>, so nothing was changed: a run of upload <upload-id>, a version it prunes, on this machine is going, …`,
+  or `… a version it keeps, which it compacts, …`, or
+  `… a version it keeps, which it stores again, …`. A resume of a kept
+  version writes that version's manifest, which can name the objects of
+  the versions the prune deletes. Its dry run takes the same locks,
+  without making the state directory, and is refused the same way.
 - **A failed run's cleanup checks for a final manifest first.** Before it
   deletes anything, a failed upload's cleanup checks whether a final
   manifest of the upload is stored. If one is, another run of the upload,
@@ -1849,6 +1866,41 @@ cargoship resume clean 20260721-a1b2c3d4e5f60718
 Give one of the three. Since v0.51.0, `--completed` with `--older-than` is
 refused (exit `2`); `--older-than` used to be ignored with it. An upload ID
 with either is refused too.
+
+Since v0.58.0 each form removes the lock file of each upload whose state it
+removes, `~/.cargoship/state/<upload-id>.lock`
+([#3159](https://github.com/scttfrdmn/cargoship/issues/3159)). A run that
+crashed leaves that file, which no process holds, until the upload runs
+again ([One run of an upload at a time](#one-run-of-an-upload-at-a-time)).
+The clean takes each upload's lock before it removes the state, as a run
+takes it, and makes no state directory. Releasing the lock once the state is
+removed removes the file, and no run of the upload starts while the clean
+holds it. Removing a lock file a run holds would let a second run of the
+upload in, so:
+
+- **A lock a run on this machine holds** keeps the upload's state and its
+  lock file. The clean says so on stderr, naming the run's process:
+  `⚠️  Kept the resume state of upload <upload-id>: a run of it on this machine is going, as another process (pid <n> on host <host>, started <time>) holds the lock of its runs, <path>, …`.
+  `resume clean ID` of it fails (exit `1`). Let that run finish, or stop it,
+  and run the clean again.
+- **A lock it can't take**, as for a lock file this user can't open, which a
+  run under `sudo` left, can't tell whether a run holds it. The clean keeps
+  that state and its lock file too, says
+  `… the lock of its runs on this machine can't be taken, so whether a run of it is going can't be told: …`
+  with the way on, and fails (exit `1`), as for a state it couldn't remove.
+
+Once it holds an upload's lock, the clean reads that upload's state again,
+and decides from that read alone what it does. The listing only finds the
+candidates. A run can complete the upload, or store its state again,
+between the listing and the take. The clean then judges the state as that
+run left it. A state just completed is removed as a completed one, and its
+budget reservation isn't marked as one whose unfinished state is gone. A
+state that no longer meets the form's test, completed for `--completed`,
+completed or of age for the others, is kept. So is one removed in the
+meantime. Both are skipped silently. `resume clean ID` of a state removed in
+the meantime fails with `remove the resume state of upload <upload-id>: it was removed meanwhile: …`.
+A state it can't read again it keeps, with
+`⚠️  Kept the resume state of upload <upload-id>: it can't be read again under the lock of its runs: …`.
 
 A run that stopped after it stored data leaves a budget reservation for 7
 days, saying to resume the upload, and the default clean removes its state

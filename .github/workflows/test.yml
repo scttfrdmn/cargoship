@@ -111,6 +111,21 @@ jobs:
       - name: Check the verification report script
         run: bash scripts/ci/test-verification-report.sh
 
+      # The Homebrew cask and the Scoop manifest are pushed by a script that
+      # runs only after a release is published (#3119), so check it against a
+      # stub gh here.
+      - name: Check the tap push script
+        run: bash scripts/ci/test-push-tap-file.sh
+
+      # A docs run's release read, its root tree and whether it deploys are
+      # decided by two scripts (#898, #3119). A wrong root, or a wrong
+      # "deploy", serves the wrong docs for that commit, and nothing on the
+      # run's page shows it, so check their cases here.
+      - name: Check the docs deploy decision
+        run: |
+          bash scripts/ci/test-docs-release-read.sh
+          bash scripts/ci/test-docs-release-refs.sh
+
       # The pre-commit hook's quality report linted twice and counted the
       # issues with `grep -c ':' || echo 0`, so a lint that timed out under
       # load broke its score arithmetic (#1947). Check it against stub linters.

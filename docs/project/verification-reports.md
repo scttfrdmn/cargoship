@@ -9,10 +9,16 @@ adversarial verification run again and again, in the open. Every CargoShip
 release tag runs a verification lane against **real AWS S3**, and the result is
 published as a dated report attached to the release.
 
-The lane runs alongside publishing rather than before it, and its report
-attaches to the release a few minutes after the release appears. A failure is
-recorded, not blocking: the release stays published with its failed report, as
-v0.43.0, v0.44.0, v0.47.0 and v0.51.0 did, and the next patch carries the fix.
+The lane runs between the draft and its publication, and gates it
+([#3119](https://github.com/scttfrdmn/cargoship/issues/3119)). The tag builds a
+draft release. The lane runs against that draft's own artifacts: the
+linux/amd64 binary downloaded from the draft, checked against its signed
+`checksums.txt`, not a fresh build. Its report is attached to the draft, passed or
+failed, and the draft is published only when the lane passes. A failure leaves
+the release a draft, with its failed report attached, and the next patch is the
+release. Up to v0.57.0 the lane ran alongside publishing instead, so a failure
+was recorded but didn't block: v0.43.0, v0.44.0, v0.47.0 and v0.51.0 were
+published with their failed reports.
 
 ## What each report contains
 
@@ -27,6 +33,10 @@ For a given version, the report records:
   files, 61 MB. It does **not** cover fleet signed-config mode, resume, KMS or
   `--encrypt-manifest`, sync deltas, or Glacier retrieval; those are covered by
   unit and emulator tests (and, for fleet mode, a manual real-AWS run).
+- **The release's own binary** — the draft's linux/amd64 binary, named by its
+  archive and SHA-256, run through `upload`, `verify` and `restore --all` on real
+  S3 over a hostile corpus, both storage paths, every file compared by SHA-256
+  (`tests/artifact`, from v0.58.0). A run that tested another binary fails.
 - **Integration suites** — the credential-gated `//go:build integration` suites
   that ran against real S3, with pass/fail counts.
 - **The date, version, and commit** the evidence was produced from.
@@ -126,7 +136,10 @@ row is filled in here without waiting for the next release
 ([#717](https://github.com/scttfrdmn/cargoship/issues/717)).
 
 A row reading **❌ Failed** is kept, not removed: the run on that release's tag
-failed, and its report is attached as evidence. The linked issue says why and what
+failed, and its report is attached as evidence. From v0.58.0 on, a release that
+fails is not published: its report is attached to the draft, which only
+maintainers can see, so its row links the Release run, whose
+`verification-report` artifact holds the same report. The linked issue says why and what
 followed. v0.43.0 failed because four tests that need the local emulator also ran
 against real AWS (#965). Its corpus still round-tripped byte-identical, and v0.43.1
 ships the test fix with a passing report. v0.44.0 failed the same way: four new
