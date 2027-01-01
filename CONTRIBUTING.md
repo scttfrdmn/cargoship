@@ -217,6 +217,9 @@ complexity 30.
    AWS_REGION=us-east-1 \
      go test -tags integration -p 1 -v ./... -timeout 30m
    ```
+   `tests/artifact` runs a binary through `upload`, `verify` and `restore --all`:
+   one it builds, or the one `CARGOSHIP_RELEASE_BINARY` names (an absolute path),
+   as the Release workflow names the draft's own (#3119).
    It creates and deletes real objects (and costs a little money), and some suites
    empty the whole test bucket, so never point it at a bucket that holds data.
    `-p 1` keeps packages from cleaning up each other's objects in the shared
@@ -450,7 +453,31 @@ since links to it may be anywhere. So v0.53.0's subsections keep the
 before this rule: don't rename them to `{#v0-53-0-*}`. Once the release-prep
 pull request merges,
 the annotated `vX.Y.Z` tag is created on the resulting `main` commit, which fires
-the release, real-AWS verification, and docs workflows. The post-release
+the Release and docs workflows. The Release workflow builds a draft release,
+verifies its signature and notarization, and runs the real-AWS lane against the
+draft's own linux/amd64 binary. Only when they pass does it publish the draft,
+then push the Homebrew cask, the Scoop manifest and the image's version and
+`latest` tags, and start the docs deploy (#3119). A tag can't be moved or
+deleted, so a failed candidate stays a draft, and its fix ships as the next
+patch.
+
+**A draft holds the docs deploys.** While `version.txt` on `main` names a
+release that isn't published (its tag isn't pushed yet, its draft isn't made
+yet, or the draft is waiting or failed), each push to `main` builds the docs
+but doesn't deploy them. GitHub Pages serves a commit's first deployment, so
+the deploy the Release workflow starts once it publishes must be the first one
+of `main`'s commit, or the site keeps the previous release's root tree (#898).
+A failed candidate's draft therefore holds `main`'s docs deploys until it is
+published, by re-running the Release run's failed jobs. To give a candidate up,
+delete its draft with `gh release delete vX.Y.Z --yes`. Leave out
+`--cleanup-tag`, because the tag can't be deleted. Deleting the draft doesn't
+end the hold by itself: a tag with no release looks the same as one whose
+Release run hasn't made its draft yet. To deploy `main` before the next release
+is published, run the Deploy Documentation workflow by hand, which always
+deploys. Don't run it while a draft may still be published, since that deploy
+would then be the commit's first.
+
+The post-release
 verification-report row is likewise filled via a follow-up PR; the live
 verification-reports page is built from `main`, so it shows the row once that
 PR merges (#717).
@@ -484,11 +511,50 @@ Two release-prep checks keep the framing from missing a release's changes:
   `scripts/ci/check-doc-versions.sh` fails a tree whose `version.txt` names a
   release without one.
 
-The real-AWS workflow has two jobs. **Real-AWS integration** fails only when
-verification fails. **Attach report to release** uploads the report, passed or
-failed, once the release is published, and fails only when that upload fails.
-To re-attach a report without re-running the suite, dispatch the workflow with
-`reattach_run_id` set to the tag run's ID.
+The real-AWS workflow has two jobs, which the Release workflow calls as
+**Real-AWS verification**. **Real-AWS integration** fails only when
+verification fails: the suite, or a release binary that wasn't the one tested.
+**Attach report to release** uploads the report to the draft, passed or failed,
+and fails only when that upload fails. Publishing needs both. When only the
+attach failed, re-run the Release run's failed jobs: that attaches the report and
+publishes. To re-attach a report without re-running anything, dispatch the
+real-AWS workflow with `reattach_run_id` set to the Release run's ID.
+
+**Which real-AWS runs can cancel which.** The suite can't share a bucket with a
+concurrent run: `pkg/aws/s3` writes fixed keys at the bucket's root, and its
+cleanup deletes everything it lists there. So every run that tests (the weekly
+canary, a dispatched pre-check and a release's lane) queues in one concurrency
+group, `real-aws-integration`, on `AWS_CI_BUCKET`, with
+`cancel-in-progress: false`. A running job is never cancelled, but GitHub keeps
+one pending job per group: a newer queued run replaces the pending one.
+
+- **A release's lane** can be replaced that way while it is pending. That is
+  loud: the Release run fails and the draft stays unpublished. Re-run the lane
+  on the tag before the draft is promoted: re-run the Release run's failed
+  jobs, which runs the lane again and then publishes.
+- **The weekly canary and a dispatched pre-check** can be replaced the same way;
+  dispatch the pre-check again.
+- **A re-attach** runs no suite and names a group of its own per Release run, so
+  it never waits on or replaces a suite.
+
+The docs deploy that the Release workflow starts after publishing names the
+release (`release_tag`). That run reads the release list again, with backoff,
+until it shows the release as published, and fails rather than deploy the
+previous root (`scripts/ci/docs-release-read.sh`). The root tree is the newest
+published stable release; a published prerelease never becomes the root, but it
+does count as published, so it doesn't hold `main`'s deploys.
+
+**Release tags.** A release tag is `vX.Y.Z` or `vX.Y.Z-PRERELEASE`, where
+PRERELEASE is letters, digits, dots and hyphens (`v0.58.0-rc.1`,
+`v0.58.0-rc-1`); build metadata (`+…`) is refused. The pattern lives only in
+`scripts/ci/release-tag-ok.sh`. The Release workflow checks the pushed tag with
+it before it builds anything, so a tag the later checks would refuse fails
+without a draft. The real-AWS lane's guard and attach-report, and the docs
+deploy's release read, check `release_tag` with it before using it.
+`scripts/ci/test-docs-release-read.sh` catches an accidental edit to these
+calls (one deleted, moved, put in the wrong job, given an `if:` or
+`continue-on-error:`, or `|| true` on its line), but it doesn't prove a call
+runs, so review every workflow change for that.
 
 ## 🤝 Community
 
