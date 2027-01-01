@@ -817,6 +817,20 @@ func onlyUncheckedOr(stats *manifest.RestoreStats, n int64, refused map[string]b
 	return true
 }
 
+// downloadRefusals is retryableFiles, the files of written the download
+// fails that a retry can restore, with refused, the files of merged it
+// writes, which it names on w as files that will fail (printRefused). #3185
+// round 6: it named every one of merged, before retryableFiles, so a file
+// --newest-name-wins supersedes, or --skip-existing keeps, was said to fail
+// though it doesn't, and the count said differed from the one the ready
+// text (mergedReadyWhy) gives of refused.
+func downloadRefusals(w io.Writer, se restoreTargets, written []string, merged []manifest.RefusedTarget,
+	unchecked []string) (int64, []manifest.RefusedTarget) {
+	n, refused := retryableFiles(se, written, merged, unchecked)
+	printRefused(w, refused, false)
+	return n, refused
+}
+
 // downloadStaysReady reports whether a download whose files failed leaves
 // its job ready, to be downloaded again, rather than failed: each failed as
 // a read of an object it couldn't check first (judged.unchecked), as a file
@@ -1280,9 +1294,6 @@ again once the destination can be written, or to another destination with
 			var merged []manifest.RefusedTarget
 			if err == nil {
 				merged = se.CompactedRootRefused(targets)
-				printRefused(termsafe.Stdout(), merged, false)
-			}
-			if err == nil {
 				// #2148, #2465 review N1 and N3: each object the download
 				// reads, but for those only the files --skip-existing keeps
 				// need, is judged by its HEAD first, so a read the guard
@@ -1293,7 +1304,7 @@ again once the destination can be written, or to another destination with
 				skipped, keys, written := downloadReads(se, targets, job.OutputDir, merged)
 				judged = judgeDownload(ctx, termsafe.Stdout(), chunkRestorer(s3Client, job.RestoreDays, se, storage), storage, bucket,
 					job, keys)
-				retryable, merged = retryableFiles(se, written, merged, judged.unchecked) // merged: those it writes
+				retryable, merged = downloadRefusals(termsafe.Stdout(), se, written, merged, judged.unchecked)
 				stats, err = se.SetKeptTargets(skipped).BatchRestore(ctx, targets, job.OutputDir)
 				signals.read(stats)
 			}
