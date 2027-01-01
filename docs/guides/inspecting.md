@@ -480,35 +480,16 @@ the key is gone), or where prune couldn't tell. Where the store gave no ETag
 for the manifest prune read, nothing tells that it is still that object, and
 the message takes no branch.
 
-Every prune, and its dry run, names each `.pre-compact.bak` its listing finds
-beside a version it keeps, in an `ℹ️` note on stderr: the backup's key, the
-version it is beside, and the ETag of the version's manifest prune read, or
-that S3 gave none. That is one beside a version that builds on the version
-before it, which it doesn't compact, and one beside a compaction that records
-no check, whether or not it keeps a version the prune would remove. Of one
-beside a compaction, at either key below, the note says that while it records
-no check, a prune keeps the versions it builds on, and one that would remove
-such a version says so.
-
-The listing finds a backup at two keys. A prune stores its own at
-`PREFIX/uploads/ID/manifest.json.gz.pre-compact.bak`, beside the version it
-compacts, and stops on one already there. So of a backup at that key beside a
-version that builds on its parent, the note says that a prune that compacts the
-version stops on the backup, and says then what to do with it. The listing
-also walks `PREFIX//uploads/`, where releases before
-[#1012](https://github.com/scttfrdmn/cargoship/issues/1012) stored an upload's
-manifests. A backup there stops no compaction: a prune that compacts the
-version stores its own backup at the other key, and goes ahead. Its note names
-it, and says no more of it.
-
-A note asks for no write, and doesn't change the exit code. It comes before
-prune has checked the versions it keeps, and a backup at the key a prune stores
-its own at may be one a prune running meanwhile has just stored. What to do
-with a backup is said only where it stops what that prune does. A backup at
-that key beside a version the prune compacts is named where it stops that
-compaction. One at the other key doesn't stop it: once the compaction is
-stored, the next prune names the backup as one beside a compaction. A backup
-beside a version the prune removes is beside no version once that is removed.
+Every prune, and its dry run, names each `.pre-compact.bak` its listing finds,
+at `PREFIX/uploads/ID/` or at `PREFIX//uploads/ID/`, in an `ℹ️` note on stderr
+once it is done. The note is information. It names what the backup is and what
+it is beside: its key and LastModified, the version it is beside, by upload ID
+(one the prune's plan removes, or one of another dataset, says so), and the
+manifest of that version prune read, with its ETag, or that S3 gave none, and
+whether it recorded a `previous_manifest_id`. It asks for nothing, and doesn't
+change the exit code. A backup that records that its compaction is checked
+isn't named, nor one another message of the prune names: a backup that blocks
+the prune is reported by the message that says so, with what to do with it.
 Before v0.58.0 prune named a backup only where it kept a version or stopped a
 compaction, so one beside a version it kept and didn't compact was never named
 again.

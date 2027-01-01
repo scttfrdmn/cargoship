@@ -145,6 +145,9 @@ func TestPrune_ALeftoverBackupsDryRunExitsAsTheRunDoes_3162(t *testing.T) {
 	assert.Contains(t, stdout, del)
 	assert.Contains(t, stdout, wait)
 	assertNoManifestParse3162(t, stdout+stderr)
+	// The #3201 review, round 5: the census doesn't name again a backup
+	// the prune's own message names, by its key.
+	assert.NotContains(t, stderr, "ℹ️  The backup", "the dry run names the backup once")
 	assert.Equal(t, before, e.keys(t, prefix), "the dry run changes nothing")
 
 	out, err := e.pruneKeeping(t, prefix, dataset, 1)
@@ -155,6 +158,7 @@ func TestPrune_ALeftoverBackupsDryRunExitsAsTheRunDoes_3162(t *testing.T) {
 	assert.Contains(t, err.Error(), del)
 	assert.Contains(t, err.Error(), wait)
 	assertNoManifestParse3162(t, err.Error())
+	assert.NotContains(t, out, "ℹ️  The backup", "the prune names the backup once, in its error")
 	assert.Equal(t, before, e.keys(t, prefix), "nor does the prune")
 
 	// The advice, followed: the HEAD shows the ETag prune read, so the

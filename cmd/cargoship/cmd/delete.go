@@ -4584,8 +4584,8 @@ func listUploadManifestSources(ctx context.Context, s3Client *s3.Client, kmsClie
 
 // listUploadManifestsAndBackups is listUploadManifestSources, and also
 // returns the .pre-compact.bak objects its listing found beside the
-// manifests (listUploadKeys), which a prune names (sayBackups, the #3201
-// review, round 2).
+// manifests (listUploadKeys), which a prune names (takeCensus, the #3201
+// review, rounds 2 and 5).
 func listUploadManifestsAndBackups(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket,
 	prefix string) ([]*manifest.Manifest, []unreadableManifest, map[string]manifest.ManifestSource, []listedBackup, error) {
 	ids, _, backups, err := listUploadKeys(ctx, s3Client, bucket, prefix)

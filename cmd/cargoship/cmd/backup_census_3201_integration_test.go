@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -44,39 +45,109 @@ func unquotingProxy3201(t *testing.T, key string) *atomic.Int32 {
 	return &unquoted
 }
 
-// censusWrites3201 is what a census note (backupNotes) never says: a
-// check of the manifest, or advice to write, delete or mark a backup (the
-// #3201 review, round 3).
-var censusWrites3201 = []string{"head-object", "delete-object", "copy-object", "aws s3 rm", "If it matches",
-	"If it doesn't match", "delete it", "record on the backup", "mark the backup", "compare it to", "prune exits 1"}
+// censusSaysNot3201 is what a census note (takeCensus) never says (the
+// #3201 review, round 5): a check of the manifest, advice to write, delete
+// or mark a backup, or what a prune or a writer does because of it.
+var censusSaysNot3201 = []string{"head-object", "delete-object", "copy-object", "aws s3 rm", "If it matches",
+	"If it doesn't match", "delete it", "record on the backup", "mark the backup", "compare it to", "exits 1",
+	"stops on", "stores first", "leaves beside", "until it has checked", "records no check", "keeps the versions",
+	"says then what to do", "says so", "takes the version"}
 
-// assertCensusNote3201 checks that msg names the backup bak, the version
-// id it is beside, the manifest at key prune read, read (the ETag as a
-// note says it), and says line, and gives no check and no advice to write.
-func assertCensusNote3201(t *testing.T, msg, bucket, bak, id, key, read, line string) {
-	t.Helper()
-	assert.Contains(t, msg, "ℹ️  The backup s3://"+bucket+"/"+bak+" (LastModified ")
-	assert.Contains(t, msg, "is beside version "+id+", whose manifest s3://"+bucket+"/"+key+" prune read "+read)
-	assert.Contains(t, msg, line)
-	for _, s := range censusWrites3201 {
-		assert.NotContains(t, msg, s)
+// censusNote3201 is the line of msg that is the census note of the backup
+// at bak in bucket, or "" when msg holds none.
+func censusNote3201(msg, bucket, bak string) string {
+	lead := "ℹ️  The backup s3://" + bucket + "/" + bak + " (LastModified "
+	for _, line := range strings.Split(msg, "\n") {
+		if strings.HasPrefix(line, lead) {
+			return line
+		}
 	}
-	assertNoManifestParse3162(t, msg)
+	return ""
+}
+
+// assertCensusNote3201 checks that msg holds the census note of the backup
+// at bak in bucket, once, which is its key, its LastModified, and then
+// exactly rest, and says nothing of censusSaysNot3201.
+func assertCensusNote3201(t *testing.T, msg, bucket, bak, rest string) {
+	t.Helper()
+	lead := "ℹ️  The backup s3://" + bucket + "/" + bak + " (LastModified "
+	assert.Equal(t, 1, strings.Count(msg, lead), "the backup is noted once: %s", msg)
+	note := censusNote3201(msg, bucket, bak)
+	require.NotEmpty(t, note, "no note of %s in: %s", bak, msg)
+	at, ok := strings.CutSuffix(strings.TrimPrefix(note, lead), rest)
+	require.True(t, ok, "%q doesn't end %q", note, rest)
+	_, err := time.Parse(time.RFC3339, at)
+	assert.NoError(t, err, "the LastModified of %q", note)
+	for _, s := range censusSaysNot3201 {
+		assert.NotContains(t, note, s)
+	}
+	assertNoManifestParse3162(t, note)
+}
+
+// builtOn3201 and selfContained3201 are what a census note says of the
+// version whose manifest at key in bucket prune read, read (the ETag as a
+// note says it), by whether it records a previous_manifest_id.
+func builtOn3201(bucket, key, read string) string {
+	return ". Its manifest, s3://" + bucket + "/" + key + ", which prune read " + read + ", built on the version " +
+		"before it (it records a previous_manifest_id)."
+}
+
+func selfContained3201(bucket, key, read string) string {
+	return ". Its manifest, s3://" + bucket + "/" + key + ", which prune read " + read + ", was self-contained (it " +
+		"records no previous_manifest_id)."
+}
+
+// readETag3201 is the ETag S3 gives the manifest of upload id under prefix
+// now, as a census note says it.
+func (e *uploadEmulator) readETag3201(t *testing.T, prefix, id string) string {
+	t.Helper()
+	return `with the ETag "` + manifest.ETagValue(e.manifestETag3162(t, prefix, id)) + `"`
+}
+
+// legacyBackupKey3201 is the key of the .pre-compact.bak of upload id under
+// the legacy uploads prefix, "<prefix>//uploads/", which listUploadKeys
+// lists too (manifest.UploadsPrefixes), and not the key a compaction stores
+// its own backup at.
+func legacyBackupKey3201(prefix, id string) string {
+	return prefix + "//uploads/" + id + "/" + manifest.ManifestFileNameGZ + preCompactBackupSuffix
+}
+
+// markChecked3201 records on the backup at key that its compaction is
+// checked, as the copy-object a prune's advice gives does.
+func (e *uploadEmulator) markChecked3201(t *testing.T, key string) {
+	t.Helper()
+	_, err := e.s3.CopyObject(context.Background(), &s3.CopyObjectInput{
+		Bucket: aws.String(e.bucket), Key: aws.String(key), CopySource: aws.String(e.bucket + "/" + key),
+		MetadataDirective: types.MetadataDirectiveReplace,
+		Metadata:          map[string]string{compactionMetaKey: compactionChecked},
+		ContentType:       aws.String("application/json"), ContentEncoding: aws.String("gzip"),
+	})
+	require.NoError(t, err)
+}
+
+// copyManifestTo3201 stores a copy of the manifest of upload id under
+// prefix at key, as a prune that stopped after its backup, before its
+// compaction, left one.
+func (e *uploadEmulator) copyManifestTo3201(t *testing.T, prefix, id, key string) {
+	t.Helper()
+	_, err := e.s3.CopyObject(context.Background(), &s3.CopyObjectInput{Bucket: aws.String(e.bucket),
+		CopySource: aws.String(e.bucket + "/" + manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ)),
+		Key:        aws.String(key)})
+	require.NoError(t, err)
 }
 
 // TestPrune_NamesABackupBesideAVersionItKeepsAndDoesntCompact_3201 pins the
-// #3201 review, rounds 2 and 3. A prune said a .pre-compact.bak only where
-// it kept a version (beside a compaction) or stopped a compaction (beside
-// the version compacted). One beside a version that builds on the one
-// before it, which the prune keeps and doesn't compact, was never said, so
-// the advice of an earlier prune, to run prune again, which "reads it
-// again, and says which", led nowhere. Each prune, and its dry run, now
-// names every backup its listing finds beside a version it keeps: its key,
-// the version, and the ETag of the manifest prune read, quoted as S3 gives
-// it, unquoted, or none. Round 3: and only names it. The note came before
-// the kept chains were judged, and could name a backup a prune running
-// meanwhile had just stored, so it asks for no write, and prune exits as it
-// does without it, 0, on a store that gives no ETag too.
+// #3201 review, rounds 2, 3 and 5. A prune said a .pre-compact.bak only
+// where it kept a version (beside a compaction) or stopped a compaction
+// (beside the version compacted). One beside a version that builds on the
+// one before it, which the prune keeps and doesn't compact, was never said.
+// Each prune, and its dry run, now names every backup its listing finds:
+// its key and LastModified, the version it is beside, and the manifest of
+// it prune read, with its ETag, quoted as S3 gives it, unquoted, or none,
+// and whether it records a previous_manifest_id. Round 5: and no more. The
+// notes of rounds 2 to 4 said what a prune does because of the backup, and
+// it was false of some backup each time. A note asks for nothing, and
+// prune exits as it does without it, 0, on a store that gives no ETag too.
 func TestPrune_NamesABackupBesideAVersionItKeepsAndDoesntCompact_3201(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -93,13 +164,8 @@ func TestPrune_NamesABackupBesideAVersionItKeepsAndDoesntCompact_3201(t *testing
 			compacted, kept := ids[1], ids[2]
 			key := manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ)
 			bak := key + preCompactBackupSuffix
-			// A prune that stopped after its backup, before its compaction,
-			// left this: a copy of a manifest that builds on its parent.
-			_, err := e.s3.CopyObject(context.Background(), &s3.CopyObjectInput{Bucket: aws.String(e.bucket),
-				CopySource: aws.String(e.bucket + "/" + key), Key: aws.String(bak)})
-			require.NoError(t, err)
-			etag := e.manifestETag3162(t, prefix, kept)
-			read := `with the ETag "` + manifest.ETagValue(etag) + `"`
+			e.copyManifestTo3201(t, prefix, kept, bak)
+			read := e.readETag3201(t, prefix, kept)
 			switch tc.store {
 			case "unquoted":
 				unquoted := unquotingProxy3201(t, key)
@@ -111,22 +177,19 @@ func TestPrune_NamesABackupBesideAVersionItKeepsAndDoesntCompact_3201(t *testing
 						strings.HasSuffix(r.URL.Path, "/"+key)
 				})
 			}
-			line := "which a prune stores first beside a version it compacts, is beside version " + kept +
-				", whose manifest s3://" + e.bucket + "/" + key + " prune read " + read + ", which builds on the " +
-				"version before it. A prune that compacts this version stops on the backup, and says then what to " +
-				"do with it."
+			rest := ") is beside version " + kept + builtOn3201(e.bucket, key, read)
 			before := e.keys(t, prefix)
 
 			stdout, stderr, err := e.pruneSplit(t, prefix, dataset, 2, "--dry-run")
 			require.NoError(t, err, "the note changes no exit:\n%s%s", stdout, stderr)
 			assert.Contains(t, stdout, "Compact: upload "+compacted)
-			assertCensusNote3201(t, stderr, e.bucket, bak, kept, key, read, line)
+			assertCensusNote3201(t, stderr, e.bucket, bak, rest)
 			assert.Equal(t, before, e.keys(t, prefix), "the dry run changes nothing")
 
 			stdout, stderr, err = e.pruneSplit(t, prefix, dataset, 2)
 			require.NoError(t, err, "%s%s", stdout, stderr)
 			assert.Contains(t, stdout, "Pruned 1 version(s)", "the backup stops nothing else")
-			assertCensusNote3201(t, stderr, e.bucket, bak, kept, key, read, line)
+			assertCensusNote3201(t, stderr, e.bucket, bak, rest)
 			assert.Empty(t, e.manifestOf(t, prefix, compacted).PreviousManifestID, "the prune compacted "+compacted)
 			assert.Equal(t, compacted, e.manifestOf(t, prefix, kept).PreviousManifestID, "and not "+kept)
 			assert.Contains(t, e.keys(t, prefix), bak, "nor did it delete the backup")
@@ -146,14 +209,13 @@ func TestPrune_NamesABackupBesideAVersionItKeepsAndDoesntCompact_3201(t *testing
 }
 
 // TestPrune_NamesABackupBesideACompactionThatKeepsNoVersion_3201 pins the
-// #3201 review, rounds 2 and 3, for a backup that records no check beside
-// a compaction. A prune said one only where it kept a version the prune
-// would remove (printPins). Beside a compaction whose versions the prune
-// keeps anyway, it was never said. Each prune, and its dry run, names it
-// now, and says that while it records no check a prune keeps the versions
-// it builds on. It asks for no write, and prune exits 0, as it does without
-// it, on a store that gives no ETag too. Once it records a check, it isn't
-// named.
+// #3201 review, rounds 2, 3 and 5, for a backup that records no check
+// beside a compaction. A prune said one only where it kept a version the
+// prune would remove (printPins). Beside a compaction whose versions the
+// prune keeps anyway, it was never said. Each prune, and its dry run, names
+// it now, by the facts alone, and exits 0, as it does without it, on a
+// store that gives no ETag too. Once it records a check, at either key, it
+// isn't named (TestPrune_NamesABackupAtTheLegacyKeyAsAnyOther_3201).
 func TestPrune_NamesABackupBesideACompactionThatKeepsNoVersion_3201(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -175,7 +237,7 @@ func TestPrune_NamesABackupBesideACompactionThatKeepsNoVersion_3201(t *testing.T
 			require.NoError(t, err)
 			e.compactAndStop(t, prefix, dataset, kept)
 			bak := e.putBackup(t, prefix, kept, original, types.StorageClassStandard, nil)
-			read := `with the ETag "` + manifest.ETagValue(e.manifestETag3162(t, prefix, kept)) + `"`
+			read := e.readETag3201(t, prefix, kept)
 			if tc.noETag {
 				read = "with no ETag, as S3 gave none"
 				etagStrippingProxy3184(t, func(r *http.Request) bool {
@@ -183,10 +245,7 @@ func TestPrune_NamesABackupBesideACompactionThatKeepsNoVersion_3201(t *testing.T
 						strings.HasSuffix(r.URL.Path, "/"+key)
 				})
 			}
-			line := "which a prune leaves beside the version it compacts until it has checked the compaction, is " +
-				"beside version " + kept + ", whose manifest s3://" + e.bucket + "/" + key + " prune read " + read +
-				", a compaction, and records no check: while it records no check, a prune keeps the versions it " +
-				"builds on (one that would remove such a version says so)."
+			rest := ") is beside version " + kept + selfContained3201(e.bucket, key, read)
 			before := e.keys(t, prefix)
 
 			for _, args := range [][]string{{"--dry-run"}, nil} {
@@ -194,86 +253,90 @@ func TestPrune_NamesABackupBesideACompactionThatKeepsNoVersion_3201(t *testing.T
 				require.NoError(t, err, "%v: the note changes no exit: %s%s", args, stdout, stderr)
 				assert.Contains(t, stdout, "Nothing to prune", "%v", args)
 				assert.NotContains(t, stderr, "Keep: version", "%v: the backup keeps no version the prune removes", args)
-				assertCensusNote3201(t, stderr, e.bucket, bak, kept, key, read, line)
+				assertCensusNote3201(t, stderr, e.bucket, bak, rest)
 				assert.Equal(t, before, e.keys(t, prefix), "%v changes nothing", args)
 			}
 
-			// Once it records a check, as a prune's own marks it, it isn't
-			// named.
-			_, err = e.s3.CopyObject(context.Background(), &s3.CopyObjectInput{
-				Bucket: aws.String(e.bucket), Key: aws.String(bak), CopySource: aws.String(e.bucket + "/" + bak),
-				MetadataDirective: types.MetadataDirectiveReplace,
-				Metadata:          map[string]string{compactionMetaKey: compactionChecked},
-				ContentType:       aws.String("application/json"), ContentEncoding: aws.String("gzip"),
-			})
-			require.NoError(t, err)
+			e.markChecked3201(t, bak)
 			for _, args := range [][]string{{"--dry-run"}, nil} {
 				stdout, stderr, err := e.pruneSplit(t, prefix, dataset, 2, args...)
 				require.NoError(t, err, "%v: %s%s", args, stdout, stderr)
-				assert.NotContains(t, stderr, "The backup", "%v", args)
+				assert.NotContains(t, stderr, "The backup", "%v: one that records a check isn't named", args)
 			}
 			restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
 		})
 	}
 }
 
-// legacyBackupKey3201 is the key of the .pre-compact.bak of upload id under
-// the legacy uploads prefix, "<prefix>//uploads/", which listUploadKeys
-// lists too (manifest.UploadsPrefixes), and not the key a compaction stores
-// its own backup at.
-func legacyBackupKey3201(prefix, id string) string {
-	return prefix + "//uploads/" + id + "/" + manifest.ManifestFileNameGZ + preCompactBackupSuffix
-}
-
-// TestPrune_NamesABackupAtTheLegacyKeyWithOnlyWhatIsTrueThere_3201 pins the
-// #3201 review, round 4. A census note said of a backup beside a version
-// that builds on its parent that a prune that compacts the version stops on
-// it, and of one beside a compaction that a prune leaves it there until it
-// has checked the compaction. Both hold only at the key a compaction stores
-// its own backup at, whose If-None-Match stops it on one already there
-// (storeCompactionBackup). The listing finds a backup under the legacy
-// uploads prefix too, and the note said the same of it: a compaction of
-// that version stores its own backup at the other key, and goes ahead. A
-// note of one there names it, and says only what is true of it there: of
-// one beside a compaction, that while it records no check, a prune keeps
-// the versions it builds on, as pendingBackupsOf reads both keys. It asks
-// for no write, and prune exits as it does without it.
-func TestPrune_NamesABackupAtTheLegacyKeyWithOnlyWhatIsTrueThere_3201(t *testing.T) {
-	ownKeyOnly := []string{"which a prune stores first", "which a prune leaves beside", "stops on the backup",
-		"says then what to do with it"}
-	t.Run("beside a version that builds on its parent", func(t *testing.T) {
+// TestPrune_NamesABackupAtTheLegacyKeyAsAnyOther_3201 pins the #3201
+// review, rounds 4 and 5. The listing finds a .pre-compact.bak under the
+// legacy uploads prefix, "<prefix>//uploads/", too. A note of one said what
+// holds only at the key a compaction stores its own backup at (round 4),
+// and then what a prune keeps because of it, which the prune that compacted
+// its version had already removed (round 5). And one beside a version the
+// prune compacts was never named: the census left out every backup beside
+// such a version, as the one at the compaction's key stops it and is said
+// there, but one at the legacy key stops nothing. A note says the facts
+// alone, at either key, and names every backup no other message of the
+// prune names. One a pin names (printPins) isn't named again, nor one that
+// records a check, at either key. Exits are as without the notes.
+func TestPrune_NamesABackupAtTheLegacyKeyAsAnyOther_3201(t *testing.T) {
+	t.Run("beside a version that builds on its parent, which the prune keeps", func(t *testing.T) {
 		e := newUploadEmulator(t)
 		const prefix = "census-legacy-3201"
 		want, ids, dataset := compactionRaceChain(t, e, prefix, 3)
 		compacted, kept := ids[1], ids[2]
 		key := manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ)
 		bak := legacyBackupKey3201(prefix, kept)
-		_, err := e.s3.CopyObject(context.Background(), &s3.CopyObjectInput{Bucket: aws.String(e.bucket),
-			CopySource: aws.String(e.bucket + "/" + key), Key: aws.String(bak)})
-		require.NoError(t, err)
-		read := `with the ETag "` + manifest.ETagValue(e.manifestETag3162(t, prefix, kept)) + `"`
-		line := ") is beside version " + kept + ", whose manifest s3://" + e.bucket + "/" + key + " prune read " + read +
-			", which builds on the version before it.\n"
+		e.copyManifestTo3201(t, prefix, kept, bak)
+		rest := ") is beside version " + kept + builtOn3201(e.bucket, key, e.readETag3201(t, prefix, kept))
 		before := e.keys(t, prefix)
 
 		stdout, stderr, err := e.pruneSplit(t, prefix, dataset, 2, "--dry-run")
 		require.NoError(t, err, "the note changes no exit:\n%s%s", stdout, stderr)
-		assert.Contains(t, stdout, "Compact: upload "+compacted)
-		assertCensusNote3201(t, stderr, e.bucket, bak, kept, key, read, line)
-		for _, s := range ownKeyOnly {
-			assert.NotContains(t, stderr, s, "true only of a backup at the key a compaction stores its own at")
-		}
+		assertCensusNote3201(t, stderr, e.bucket, bak, rest)
 		assert.Equal(t, before, e.keys(t, prefix), "the dry run changes nothing")
 
 		stdout, stderr, err = e.pruneSplit(t, prefix, dataset, 2)
 		require.NoError(t, err, "%s%s", stdout, stderr)
 		assert.Contains(t, stdout, "Pruned 1 version(s)", "the backup stops nothing")
-		assertCensusNote3201(t, stderr, e.bucket, bak, kept, key, read, line)
-		for _, s := range ownKeyOnly {
-			assert.NotContains(t, stderr, s, "true only of a backup at the key a compaction stores its own at")
-		}
+		assertCensusNote3201(t, stderr, e.bucket, bak, rest)
 		assert.Empty(t, e.manifestOf(t, prefix, compacted).PreviousManifestID, "the prune compacted "+compacted)
 		assert.Contains(t, e.keys(t, prefix), bak, "and left the backup")
+		restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
+	})
+
+	t.Run("beside the version the prune compacts", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		const prefix = "census-legacy-compacted-3201"
+		want, ids, dataset := compactionRaceChain(t, e, prefix, 3)
+		compacted, kept := ids[1], ids[2]
+		key := manifest.UploadKey(prefix, compacted, manifest.ManifestFileNameGZ)
+		bak := legacyBackupKey3201(prefix, compacted)
+		e.copyManifestTo3201(t, prefix, compacted, bak)
+		// As prune read it, the manifest built on its parent: the run's note
+		// says so, though the run compacts it before it says the note.
+		rest := ") is beside version " + compacted + builtOn3201(e.bucket, key, e.readETag3201(t, prefix, compacted))
+		before := e.keys(t, prefix)
+
+		stdout, stderr, err := e.pruneSplit(t, prefix, dataset, 2, "--dry-run")
+		require.NoError(t, err, "the note changes no exit:\n%s%s", stdout, stderr)
+		assert.Contains(t, stdout, "Compact: upload "+compacted)
+		assert.NotContains(t, stdout, "doesn't compact upload", "the backup at the legacy key stops no compaction")
+		assertCensusNote3201(t, stderr, e.bucket, bak, rest)
+		assert.Equal(t, before, e.keys(t, prefix), "the dry run changes nothing")
+
+		stdout, stderr, err = e.pruneSplit(t, prefix, dataset, 2)
+		require.NoError(t, err, "%s%s", stdout, stderr)
+		assert.Contains(t, stdout, "Pruned 1 version(s)", "the backup stops nothing")
+		assertCensusNote3201(t, stderr, e.bucket, bak, rest)
+		assert.Empty(t, e.manifestOf(t, prefix, compacted).PreviousManifestID, "the prune compacted "+compacted)
+
+		// The next prune reads the compaction.
+		stdout, stderr, err = e.pruneSplit(t, prefix, dataset, 2, "--dry-run")
+		require.NoError(t, err, "%s%s", stdout, stderr)
+		assertCensusNote3201(t, stderr, e.bucket, bak, ") is beside version "+compacted+
+			selfContained3201(e.bucket, key, e.readETag3201(t, prefix, compacted)))
 		restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
 	})
 
@@ -290,32 +353,63 @@ func TestPrune_NamesABackupAtTheLegacyKeyWithOnlyWhatIsTrueThere_3201(t *testing
 		_, err = e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
 			Key: aws.String(bak), Body: bytes.NewReader(original)})
 		require.NoError(t, err)
-		read := `with the ETag "` + manifest.ETagValue(e.manifestETag3162(t, prefix, kept)) + `"`
-		line := ") is beside version " + kept + ", whose manifest s3://" + e.bucket + "/" + key + " prune read " + read +
-			", a compaction, and records no check: while it records no check, a prune keeps the versions it builds " +
-			"on (one that would remove such a version says so).\n"
+		rest := ") is beside version " + kept + selfContained3201(e.bucket, key, e.readETag3201(t, prefix, kept))
 		before := e.keys(t, prefix)
 
 		for _, args := range [][]string{{"--dry-run"}, nil} {
 			stdout, stderr, err := e.pruneSplit(t, prefix, dataset, 2, args...)
 			require.NoError(t, err, "%v: the note changes no exit: %s%s", args, stdout, stderr)
 			assert.Contains(t, stdout, "Nothing to prune", "%v", args)
-			assertCensusNote3201(t, stderr, e.bucket, bak, kept, key, read, line)
-			for _, s := range ownKeyOnly {
-				assert.NotContains(t, stderr, s, "%v: true only of a backup at the key a compaction stores its own at",
-					args)
-			}
+			assertCensusNote3201(t, stderr, e.bucket, bak, rest)
 			assert.Equal(t, before, e.keys(t, prefix), "%v changes nothing", args)
 		}
 
-		// What the note says is true of it there: a prune that would remove
-		// the version it builds on keeps it.
+		// A prune that would remove the version it builds on keeps it, and
+		// exits 1, as without the census, whose note it doesn't repeat: the
+		// pin names the backup.
 		stdout, stderr, err := e.pruneSplit(t, prefix, dataset, 1, "--dry-run")
 		require.Error(t, err, "%s%s", stdout, stderr)
 		assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 		assert.Contains(t, stderr, "⚠️  Keep: version "+parent+" too, which this prune would remove")
 		assert.Contains(t, stderr, "s3://"+e.bucket+"/"+bak)
+		assert.Empty(t, censusNote3201(stderr, e.bucket, bak), "the pin names the backup: %s", stderr)
 		assert.Equal(t, before, e.keys(t, prefix), "the dry run changes nothing")
+
+		e.markChecked3201(t, bak)
+		for _, args := range [][]string{{"--dry-run"}, nil} {
+			stdout, stderr, err := e.pruneSplit(t, prefix, dataset, 2, args...)
+			require.NoError(t, err, "%v: %s%s", args, stdout, stderr)
+			assert.NotContains(t, stderr, "The backup", "%v: one that records a check isn't named", args)
+		}
 		restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
 	})
+}
+
+// TestPrune_NamesABackupBesideAVersionItRemoves_3201 pins the #3201 review,
+// round 5: the census left out a backup beside a version the prune
+// removes. It names it, with that kind, in the dry run and the run, which
+// exit as without it.
+func TestPrune_NamesABackupBesideAVersionItRemoves_3201(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "census-removed-3201"
+	_, ids, dataset := compactionRaceChain(t, e, prefix, 3)
+	removed := ids[0]
+	key := manifest.UploadKey(prefix, removed, manifest.ManifestFileNameGZ)
+	bak := key + preCompactBackupSuffix
+	e.copyManifestTo3201(t, prefix, removed, bak)
+	rest := ") is beside version " + removed + ", which the prune's plan removes" +
+		selfContained3201(e.bucket, key, e.readETag3201(t, prefix, removed))
+	before := e.keys(t, prefix)
+
+	stdout, stderr, err := e.pruneSplit(t, prefix, dataset, 2, "--dry-run")
+	require.NoError(t, err, "the note changes no exit:\n%s%s", stdout, stderr)
+	assert.Contains(t, stdout, "Prune: v1("+removed+")")
+	assertCensusNote3201(t, stderr, e.bucket, bak, rest)
+	assert.Equal(t, before, e.keys(t, prefix), "the dry run changes nothing")
+
+	stdout, stderr, err = e.pruneSplit(t, prefix, dataset, 2)
+	require.NoError(t, err, "%s%s", stdout, stderr)
+	assert.Contains(t, stdout, "Pruned 1 version(s)")
+	assertCensusNote3201(t, stderr, e.bucket, bak, rest)
+	assert.NotContains(t, versionsUnder(t, e, prefix), removed)
 }

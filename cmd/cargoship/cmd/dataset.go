@@ -63,7 +63,7 @@ func newDatasetPruneCmd() *cobra.Command {
 		Short: "Delete old versions of a dataset, keeping the newest N (garbage collection)",
 		Long:  datasetPruneLong,
 		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (runErr error) {
 			ctx := context.Background()
 			if datasetID == "" {
 				return fmt.Errorf("%w: --dataset-id is required (see 'cargoship dataset list')", ErrUsage)
@@ -134,15 +134,15 @@ func newDatasetPruneCmd() *cobra.Command {
 			}
 
 			// #1858 review round 3: and the versions that the backup of a
-			// compaction that may still be undone builds on, and the other
-			// backups beside the versions it keeps (the #3201 review, round
-			// 2), in a dry run too.
-			planned, err := planPrune(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, keepLast, members, all,
-				sources, backups, fetch)
+			// compaction that may still be undone builds on, and the census
+			// of the backups listed, said once it is done (the #3201 review,
+			// rounds 2 and 5), in a dry run too.
+			planned, err := planPrune(ctx, s3Client, bucket, prefix, keepLast, members, all, sources, backups, fetch)
 			if err != nil {
 				return err
 			}
-			plan, pins, pinned := planned.plan, planned.pins, planned.pinned
+			defer planned.census.say(cmd.ErrOrStderr(), &runErr)
+			plan, pinned := planned.plan, planned.pinned
 			// #2154: and none of its compactions merges a version whose keys
 			// name the bucket it was copied from, before it writes anything,
 			// in a dry run too.
@@ -153,15 +153,7 @@ func newDatasetPruneCmd() *cobra.Command {
 			// #1858 review round 4: on stderr, and prune exits 1 once it is
 			// done, so a scheduled prune doesn't pass over a backup that
 			// stops it pruning a version.
-			printPins := func() {
-				for _, m := range pinned {
-					pin := pins[m.UploadID]
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Keep: version %s too, which this prune would remove, so prune "+
-						"exits 1: the backup %s, which a prune leaves beside the version it compacts until it has checked "+
-						"the compaction, builds on it, so the compaction of version %s may still be undone onto it. %s\n",
-						m.UploadID, pin.String(bucket), pin.of, interruptedCompactionAdvice(bucket, pin))
-				}
-			}
+			printPins := func() { printPinned(cmd.ErrOrStderr(), bucket, planned) }
 			// keptByBackup is the result of a prune that went as planned once
 			// pinned were kept.
 			keptByBackup := planned.result
@@ -360,7 +352,8 @@ func newDatasetPruneCmd() *cobra.Command {
 					plan.CompactIDs, all, nil); err != nil {
 					return err
 				}
-				return endPruneDryRun(ctx, out, s3Client, bucket, prefix, plan.CompactIDs, sources, keptByBackup())
+				return endPruneDryRun(ctx, out, s3Client, bucket, prefix, plan.CompactIDs, sources, keptByBackup(),
+					planned.census)
 			}
 			// #1454: confirm, delete and count the objects that exist, as
 			// delete does (#1310). Most deletion keys are names a version may
@@ -1410,10 +1403,12 @@ func unrecordableCompaction(merged *manifest.Manifest, uploadID string) error {
 // review, round 5: the prune made that check only after it stored the
 // compaction, and its dry run, which made none, exited 0. Of each with a
 // backup beside it, it says that the prune doesn't compact it, and exits 1
-// (sayBackupStopsOnExecute, #3162). Then it says nothing is deleted, and
-// returns result, or ErrSilent, exit 1, for such a key or backup.
+// (sayBackupStopsOnExecute, #3162), which census, the prune's census of
+// its backups, then doesn't say again (the #3201 review, round 5). Then it
+// says nothing is deleted, and returns result, or ErrSilent, exit 1, for
+// such a key or backup.
 func endPruneDryRun(ctx context.Context, out io.Writer, s3Client *s3.Client, bucket, prefix string, ids []string,
-	listed map[string]manifest.ManifestSource, result error) error {
+	listed map[string]manifest.ManifestSource, result error, census *backupCensus) error {
 	keeps := false
 	for _, id := range ids {
 		stops, err := sayBackupStopsOnExecute(ctx, out, s3Client, bucket, prefix, id, listed[id])
@@ -1422,6 +1417,7 @@ func endPruneDryRun(ctx context.Context, out io.Writer, s3Client *s3.Client, buc
 		}
 		if stops {
 			keeps = true
+			census.named(manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ) + preCompactBackupSuffix)
 			continue // the prune doesn't compact it, so it removes no pre-#1012 key of it
 		}
 		if listed[id].Key == manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ) {
