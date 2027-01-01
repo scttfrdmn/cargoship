@@ -665,8 +665,9 @@ it, the error says which case you're in:
 - **"refusing a possible downgrade to a plaintext manifest" / "… is not
   trusted".** See [below](#a-restore-refuses-the-manifest-as-not-trusted).
 
-Without a usable manifest the data is still recoverable by hand: chunks are
-`tar.zst` (or `.tar`) objects and direct-upload objects are the files themselves.
+Without a usable manifest the data is still recoverable by hand, given access
+to its objects and keys: chunks are `tar.zst` (or `.tar`) objects and
+direct-upload objects are the files themselves.
 See [Manual extraction](/reference/format/archive-layout#manual-extraction-with-standard-tools).
 
 ### A restore refuses the manifest as not trusted

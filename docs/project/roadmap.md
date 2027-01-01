@@ -7,7 +7,7 @@ feature or a commitment** — it is a maintainer-facing candidate list for futur
 work, kept deliberately separate from what CargoShip actually does today.
 
 For what CargoShip *does* today, see the
-[maturity page](/project/maturity) (stable vs. beta vs. experimental) and the
+[maturity page](/project/maturity) (stable vs. alpha vs. beta vs. experimental) and the
 [command reference](/reference/) and [format spec](/reference/format/).
 
 ## Why this list exists

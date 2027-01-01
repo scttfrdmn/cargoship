@@ -8,9 +8,19 @@ archives without running CargoShip itself.
 The format is **open, transparent, and portable** by design. Every chunk can be
 extracted with standard `tar` and `zstd`, every direct-upload object is the file
 itself, and every upload is described by a gzip-compressed JSON manifest you can
-parse with any language. Reading your data doesn't depend on CargoShip being
-installed, with one exception: an `--encrypt-manifest` manifest needs AWS KMS to
-decrypt.
+parse with any language.
+
+<a id="recovery-without-cargoship"></a>
+
+**Recovering without CargoShip.** Standard tools (`gunzip`, `jq`, `tar`, `zstd`,
+the AWS CLI) recover an upload whose manifest isn't encrypted, given read access
+to its objects, and `kms:Decrypt` on the key for SSE-KMS objects. Objects in
+GLACIER, DEEP_ARCHIVE or an INTELLIGENT_TIERING archive tier must be restored
+first (`s3:RestoreObject`), which can take hours. An `--encrypt-manifest`
+manifest also needs its KMS key and an AES-256-GCM decrypt (see
+[Encryption](/reference/format/encryption)).
+[Manual extraction](/reference/format/archive-layout#manual-extraction-with-standard-tools)
+gives the steps.
 
 ::: tip This spec describes the wire format, not the CLI
 For command behavior and flags, see the [Command reference](/reference/commands/upload).
@@ -36,7 +46,7 @@ The format version is carried in the manifest's top-level `version` field. It is
 independent of the CargoShip product version. The current format version is
 **2.3**.
 
-The format is **additive**: every field is either part of the stable core or an
+The format is **additive**: every field is either part of the core or an
 optional (`omitempty`) block, and the reader ignores fields it does not
 recognize. There is one format, not a family of parsers; the `version` string
 records which optional capabilities a given manifest may use, and would only
@@ -217,9 +227,15 @@ A conformant reader **must** follow these rules to remain forward-compatible.
 
 ## Stability guarantees
 
+The format is Alpha until the
+[format freeze](/project/maturity#format-freeze) (planned for v0.59.0, before
+beta): until then a release may refuse data written by an older one. What
+follows holds for the format as it stands today.
+
 - The `tar` + `zstd` container and the `uploads/{upload-id}/shard-{n}/chunk-{m}`
   key scheme (with the optional `writers/{id}/` segment, and `files/` for direct
-  uploads) are stable and extractable with standard tooling. Readers must take
+  uploads) are extractable with standard tooling (see
+  [Recovering without CargoShip](#recovery-without-cargoship)). Readers must take
   each key from the manifest rather than rebuild it: layouts written by earlier
   releases differ in places (see
   [Keys written by earlier releases](/reference/format/archive-layout#keys-written-by-earlier-releases)).

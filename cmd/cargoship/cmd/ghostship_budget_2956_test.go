@@ -27,6 +27,13 @@ func shortBound(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { costRecordBound = prev })
 }
 
+// slowLoad is longer than the 100 ms bounds a test shortens costRecordBound
+// and cycleGateBound to for a stall, as a load of a local store took on a
+// loaded race-detector runner in CI (#3196). A test that expects a load to
+// succeed once its stall is over makes that load this slow, so the bound
+// it restores for that phase is pinned to outlast such a load.
+const slowLoad = 150 * time.Millisecond
+
 // loadedAgain is what a cycle's error, or its log line, says of when a load
 // again that failed is tried next under --ignore-budget (reloadError).
 const loadedAgain = "; it is loaded again at the agent's first cycle that starts at or after "
@@ -538,7 +545,15 @@ func TestAgentBudget_AFailedReloadIsTriedOncePerCycleAndBackedOff(t *testing.T) 
 					"once", c, at)
 			}
 			assert.Greater(t, len(starts), nLoaded, "some cycles waited")
-			assert.Less(t, time.Since(began), time.Duration(nLoaded+5)*bound,
+			// A store that didn't answer delays the cycles by its bound once in
+			// each load. Once for each source would take at least sources times
+			// that, as a bound never ends early, so that is the limit: it fails
+			// that whatever the runner's speed, and gives the right behaviour
+			// sources times its waits. A limit of five bounds over the waits
+			// left too little for a busy runner (#3196).
+			took := time.Since(began)
+			t.Logf("the %d loads took %v, with a %v bound", nLoaded, took, bound)
+			assert.Less(t, took, time.Duration(nLoaded*sources)*bound,
 				"a store that didn't answer delayed the cycles by its bound once in each load, not once for each source")
 		})
 	}
@@ -572,6 +587,7 @@ func TestAgentBudget_AGatedAgentLoadsAgainEachCycle(t *testing.T) {
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			record := costRecordBound // an agent's own, for once the store recovers
 			shortBound(t, bound)
 			b, _ := expiredBudget(t, context.Background())
 			clock := useTestClock(b)
@@ -583,6 +599,7 @@ func TestAgentBudget_AGatedAgentLoadsAgainEachCycle(t *testing.T) {
 				if down {
 					return tc.fail(ctx)
 				}
+				time.Sleep(slowLoad) // as a loaded runner's load once the store recovers (#3196)
 				return later, nil
 			}
 			p := syncRunParams{bucket: "b", prefix: "writers/w", projectID: "w"}
@@ -599,9 +616,21 @@ func TestAgentBudget_AGatedAgentLoadsAgainEachCycle(t *testing.T) {
 				}
 				assert.Equal(t, 1, loads-before, "cycle %d loads again, once for its %d sources", c, sources)
 			}
-			assert.Less(t, time.Since(began), time.Duration(failing+3)*bound,
+			// A store that didn't answer delays each cycle by its bound once.
+			// Once for each source would take at least sources times that, as
+			// a bound never ends early, so that is the limit: it fails that
+			// whatever the runner's speed, and gives the right behaviour sources
+			// times its waits. 800 ms for five 100 ms waits failed on a busy
+			// macOS runner at 861 ms (#3196).
+			took := time.Since(began)
+			t.Logf("the %d failing cycles took %v, with a %v bound", failing, took, bound)
+			assert.Less(t, took, time.Duration(failing*sources)*bound,
 				"a store that didn't answer delayed each cycle by its bound once, not once for each source")
 
+			// The store recovers and answers as a healthy one does, so its load
+			// gets an agent's bound back: under the 100 ms one, a loaded race
+			// runner's load can take longer and be given up on (#3196).
+			shortBound(t, record)
 			down = false
 			clock.cycle(b, 30*time.Second)
 			for s := 1; s <= sources; s++ {

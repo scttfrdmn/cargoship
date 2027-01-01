@@ -16,7 +16,9 @@ The [archive layout](/reference/format/archive-layout) and
 
 ## Can I extract my data without CargoShip?
 
-Yes, with standard tools. The manifest tells you which object holds which file.
+Yes, with standard tools, given an unencrypted manifest and access to its
+objects and keys (see [recovering without CargoShip](/reference/format/#recovery-without-cargoship)). The
+manifest tells you which object holds which file.
 
 1. Download `manifest.json.gz` and read it with `gunzip -c manifest.json.gz | jq`.
 2. Download the chunk that holds your file.
@@ -37,8 +39,9 @@ Some cases need more than that:
 - **Encrypted manifests** (`manifest.encrypted.json.gz`) need `kms:Decrypt` on the
   key and the envelope format in [Encryption](/reference/format/encryption).
 
-CargoShip makes selective, checksum-verified extraction convenient. It isn't
-required to get your data back.
+CargoShip makes selective, checksum-verified extraction convenient. With an
+unencrypted manifest and access to its objects and keys, it isn't required to
+get your data back.
 
 ## Is CargoShip a service or a subscription?
 
@@ -145,12 +148,14 @@ See [Restoring files](/guides/restoring#glacier) and
 
 ## Will archives written today still be readable later?
 
-Yes. The format is versioned and backward-readable within the guarantees in the
-[format spec](/reference/format/) and [maturity page](/project/maturity). A
+Yes, from the [format freeze](/project/maturity#format-freeze) on (planned for v0.59.0,
+before beta). Until then, a release may refuse data written by an older one;
+read [Upgrading](/start/upgrading) before you upgrade. A
 manifest from a newer major version is refused with "upgrade cargoship" rather
 than misread, and since v0.51.0 so is one that requires a
-[format feature](/reference/format/#format-features) the reader doesn't know. Since chunks are plain `tar.zst`, you can always fall back to
-standard tools.
+[format feature](/reference/format/#format-features) the reader doesn't know. Since chunks are plain `tar.zst`, with an unencrypted manifest and access to
+its objects and keys you can always fall back to standard tools (see
+[recovering without CargoShip](/reference/format/#recovery-without-cargoship)).
 
 ## How much memory does it use?
 

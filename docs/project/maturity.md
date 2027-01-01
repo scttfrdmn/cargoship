@@ -8,12 +8,12 @@ rules behind these levels, see [API stability & versioning](/project/versioning)
 
 ## What the levels mean
 
-Stable, Beta and Experimental describe components, not the project's release
-stage: CargoShip itself is pre-1.0 and hasn't yet been declared beta.
+Stable, Alpha, Beta and Experimental describe components, not the project's
+release stage: CargoShip itself is pre-1.0 and hasn't yet been declared beta.
 
-**Stable** means the interface and archive format are intended for continued use,
-and are covered by the real-S3 verification run on every release tag. That run is
-recorded, not blocking: a failure is published with the release rather than
+**Stable** means the interface is intended for continued use, and is covered by
+the real-S3 verification run on every release tag. That run is recorded, not
+blocking: a failure is published with the release rather than
 stopping it, as happened for v0.43.0 and v0.44.0. It does not imply a commercial
 support SLA or a long production history.
 
@@ -33,10 +33,19 @@ found in them:
   budget (#988), and documented settings and flags that did nothing.
 
 What the label promises is not that no bug will be found; it is that the path is
-covered by the release run, that a fix ships, and that the format keeps its
-compatibility guarantee. Every release's verification evidence is published — see
-[verification reports](/project/verification-reports#published-reports), and the
+covered by the release run and that a fix ships. Every release's verification
+evidence is published — see [verification reports](/project/verification-reports#published-reports), and the
 [upgrading page](/start/upgrading) for what each fix changed.
+
+<a id="format-freeze"></a>
+
+**Alpha** means functional, documented and covered by the release run, but not
+yet frozen. The archive and manifest format is Alpha until the format freeze
+(planned for v0.59.0, before beta), when the manifest is redesigned once and
+frozen. Until then a release may refuse data written by an older one; v0.58.0
+will refuse data from v0.57.0 and older (see [Upgrading](/start/upgrading)).
+From the freeze on, every release reads what it and earlier releases since the
+freeze wrote; a release refuses data that needs a newer one.
 
 **Beta** means functional and used, but the command surface, configuration, or
 wire format may change between minor releases (documented per release).
@@ -55,12 +64,12 @@ it (and CI enforces those citations resolve) on the
 
 | Capability | Status | What that means |
 |-----------|--------|-----------------|
-| **Archive & manifest format** | **Stable** | Documented in the [format spec](/reference/format/). Manifest is `v2.3`. v0.58.0, the alpha reset, set a [format floor](/reference/format/#format-floor-since-v0-58-0): it reads only what v0.58.0 or a later release wrote, and refuses older archives, which the signed binary of the release that wrote them still restores. Archives from v0.58.0 on are backward-readable across the versions the spec states. |
-| **Core upload / verify / restore** | **Stable** | The canonical `cargoship upload`, `verify`, `download`, and `restore` paths are covered by integration + regression tests. |
+| **Archive & manifest format** | **Alpha** until the [format freeze](#format-freeze) | Documented in the [format spec](/reference/format/). Manifest is `v2.3`. Until the freeze, a release may refuse data written by an older one: v0.58.0, the alpha reset, set a [format floor](/reference/format/#format-floor-since-v0-58-0) and reads only what v0.58.0 or a later release wrote. The signed binary of the release that wrote an older archive still restores it. |
+| **Core upload / verify / restore** | **Stable** | The canonical `cargoship upload`, `verify`, `download`, and `restore` paths are covered by integration + regression tests. On-disk format: see the format row. |
 | **Cost, budget & lifecycle** | **Stable** | Estimation, budgets/quotas, and lifecycle commands are established. |
 | **Pricing: contract pricing, GDEW, net enforcement** | **Beta** | New in v0.49.0: discounts, price overrides and the GDEW egress waiver under `cost_control.pricing`, with budgets enforced on net. `cost benchmark-compare` has applied the contract to storage and PUT requests since v0.51.0 ([#1449](https://github.com/scttfrdmn/cargoship/issues/1449)). The keys may change between minor releases. See [How CargoShip prices](/guides/cost/pricing). |
 | **Sharding & compression** | **Stable** | Multi-prefix sharding and content-aware zstd are core to the pipeline. |
-| **Encryption (SSE / KMS-envelope manifest)** | **Stable** | See the [security model](/project/security). |
+| **Encryption (SSE / KMS-envelope manifest)** | **Stable** | See the [security model](/project/security). The envelope manifest's on-disk format: see the format row. |
 | **DVC integration** | **Beta** | The Go `dvc` commands and Python plugin work; command surface and metadata may change between minor releases (changes are documented per release). |
 | **Magika AI file detection** | **Beta / opt-in** | Requires `pip install magika`; degrades gracefully when absent. |
 | **Multi-region** | **Experimental** | A library capability in `pkg/multiregion`, **not** wired into `cargoship upload` today — see the [multi-region note](/guides/features/multi-region). Use `--region` + sharding for in-region parallelism. |
@@ -70,12 +79,13 @@ it (and CI enforces those citations resolve) on the
 
 ## Guarantees
 
-- **Archive compatibility** — archives written by v0.58.0 or a later release stay
-  readable by later releases within the format-version guarantees in the spec. This
-  is the guarantee that matters most for archival software, and it's the one we hold
-  most firmly. v0.58.0, the alpha reset, set a [format floor](/reference/format/#format-floor-since-v0-58-0): it
-  refuses the archives, local state and config files that earlier releases wrote,
-  which the release that wrote them still restores.
+- **Archive compatibility** — held from the [format freeze](#format-freeze) on;
+  until then a release may refuse data written by an older one. This is the
+  guarantee that matters most for archival software, and it's the one we will
+  hold most firmly. v0.58.0, the alpha reset, set a
+  [format floor](/reference/format/#format-floor-since-v0-58-0): it refuses the archives, local
+  state and config files that earlier releases wrote, which the release that
+  wrote them still restores.
 - **Versioning** — while pre-1.0, a minor release (`0.Y.0`) may change behaviour;
   each change is listed under "Behaviour changes" in the changelog and on the
   [upgrading page](/start/upgrading). A patch release (`0.Y.Z`) carries fixes, but
@@ -94,7 +104,7 @@ it (and CI enforces those citations resolve) on the
   manifest chain to decide what is safe to delete, which it cannot do for
   `--encrypt-manifest` datasets, so those grow until pruned by hand or by an S3
   lifecycle rule.
-- **Pre-1.0 API churn.** Beta and experimental components may change shape between
+- **Pre-1.0 API churn.** Alpha, beta and experimental components may change shape between
   minor releases; pin a version if you need stability.
 
 ## Using it in production today
@@ -103,8 +113,10 @@ Reasonable if you: pin a specific release, read the [upgrading page](/start/upgr
 before moving to a new one, rely on the **stable** components, keep
 `verify --deep` and a test restore in your workflow (prove the round trip), and
 treat beta/experimental features as opt-in. The archive format's portability —
-plain `tar.zst` objects plus a documented JSON manifest — means your data isn't
-hostage to the tool even if you stop using it.
+plain `tar.zst` objects plus a documented JSON manifest — means that, with an
+unencrypted manifest and access to its objects and keys, your data isn't hostage
+to the tool even if you stop using it
+([recovering without CargoShip](/reference/format/#recovery-without-cargoship)).
 
 Judge the claim on the evidence rather than the label:
 [per-release verification reports](/project/verification-reports#published-reports)

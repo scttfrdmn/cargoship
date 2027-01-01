@@ -493,8 +493,14 @@ func TestGhostshipRun_AFailedReloadIsTriedOncePerCycleAndBackedOff(t *testing.T)
 	require.GreaterOrEqual(t, len(beats), 4, "the agent kept its cycles:\n%s", log.String())
 	assert.LessOrEqual(t, loads, int64(len(beats)+1), "one load at most in a cycle, not one for each source")
 	assert.LessOrEqual(t, 2*loads, int64(len(beats)+3), "and fewer as they fail: they back off")
+	// A cycle that loads waits the bound once, besides its interval and its
+	// work. Once for each source would take at least len(srcs) bounds, as a
+	// bound never ends early, so that is the limit: it fails that whatever
+	// the runner's speed. Two bounds left a loading cycle (about 2.3 s here)
+	// less than twice its work (#3196).
 	for i := 1; i < len(beats); i++ {
-		assert.Less(t, beats[i].Sub(beats[i-1]), 2*bound, "cycle %d took the bound once, not once for each source", i)
+		assert.Less(t, beats[i].Sub(beats[i-1]), time.Duration(len(srcs))*bound,
+			"cycle %d took the bound once, not once for each source", i)
 	}
 	assert.Contains(t, log.String(), "it is loaded again at the agent's first cycle that starts at or after ",
 		"each cycle meanwhile says when the store is loaded again")
