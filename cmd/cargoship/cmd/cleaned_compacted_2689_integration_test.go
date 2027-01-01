@@ -653,11 +653,29 @@ func TestRestoreJobsDownload_DownloadsTheFilesBesideARefusedMergedFile(t *testin
 		"1 file(s) a prune before v0.52.0 merged into the version were refused", "so the job stays ready"} {
 		assert.ErrorContains(t, err, want)
 	}
-	assert.Contains(t, out, "1 file(s) will fail, so nothing is requested or fetched for them")
+	assert.Contains(t, out, "1 file(s) a prune before v0.52.0 merged into the version can't be read, as the read "+
+		"of the manifest couldn't tell each is the dataset's: each one this download writes fails, and nothing is "+
+		"requested or fetched for any of them:\n     ")
+	assert.Contains(t, out, "data.bin: can't read the files of upload "+ids[0])
 	for _, name := range []string{"more.txt", "notes.txt"} {
 		assert.FileExists(t, filepath.Join(dest, name), "the job's other files weren't downloaded:\n%s", out)
 	}
 	assert.NoFileExists(t, filepath.Join(dest, "data.bin"))
 	_, job = onlyJob(t)
 	assert.Equal(t, restore.JobStatusReady, job.Status, "the job doesn't stay ready for data.bin: %s", job.Error)
+
+	// #3185 round 7: the download names data.bin before it writes, in
+	// words true of it whether or not it writes it. Here --skip-existing
+	// keeps it, so it doesn't fail, and the download, which writes nothing
+	// else, completes. Round 6 named only the merged files it expected to
+	// write, and missed any it would refuse after all: one kept when it
+	// judged its reads and gone by the write, or one the write, asking the
+	// destination again, writes.
+	require.NoError(t, os.WriteFile(filepath.Join(dest, "data.bin"), []byte("cargoship-test 3185"), 0o600))
+	out, err = runOut(t, newRestoreJobsDownloadCmd(), job.ID, "--skip-existing")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "1 file(s) a prune before v0.52.0 merged into the version can't be read", "data.bin is named")
+	assert.Contains(t, out, "data.bin: can't read the files of upload "+ids[0])
+	assert.NotContains(t, out, "will fail")
+	assert.Contains(t, out, "✅ Restore complete!")
 }

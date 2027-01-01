@@ -1207,16 +1207,18 @@ func dryRunReadRefusal(ctx context.Context, w io.Writer, storage *manifest.Manif
 
 // dryRunObjects is the HEADs, through gr, of the objects in bucket a dry run
 // of a read of targets of se to destDir would read: none of the files the
-// destination refuses, nor of those --skip-existing keeps (keysPast, the
-// #2634 review). A destDir of "" refuses and keeps nothing.
+// destination refuses, nor of those --skip-existing keeps (the #2634
+// review), nor, under --newest-name-wins, of a name every answer of the
+// destination's probes supersedes: those of RetrievedTargets, the one key
+// set a restore uses (#3185 round 3). A destDir of "" refuses and keeps
+// nothing.
 func dryRunObjects(ctx context.Context, gr *s3pkg.GlacierRestorer, bucket string, se restoreTargets, targets []string,
 	destDir string) (*s3pkg.AccessibilityReport, error) {
-	var refused []manifest.RefusedTarget
-	var kept []string
+	read := targets
 	if destDir != "" {
-		refused, kept = se.UnwritableTargets(targets, destDir), se.SkippedTargets(targets, destDir)
+		read = se.RetrievedTargets(targets, destDir)
 	}
-	keys := keysPast(se, targets, refused, kept)
+	keys := se.ChunkKeysForPaths(read)
 	if len(keys) == 0 {
 		return &s3pkg.AccessibilityReport{}, nil
 	}
@@ -1306,10 +1308,17 @@ func (r dryRunRefusal) addTo(out map[string]any) {
 // *manifest.SelectiveExtractor: the targets the restore fails before it
 // fetches anything for them, the chunk keys the rest need, and whether it
 // refuses the whole restore (#2128), or a file of it can't be read where it
-// is until a listing runs (CompactedRootErr, #2689 review, 2).
+// is until a listing runs (CompactedRootErr, #2689 review, 2). #3185: and
+// it probes the destination of a restore that isn't a dry run first
+// (ProbeDestination), so the pre-flight selects the files the restore
+// writes by the answers the restore selects them by. Round 2: the chunks it
+// retrieves are chosen by no probe's answer (RetrievedTargets).
 type restoreTargets interface {
+	ProbeDestination(targets []string, destDir string) *manifest.SelectiveExtractor
 	UnwritableTargets(targets []string, destDir string) []manifest.RefusedTarget
 	SkippedTargets(targets []string, destDir string) []string
+	RetrievedTargets(targets []string, destDir string) []string
+	WrittenTargets(targets []string, destDir string) []string
 	ChunkKeysForPaths(paths []string) []string
 	RestoreRefusal(ctx context.Context, targets []string, destDir string) error
 	CompactedRootErr(targets []string) error
@@ -1324,6 +1333,16 @@ type restoreRun struct {
 	destDir string
 	dryRun  bool
 	wait    bool
+}
+
+// probe has r's extractor ask its probes of r's destination, unless r is a
+// dry run, which writes nothing there (#2112), before its pre-flight, and
+// keep their answers, by which BatchRestore then selects the files it
+// writes too (manifest.SelectiveExtractor.ProbeDestination, #3185).
+func (r restoreRun) probe() {
+	if !r.dryRun {
+		r.se.ProbeDestination(r.targets, r.destDir)
+	}
 }
 
 // preflight is what a restore's pre-flight found (glacierPreflight): keys,
@@ -1404,7 +1423,9 @@ func printRefusedChunks(w io.Writer, refused []s3pkg.RefusedObject, dryRun bool)
 
 // keysPast is the chunk keys targets need, through se, but for those only
 // refused targets need, and only skipped ones, the targets --skip-existing
-// keeps (#2234).
+// keeps (#2234). #3185 round 3: `restore jobs download` takes it of
+// RetrievedTargets (downloadReads), the key set the restore retrieved, for
+// the files its own probe's answers keep, and those it refuses unread.
 func keysPast(se restoreTargets, targets []string, refused []manifest.RefusedTarget, skipped []string) []string {
 	if len(refused) == 0 && len(skipped) == 0 {
 		return se.ChunkKeysForPaths(targets)
@@ -1478,6 +1499,14 @@ func printRefused(w io.Writer, refused []manifest.RefusedTarget, dryRun bool) {
 // later under --wait, and read the chunk of one removed since, which it
 // hadn't retrieved, or, in GLACIER_IR or an IA class, priced.
 //
+// #3185 round 2: which chunks it retrieves, counts and prices depends on
+// no answer of the destination's probes (RetrievedTargets), as in a dry
+// run, so that no write, in this process or a restore jobs download's,
+// whatever its probes answer, reads a chunk that wasn't retrieved. What it
+// refuses and keeps is decided by run's probes (restoreRun.probe), as the
+// restore writes by their answers. So a chunk only a name those answers
+// supersede needs may be retrieved, counted and not read.
+//
 // #2128: a restore that BatchRestore refuses as a whole, before it writes
 // anything, was refused only when BatchRestore ran: for a chunk in Glacier,
 // after its retrieval was requested, and paid for, and waited on, or saved
@@ -1509,9 +1538,14 @@ func glacierPreflight(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestore
 	if err := run.se.CompactedRootErr(run.targets); err != nil {
 		return nil, fmt.Errorf("restore failed: %w (nothing was read, and no retrieval was requested)", err)
 	}
+	// #3185 round 2: what the restore refuses and keeps, as the restore
+	// decides it, by the answers of its probes; what it retrieves, counts and
+	// prices, by no answer, so that a write in any process, whatever its
+	// probes answer, reads no chunk that wasn't retrieved.
+	run.probe()
 	refused := run.se.UnwritableTargets(run.targets, run.destDir)
 	kept := run.se.SkippedTargets(run.targets, run.destDir)
-	keys := keysPast(run.se, run.targets, refused, kept)
+	keys := run.se.ChunkKeysForPaths(run.se.RetrievedTargets(run.targets, run.destDir))
 	report, err := gr.Check(ctx, bucket, keys, tier)
 	if err != nil {
 		return nil, fmt.Errorf("glacier pre-flight check failed: %w", err)

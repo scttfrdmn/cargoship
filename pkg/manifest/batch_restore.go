@@ -89,6 +89,13 @@ type RestoreStats struct {
 	// --skip-existing kept when the objects the restore reads were judged
 	// (SetKeptTargets), and that had gone since (#2475).
 	KeptGone int64
+	// MergedRefused is how many of Failed failed, unread, as files a prune
+	// before v0.52.0 merged into the version whose read couldn't tell they
+	// are the dataset's (CompactedRootRefused, #2689 review round 12, 2):
+	// the write's own count of them, which a list made before it can't give
+	// (#3185 round 7), as the write asks the destination again, and the
+	// destination can change in between.
+	MergedRefused int64
 	// Canceled is how many of Failed a restore's cancellation stopped, as a
 	// signal stops restore and download (#2619): those that failed, once
 	// the restore's context was cancelled (canceled), because their S3 read
@@ -300,6 +307,14 @@ type SelectiveExtractor struct {
 	// normalizationInsensitive, as caseProbe does for caseInsensitive
 	// (#2128 review).
 	normProbe func(root *os.Root) (bool, error)
+
+	// probed are the answers of the probes of each destination a restore
+	// asked them of (ProbeDestination, restoreSelection), by its directory
+	// (filepath.Clean), taken once and kept, so that a restore's pre-flight
+	// and BatchRestore select the files it writes by the same answers
+	// (#3185). probedMu guards it.
+	probedMu sync.Mutex
+	probed   map[string]*destAnswers
 
 	// failing, when set (by a test), is called as a chunk's extraction
 	// fails, or a file of its walk fails alone (walkState.fail, #3165),
@@ -1631,15 +1646,21 @@ type RefusedTarget struct {
 // other checks don't see it (stored), as BatchRestore's don't. A copy the
 // restore leaves out for a stored one (#902, #1972) isn't refused so: it is
 // left out (copiesLeftOut), as BatchRestore leaves it out first. A target
-// that names no file is BatchRestore's to report.
+// that names no file is BatchRestore's to report. #3185: nor is one whose
+// name a newer version's supersedes under --newest-name-wins, which the
+// restore doesn't write: the restore's selection is made first (fetched),
+// by the answers of its probes of destDir (ProbeDestination).
 func (se *SelectiveExtractor) UnwritableTargets(targets []string, destDir string) []RefusedTarget {
-	entries := make([]*FileEntry, len(targets))
-	for i, target := range targets {
-		entries[i] = se.resolveEntry(target)
-	}
+	all := se.resolveEntries(targets)
+	return se.unwritableOf(targets, destDir, all, se.fetched(destDir, all))
+}
+
+// unwritableOf is UnwritableTargets of targets, resolved as all, judging
+// only entries, those of all the restore writes (fetched, RetrievedTargets).
+func (se *SelectiveExtractor) unwritableOf(targets []string, destDir string, all, entries []*FileEntry) []RefusedTarget {
 	aliased := se.aliasedThere(destDir, stored(entries))
 	blocked := se.blockedThere(destDir, stored(entries), aliased)
-	leftOut := se.copiesLeftOut(entries)
+	leftOut := se.copiesLeftOut(all)
 	var refused []RefusedTarget
 	for i, target := range targets {
 		e := entries[i]
@@ -1666,14 +1687,19 @@ func (se *SelectiveExtractor) UnwritableTargets(targets []string, destDir string
 // as a chunk's stream wrote it, it stopped the stream, and failed the files
 // after it too. Then aliased, its refusal as a name Windows opens as
 // another's (#2071 step 3), and merged, a merged file's whose read couldn't
-// tell it is the dataset's (CompactedRootRefused).
-func (se *SelectiveExtractor) refusedUnfetched(destDir string, entry *FileEntry, aliased, merged error) error {
+// tell it is the dataset's (CompactedRootRefused), which stats counts
+// (MergedRefused, #3185 round 7).
+func (se *SelectiveExtractor) refusedUnfetched(stats *RestoreStats, destDir string, entry *FileEntry, aliased,
+	merged error) error {
 	var unwritable *unwritableError
 	if _, err := se.restorePath(destDir, entry.Path); errors.As(err, &unwritable) {
 		return err
 	}
 	if aliased != nil {
 		return aliased
+	}
+	if merged != nil {
+		stats.MergedRefused++
 	}
 	return merged
 }
@@ -1741,8 +1767,19 @@ func stored(entries []*FileEntry) []*FileEntry {
 // and writes nothing: a destDir that isn't there holds nothing to keep. Under
 // any other policy it returns none. #3163: nor is one the manifest records
 // no object for (notStored), which BatchRestore fails first, whatever is at
-// its path (stored, the #3175 review, round 1).
+// its path (stored, the #3175 review, round 1). #3185: nor is one whose
+// name a newer version's supersedes, which the restore doesn't write
+// (fetched), as UnwritableTargets leaves it.
 func (se *SelectiveExtractor) SkippedTargets(targets []string, destDir string) []string {
+	if se.existing != ExistingSkip || len(targets) == 0 {
+		return nil
+	}
+	return se.keptOf(targets, destDir, se.fetched(destDir, se.resolveEntries(targets)))
+}
+
+// keptOf is SkippedTargets of targets, judging only entries, those of them,
+// by index, the restore writes (fetched, RetrievedTargets).
+func (se *SelectiveExtractor) keptOf(targets []string, destDir string, entries []*FileEntry) []string {
 	if se.existing != ExistingSkip || len(targets) == 0 {
 		return nil
 	}
@@ -1751,10 +1788,6 @@ func (se *SelectiveExtractor) SkippedTargets(targets []string, destDir string) [
 		return nil
 	}
 	defer func() { _ = root.Close() }()
-	entries := make([]*FileEntry, len(targets))
-	for i, target := range targets {
-		entries[i] = se.resolveEntry(target)
-	}
 	skip, _, err := se.existingDecided(root, destDir, stored(entries))
 	if err != nil {
 		return nil
@@ -2053,12 +2086,8 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 	// the same output path, so one can't silently replace the other. #1043: an
 	// older version's name for a newer version's file is superseded instead.
 	// #1972: of one file under two spellings of the root, one copy is written.
-	probe := se.shortNamesProbe
-	if se.probe != nil {
-		probe = se.probe
-	}
-	shortNames := probe(root, destDir)
-	superseded, copies, err := se.collisionsProbing(root, destDir, entries, shortNames)
+	// #3185: by the answers its pre-flight selected by (restoreSelection).
+	superseded, copies, err := se.restoreSelection(root, destDir, entries)
 	if err != nil {
 		return nil, err
 	}
@@ -2155,7 +2184,7 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 			}
 			continue
 		}
-		if err := se.refusedUnfetched(destDir, entry, aliased[i], merged[target]); err != nil {
+		if err := se.refusedUnfetched(stats, destDir, entry, aliased[i], merged[target]); err != nil {
 			se.noteFailure(stats, 1, err)
 			continue
 		}
@@ -2400,6 +2429,9 @@ var ErrSupersededNames = errors.New("refusing to restore")
 // returned when one file restores at a path that others restore under
 // (#2235). Nothing has been written, and no flag lifts it: the restore can
 // be retried to separate directories, or without --flatten (#2128 review).
+// Beside ErrProbeFailed, it is also returned under --newest-name-wins for an
+// older name a newer one supersedes only by an answer a failed probe
+// assumed (supersededOnAGuess, #3185 round 2).
 var ErrOutputCollision = errors.New("refusing to restore")
 
 // ErrProbeFailed is wrapped, beside ErrOutputCollision, by a collision
@@ -2410,6 +2442,8 @@ var ErrOutputCollision = errors.New("refusing to restore")
 // volume makes 8.3 short names (makesShortNames). The probe writes a file
 // there, so a destination briefly full or read-only fails it. Once it can be
 // written, a restore's probe may answer otherwise, and find no collision.
+// It is wrapped so too by the refusal, under --newest-name-wins, of older
+// names a newer one supersedes only by such an answer (#3185 round 2).
 var ErrProbeFailed = errors.New("the destination couldn't be probed")
 
 // supersededError is the refusal for superseded, older names mapped to the
@@ -2419,12 +2453,19 @@ var ErrProbeFailed = errors.New("the destination couldn't be probed")
 // --track-deletes a rename leaves a tombstone, so a pair that survives is two
 // files. Restoring the newer one only left the other out with exit 0.
 func supersededError(superseded map[string]string) error {
-	olds := make([]string, 0, len(superseded))
-	for old := range superseded {
-		olds = append(olds, old)
-	}
-	sort.Strings(olds)
-	pairs := make([]string, 0, min(len(olds), maxListedCollisions))
+	return fmt.Errorf("%w: %d file(s) from an older version have a name this destination can't tell apart from a newer "+
+		"version's file (they differ only in %s): %s. Each pair is a rename, or two files, "+
+		"and only one of them can be written here; restore to a destination that tells them apart to keep both, "+
+		"or re-run with --newest-name-wins to restore the newer one only", ErrSupersededNames, len(superseded),
+		SupersededDifference, supersededPairs(superseded))
+}
+
+// supersededPairs names the pairs of superseded, older names mapped to the
+// newer names that replace them, in the older's order: the first
+// maxListedCollisions of them, and how many more.
+func supersededPairs(superseded map[string]string) string {
+	olds := slices.Sorted(maps.Keys(superseded))
+	pairs := make([]string, 0, min(len(olds), maxListedCollisions)+1)
 	for _, old := range olds {
 		if len(pairs) == maxListedCollisions {
 			pairs = append(pairs, fmt.Sprintf("and %d more", len(olds)-maxListedCollisions))
@@ -2432,11 +2473,7 @@ func supersededError(superseded map[string]string) error {
 		}
 		pairs = append(pairs, fmt.Sprintf("%s (older) and %s (newer)", old, superseded[old]))
 	}
-	return fmt.Errorf("%w: %d file(s) from an older version have a name this destination can't tell apart from a newer "+
-		"version's file (they differ only in %s): %s. Each pair is a rename, or two files, "+
-		"and only one of them can be written here; restore to a destination that tells them apart to keep both, "+
-		"or re-run with --newest-name-wins to restore the newer one only", ErrSupersededNames, len(olds), SupersededDifference,
-		strings.Join(pairs, "; "))
+	return strings.Join(pairs, "; ")
 }
 
 // checkOutputCollisions returns an error naming the collisions if two different
@@ -2496,6 +2533,39 @@ func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir strin
 // wraps ErrProbeFailed beside ErrOutputCollision (#2128 review).
 func (se *SelectiveExtractor) collisionsProbing(root *os.Root, destDir string, entries []*FileEntry,
 	shortNames func() (bool, error)) (superseded map[string]string, copies []leftOutCopy, err error) {
+	return se.collisionsAnswered(destDir, entries, se.askProbes(root), shortNames)
+}
+
+// destAnswers are the answers of the probes of a restore's destination
+// (askProbes): whether it ignores case (fold) and Unicode normalization
+// (foldNorm), with why each was assumed when its probe failed (foldErr,
+// normErr), and, once a restore holding a pair asked it, whether its volume
+// makes 8.3 short names (short).
+type destAnswers struct {
+	fold, foldNorm   bool
+	foldErr, normErr error
+	short            *shortAnswer
+}
+
+// shortAnswer is the answer of a probe of whether a volume makes 8.3 short
+// names, and why it was assumed, if it was (shortNamesProbe).
+type shortAnswer struct {
+	makes bool
+	err   error
+}
+
+// answered is whether a's probes of case and Unicode normalization both
+// answered: neither answer was assumed as its probe failed. Only answers so
+// given are kept (restoreSelection, #3185 round 2).
+func (a *destAnswers) answered() bool {
+	return a.foldErr == nil && a.normErr == nil
+}
+
+// askProbes asks whether the destination root holds ignores case
+// (caseInsensitive, or a test's SelectiveExtractor.caseProbe) and Unicode
+// normalization (normalizationInsensitive, or normProbe). Each probe
+// removes the file it made there.
+func (se *SelectiveExtractor) askProbes(root *os.Root) *destAnswers {
 	warn := se.warnings()
 	probeCase := func(root *os.Root) (bool, error) { return caseInsensitive(root, warn) }
 	if se.caseProbe != nil {
@@ -2505,8 +2575,44 @@ func (se *SelectiveExtractor) collisionsProbing(root *os.Root, destDir string, e
 	if se.normProbe != nil {
 		probeNorm = se.normProbe
 	}
-	fold, foldErr := probeCase(root)
-	foldNorm, normErr := probeNorm(root)
+	a := &destAnswers{}
+	a.fold, a.foldErr = probeCase(root)
+	a.foldNorm, a.normErr = probeNorm(root)
+	return a
+}
+
+// shortNames is the probe of 8.3 short names for a restore to a's
+// destination: one that gives a's answer, once one was asked there, or
+// else live, which it keeps the answer of when asked, if the probe gave it
+// (#3185 round 2): an answer it assumed, as it failed, is asked again by the
+// next restore there. Nil where live is nil and none was asked: off
+// Windows, or for a pre-flight, which has no root to probe, and whose
+// selection short names don't change (outputCollisions supersedes no name
+// by them).
+func (a *destAnswers) shortNames(live func() (bool, error)) func() (bool, error) {
+	switch {
+	case a.short != nil:
+		return func() (bool, error) { return a.short.makes, a.short.err }
+	case live == nil:
+		return nil
+	}
+	return func() (bool, error) {
+		if a.short != nil {
+			return a.short.makes, a.short.err
+		}
+		makes, err := live()
+		if err == nil {
+			a.short = &shortAnswer{makes: makes}
+		}
+		return makes, err
+	}
+}
+
+// collisionsAnswered is collisionsProbing for a destination whose probes
+// gave a.
+func (se *SelectiveExtractor) collisionsAnswered(destDir string, entries []*FileEntry, a *destAnswers,
+	shortNames func() (bool, error)) (superseded map[string]string, copies []leftOutCopy, err error) {
+	fold, foldErr, foldNorm, normErr := a.fold, a.foldErr, a.foldNorm, a.normErr
 	var shortAsked bool
 	var shortErr error // why shortNames assumed the volume makes them
 	asked := shortNames
@@ -2523,6 +2629,9 @@ func (se *SelectiveExtractor) collisionsProbing(root *os.Root, destDir string, e
 	superseded, copies, err = se.outputCollisions(destDir, entries, fold, foldNorm, asked,
 		assumedAnswers{fold: fold && foldErr != nil, foldNorm: foldNorm && normErr != nil})
 	if !errors.Is(err, ErrOutputCollision) {
+		if guessed := se.supersededOnAGuess(destDir, entries, a, superseded); err == nil && guessed != nil {
+			return nil, nil, guessed
+		}
 		return superseded, copies, err
 	}
 	// #2128 review: a collision that holds only by an answer assumed because
@@ -2557,10 +2666,53 @@ func (se *SelectiveExtractor) collisionsProbing(root *os.Root, destDir string, e
 	return nil, nil, probeFailed
 }
 
+// supersededOnAGuess refuses a restore to destDir, under --newest-name-wins,
+// of entries of which a newer version's name supersedes an older one there
+// only by an answer a's probes assumed as they failed (#3185 round 2): asked
+// again with each such answer the one that needs no probe, as the #2128
+// check of a collision asks (collisionsAnswered), the older name isn't
+// superseded. The restore left it out, with its chunk, on that guess, and
+// exited 0. No assumed answer drops a file now: the refusal is a
+// *probeFailedError, so a check of a job leaves the job pending for it, and
+// a restore there once its probes can answer decides by their answers. Nil
+// where the names superseded are so whatever the probes answer, or none
+// are.
+//
+// It refuses under every existing-file policy, --skip-existing and
+// --overwrite included, even where the restore would write neither name of
+// a pair (#3185 round 4): what it writes is decided once, by BatchRestore's
+// write, and only a probe that answers can tell it which name a pair keeps.
+func (se *SelectiveExtractor) supersededOnAGuess(destDir string, entries []*FileEntry, a *destAnswers,
+	superseded map[string]string) error {
+	fold, foldNorm := a.fold && a.foldErr == nil, a.foldNorm && a.normErr == nil
+	if !se.newestNameWins || len(superseded) == 0 || fold == a.fold && foldNorm == a.foldNorm {
+		return nil
+	}
+	sure, _, _ := se.outputCollisions(destDir, entries, fold, foldNorm, nil, assumedAnswers{})
+	guessed := maps.Clone(superseded)
+	maps.DeleteFunc(guessed, func(old, _ string) bool { return sure[old] != "" })
+	if len(guessed) == 0 {
+		return nil
+	}
+	refused := &probeFailedError{err: fmt.Errorf("%w: %d file(s) from an older version have a name a newer version's "+
+		"file supersedes at this destination only by what the restore assumed of it: %s. Under --newest-name-wins an "+
+		"older name is left out only where the destination is known to make the pair one file; make the destination "+
+		"writable, so its probe can answer, and restore again, or restore the names of each pair separately",
+		ErrOutputCollision, len(guessed), supersededPairs(guessed))}
+	if a.fold != fold {
+		refused.assume("it ignores case", a.foldErr)
+	}
+	if a.foldNorm != foldNorm {
+		refused.assume("it ignores Unicode normalization", a.normErr)
+	}
+	return refused
+}
+
 // probeFailedError is a collision refusal, err, each of whose collisions
 // holds only by an answer a restore assumed about its destination because
-// the probe that asks failed (ErrProbeFailed, #2128 review): assumed says
-// what, and probes why.
+// the probe that asks failed (ErrProbeFailed, #2128 review), or the refusal
+// of names superseded only by such an answer (supersededOnAGuess, #3185
+// round 2): assumed says what, and probes why.
 type probeFailedError struct {
 	err     error // wraps ErrOutputCollision
 	assumed []string

@@ -22,7 +22,8 @@ type writeDir struct{ dir, sub string }
 // directory there nearest the file's: the file's own, or the one the
 // restore makes the first of the file's missing directories in. Files the
 // restore keeps under --skip-existing (SkippedTargets), and those it fails
-// before it fetches anything (UnwritableTargets), are written nowhere.
+// before it fetches anything (UnwritableTargets), are written nowhere, nor
+// are those a newer version's name supersedes (fetched, #3185).
 func (se *SelectiveExtractor) writeDirs(targets []string, destDir string) []writeDir {
 	gone := make(map[string]bool)
 	for _, t := range se.SkippedTargets(targets, destDir) {
@@ -44,8 +45,9 @@ func (se *SelectiveExtractor) writeDirs(targets []string, destDir string) []writ
 	}
 	seen := make(map[writeDir]bool)
 	var dirs []writeDir
-	for _, t := range targets {
-		e := se.resolveEntry(t)
+	entries := se.fetched(destDir, se.resolveEntries(targets))
+	for i, t := range targets {
+		e := entries[i]
 		if e == nil || gone[t] {
 			continue
 		}
