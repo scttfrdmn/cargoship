@@ -73,7 +73,7 @@ func TestUndoIfAncestorChanged_SaysWhetherToStoreTheBackup(t *testing.T) {
 			client: func(*uploadEmulator, *manifest.Manifest) (*s3.Client, *atomic.Bool) {
 				return undoClient(deniedGets{id: "u-tgt"}), nil
 			},
-			want: []string{"First check that the manifest at s3://", "is still this compaction: its ETag is ",
+			want: []string{"First check that the manifest at s3://", "is still this compaction: read its ETag (`",
 				"aws s3api head-object --bucket ", "Only then store the backup s3://"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,7 +119,7 @@ func TestUndoIfAncestorChanged_SaysWhetherToStoreTheBackup(t *testing.T) {
 				assert.NotContains(t, err.Error(), "Store the backup")
 				assert.NotContains(t, err.Error(), "store the backup s3://"+e.bucket+"/"+bakKey+" at")
 			} else {
-				assert.Contains(t, err.Error(), "its ETag is "+sent.ETag)
+				assert.Contains(t, err.Error(), "compare it to "+sent.ETag)
 			}
 			if tc.keep {
 				assert.Equal(t, other.SourcePath, e.manifestOf(t, prefix, "u-tgt").SourcePath, "the other command's manifest stays")
@@ -184,5 +184,5 @@ func TestPrune_AnUncheckedLegacyCompactionGivesTheETagStoredLast(t *testing.T) {
 	require.True(t, deny.fired.Load(), "the check is denied: %v\n%s", err, out)
 	require.Error(t, err, out)
 	assert.Contains(t, err.Error(), "first check that the manifest at s3://")
-	assert.Contains(t, err.Error(), "its ETag is "+restored)
+	assert.Contains(t, err.Error(), "compare it to "+restored)
 }
