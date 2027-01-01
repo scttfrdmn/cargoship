@@ -180,7 +180,10 @@ func TestGlacierPreflight_RetrievesByNoProbe_3185(t *testing.T) {
 // Round 3: either way, its chunk isn't among the keys the download judges,
 // nor the name among the files it reads. The restore didn't retrieve that
 // chunk: a dry run, which no answer decides, keeps the older name there.
-// Round 2's download judged it where the probe answered.
+// Round 2's download judged it where the probe answered. Round 4: none of
+// that depends on the volume, as Readme.md is there by that name on any;
+// what the download does with the newer name does, so the test asks the
+// volume, by README.md, as the download test does.
 func TestDownloadReads_ProbesTheDestination_3185(t *testing.T) {
 	targets := []string{older3185, newer3185}
 	for _, probe := range caseProbes3185 {
@@ -193,6 +196,16 @@ func TestDownloadReads_ProbesTheDestination_3185(t *testing.T) {
 			assert.Equal(t, probe.failed, slices.Contains(skipped, older3185))
 			assert.NotContains(t, keys, k1Of3185, "the restore didn't retrieve the older name's chunk")
 			assert.NotContains(t, reads, older3185, "nor does the download read it")
+			if _, err := os.Stat(filepath.Join(dest, "README.md")); err == nil {
+				// A volume that folds case, as macOS's and Windows' do:
+				// Readme.md is README.md too, so the newer name is kept.
+				assert.Contains(t, skipped, newer3185)
+				assert.NotContains(t, reads, newer3185)
+			} else {
+				assert.NotContains(t, skipped, newer3185, "a volume that tells case apart, as Linux's does")
+				assert.Contains(t, reads, newer3185, "the newer name is written")
+				assert.Contains(t, keys, k2Of3185)
+			}
 		})
 	}
 }
@@ -271,6 +284,80 @@ func TestDownload_JudgesOnlyTheKeysTheRestoreRetrieved_3185(t *testing.T) {
 				retried = int64(len(reads))
 			}
 			assert.Equal(t, retried, filesReading(se, reads, nil, judged.unchecked), "a retry reads only files it writes")
+		})
+	}
+}
+
+// caseRenameWide3185 is caseRename3185 with more v2 files, each in an
+// object of its own, so that more of a download's reads can fail than the
+// reasons a RestoreStats keeps (maxRecordedErrors), and extra v2 files
+// besides.
+func caseRenameWide3185(wide int, extra ...manifest.FileEntry) (*manifest.Manifest, []string) {
+	v1 := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "v1", Bucket: "b", CompressionType: "zstd",
+		SourcePath: "/src", Chunks: []manifest.ChunkEntry{{ID: 0, S3Key: k1Of3185}},
+		Files: []manifest.FileEntry{{Path: older3185, Size: 128, S3Key: k1Of3185}}}
+	v2 := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "v2", PreviousManifestID: "v1", Bucket: "b",
+		CompressionType: "zstd", SourcePath: "/src", Chunks: []manifest.ChunkEntry{{ID: 0, S3Key: k2Of3185}},
+		Files: []manifest.FileEntry{{Path: newer3185, Size: 128, S3Key: k2Of3185}}}
+	targets := []string{older3185, newer3185}
+	for i := range wide {
+		p := fmt.Sprintf("/src/f%02d.bin", i)
+		v2.Files = append(v2.Files, manifest.FileEntry{Path: p, Size: 1, S3Key: fmt.Sprintf("uploads/v2/f%02d.bin", i)})
+		targets = append(targets, p)
+	}
+	for _, e := range extra {
+		v2.Files = append(v2.Files, e)
+		targets = append(targets, e.Path)
+	}
+	return manifest.MergeChain([]*manifest.Manifest{v2, v1}), targets
+}
+
+// TestDownload_StaysReadyWhenOnlyItsUncheckedReadsFail_3185 pins round 4 of
+// #3185: a download whose every HEAD fails withholds every read, so each
+// file it writes fails, and its job stays ready, to be downloaded again
+// once the HEADs pass. Round 3 counted in n, the files that may fail so,
+// only those the download writes (WrittenTargets), and not the older name of
+// a case-only rename that --newest-name-wins supersedes. But past the
+// reasons a RestoreStats keeps, onlyUnchecked still added the files
+// superseded to those failed before it compared them with n, so the 21
+// that failed, and the 1 superseded, came to more than the 21 it reads, and
+// the job was saved failed: its restore, and the retrieval, were to be paid
+// for again. A real failure past those still fails the job.
+func TestDownload_StaysReadyWhenOnlyItsUncheckedReadsFail_3185(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		extra []manifest.FileEntry
+		ready bool
+	}{
+		{name: "only the unchecked reads fail", ready: true},
+		{name: "and a file with no object", extra: []manifest.FileEntry{{Path: "/src/gone.txt", Size: 1}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, targets := caseRenameWide3185(20, tc.extra...)
+			dest := t.TempDir()
+			guard := manifest.NewManifestStorageGuard(nil, "b", "", "v2").FailReads() // as the download's
+			se := manifest.NewSelectiveExtractor(m, guard, 0).SetBucket("b").SetNewestNameWins(true).
+				SetDestinationProbes(func(*os.Root) (bool, error) { return true, nil }, // case ignored
+					func(*os.Root) (bool, error) { return false, nil })
+			retrieved := se.ChunkKeysForPaths(se.RetrievedTargets(targets, dest))
+			job := &restore.Job{ID: "j3185", ChunkKeys: retrieved, ReadClasses: map[string]string{}}
+			for _, k := range retrieved {
+				job.ReadClasses[k] = string(s3types.StorageClassStandard)
+			}
+
+			skipped, keys, reads := downloadReads(se, targets, dest, nil)
+			judged := judgeDownload(context.Background(), io.Discard,
+				s3pkg.NewGlacierRestorer(&headsS3{err: errors.New("cargoship-test 3185: HEAD refused")}, 0), guard, "b", job, keys)
+			require.ElementsMatch(t, retrieved, judged.unchecked, "each chunk the restore retrieved, the older name's too")
+			retryable := filesReading(se, reads, nil, judged.unchecked)
+			require.Equal(t, int64(21), retryable, "the files the download writes: not the older name")
+			stats, err := se.SetKeptTargets(skipped).BatchRestore(context.Background(), targets, dest)
+			require.NoError(t, err)
+			require.Equal(t, int64(1), stats.Superseded, "the older name")
+			require.Equal(t, int64(21+len(tc.extra)), stats.Failed)
+			require.Positive(t, stats.FailedUnnamed(len(stats.Errors)), "more failed than the reasons kept")
+			assert.Equal(t, tc.ready, downloadStaysReady(stats, judged, retryable, nil),
+				"the job stays ready only where each file failed as a read the download withheld")
 		})
 	}
 }

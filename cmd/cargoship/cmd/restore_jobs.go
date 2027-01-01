@@ -719,6 +719,7 @@ func judgeDownload(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, 
 // HEADed, and listed as a read the restore didn't price. reads are the
 // targets it writes (WrittenTargets), but merged's: those whose files fail
 // when their reads do (filesReading), which no superseded name is among.
+// Round 4: so onlyUnchecked compares the files that failed with those alone.
 func downloadReads(se restoreTargets, targets []string, dir string, merged []manifest.RefusedTarget) (skipped, keys,
 	reads []string) {
 	se.ProbeDestination(targets, dir)
@@ -767,11 +768,19 @@ func filesReading(se restoreTargets, targets, skipped, keys []string) int64 {
 // files a download read from objects it couldn't check first, and withheld
 // the reads of (uncheckedRead): each reason stats records says so, and no
 // more files failed than n, past the reasons it keeps (#2465 review, round
-// 3's N2). Of the n, a file a newer name superseded, or a copy left out
-// (#1972), neither fails nor is restored, so past the reasons kept, those
-// count against n too: a failure past them fitted in their slack (round 4's
-// N1). n counts, and a reason may be, a file --skip-existing kept that was
-// gone by the time it would be read too (manifest.ErrKeptGone, #2475).
+// 3's N2). n counts, and a reason may be, a file --skip-existing kept that
+// was gone by the time it would be read too (manifest.ErrKeptGone, #2475).
+//
+// n counts only files the download writes (downloadReads), so Failed is
+// compared with it alone (#3185 round 4). A file a newer name supersedes, or
+// a copy left out (#1972), is neither in n nor failed. Before, n counted
+// them, so they were added to Failed past the reasons kept (#2465 review,
+// round 4's N1); once n no longer counted them, a download whose only
+// failures were its unchecked reads was saved failed, and its retrieval had
+// to be paid for again. n can count more than the download writes only where
+// its probe of the destination failed and the write's, asked again, answered
+// and left a name out: a failure past the reasons kept then leaves the job
+// ready for one more download, which counts by that answer.
 func onlyUnchecked(stats *manifest.RestoreStats, n int64) bool {
 	return onlyUncheckedOr(stats, n, nil)
 }
@@ -783,15 +792,24 @@ func onlyUncheckedOr(stats *manifest.RestoreStats, n int64, refused map[string]b
 	if stats.Failed > n {
 		return false
 	}
-	if stats.FailedUnnamed(len(stats.Errors)) > 0 && stats.Failed+stats.Superseded+stats.CopiesLeftOut > n {
-		return false
-	}
 	for _, r := range stats.Errors {
 		if !strings.Contains(r, uncheckedRead) && !strings.Contains(r, manifest.ErrKeptGone.Error()) && !refused[r] {
 			return false
 		}
 	}
 	return true
+}
+
+// downloadStaysReady reports whether a download whose files failed leaves
+// its job ready, to be downloaded again, rather than failed: each failed as
+// a read of an object it couldn't check first (judged.unchecked), of the
+// retryable files it writes that read one (filesReading), as a file
+// --skip-existing kept that was gone by then (#2475), or as a merged file it
+// refused (#2689 review round 12, 2).
+func downloadStaysReady(stats *manifest.RestoreStats, judged downloadJudgement, retryable int64,
+	merged []manifest.RefusedTarget) bool {
+	return (len(judged.unchecked) > 0 || stats.KeptGone > 0 || len(merged) > 0) &&
+		onlyUncheckedOr(stats, retryable+stats.KeptGone+int64(len(merged)), refusalTexts(merged))
 }
 
 // refusalTexts is the text of each refusal of refused, as RestoreStats
@@ -1308,8 +1326,7 @@ again once the destination can be written, or to another destination with
 			// judges, and reads.
 			// #2689 review round 12, 2: and a merged file refused, as a
 			// retry once its refusal is resolved reads it.
-			if outcome != nil && (len(judged.unchecked) > 0 || stats.KeptGone > 0 || len(merged) > 0) &&
-				onlyUncheckedOr(stats, retryable+stats.KeptGone+int64(len(merged)), refusalTexts(merged)) {
+			if outcome != nil && downloadStaysReady(stats, judged, retryable, merged) {
 				job.Status, job.Error, job.CompletedAt = restore.JobStatusReady, "", nil
 				outcome = fmt.Errorf("%w; %s, so the job stays ready: %s", outcome, mergedReadyWhy(len(judged.unchecked),
 					stats.KeptGone, len(merged)), downloadRetry(job, stats))

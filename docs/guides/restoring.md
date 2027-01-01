@@ -223,13 +223,15 @@ it:
   to ask are removed. A probe that fails gives no answer: the checks judge the
   older name as a dry run does, and the restore asks again before it requests
   a retrieval from Glacier, and before it writes. If that probe fails too, and
-  the restore would write a name of a pair whose older name only the answer it
-  assumed leaves out, the restore is refused. The refusal names the pair and
-  the probe's error, and nothing is written. Make the destination writable, so
-  its probe can answer, and restore again, or restore the names of the pair
-  separately. No file is left out on a guess. Where the restore would write
-  neither name of the pair, as when `--skip-existing` keeps both, the assumed
-  answer decides nothing, and the restore goes on, writing neither.
+  the restore holds a pair whose older name only the answer it assumed leaves
+  out, the restore is refused, whatever its existing-file policy. The refusal
+  names the pair and the probe's error, and nothing is written. No file is
+  left out on a guess. That includes a destination whose probe fails, such as
+  a read-only one, that already holds every file, restored with
+  `--skip-existing`: v0.57.0 left the older name out on the guess and exited
+  `0`, and the restore now refuses. Make the destination writable, so its
+  probe can answer, and restore again, or restore the names of each pair
+  separately. No flag gets past the refusal.
 - **`restore jobs download` checks and reads only chunks the restore
   retrieved.** It checks (HEADs), prices and counts the chunks the restore
   retrieved, less those of the files `--skip-existing` keeps, and reads some of
@@ -1061,8 +1063,7 @@ destination that is briefly full or read-only, the restore assumes the
 platform's usual answer: macOS and Windows filesystems ignore case, and a
 Windows volume makes short names. Two files at one path only by such an
 answer don't fail the job, nor, under `--newest-name-wins`, does an older name
-that such an answer alone would leave out, where the restore would write a
-name of the pair
+that such an answer alone would leave out
 ([#3185](https://github.com/scttfrdmn/cargoship/issues/3185)). The check leaves
 it pending and names the probe's error, so you can check it again once the
 destination can be written, or run the restore again to another destination.
