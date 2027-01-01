@@ -734,14 +734,13 @@ its deletion; restoring an archived one; a retry; or, for one it can't
 judge (a release's before v0.58.0, which lacks the marker as a later
 format may, one of a name it reads none from, over a bound, or that
 doesn't decode), the upgrade first, as a later release may have written
-it; if the upgraded release can't read it either, then for an interrupted
-upload, whose root holds partial manifests and no final one, cargoship
-delete of that root with --allow-unreadable, then the prune again, and
-otherwise nothing: this release's prune can't go past it, as no cargoship
-command of this release gets past a final manifest it can't read (#3226),
-nor judges a file such as a web app's uploads/<name>/manifest.json to be
-no upload's (#3227), and prune never says to remove an object by hand, as
-a version it keeps, or another upload, may read it. The budget entries
+it; if the upgraded release can't read it either, this release's prune
+can't go past it. Past a nested object it doesn't judge, prune names no
+command that deletes or removes it: the nested root may sit beside files a
+version it keeps, or another dataset, reads, and no cargoship command of
+this release gets past a final manifest it can't read (#3226), nor judges
+a file such as a web app's uploads/<name>/manifest.json to be no upload's
+(#3227). The budget entries
 of an upload stored there close with what was deleted only in a budget store
 here that records them at that location; one in another store, such as
 another machine's, stays open until budget reconcile runs with that store.

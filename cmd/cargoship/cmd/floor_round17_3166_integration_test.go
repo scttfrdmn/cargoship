@@ -5,6 +5,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -19,20 +20,26 @@ import (
 )
 
 // #3166 review round 17, rule K: a prune never says to remove an object by
-// hand, and judges no set of what it keeps to choose when it may. Past a
-// nested manifest it doesn't judge, it names the delete of an interrupted
-// upload there, and otherwise says this release's prune can't go past it.
+// hand, and judges no set of what it keeps to choose when it may. Round 18,
+// rule K': past a nested manifest it doesn't judge, it names no deletion of
+// any kind, a cargoship delete of an interrupted upload there included, and
+// says this release's prune can't go past it.
 
-// noRemovalByHand3166 fails if a prune's refusal, msg, or what it wrote,
-// stdout and stderr, says to remove an object by hand.
+// noRemovalByHand3166 fails if a prune's refusal past a nested object it
+// doesn't judge, msg, names a deletion of any kind (rules K and K'), or if
+// what it wrote, stdout and stderr, says to remove that object by hand.
+// "by hand" and "cargoship delete" are checked in msg alone: #2662's Not
+// deleted lines, which predate #3166, say "by hand" of other objects.
 func noRemovalByHand3166(t *testing.T, msg, stdout, stderr string) {
 	t.Helper()
 	for _, hand := range []string{"aws s3api delete-object", "delete-object", "remove that object", "keep it"} {
-		assert.NotContains(t, msg, hand, "a prune says to remove nothing by hand:\n%s", msg)
 		assert.NotContains(t, stdout, hand, "a prune says to remove nothing by hand:\n%s", stdout)
 		assert.NotContains(t, stderr, hand, "a prune says to remove nothing by hand:\n%s", stderr)
 	}
-	assert.NotContains(t, msg, "aws s3api", "no command is built for the object:\n%s", msg)
+	for _, del := range []string{"aws s3api", "delete-object", "remove that object", "keep it", "by hand",
+		"cargoship delete"} {
+		assert.NotContains(t, msg, del, "past a nested object it doesn't judge, a prune names no deletion:\n%s", msg)
+	}
 }
 
 // TestPrune_SaysNoRemovalByHandPastANestedManifestItDoesntJudge pins rule
@@ -42,11 +49,14 @@ func noRemovalByHand3166(t *testing.T, msg, stdout, stderr string) {
 // it kept, found incomplete in each of rounds 15 and 16, held its key: each
 // gap lost data. It says now that this release's prune can't go past it, at
 // the first look, in a dry run and at the look just before the deletes, and
-// nothing is changed.
+// nothing is changed. Round 18, rule K': past a damaged partial manifest
+// alone, as an interrupted upload's root holds, it named `cargoship delete
+// --allow-unreadable` of the root, which takes the file beside it too.
 func TestPrune_SaysNoRemovalByHandPastANestedManifestItDoesntJudge(t *testing.T) {
 	for _, kind := range []struct{ name, object, body string }{
 		{"a final manifest that isn't gzip", manifest.ManifestFileNameGZ, "cargoship-test 3166 r17: not gzip"},
 		{"a web app's manifest.json", "manifest.json", `{"name": "cargoship-test 3166 r17 web app"}`},
+		{"a partial manifest alone that isn't gzip", manifest.PartialManifestFileNameGZ, "cargoship-test 3166 r18: not gzip"},
 	} {
 		for _, look := range []string{"the first look", "a dry run", "the look just before the deletes"} {
 			t.Run(kind.name+", "+look, func(t *testing.T) {
@@ -106,34 +116,39 @@ func TestPrune_SaysNoRemovalByHandPastANestedManifestItDoesntJudge(t *testing.T)
 	}
 }
 
-// TestPrune_NamesTheDeleteOnlyOfAnInterruptedNestedUpload pins rule K's
-// one way on past a nested manifest a prune doesn't judge: the delete of
-// the upload there, only when its root holds partial manifests alone, as an
-// interrupted upload's does. The way on was chosen by the name of the one it
-// couldn't read, so a damaged partial manifest beside a final one named
-// `cargoship delete --allow-unreadable` of an upload that may be complete,
-// or a later release's. That root gets no command now; a partial-only root
-// keeps the delete, and following it, the prune goes ahead
-// (TestPrune_ADamagedNestedManifestGivesTheDeleteThatDeletesIt).
-func TestPrune_NamesTheDeleteOnlyOfAnInterruptedNestedUpload(t *testing.T) {
-	e := newUploadEmulator(t)
-	n := e.pruneNested3166(t, "r17partialbeside")
-	damaged := n.bRoot() + manifest.PartialManifestFileNameGZ
-	e.putObject(t, damaged, "cargoship-test 3166 r17: not a manifest")
-	require.Contains(t, e.keys(t, n.prefix), n.bRoot()+manifest.ManifestFileNameGZ, "B's final manifest is beside it")
-	before := e.keys(t, n.prefix)
+// TestPrune_NamesNoDeleteOfANestedUploadItDoesntJudge pins rule K' past a
+// damaged partial manifest of a nested upload. Round 17 named the delete of
+// the upload there when its root held partial manifests alone, as an
+// interrupted upload's does, judged by those names alone: `cargoship delete
+// --allow-unreadable` of the root takes whatever else it holds. Beside a
+// final manifest, round 17 named no delete; alone, it named one. Neither
+// names a deletion now.
+func TestPrune_NamesNoDeleteOfANestedUploadItDoesntJudge(t *testing.T) {
+	for _, alone := range []bool{false, true} {
+		t.Run(map[bool]string{false: "beside a final manifest", true: "alone"}[alone], func(t *testing.T) {
+			e := newUploadEmulator(t)
+			n := e.pruneNested3166(t, fmt.Sprintf("r18partial%v", alone))
+			final := n.bRoot() + manifest.ManifestFileNameGZ
+			require.Contains(t, e.keys(t, n.prefix), final, "B stores its final manifest")
+			if alone {
+				e.deleteKeys(t, final)
+			}
+			damaged := n.bRoot() + manifest.PartialManifestFileNameGZ
+			e.putObject(t, damaged, "cargoship-test 3166 r17: not a manifest")
+			before := e.keys(t, n.prefix)
 
-	for _, args := range [][]string{{"--dry-run", "--" + allowNestedUploadsFlag}, {"--" + allowNestedUploadsFlag}} {
-		stdout, stderr, err := e.pruneSplit(t, n.prefix, n.v2.DatasetID, 1, args...)
-		t.Logf("%v stdout:\n%s\nstderr:\n%s", args, stdout, stderr)
-		require.Error(t, err, "%v", args)
-		assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
-		msg := err.Error()
-		assert.Contains(t, msg, "s3://"+e.bucket+"/"+damaged)
-		assert.Contains(t, msg, "; "+nestedNotJudgedUpgrade+nestedPruneCantPass, msg)
-		floortest.AssertEachWayOnOnce(t, msg, "upgrade cargoship", nestedPruneCantPass)
-		assert.NotContains(t, msg, "cargoship delete", "a root with a final manifest is no interrupted upload's")
-		noRemovalByHand3166(t, msg, stdout, stderr)
-		assert.Equal(t, before, e.keys(t, n.prefix), "%v: nothing is changed", args)
+			for _, args := range [][]string{{"--dry-run", "--" + allowNestedUploadsFlag}, {"--" + allowNestedUploadsFlag}} {
+				stdout, stderr, err := e.pruneSplit(t, n.prefix, n.v2.DatasetID, 1, args...)
+				t.Logf("%v stdout:\n%s\nstderr:\n%s", args, stdout, stderr)
+				require.Error(t, err, "%v", args)
+				assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
+				msg := err.Error()
+				assert.Contains(t, msg, "s3://"+e.bucket+"/"+damaged)
+				assert.Contains(t, msg, "; "+nestedNotJudgedUpgrade+nestedPruneCantPass, msg)
+				floortest.AssertEachWayOnOnce(t, msg, "upgrade cargoship", nestedPruneCantPass)
+				noRemovalByHand3166(t, msg, stdout, stderr)
+				assert.Equal(t, before, e.keys(t, n.prefix), "%v: nothing is changed", args)
+			}
+		})
 	}
 }
