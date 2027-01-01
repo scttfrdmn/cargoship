@@ -152,15 +152,18 @@ downloadable from the [releases page](https://github.com/scttfrdmn/cargoship/rel
 |------|------------|--------------------|
 | A manifest: final, partial, and encrypted, once decrypted | `floor-v0.58` in `required_features` (and so in `format_features`) | Every read of it: restore, verify, info, sync's previous version, delete, prune, balance |
 | An encrypted manifest's envelope | `binding_version` 1 or later (identity binding, [#1426](https://github.com/scttfrdmn/cargoship/issues/1426)) | Before it is decrypted |
-| Resume state, the parent snapshot beside it | `"format_floor": "v0.58"` | `resume`, an upload that resumes, and `resume list` and `resume clean` (but `clean <id>`, which removes it), which list or clean the rest first |
+| Resume state, the parent snapshot beside it | `"format_floor": "v0.58"` | `resume`, an upload that resumes, and `resume list` and `resume clean` (but `clean <id>`, which removes it), which list or clean the rest first, and a `resume clean` that reads it again under the upload's lock. Each names the state file. `upload` and `create`, which pass over it, warn of it |
 | A restore job | `"format_floor": "v0.58"` | `restore jobs`, and a restore that continues a job |
-| The manifest cache: an entry, a pending version, a last scan, a rewrites record | `"format_floor": "v0.58"` | Every sync cycle, before it uploads or writes anything: the entry when the cycle reads it, and the other three in every cycle, `--force` too, which reads no entry and replaces it |
+| The manifest cache: an entry, a pending version, a last scan, a rewrites record | `"format_floor": "v0.58"` | Every sync cycle, `--force` too, before it uploads or writes anything, the entry an agent before v0.52.0 kept under the watch path as written included, which the cycle no longer moves. To go on, move each file the refusal names out of the cache directory, then run the `cargoship sync --force` it gives |
 | A fleet heartbeat (`writers/<id>/status.json`) | `"format_floor": "v0.58"` | `fleet status`, `fleet monitor`, `delete`'s live-writer check |
 | A config file (`.cargoship.yaml`) and a fleet config | the top-level line `format_floor: v0.58` | Every command that reads it. A config file that sets no key, as an empty one, needs none |
 | The fleet config an agent last adopted, saved in its baseline (`~/.cargoship/fleet-baseline/`) | the config's `format_floor: v0.58` | `ghostship run`, which names the baseline file: remove it, and the next pull adopts the signed config as a first adoption, with no rollback check against the removed one. `ghostship validate-config --baseline FILE` too: add the line to that local copy |
 
 A marker other than this release's is a later release's floor, refused with
-"written by a later release than this one; upgrade cargoship to read it".
+"written by a later release than this one; upgrade cargoship to read it". No
+command removes or writes over what a later release wrote: `resume clean`,
+an upload ID's included, keeps such a state, its lock file and its budget
+reservation, and fails. The way on is to upgrade.
 
 Why a `required_features` entry rather than a format version bump: the field
 exists since 2.3, so the schema doesn't change, and the next version number is

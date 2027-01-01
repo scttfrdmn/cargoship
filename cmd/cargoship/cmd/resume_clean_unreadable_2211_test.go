@@ -24,7 +24,9 @@ func TestResumeClean_AnUploadIDWhoseStateDoesNotParse(t *testing.T) {
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	for _, tc := range []struct{ name, body string }{
 		{"truncated", `{"upload_id": "20261213-2211`},
-		{"another upload's", `{"upload_id": "20261213-22110000000000ff", "bucket": "b"}`},
+		// #3166: with the format floor, as this build saves it, so it is read
+		// as far as its ID.
+		{"another upload's", `{"format_floor": "v0.58", "upload_id": "20261213-22110000000000ff", "bucket": "b"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const id = "20261213-2211000000000001"

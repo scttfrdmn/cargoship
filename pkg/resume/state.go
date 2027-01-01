@@ -367,6 +367,30 @@ func LoadState(uploadID string) (*UploadState, error) {
 	return &state, nil
 }
 
+// FloorRefusal is err, a read of upload uploadID's local resume state, when
+// the format floor refused that state (#3166), with its file and the way on
+// from it; nil when the floor didn't refuse it. One a release before v0.58.0
+// saved (floor.ErrBelow) `cargoship resume clean <id>` removes. One a later
+// release saved (floor.ErrNewer) that release reads: #3166 review round 3,
+// the way on from it is to upgrade, as err says, and nothing removes it.
+// Every command that names such a state names it so.
+func FloorRefusal(uploadID string, err error) error {
+	file := uploadID + StateFileExtension
+	if dir, derr := GetStateDir(); derr == nil {
+		if path, perr := statePath(dir, uploadID); perr == nil {
+			file = path
+		}
+	}
+	switch {
+	case errors.Is(err, floor.ErrNewer):
+		return fmt.Errorf("%w; its file, %s, is kept as it is", err, file)
+	case errors.Is(err, floor.ErrBelow):
+		return fmt.Errorf("%w; its file is %s, which `cargoship resume clean %s` removes", err, file,
+			shellarg.Quote(uploadID))
+	}
+	return nil
+}
+
 // stateWhat names the resume state of upload uploadID in a refusal of it.
 func stateWhat(uploadID string) string {
 	return fmt.Sprintf("the resume state of upload %s", uploadID)
@@ -383,7 +407,12 @@ type SkippedState struct {
 // how to be rid of it (#2211): `cargoship resume clean <id>` removes a state
 // file that can't be read, which nothing else does. A file whose name can't
 // be an upload ID (ValidateUploadID) is named in the state directory instead.
+// One the format floor refused is named by FloorRefusal (#3166 review round
+// 3), which gives the way on from it.
 func (s SkippedState) String() string {
+	if refused := FloorRefusal(s.UploadID, s.Err); refused != nil {
+		return fmt.Sprintf("the format floor refused a local resume state, so it is skipped: %v", refused)
+	}
 	way := fmt.Sprintf("`cargoship resume clean %s` removes it", shellarg.Quote(s.UploadID))
 	if ValidateUploadID(s.UploadID) != nil {
 		way = fmt.Sprintf("remove %s%s from the state directory", s.UploadID, StateFileExtension)

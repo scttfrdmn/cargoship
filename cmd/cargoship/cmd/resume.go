@@ -18,6 +18,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
@@ -370,7 +371,8 @@ Displays:
 
 A state a release before v0.58.0 saved is refused (the format floor): the
 list names it after the rest, with cargoship resume clean <id>, which
-removes it, and fails (exit 1).
+removes it, and fails (exit 1). So is one a later release saved, which the
+list names with the way on: upgrade cargoship, which reads it.
 
 State files are read from ~/.cargoship/state/
 `,
@@ -425,7 +427,10 @@ Give an upload ID to remove that upload's state alone, whatever its age, as
 a refused resume says to. It removes a state file that can't be read too,
 which the other forms skip, and warns that it couldn't be read. One a
 release before v0.58.0 saved, which the format floor refuses, the other
-forms leave: they clean the rest, then name it, and fail (exit 1).
+forms leave: they clean the rest, then name it, and fail (exit 1). One a
+later release saved, which the floor refuses too, no form removes, an
+upload ID's included: each keeps it, its lock file and its budget
+reservation, names it, says to upgrade cargoship, and fails (exit 1).
 
 A run that stopped after it stored data leaves a budget reservation, which
 says to resume its upload. Removing an unfinished upload's state first marks
@@ -572,8 +577,12 @@ func cleanUploadState(ctx context.Context, w, warn io.Writer, hostname func() (s
 	if err := resume.ValidateUploadID(id); err != nil {
 		return fmt.Errorf("%w: %w", ErrUsage, err)
 	}
-	if _, err := resume.LoadState(id); errors.Is(err, resume.ErrStateNotFound) {
+	_, err := resume.LoadState(id)
+	if errors.Is(err, resume.ErrStateNotFound) {
 		return fmt.Errorf("remove the resume state of upload %s: %w", id, err)
+	}
+	if err := keptNewerState(id, err); err != nil {
+		return err // before the lock, whose file it would remove
 	}
 	// #3159: and its lock file, under its lock, which a run that holds it
 	// keeps, as one it can't take does.
@@ -586,6 +595,9 @@ func cleanUploadState(ctx context.Context, w, warn io.Writer, hostname func() (s
 	if err != nil {
 		if errors.Is(err, resume.ErrStateNotFound) {
 			return fmt.Errorf("remove the resume state of upload %s: it was removed meanwhile: %w", id, err)
+		}
+		if err := keptNewerState(id, err); err != nil {
+			return err
 		}
 		_, _ = fmt.Fprintf(warn, "⚠️  The local resume state of upload %s can't be read (%v); removing it anyway\n", id, err)
 	}
@@ -610,6 +622,19 @@ func cleanUploadState(ctx context.Context, w, warn io.Writer, hostname func() (s
 	}
 	_, _ = fmt.Fprintf(w, "✅ Removed the resume state of upload %s\n", id)
 	return nil
+}
+
+// keptNewerState is the refusal of `resume clean <id>` of upload id's
+// local resume state, which read, err, says a later release saved
+// (floor.ErrNewer), or nil when it doesn't. #3166 review round 3: the clean
+// took it for a file it couldn't read, and removed it, a state that release
+// reads, with its lock file, and marked its reservation as one no resume can
+// finish. It keeps all three now, and fails, exit 1, saying to upgrade.
+func keptNewerState(id string, err error) error {
+	if !errors.Is(err, floor.ErrNewer) {
+		return nil
+	}
+	return fmt.Errorf("kept the resume state of upload %s: %w", id, resume.FloorRefusal(id, err))
 }
 
 // removedStateOf is upload id's resume state, state, as markRemovedStates
@@ -686,7 +711,8 @@ func cleanOldStates(ctx context.Context, warn io.Writer, hostname func() (string
 	}
 	marks, err := markRemovedStates(ctx, hostname, unfinished)
 	if err != nil {
-		return 0, &keptStatesError{errors.Join(fmt.Errorf("kept every resume state, removing none: %w", err), refused)}
+		return 0, &keptStatesError{errors.Join(fmt.Errorf("kept every resume state, removing none: %w", err), refused,
+			locks.refusals())}
 	}
 	for _, s := range unfinished {
 		if held := marks.held(s.UploadID); held != nil {
@@ -697,7 +723,7 @@ func cleanOldStates(ctx context.Context, warn io.Writer, hostname func() (string
 		remove = append(remove, s.UploadID)
 	}
 	removed, err := resume.RemoveStates(remove, maxAge, warn)
-	return len(removed), errors.Join(err, marks.settle(warn, removed), locks.err(), refused)
+	return len(removed), errors.Join(err, marks.settle(warn, removed), locks.err(), refused, locks.refusals())
 }
 
 // keptStatesError is the error of a clean that removed no state.
@@ -2416,7 +2442,7 @@ func cleanCompletedStates(warn io.Writer, lock cleanLocker) (int, error) {
 		}
 	}
 
-	return count, errors.Join(resume.NotRemovedError(failed+locks.failed), refused) // #2319
+	return count, errors.Join(resume.NotRemovedError(failed+locks.failed), refused, locks.refusals()) // #2319
 }
 
 // warnSkippedStates writes a warning line on w for each state file
@@ -2429,17 +2455,18 @@ func warnSkippedStates(w io.Writer, skipped []resume.SkippedState) {
 
 // refuseFloorStates is warnSkippedStates of the states in skipped but the
 // ones the format floor refused (#3166), and returns the refusal of those,
-// each named with its refusal and `cargoship resume clean <id>`, which
-// removes it, or nil for none. #3166 review round 2: `resume list` and the
-// `resume clean` forms but `clean <id>` warned of those too, and exited 0.
+// each named with its file and the way on from it (resume.FloorRefusal), or
+// nil for none. #3166 review round 2: `resume list` and the `resume clean`
+// forms but `clean <id>` warned of those too, and exited 0. Round 3: the way
+// on from one a later release saved is to upgrade, not to remove it.
 func refuseFloorStates(w io.Writer, skipped []resume.SkippedState) error {
 	var refused []error
 	for _, s := range skipped {
-		if !floorRefused(s.Err) {
-			_, _ = fmt.Fprintf(w, "⚠️  Warning: %s\n", s)
+		if r := resume.FloorRefusal(s.UploadID, s.Err); r != nil {
+			refused = append(refused, r)
 			continue
 		}
-		refused = append(refused, fmt.Errorf("%w; `cargoship resume clean %s` removes it", s.Err, shellArg(s.UploadID)))
+		_, _ = fmt.Fprintf(w, "⚠️  Warning: %s\n", s)
 	}
 	return errors.Join(refused...)
 }

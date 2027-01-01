@@ -405,6 +405,20 @@ func listFailedCycleStates() (*failedCycleStates, []resume.SkippedState, error) 
 	return &failedCycleStates{all: all}, skipped, nil
 }
 
+// logSkippedState logs s, a local resume state listFailedCycleStates
+// skipped, once a cycle (#1906). #3166 review round 3: one the format floor
+// refused is named so, with its file and the way on from it
+// (resume.FloorRefusal), as every command names it, not as one that can't
+// be read.
+func logSkippedState(logger *slog.Logger, s resume.SkippedState) {
+	if refused := resume.FloorRefusal(s.UploadID, s.Err); refused != nil {
+		logger.Warn("the format floor refused a local resume state, so it is skipped", "upload_id", s.UploadID,
+			"err", refused)
+		return
+	}
+	logger.Warn("a local resume state can't be read, so it is skipped", "upload_id", s.UploadID, "err", s.Err)
+}
+
 // of returns the failed cycles' states of p's watch path, newest first.
 func (f *failedCycleStates) of(p syncRunParams) []resume.StateSummary {
 	var mine []resume.StateSummary

@@ -3,6 +3,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -13,6 +14,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
@@ -151,7 +153,7 @@ type Dashboard struct {
 	summary    *cost.CostSummary
 	budget     map[string]interface{}
 	uploads    []*resume.UploadState
-	unreadable int               // #1936 review: the resume state files ListStates skipped
+	unreadable skippedStates     // #1936 review: the resume state files ListStates skipped
 	manifests  []ManifestSummary // #449: completed uploads from S3
 	invErr     error
 	analysis   *AnalyzeResult // #449: last on-demand bucket analysis
@@ -280,7 +282,7 @@ type dataMsg struct {
 	summary    *cost.CostSummary
 	budget     map[string]interface{}
 	uploads    []*resume.UploadState
-	unreadable int
+	unreadable skippedStates
 	manifests  []ManifestSummary
 	invErr     error
 	writers    []WriterSummary
@@ -315,7 +317,7 @@ func (d *Dashboard) fetch() tea.Cmd {
 		// #1906: ListStates printed it on stderr, over the screen this draws,
 		// on every refresh.
 		if states, skipped, err := resume.ListStates(); err == nil {
-			msg.uploads, msg.unreadable = states, len(skipped)
+			msg.uploads, msg.unreadable = states, countSkipped(skipped)
 		} else {
 			msg.err = err
 		}
@@ -518,18 +520,67 @@ func (d *Dashboard) renderCosts() string {
 
 func (d *Dashboard) renderUploads() string {
 	body := "Uploads — in-progress / resumable (resume with: cargoship resume <id>)\n\n" + d.uploadTable.View()
-	if d.unreadable > 0 {
-		states := "states"
-		if d.unreadable == 1 {
-			states = "state"
-		}
-		body += "\n\n  " + d.errStyle.Render(fmt.Sprintf("%d unreadable resume %s; see `cargoship resume list`",
-			d.unreadable, states))
+	for _, line := range d.unreadable.lines() {
+		body += "\n\n  " + d.errStyle.Render(line)
 	}
 	if d.fetchErr != nil {
 		body += "\n\n  " + d.errLine("could not read upload state: "+d.fetchErr.Error())
 	}
 	return body
+}
+
+// skippedStates counts the resume state files ListStates skipped, which
+// the Uploads view names (#1936 review, N1): the format floor refused
+// (#3166), as a release before v0.58.0 saved them (below) or a later one
+// (newer), and the rest, which can't be read. #3166 review round 3: it
+// counted the floor's as unreadable.
+type skippedStates struct{ below, newer, unreadable int }
+
+// countSkipped counts skipped.
+func countSkipped(skipped []resume.SkippedState) skippedStates {
+	var c skippedStates
+	for _, s := range skipped {
+		switch {
+		case errors.Is(s.Err, floor.ErrNewer):
+			c.newer++
+		case errors.Is(s.Err, floor.ErrBelow):
+			c.below++
+		default:
+			c.unreadable++
+		}
+	}
+	return c
+}
+
+// lines are the Uploads view's lines of c, one for each kind it counts.
+func (c skippedStates) lines() []string {
+	var out []string
+	if c.below > 0 {
+		out = append(out, fmt.Sprintf("%s written by a release before %s; see `cargoship resume list`",
+			resumeStates(c.below), floor.Release))
+	}
+	if c.newer > 0 {
+		out = append(out, fmt.Sprintf("%s written by a later release; upgrade cargoship to read %s",
+			resumeStates(c.newer), plural(c.newer, "it", "them")))
+	}
+	if c.unreadable > 0 {
+		out = append(out, fmt.Sprintf("%d unreadable resume %s; see `cargoship resume list`", c.unreadable,
+			plural(c.unreadable, "state", "states")))
+	}
+	return out
+}
+
+// resumeStates is "n resume state(s)".
+func resumeStates(n int) string {
+	return fmt.Sprintf("%d resume %s", n, plural(n, "state", "states"))
+}
+
+// plural is one when n is 1, and many otherwise.
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 func (d *Dashboard) renderInventory() string {

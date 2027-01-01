@@ -1121,7 +1121,7 @@ Examples:
 					logger.Warn("failed cycle state", "err", lerr)
 				} else {
 					for _, s := range skipped {
-						logger.Warn("a local resume state can't be read, so it is skipped", "upload_id", s.UploadID, "err", s.Err)
+						logSkippedState(logger, s)
 					}
 					retireFailedCycles(ctx, logger, runs, states, unfinished)
 					n := states.held(writerID)

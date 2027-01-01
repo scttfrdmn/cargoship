@@ -13,7 +13,10 @@ Give an upload ID to remove that upload's state alone, whatever its age, as
 a refused resume says to. It removes a state file that can't be read too,
 which the other forms skip, and warns that it couldn't be read. One a
 release before v0.58.0 saved, which the format floor refuses, the other
-forms leave: they clean the rest, then name it, and fail (exit 1).
+forms leave: they clean the rest, then name it, and fail (exit 1). One a
+later release saved, which the floor refuses too, no form removes, an
+upload ID's included: each keeps it, its lock file and its budget
+reservation, names it, says to upgrade cargoship, and fails (exit 1).
 
 A run that stopped after it stored data leaves a budget reservation, which
 says to resume its upload. Removing an unfinished upload's state first marks

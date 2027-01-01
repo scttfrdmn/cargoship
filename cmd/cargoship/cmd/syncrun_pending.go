@@ -181,8 +181,7 @@ type pendingSettle struct {
 func unreadPending(p syncRunParams, prev previousManifestResolution, err error) (
 	previousManifestResolution, pendingSettle, error) {
 	if floorRefused(err) {
-		return prev, pendingSettle{}, fmt.Errorf("can't use the manifest cache's records for s3://%s/%s: %w", p.bucket,
-			p.prefix, err)
+		return prev, pendingSettle{}, cacheFloorRefusal(p, err)
 	}
 	return prev, pendingSettle{warning: fmt.Sprintf("%v. Remove it: until then, a version a cycle couldn't confirm "+
 		"it stored isn't looked for, and if one is stored, the next version with its changes is a second one", err)}, nil

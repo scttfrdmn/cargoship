@@ -4132,8 +4132,7 @@ func ownChunks(v *syncParent, entry *manifest.Manifest, recorded map[string][]st
 // which fails the cycle, as refusedCacheRecords fails it first.
 func unusableRewrites(p syncRunParams, err error) (cachedParentCheck, error) {
 	if floorRefused(err) {
-		return cachedParentCheck{}, fmt.Errorf("can't use the manifest cache's records for s3://%s/%s: %w", p.bucket,
-			p.prefix, err)
+		return cachedParentCheck{}, cacheFloorRefusal(p, err)
 	}
 	cause := fmt.Sprintf("the record of the versions this writer found rewritten since it cached them, and "+
 		"built on, can't be used (%v), so this cycle can't check that their data is still stored", err)
@@ -4706,26 +4705,42 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 }
 
 // refusedCacheRecords is the refusal of the records p's manifest cache keeps
-// of its watch path beside the entry, a pending version, the last scan and
-// the versions found rewritten, that the format floor refuses (#3166), or
-// nil. #3166 review round 2: the cycle read each where it needed it, and
-// took one refused for none. A pending version refused was a warning, and
-// no version was looked for; a rewrites record refused was data gone, and
-// every file was uploaded again as a full version; a last scan refused was
-// no count, and written over. So every cycle reads them first, and refuses
-// the cycle, exit 1, naming each refused, as refusedCacheEntry refuses it for
-// the entry, before it uploads or writes anything. --force too, which reads
+// of its watch path, its entry and, beside it, a pending version, the last
+// scan and the versions found rewritten, that the format floor refuses
+// (#3166), or nil (cacheFloorRefusal). #3166 review round 2: the cycle read
+// each where it needed it, and took one refused for none. A pending version
+// refused was a warning, and no version was looked for; a rewrites record
+// refused was data gone, and every file was uploaded again as a full
+// version; a last scan refused was no count, and written over. So every
+// cycle reads them first, and refuses the cycle, exit 1, naming each
+// refused, before it uploads or writes anything. --force too, which reads
 // the last scan, and writes over the other two.
+//
+// Round 3: the entry too, and the entry an agent before v0.52.0 kept under
+// the watch path as written (p.cacheKeyAsWritten), which the cycle would
+// move (adoptCacheEntryAsWritten). The entry was refused only where S3
+// denied the cycle its manifests, and the cache stood in for them
+// (refusedCacheEntry); on any other cycle, --force too, the cycle stored a
+// version and wrote its entry over the refused one, and exited 0. The
+// entry it would move it moved first, rewritten, and then refused it, under
+// the key it had moved it to.
 func refusedCacheRecords(p syncRunParams) error {
 	if p.manifestCache == nil {
 		return nil
 	}
 	k := cacheKeyFor(p)
+	_, entry := p.manifestCache.LoadIdentity(k)
+	var asWritten error
+	if p.cacheKeyAsWritten != "" {
+		from := k
+		from.SourcePath = p.cacheKeyAsWritten
+		_, asWritten = p.manifestCache.LoadIdentity(from)
+	}
 	_, _, _, pending := p.manifestCache.LoadPending(k)
 	_, _, scan := p.manifestCache.LoadLastScan(k)
 	_, rewrites := p.manifestCache.LoadRewrites(k)
 	var refused []error
-	for _, err := range []error{pending, scan, rewrites} {
+	for _, err := range []error{entry, asWritten, pending, scan, rewrites} {
 		if floorRefused(err) {
 			refused = append(refused, err)
 		}
@@ -4733,24 +4748,44 @@ func refusedCacheRecords(p syncRunParams) error {
 	if len(refused) == 0 {
 		return nil
 	}
-	return fmt.Errorf("can't use the manifest cache's records for s3://%s/%s: %w", p.bucket, p.prefix,
-		errors.Join(refused...))
+	return cacheFloorRefusal(p, errors.Join(refused...))
+}
+
+// cacheFloorRefusal is the refusal of p's cycle for err, the format floor's
+// refusal of records of its manifest cache (#3166), which err names each of
+// by its file, with the way on from them. #3166 review round 3: from records
+// a later release wrote (floor.ErrNewer), it is to upgrade cargoship, which
+// reads them, as err says, and nothing here removes or writes over them.
+// From ones a release before v0.58.0 wrote (floor.ErrBelow), it is to move
+// them aside, and then to write a full version with `cargoship sync --force`.
+func cacheFloorRefusal(p syncRunParams, err error) error {
+	refused := fmt.Errorf("can't use the manifest cache's records for s3://%s/%s: %w", p.bucket, p.prefix, err)
+	if errors.Is(err, floor.ErrNewer) || p.manifestCache == nil {
+		return refused
+	}
+	return fmt.Errorf("%w. To go on with this release, move each file named here out of the manifest cache "+
+		"directory, %s; then %s", refused, agentPath(p.manifestCache.Dir()),
+		fleetForceSync(p, "for a new full version of the dataset"))
 }
 
 // refusedCacheEntry is the refusal of p's manifest cache entry that one of
 // errs, the reads of it, says. #1582: an entry a newer cargoship wrote names
 // a dataset, but this build can't read it, nor the dataset in S3, so the
 // full sync would start a new dataset beside it; LoadIdentity also finds an
-// expired entry too new. #3166: one a release before v0.58.0 wrote names a
-// dataset this build reads none of either (the format floor). nil when
-// neither does, and the full sync goes on.
+// expired entry too new. #3166: one the format floor refuses, as a release
+// before v0.58.0 wrote it, or a later release, is cacheFloorRefusal's,
+// whose way on from a later release's is to upgrade (#3166 review round 3:
+// it was #1582's, which says to remove it). refusedCacheRecords refuses
+// such an entry first. nil when none does, and the full sync goes on.
 func refusedCacheEntry(p syncRunParams, errs ...error) error {
+	for _, e := range errs {
+		if floorRefused(e) {
+			return cacheFloorRefusal(p, e)
+		}
+	}
 	for _, e := range errs {
 		if errors.Is(e, manifestcache.ErrWrittenByNewerCargoship) {
 			return newerCacheEntryError(p, e)
-		}
-		if errors.Is(e, floor.ErrBelow) {
-			return fmt.Errorf("can't use the manifest cache entry for s3://%s/%s: %w", p.bucket, p.prefix, e)
 		}
 	}
 	return nil
@@ -5466,8 +5501,13 @@ func cacheKeyFor(p syncRunParams) manifestcache.Key {
 // as a writer that reads its manifests finds the dataset in S3 by the root
 // they record made absolute from here. A file there that isn't an entry is
 // left, and the error wraps manifestcache.ErrNotAnEntry.
+//
+// #3166 review round 3: not while a record of the cache is one the format
+// floor refuses, that entry included, which resolvePreviousManifest then
+// refuses the cycle for (refusedCacheRecords); and Adopt refuses an entry
+// the floor refuses, and leaves it as it is.
 func adoptCacheEntryAsWritten(p syncRunParams) error {
-	if p.manifestCache == nil || p.cacheKeyAsWritten == "" {
+	if p.manifestCache == nil || p.cacheKeyAsWritten == "" || refusedCacheRecords(p) != nil {
 		return nil
 	}
 	from := cacheKeyFor(p)

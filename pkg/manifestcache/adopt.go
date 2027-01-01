@@ -32,12 +32,24 @@ var ErrNotAnEntry = errors.New("manifestcache: not an entry for the key it is st
 // none, as on a fresh install, there is nothing to move, and the cycle isn't
 // refused for an entry that doesn't exist. What is under from is read again
 // under the lock.
+//
+// #3166 review round 3: an entry the format floor refuses, as a release
+// before v0.58.0 or a later one wrote it, it refuses, with the refusal every
+// read of it makes (entryFloor), and leaves as it is, before it takes the
+// lock, and again on the read under it. It moved it, rewritten, and the
+// cycle then refused the entry under to, a file it had written itself.
 func (s *Store) Adopt(from, to Key) (moved bool, err error) {
 	if from == to {
 		return false, nil
 	}
-	if _, err := os.Lstat(filepath.Join(s.dir, from.filename())); os.IsNotExist(err) {
+	src := filepath.Join(s.dir, from.filename())
+	if _, err := os.Lstat(src); os.IsNotExist(err) {
 		return false, nil
+	}
+	if data, err := os.ReadFile(src); err == nil { // #nosec G304 -- dir + a digest-derived name
+		if err := entryFloor(src, data); err != nil {
+			return false, err
+		}
 	}
 	unlock, err := s.lockEntry(to)
 	if err != nil {
@@ -51,13 +63,15 @@ func (s *Store) Adopt(from, to Key) (moved bool, err error) {
 	case !os.IsNotExist(err):
 		return false, fmt.Errorf("manifestcache: adopt entry: %w", err)
 	}
-	src := filepath.Join(s.dir, from.filename())
 	data, err := os.ReadFile(src) // #nosec G304 -- dir + a digest-derived name
 	if os.IsNotExist(err) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("manifestcache: adopt entry: %w", err)
+	}
+	if err := entryFloor(src, data); err != nil {
+		return false, err
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {

@@ -85,7 +85,8 @@ func TestState_RefusesWhatAReleaseBeforeTheFloorSaved(t *testing.T) {
 		require.NotNil(t, mine, "%s: the refused state is skipped, and said to be", name)
 		assert.True(t, errors.Is(mine.Err, floor.ErrBelow), "%s: %v", name, mine.Err)
 		assert.Contains(t, mine.String(), floor.Message, name)
-		assert.Contains(t, mine.String(), "`cargoship resume clean "+id+"` removes it", name)
+		assert.Contains(t, mine.String(), "its file is "+statePath+", which `cargoship resume clean "+id+"` removes",
+			name)
 	}
 
 	// A state a later release saved is refused as that.
@@ -99,4 +100,18 @@ func TestState_RefusesWhatAReleaseBeforeTheFloorSaved(t *testing.T) {
 	require.NoError(t, os.WriteFile(statePath, data, 0o600))
 	_, err = LoadState(id)
 	require.ErrorIs(t, err, floor.ErrNewer)
+
+	// #3166 review round 3: and a list names it with its file, and the way on
+	// from it, to upgrade: nothing removes it.
+	_, skipped, err := ListStates()
+	require.NoError(t, err)
+	var newer *SkippedState
+	for i := range skipped {
+		if skipped[i].UploadID == id {
+			newer = &skipped[i]
+		}
+	}
+	require.NotNil(t, newer)
+	assert.Contains(t, newer.String(), "upgrade cargoship to read it; its file, "+statePath+", is kept as it is")
+	assert.NotContains(t, newer.String(), "resume clean", "nothing says to remove a later release's state")
 }
