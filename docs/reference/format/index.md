@@ -155,19 +155,21 @@ downloadable from the [releases page](https://github.com/scttfrdmn/cargoship/rel
 | Resume state, the parent snapshot beside it | `"format_floor": "v0.58"` | `resume`, an upload that resumes, and `resume list` and `resume clean` (but `clean <id>`, which removes it), which list or clean the rest first, and a `resume clean` that reads it again under the upload's lock. Each names the state file. `upload` and `create`, which pass over it, warn of it |
 | A restore job | `"format_floor": "v0.58"` | `restore jobs`, and a restore that continues a job |
 | The manifest cache: an entry, a pending version, a last scan, a rewrites record | `"format_floor": "v0.58"` | Every sync cycle, `--force` too, before it uploads or writes anything, the entry an agent before v0.52.0 kept under the watch path as written included, which the cycle no longer moves. To go on, move each file the refusal names out of the cache directory, then run the `cargoship sync --force` it gives |
-| A fleet heartbeat (`writers/<id>/status.json`) | `"format_floor": "v0.58"` | `fleet status`, `fleet monitor`, `delete`'s live-writer check |
+| A fleet heartbeat (`writers/<id>/status.json`) | `"format_floor": "v0.58"` | `fleet status`, `fleet monitor`. `delete`'s live-writer check, which only warns, warns of it. Each names the heartbeat, with the way on: upgrade the writer's agent, or, for a later release's, cargoship |
 | A config file (`.cargoship.yaml`) and a fleet config | the top-level line `format_floor: v0.58` | Every command that reads it. A config file that sets no key, as an empty one, needs none |
 | The fleet config an agent last adopted, saved in its baseline (`~/.cargoship/fleet-baseline/`) | the config's `format_floor: v0.58` | `ghostship run`, which names the baseline file: remove it, and the next pull adopts the signed config as a first adoption, with no rollback check against the removed one. `ghostship validate-config --baseline FILE` too: add the line to that local copy |
 
 A marker other than this release's is a later release's floor, refused with
 "written by a later release than this one; upgrade cargoship to read it". No
-command removes or writes over what a later release wrote: `resume clean`,
-an upload ID's included, keeps such a state, its lock file and its budget
-reservation, and fails. It keeps a state beside a parent snapshot a later
-release saved, with the snapshot, and such a snapshot no state is left for,
-and fails too; a resume refuses such a snapshot before it writes anything.
-No refusal of what a later release wrote says to remove, move or clean it:
-the way on is to upgrade.
+refusal of what a later release wrote says to remove, move or clean it: the
+way on is to upgrade. A resume state and the parent snapshot beside it are
+one unit, judged by the state file's floor. `resume clean`, an upload ID's
+included, keeps a later release's state with its parent snapshot, its lock
+file and its budget reservation, and fails; a state it removes goes with
+the snapshot beside it, whichever release saved that. A parent snapshot a
+later release saved that no state is left for is kept, and a `resume clean`
+that finds it fails. A resume refuses a parent snapshot the floor refuses
+before it writes anything.
 
 Why a `required_features` entry rather than a format version bump: the field
 exists since 2.3, so the schema doesn't change, and the next version number is

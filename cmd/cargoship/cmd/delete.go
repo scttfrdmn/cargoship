@@ -4722,6 +4722,12 @@ func isPartialManifestName(name string) bool {
 //
 // It is written to w, with the host and the paths the heartbeat records as
 // termsafe.LineFor writes them there (#3054).
+//
+// #3166 review round 5: a heartbeat the format floor refuses is warned of,
+// not refused, as delete only warns of a live writer, even one whose
+// heartbeat it reads: delete passes over it, as plain `upload` passes over a
+// resume state. The warning names it by the floor, with its object and the
+// way on, as fleet status and fleet monitor do (fleet.ReadWriterStatus).
 func liveWriterWarning(ctx context.Context, w io.Writer, client writerStatusAPI, bucket, prefix, uploadID string,
 	now time.Time) string {
 	id, ok := fleet.WriterIDFromPrefix(prefix)
@@ -4730,6 +4736,9 @@ func liveWriterWarning(ctx context.Context, w io.Writer, client writerStatusAPI,
 	}
 	st, found, err := fleet.ReadWriterStatus(ctx, client, bucket, prefix)
 	switch {
+	case floorRefused(err): // #3166 review round 5: a warning, as of a heartbeat it reads, by the floor
+		return fmt.Sprintf("\n⚠️  The format floor refused writer %s's heartbeat, so it isn't known whether the writer "+
+			"uses this upload: %v\n", id, err)
 	case err != nil:
 		return fmt.Sprintf("\n⚠️  Couldn't read writer %s's heartbeat, so it isn't known whether the writer uses this upload: %v\n", id, err)
 	case !found:

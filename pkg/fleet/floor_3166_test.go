@@ -38,7 +38,9 @@ func TestHeartbeat_RefusedWithoutTheFormatFloor(t *testing.T) {
 			"nas/writers/old/status.json": old,
 		},
 	}
-	want := "heartbeat s3://bucket/nas/writers/old/status.json: " + floor.Message
+	// #3166 review round 5: with the way on from it.
+	want := "heartbeat s3://bucket/nas/writers/old/status.json: " + floor.Message + "; upgrade writer old's agent to " +
+		"v0.58.0 or later, and its next heartbeat carries the floor"
 
 	st, found, err := ReadWriterStatus(ctx, api, "bucket", "nas/writers/new")
 	if err != nil || !found || st.Floor != floor.Mark {
@@ -66,7 +68,9 @@ func TestHeartbeat_RefusedWithoutTheFormatFloor(t *testing.T) {
 	}
 
 	api.objects["nas/writers/old/status.json"] = []byte(`{"format_floor":"v0.59","writer_id":"old"}`)
-	if _, _, err := ReadWriterStatus(ctx, api, "bucket", "nas/writers/old"); !errors.Is(err, floor.ErrNewer) {
-		t.Errorf("a later floor's heartbeat: err = %v, want floor.ErrNewer", err)
+	if _, _, err := ReadWriterStatus(ctx, api, "bucket", "nas/writers/old"); !errors.Is(err, floor.ErrNewer) ||
+		!strings.Contains(err.Error(), "heartbeat s3://bucket/nas/writers/old/status.json: ") ||
+		!strings.Contains(err.Error(), "upgrade cargoship to read it") || strings.Contains(err.Error(), "agent") {
+		t.Errorf("a later floor's heartbeat: err = %v, want floor.ErrNewer, naming it, saying to upgrade cargoship", err)
 	}
 }

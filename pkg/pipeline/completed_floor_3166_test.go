@@ -69,3 +69,38 @@ func TestRefuseCompletedResume_RefusesAStateTheFloorRefuses(t *testing.T) {
 		})
 	}
 }
+
+// TestDeleteLocalState_RemovesTheParentSnapshotWithTheState pins #3166
+// review round 5: a state and the parent snapshot beside it are one, judged
+// by the state file's floor. A completed upload removes its state with the
+// snapshot beside it, one a later release saved included, as before the
+// floor, and says nothing of it: round 4 kept the two, warned that the
+// state couldn't be deleted, and marked it completed.
+func TestDeleteLocalState_RemovesTheParentSnapshotWithTheState(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	id := fmt.Sprintf("completed-snapshot-%x", time.Now().UnixNano())
+	require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: time.Now(), Bucket: "b",
+		Prefix: "p"}))
+	require.NoError(t, resume.SaveParentSnapshot(id, &resume.ParentSnapshot{UploadID: "parent",
+		Objects: map[string]string{"k": "e"}}))
+	dir, err := resume.GetStateDir()
+	require.NoError(t, err)
+	state := filepath.Join(dir, id+resume.StateFileExtension)
+	snap := filepath.Join(dir, id+resume.ParentSnapshotExtension)
+	data, err := os.ReadFile(snap) // #nosec G304 -- the test's own file
+	require.NoError(t, err)
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &fields))
+	fields[floor.Key] = json.RawMessage(`"v0.59"`)
+	data, err = json.Marshal(fields)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(snap, data, 0o600))
+
+	p := &Pipeline{config: &PipelineConfig{UploadID: id, ResumeUploadID: id}}
+	warned := captureStderr(t, p.deleteLocalState)
+	assert.Empty(t, warned, "nothing is warned of")
+	assert.NoFileExists(t, state, "the completed upload's state is removed")
+	assert.NoFileExists(t, snap, "with the snapshot beside it")
+}

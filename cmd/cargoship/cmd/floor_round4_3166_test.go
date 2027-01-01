@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
+	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
@@ -39,14 +40,14 @@ func savedSnapshot(t *testing.T, id string) string {
 	return snapshotFileOf(t, id)
 }
 
-// TestResumeClean_KeepsAStateWhoseParentSnapshotALaterReleaseSaved pins
-// #3166 review round 4: each form of `resume clean` that removed a state
-// removed the parent snapshot beside it unread, one a later release saved
-// included, which that release reads. Each keeps the state and the snapshot
-// now, names the snapshot by the floor, with the way on from it, to
-// upgrade, and fails, exit 1; and the upload's reservation isn't marked as
-// one no resume can finish.
-func TestResumeClean_KeepsAStateWhoseParentSnapshotALaterReleaseSaved(t *testing.T) {
+// TestResumeClean_RemovesAStateWithTheParentSnapshotBesideIt pins #3166
+// review round 5: a state and the parent snapshot beside it are one, judged
+// by the state file's floor. Each form of `resume clean` removes a state
+// this release saved with the snapshot beside it, one a later release saved
+// included, and its lock file, and exits 0, as before the floor. Round 4
+// kept the two and failed, once the lock file was removed and the
+// reservation marked.
+func TestResumeClean_RemovesAStateWithTheParentSnapshotBesideIt(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		args func(id string) []string
@@ -65,23 +66,19 @@ func TestResumeClean_KeepsAStateWhoseParentSnapshotALaterReleaseSaved(t *testing
 				completed3159(t)(id)
 			}
 			leftRun(t, store, id, "x")
-			state := readFile3166(t, stateFileOf(t, id))
 			snapPath := savedSnapshot(t, id)
-			snap := string(asV059File(t, snapPath))
-			reservations := len(reservationsOf(t, store, id))
+			asV059File(t, snapPath)
+			lockFile := lockFileOf(t, id)
+			require.NoError(t, os.WriteFile(lockFile, nil, 0o600), "the lock file a run that crashed left")
 
 			out, err := runResume3166(t, tc.args(id)...)
-			require.Error(t, err, "%v beside a later release's snapshot:\n%s", tc.args(id), out)
-			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
-			assert.ErrorIs(t, err, floor.ErrNewer)
-			assert.Contains(t, err.Error(), "the parent snapshot of upload "+id+": ")
-			assert.Contains(t, err.Error(), "upgrade cargoship to read it; its file, "+snapPath+", is kept as it is")
-			assert.NotContains(t, err.Error(), "cargoship resume clean", "nothing says to remove it")
-
-			assert.Equal(t, state, readFile3166(t, stateFileOf(t, id)), "the state is kept:\n%s", out)
-			assert.Equal(t, snap, readFile3166(t, snapPath), "and the snapshot, as that release saved it")
-			assert.Len(t, reservationsOf(t, store, id), reservations, "and the reservation")
-			assert.False(t, markedOf(t, store, id), "which isn't marked as one no resume can finish:\n%s", out)
+			require.NoError(t, err, "%v of this release's state beside a later release's snapshot:\n%s", tc.args(id), out)
+			assert.NotContains(t, out, "format floor", "the snapshot goes unread")
+			assert.NoFileExists(t, stateFileOf(t, id), "the state is removed:\n%s", out)
+			assert.NoFileExists(t, snapPath, "with the snapshot beside it")
+			assert.NoFileExists(t, lockFile, "and its lock file")
+			assert.Equal(t, !tc.done, markedOf(t, store, id),
+				"its reservation is marked as any removed unfinished state's:\n%s", out)
 		})
 	}
 }
@@ -208,4 +205,46 @@ func TestSweepOrphanedSnapshots_KeepsOneALaterReleaseSaved(t *testing.T) {
 	assert.Contains(t, logged, "upgrade cargoship to read it; its file, "+path+", is kept as it is")
 	assert.NotContains(t, log.String(), "couldn't remove")
 	assert.Equal(t, data, readFile3166(t, path), "the snapshot is kept")
+}
+
+// TestDelete_WarnsOfAHeartbeatTheFloorRefusesByTheFloor pins #3166 review
+// round 5: delete only warns of a live writer, even one whose heartbeat it
+// reads (#1561), so it passes over a heartbeat the format floor refuses, and
+// warns of it. The warning names the heartbeat object and the floor, with
+// the way on: for a heartbeat from before the floor, to upgrade the writer's
+// agent; for a later release's, to upgrade cargoship. It said it couldn't
+// read the heartbeat, with no way on.
+func TestDelete_WarnsOfAHeartbeatTheFloorRefusesByTheFloor(t *testing.T) {
+	const object = "heartbeat s3://b/base/writers/w1/status.json: "
+	for _, tc := range []struct {
+		name string
+		body string
+		is   error
+		want []string
+		not  string
+	}{
+		{"v0.57.0's heartbeat", `{"writer_id":"w1","host":"h"}`, floor.ErrBelow,
+			[]string{object + floor.Message, "; upgrade writer w1's agent to v0.58.0 or later, and its next heartbeat " +
+				"carries the floor"}, "upgrade cargoship"},
+		{"a later release's heartbeat", `{"format_floor":"` + laterMark + `","writer_id":"w1","host":"h"}`,
+			floor.ErrNewer, []string{object + `its format_floor is "` + laterMark + `"`, "upgrade cargoship to read it"},
+			"agent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			got := liveWriterWarning(context.Background(), &out, heartbeat3054{[]byte(tc.body)}, "b",
+				"base/writers/w1", "u", time.Now())
+			assert.Contains(t, got, "\n⚠️  The format floor refused writer w1's heartbeat, so it isn't known whether "+
+				"the writer uses this upload: ")
+			for _, w := range tc.want {
+				assert.Contains(t, got, w)
+			}
+			assert.NotContains(t, got, tc.not)
+			assert.NotContains(t, got, "Couldn't read", "a refusal by the floor, not a read that failed")
+			_, _, err := fleet.ReadWriterStatus(context.Background(), heartbeat3054{[]byte(tc.body)}, "b",
+				"base/writers/w1")
+			assert.ErrorIs(t, err, tc.is, "the refusal of fleet status and fleet monitor, which the warning shares")
+			assert.Contains(t, got, err.Error())
+		})
+	}
 }

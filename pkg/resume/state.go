@@ -608,10 +608,10 @@ func loadStateSummary(stateDir, uploadID string) (StateSummary, error) {
 }
 
 // DeleteState removes a state file from disk, and the parent snapshot beside
-// it. #3166 review round 4: but one whose parent snapshot a later release
-// saved (floor.ErrNewer), which that release reads, it keeps, with the
-// snapshot, and returns the floor's refusal of it
-// (ParentSnapshotFloorRefusal): it removed that release's snapshot unread.
+// it, unread. #3166 review round 5: the two are one unit, judged by the
+// state file's floor, which each caller that removes a state judged first:
+// a later release's state keeps both; one this release removes goes with its
+// snapshot, whichever release saved the snapshot.
 func DeleteState(uploadID string) error {
 	if uploadID == "" {
 		return fmt.Errorf("upload ID cannot be empty")
@@ -625,9 +625,6 @@ func DeleteState(uploadID string) error {
 	stateFile, err := statePath(stateDir, uploadID)
 	if err != nil {
 		return err
-	}
-	if _, err := LoadParentSnapshot(uploadID); errors.Is(err, floor.ErrNewer) {
-		return fmt.Errorf("kept the resume state of upload %s: %w", uploadID, ParentSnapshotFloorRefusal(uploadID, err))
 	}
 
 	// Remove state file
@@ -749,19 +746,15 @@ func CleanupOldStates(maxAge time.Duration, warn io.Writer) (int, error) {
 // takes as gone exactly the ones returned (round 4): a state directory
 // that can't be searched fails both a removal and a look for the file.
 //
-// #3166 review round 4: a state or parent snapshot DeleteState and
-// CleanupOrphanedParentSnapshots keep, as a later release saved it, is no
-// warning: the error names it with the floor's refusal.
+// #3166 review round 4: an orphaned parent snapshot a later release saved,
+// which CleanupOrphanedParentSnapshots keeps, is no warning: the error
+// names it with the floor's refusal.
 func RemoveStates(ids []string, maxAge time.Duration, warn io.Writer) ([]string, error) {
 	var removed []string
 	var refused []error
 	failed := 0
 	for _, id := range ids {
 		if err := DeleteState(id); err != nil {
-			if errors.Is(err, floor.ErrNewer) {
-				refused = append(refused, err)
-				continue
-			}
 			_, _ = fmt.Fprintf(warn, "⚠️  Warning: failed to delete old state %s: %v\n", id, err)
 			failed++
 			continue

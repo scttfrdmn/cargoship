@@ -430,10 +430,10 @@ release before v0.58.0 saved, which the format floor refuses, the other
 forms leave: they clean the rest, then name it, and fail (exit 1). One a
 later release saved, which the floor refuses too, no form removes, an
 upload ID's included: each keeps it, its lock file and its budget
-reservation, names it, says to upgrade cargoship, and fails (exit 1). So
-each does with a state beside a parent snapshot a later release saved,
-which it keeps with the snapshot, and with such a snapshot no state is left
-for.
+reservation, names it, says to upgrade cargoship, and fails (exit 1). A
+state and the parent snapshot beside it, whichever release saved that, are
+kept or removed as one. A later release's snapshot no state is left for,
+the forms without an upload ID keep, name, and fail (exit 1).
 
 A run that stopped after it stored data leaves a budget reservation, which
 says to resume its upload. Removing an unfinished upload's state first marks
@@ -620,9 +620,7 @@ func cleanUploadState(ctx context.Context, w, warn io.Writer, hostname func() (s
 		}
 	}
 	if err := resume.DeleteState(id); err != nil {
-		if !errors.Is(err, floor.ErrNewer) { // #3166 review round 4: which names what it kept
-			err = fmt.Errorf("remove the resume state of upload %s: %w", id, err)
-		}
+		err = fmt.Errorf("remove the resume state of upload %s: %w", id, err)
 		return errors.Join(err, marks.settle(warn, nil))
 	}
 	if err := marks.settle(warn, []string{id}); err != nil {
@@ -2451,15 +2449,12 @@ func cleanCompletedStates(warn io.Writer, lock cleanLocker) (int, error) {
 	refused := refuseFloorStates(warn, skipped) // #3166 review round 2
 
 	count, failed := 0, 0
-	var kept []error // #3166 review round 4: what a later release saved, which the clean keeps, and names
+	var kept []error // #3166 review round 4: a later release's orphaned snapshot, which the clean keeps, and names
 	locks := cleanLocks{lock: lock}
 	defer locks.release()
 	for _, state := range states {
 		if state.IsComplete() && locks.fresh(warn, state.UploadID, (*resume.UploadState).IsComplete) != nil {
-			if err := resume.DeleteState(state.UploadID); errors.Is(err, floor.ErrNewer) {
-				kept = append(kept, err)
-				continue
-			} else if err != nil {
+			if err := resume.DeleteState(state.UploadID); err != nil {
 				_, _ = fmt.Fprintf(warn, "⚠️  Warning: Failed to delete state %s: %v\n", state.UploadID, err)
 				failed++
 				continue

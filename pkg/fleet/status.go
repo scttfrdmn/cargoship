@@ -65,6 +65,26 @@ func (e *UnreadableHeartbeatsError) floorOnly() bool {
 	return len(e.Writers) > 0
 }
 
+// heartbeatFloorRefusal is err, the read of writer writerID's heartbeat,
+// when the format floor refused it (#3166), with the way on from it; nil when
+// the floor didn't refuse it. err names the heartbeat's object. #3166 review
+// round 5: one an agent before v0.58.0 wrote (floor.ErrBelow) goes once that
+// writer's agent is upgraded, as its next heartbeat carries the floor; the
+// floor's message alone said to restore it and upload it again. One a later
+// release's agent wrote (floor.ErrNewer) says to upgrade cargoship, as err
+// does. Every command that reads a heartbeat (ReadWriterStatus,
+// ListWriterStatuses) names one so.
+func heartbeatFloorRefusal(writerID string, err error) error {
+	switch {
+	case errors.Is(err, floor.ErrNewer):
+		return err
+	case errors.Is(err, floor.ErrBelow):
+		return fmt.Errorf("%w; upgrade writer %s's agent to %s or later, and its next heartbeat carries the floor",
+			err, writerID, floor.Release)
+	}
+	return nil
+}
+
 // SilentWriter is a writer with objects under writers/<id>/ but no usable
 // heartbeat (#1342): it never wrote a status.json, or the one there doesn't
 // parse. ListWriterStatuses used to skip these, so fleet status didn't list
@@ -615,7 +635,12 @@ func getWriterStatus(ctx context.Context, api s3ReadAPI, bucket, writerPrefix st
 	// #3166: an agent before v0.58.0 wrote one without the format floor. It
 	// is refused, so ListWriterStatuses reports it as a heartbeat that can't
 	// be read (UnreadableHeartbeatsError), and fleet monitor alerts on it.
+	// Review round 5: with the way on from it (heartbeatFloorRefusal), which
+	// every reader of it gives.
 	if err := floor.CheckJSON("heartbeat s3://"+bucket+"/"+StatusKey(writerPrefix), data); err != nil {
+		if refused := heartbeatFloorRefusal(path.Base(writerPrefix), err); refused != nil {
+			return WriterStatus{}, refused
+		}
 		return WriterStatus{}, err
 	}
 	var st WriterStatus

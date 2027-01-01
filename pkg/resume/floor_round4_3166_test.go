@@ -108,36 +108,25 @@ func TestMarkFoundCompleted_NamesAStateTheFloorRefusedByTheFloor(t *testing.T) {
 	}
 }
 
-// TestDeleteState_KeepsAStateWhoseParentSnapshotALaterReleaseSaved pins
-// #3166 review round 4: DeleteState removed the parent snapshot beside a
-// state unread, one a later release saved included, which that release
-// reads. It keeps the state and the snapshot now, and returns the floor's
-// refusal of the snapshot, with the way on from it, to upgrade. One a
-// release before v0.58.0 saved it removes with the state, as before: that
-// is the way on `cargoship resume clean <id>` gives for it.
-func TestDeleteState_KeepsAStateWhoseParentSnapshotALaterReleaseSaved(t *testing.T) {
+// TestDeleteState_RemovesTheParentSnapshotWithTheState pins #3166 review
+// round 5: a state and the parent snapshot beside it are one, judged by the
+// state file's floor, which each caller that removes a state judged first.
+// DeleteState removes the snapshot with the state, unread, whichever
+// release saved it, as before the floor: round 4 kept the two when a later
+// release saved the snapshot, and that refusal reached every caller, one
+// that had removed the state's lock file or marked its reservation first
+// included.
+func TestDeleteState_RemovesTheParentSnapshotWithTheState(t *testing.T) {
 	for _, mark := range []string{"", laterMark4} {
 		t.Run(fmt.Sprintf("floor %q", mark), func(t *testing.T) {
 			dir := home4(t)
 			id := fmt.Sprintf("delete-floor-%x", time.Now().UnixNano())
 			statePath, snapPath := saved4(t, dir, id)
-			state := read4(t, statePath)
-			snap := asMark4(t, snapPath, mark)
+			asMark4(t, snapPath, mark)
 
-			err := DeleteState(id)
-			if mark == "" {
-				require.NoError(t, err)
-				assert.NoFileExists(t, statePath)
-				assert.NoFileExists(t, snapPath)
-				return
-			}
-			require.Error(t, err)
-			assert.ErrorIs(t, err, floor.ErrNewer)
-			assert.Contains(t, err.Error(), "kept the resume state of upload "+id+": the parent snapshot of upload "+id+": ")
-			assert.Contains(t, err.Error(), "upgrade cargoship to read it; its file, "+snapPath+", is kept as it is")
-			assert.NotContains(t, err.Error(), "resume clean")
-			assert.Equal(t, state, read4(t, statePath), "the state is kept")
-			assert.Equal(t, snap, read4(t, snapPath), "and the snapshot a later release saved")
+			require.NoError(t, DeleteState(id))
+			assert.NoFileExists(t, statePath)
+			assert.NoFileExists(t, snapPath, "the snapshot goes with the state")
 		})
 	}
 }
