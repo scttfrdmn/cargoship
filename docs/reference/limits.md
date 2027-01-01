@@ -188,8 +188,14 @@ upload whatever its age or progress. See
 [resuming](/guides/resuming).
 
 The lock that keeps a second run of an upload, or a delete, out while one runs
-is per machine, and doesn't see a run whose `~/.cargoship/state` was moved or
-removed while it ran.
+excludes only runs under the same state directory, `~/.cargoship/state`, so
+under the same home directory (`HOME`). Runs under another home directory
+are not excluded until cross-host fencing
+([#3112](https://github.com/scttfrdmn/cargoship/issues/3112)). That holds on
+this host (another user, `sudo` with root's home directory, another
+container) and on another host. Nor does the lock see a run whose
+`~/.cargoship/state` was moved or removed while it ran. See
+[what the lock excludes](/guides/resuming#what-the-lock-excludes).
 
 ## Budget store
 

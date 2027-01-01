@@ -16,7 +16,7 @@ import (
 // continues saved no partial manifest in S3 (#119).
 var errNoSavedProgress = errors.New("no saved progress")
 
-// openUpload takes the lock of the upload's runs on this machine (#3137)
+// openUpload takes the lock of the upload's runs under this state directory (#3137)
 // and, for a resume (Issue #157), returns the builder of the partial
 // manifest the interrupted run saved: nil when it saved none, and the run
 // starts a fresh upload (startFresh). The lock is the resumed upload's, or

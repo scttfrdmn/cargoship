@@ -193,7 +193,7 @@ func TestPrune_DryRunOnAFreshHomeCreatesNothing(t *testing.T) {
 	if v2.UploadID < first {
 		first = v2.UploadID
 	}
-	assert.Contains(t, stdout, "No lock file of upload "+first+"'s runs was found on this machine: "+state+
+	assert.Contains(t, stdout, "No lock file of upload "+first+"'s runs was found under this state directory ("+state+"): it"+
 		" doesn't exist. The prune would create it, then create the lock file there and take the lock")
 	assert.Equal(t, 1, strings.Count(stdout, "No lock file of upload"), "once:\n%s", stdout)
 	_, err = os.Lstat(filepath.Join(home, ".cargoship"))
@@ -229,6 +229,6 @@ func TestPrune_ADanglingStateDirectoryLinkRefusesTheDryRunToo(t *testing.T) {
 	if v2.UploadID < v1.UploadID {
 		first = "upload " + v2.UploadID + ", a version it keeps, which it compacts,"
 	}
-	e.refusedPrune3186(t, prefix, v2.DatasetID, nil, "the lock of the runs of "+first+" on this machine can't be taken",
-		"isn't a directory")
+	e.refusedPrune3186(t, prefix, v2.DatasetID, nil, "the lock of the runs of "+first+" under this state directory ("+
+		state+") can't be taken", "isn't a directory")
 }

@@ -84,7 +84,7 @@ type RunResult struct {
 
 // uploadLeg runs pc's pipeline on srcDir, and returns its result and how
 // long the run took. The pipeline is closed once it ran, which releases the
-// lock of its upload's runs on this machine (#3137, #3155 review, round 3).
+// lock of its upload's runs under this state directory (#3137, #3155 review, round 3).
 func uploadLeg(ctx context.Context, pc *pipeline.PipelineConfig, srcDir string) (*pipeline.Result, time.Duration, error) {
 	p, err := pipeline.NewPipeline(pc)
 	if err != nil {

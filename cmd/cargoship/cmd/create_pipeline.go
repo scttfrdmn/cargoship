@@ -260,7 +260,7 @@ var newDirPipeline = pipeline.NewPipeline
 
 // dirPipelines is create upload's pipelines, one for each directory, made
 // in turn (#3155 review, round 3): each holds the lock of its upload's runs
-// on this machine (#3137) until the next is made, past what the command does
+// under this state directory (#3137) until the next is made, past what the command does
 // once its run returns, as a refused version's delete, and the last until
 // close. So no lock outlives its directory's upload by more than that.
 type dirPipelines struct{ open *pipeline.Pipeline }

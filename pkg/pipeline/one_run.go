@@ -14,11 +14,14 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
-// lockUpload takes the lock of upload id's runs on this machine until Close
-// (#3137). Two runs of one upload store at the same keys, and one's failure
-// cleanup could delete what the other's manifest names, so a second run of
-// the upload here is refused (resume.UploadLockedError). The lock is per
-// machine; runs on two hosts are fenced from v0.59.0 (#3112).
+// lockUpload takes the lock of upload id's runs under this state directory
+// until Close (#3137). Two runs of one upload store at the same keys, and
+// one's failure cleanup could delete what the other's manifest names, so a
+// second run of the upload there is refused (resume.UploadLockedError). The
+// lock is per state directory, so per home directory
+// (resume.UnderStateDir, #3210); runs that share no lock file, under
+// another home directory on this host or on another host, are fenced from
+// v0.59.0 (#3112).
 //
 // #3155 review, round 3: Run doesn't release it. Every delete under the
 // upload's uploads/<id>/ holds it, a command's once the run returns too, as
@@ -41,7 +44,7 @@ func (p *Pipeline) lockUpload(id string) error {
 		return nil
 	case errors.Is(err, resume.ErrLockUnwritable):
 		return fmt.Errorf("refusing to run upload %s, so nothing was stored: the lock that keeps a second run of it "+
-			"on this machine out (#3137) can't be taken: %w%s", id, err, containerStateFix())
+			"%s out (#3137) can't be taken: %w%s", id, resume.UnderThisStateDir(), err, containerStateFix())
 	}
 	return err
 }
@@ -89,7 +92,7 @@ func (p *Pipeline) releaseUploadLocks() {
 }
 
 // Close releases what a pipeline holds past its run: the lock of its
-// upload's runs on this machine (#3137), which NewPipeline takes. A caller
+// upload's runs under this state directory (#3137), which NewPipeline takes. A caller
 // closes every pipeline NewPipeline returns, run or not, once it is done
 // with the run's upload: after its own cleanup and deletes of it, which so
 // run under the lock too (#3155 review, round 3). A caller that runs
@@ -168,16 +171,17 @@ func untoldDeleteWay(url, id, remedy string) string {
 // Round 3, item C: delete deletes a completed upload at once, however
 // recently it was written, so the way on no longer says that a recent one
 // is refused: only one the dry run shows interrupted is deleted. A run of
-// the upload on another host that completes it between the dry run and the
-// delete isn't fenced off by the lock of its runs on this machine, which
-// the delete holds; #3112 closes that window.
+// the upload under another home directory, on this host or another, that
+// completes it between the dry run and the delete isn't fenced off by the
+// lock of its runs under this state directory, which the delete holds
+// (resume.UnderStateDir, #3210); #3112 closes that window.
 func DeleteDryRunWay(check, del, id string) string {
 	id = termsafe.Line(id)
 	return fmt.Sprintf("run `%s` first: it lists what S3 holds of the upload, and deletes nothing. If it says `Will "+
 		"delete upload: %s`, the upload is COMPLETED, as another run of it finished it: don't delete it. Only if it says "+
 		"`Will delete interrupted upload: %s` or `Will delete upload with no manifest: %s`, delete what it lists, with "+
-		"`%s`. A run of the upload on another host can still complete it between the dry run and the delete, a window "+
-		"#3112 closes", check, id, id, id, del)
+		"`%s`. A run of the upload on another host, or under another home directory on this one, can still complete it "+
+		"between the dry run and the delete, a window #3112 closes", check, id, id, id, del)
 }
 
 // keepForResume saves what a resume of the upload reads, its partial

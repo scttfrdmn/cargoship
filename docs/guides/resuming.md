@@ -1622,14 +1622,17 @@ delete chunks the other's manifest names: the other run reported success, and
 its upload couldn't be restored. Since v0.58.0 two rules keep that from
 happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
 
-- **A lock on each upload, per machine.** A run of an upload holds a lock on
-  it, `~/.cargoship/state/<upload-id>.lock`, until its command is done with
-  the upload: past the run, through the delete a refused version makes, as
-  every delete of what the upload stored holds it. A second
-  run of the same upload on this machine, an `upload --resume` or a
-  `cargoship resume` started while the first still runs, is refused, exit
-  `1`, before it reads or stores anything:
-  `upload <upload-id> is already running on this machine: another process (pid <n> on host <host>, started <time>) holds its lock, <path>. …`.
+- **A lock on each upload, per state directory.** A run of an upload holds a
+  lock on it, `~/.cargoship/state/<upload-id>.lock`, until its command is
+  done with the upload: past the run, through the delete a refused version
+  makes, as every delete of what the upload stored holds it. The lock is a
+  file in the state directory, so it keeps out only the runs under that
+  directory, the ones with the same home directory. See
+  [what the lock excludes](#what-the-lock-excludes). A second
+  run of the same upload under this state directory, an `upload --resume`
+  or a `cargoship resume` started while the first still runs, is refused,
+  exit `1`, before it reads or stores anything:
+  `upload <upload-id> is already running under this state directory (/home/<user>/.cargoship/state): another process (pid <n> on host <host>, started <time>) holds its lock, <path>. …`.
   Let that run finish, or stop it, and run the command again. A run that
   crashed or was killed holds no lock, since the system releases it as the
   process exits. It may leave the lock file, which is a few bytes and is
@@ -1647,21 +1650,21 @@ happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
   (a run under `sudo` made it root's, or this user can't write the home
   directory), or there is no home directory to find it in (`HOME` unset, as
   for a systemd system service), the run is refused:
-  `refusing to run upload <upload-id>, so nothing was stored: the lock that keeps a second run of it on this machine out (#3137) can't be taken: …`.
+  `refusing to run upload <upload-id>, so nothing was stored: the lock that keeps a second run of it under this state directory (/home/<user>/.cargoship/state) out (#3137) can't be taken: …`.
   A run without the lock would leave no lock file, so a delete that took
   the lock once the directory was fixed could delete what the run was
   still storing. `cargoship delete` of the upload takes the lock too,
-  so it doesn't delete what a run of the upload here is storing: while a
-  run holds it, the delete is refused, and its dry run says it would be,
-  exit `1`, naming that run's process and host:
-  `refusing to delete upload <upload-id>, so nothing was deleted: a run of it on this machine is going, as another process (pid <n> on host <host>, started <time>) holds the lock of its runs, …`.
+  so it doesn't delete what a run of the upload under this state directory
+  is storing: while a run holds it, the delete is refused, and its dry run
+  says it would be, exit `1`, naming that run's process and host:
+  `refusing to delete upload <upload-id>, so nothing was deleted: a run of it under this state directory (/home/<user>/.cargoship/state) is going, as another process (pid <n> on host <host>, started <time>) holds the lock of its runs, …`.
   With `--allow-nested-uploads` it also takes the lock of each upload
   stored in a root nested in its own, whose objects it deletes with its
   own. A delete takes the lock or is refused, exit `1`, whatever the reason
   it can't take it: a state directory that can't be searched, written or
   made, one that is there but isn't a directory (as a symbolic link to
   nothing), no home directory, or any other fault:
-  `refusing to delete upload <upload-id>, so nothing was deleted: the lock of the runs of it on this machine can't be taken, so whether one is going can't be told: … Check that no cargoship process of upload <upload-id> is running, as any user, and run the delete again once that is fixed`.
+  `refusing to delete upload <upload-id>, so nothing was deleted: the lock of the runs of it under this state directory (/home/<user>/.cargoship/state) can't be taken, so whether one is going can't be told: … Check that no cargoship process of upload <upload-id> is running, as any user, and run the delete again once that is fixed`.
   The run's refusal and the delete's name the directory and its fix at its
   own path (for `~/.cargoship/state`: `sudo mkdir -p ~/.cargoship/state`,
   then `sudo chown -R "$USER" ~/.cargoship`, then
@@ -1679,7 +1682,7 @@ happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
   makes no state directory, as one it made under `sudo` with `HOME` kept
   would be root's, and refuse every later run of the user. Where the state
   directory isn't there, and the delete could make it, the dry run says
-  `ℹ️  No lock file of upload <upload-id>'s runs was found on this machine: ~/.cargoship/state doesn't exist. The delete would create it, then create the lock file there and take the lock. A run of the upload whose state directory was moved or removed while it runs isn't detected`
+  `ℹ️  No lock file of upload <upload-id>'s runs was found under this state directory (/home/<user>/.cargoship/state): it doesn't exist. The delete would create it, then create the lock file there and take the lock. A run of the upload whose state directory was moved or removed while it runs isn't detected`
   and goes on; the delete makes the directory and takes the lock there.
   Where the delete couldn't make it, the dry run is refused as the delete
   is, with its message: under a home directory that isn't there, in one
@@ -1702,7 +1705,7 @@ happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
   that need the same locks, one goes on and the other is refused. A run
   that holds one, or a lock it can't take, refuses the prune, exit `1`,
   before it compacts, stores or deletes anything:
-  `refusing to prune dataset <dataset-id>, so nothing was changed: a run of upload <upload-id>, a version it prunes, on this machine is going, …`,
+  `refusing to prune dataset <dataset-id>, so nothing was changed: a run of upload <upload-id>, a version it prunes, under this state directory (/home/<user>/.cargoship/state) is going, …`,
   or `… a version it keeps, which it compacts, …`, or
   `… a version it keeps, which it stores again, …`. A resume of a kept
   version writes that version's manifest, which can name the objects of
@@ -1742,7 +1745,8 @@ happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
   at once. Delete only one it says is interrupted
   (`Will delete interrupted upload: <upload-id>` or
   `Will delete upload with no manifest: <upload-id>`). A run of the upload
-  on another host can still complete it between the dry run and the delete;
+  on another host, or under another home directory on this one, can still
+  complete it between the dry run and the delete;
   [#3112](https://github.com/scttfrdmn/cargoship/issues/3112) closes that
   window. The same rule holds
   when the check just before an incremental resume's manifest refuses its
@@ -1759,17 +1763,34 @@ happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
   leaves, marks its kept local state refused, so no resume completes the
   upload, and names the delete's dry run, as a reservation left then does.
 
-The lock is per machine: it doesn't stop a run of the same upload on another
-host. Nor does it see a run whose state directory was moved aside or removed
-while the run went on: that run holds the lock on its open file, so a delete
+### What the lock excludes
+
+The lock is per state directory, not per machine
+([#3210](https://github.com/scttfrdmn/cargoship/issues/3210)). It is a file
+in `~/.cargoship/state`, the state directory under the home directory of
+the process (`HOME`, or `USERPROFILE` on Windows), so it keeps out only the
+runs that share that directory. Its messages name the directory:
+`… under this state directory (/home/<user>/.cargoship/state) …`. Runs of
+the same upload under another home directory are not excluded, whether
+they are on this host or another:
+
+- another user on this host;
+- a run under `sudo` that uses root's home directory;
+- another container, each with its own home directory;
+- a run on another host.
+
+A delete or a failed run's cleanup under one home directory can then
+remove objects that a run under another will name in its manifest. Nor does
+the lock see a run whose state directory was moved aside or removed while
+the run went on. That run holds the lock on its open file, so a delete
 makes a new lock file, takes it, and deletes what the run stores. Don't move
-or remove `~/.cargoship/state` while a run uses it.
-Don't run one upload from two hosts at once. Runs on two hosts are
-fenced in S3 from v0.59.0
+or remove `~/.cargoship/state` while a run uses it. Don't run one upload
+from two home directories, or two hosts, at once. Runs that share no lock
+file are fenced in S3 from v0.59.0
 ([#3112](https://github.com/scttfrdmn/cargoship/issues/3112)). Until then,
-the final-manifest check above keeps a failed run on one host from deleting
-what a completed run on another stored, except when the other completes
-between the check and the cleanup's deletes.
+the final-manifest check above keeps a failed run under one home directory
+from deleting what a completed run under another stored, except when the
+other completes between the check and the cleanup's deletes.
 
 ## Managing saved states
 
@@ -1878,15 +1899,15 @@ removed removes the file, and no run of the upload starts while the clean
 holds it. Removing a lock file a run holds would let a second run of the
 upload in, so:
 
-- **A lock a run on this machine holds** keeps the upload's state and its
+- **A lock a run under this state directory holds** keeps the upload's state and its
   lock file. The clean says so on stderr, naming the run's process:
-  `⚠️  Kept the resume state of upload <upload-id>: a run of it on this machine is going, as another process (pid <n> on host <host>, started <time>) holds the lock of its runs, <path>, …`.
+  `⚠️  Kept the resume state of upload <upload-id>: a run of it under this state directory (/home/<user>/.cargoship/state) is going, as another process (pid <n> on host <host>, started <time>) holds the lock of its runs, <path>, …`.
   `resume clean ID` of it fails (exit `1`). Let that run finish, or stop it,
   and run the clean again.
 - **A lock it can't take**, as for a lock file this user can't open, which a
   run under `sudo` left, can't tell whether a run holds it. The clean keeps
   that state and its lock file too, says
-  `… the lock of its runs on this machine can't be taken, so whether a run of it is going can't be told: …`
+  `… the lock of its runs under this state directory (/home/<user>/.cargoship/state) can't be taken, so whether a run of it is going can't be told: …`
   with the way on, and fails (exit `1`), as for a state it couldn't remove.
 
 Once it holds an upload's lock, the clean reads that upload's state again,

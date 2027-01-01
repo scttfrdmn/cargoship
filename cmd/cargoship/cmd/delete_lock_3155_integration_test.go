@@ -49,6 +49,10 @@ func TestDelete_IsRefusedWhileARunOfTheUploadHoldsItsLock(t *testing.T) {
 	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
 	require.Error(t, err, "a delete while a run of the upload holds its lock must be refused: %s", out)
 	assert.ErrorContains(t, err, pid, "it names the run's process")
+	// #3210: and the state directory whose runs the lock keeps out, which
+	// isn't this machine's: a run under another home directory holds no lock
+	// in it.
+	assert.ErrorContains(t, err, "a run of it under this state directory ("+filepath.Dir(holder.Path)+") is going")
 	if holder.Host != "" {
 		assert.ErrorContains(t, err, "on host "+holder.Host, "and its host")
 	}
@@ -83,7 +87,8 @@ func TestDelete_DryRunOnAFreshHomeCreatesNothing(t *testing.T) {
 	out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--dry-run")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Will delete upload: "+id)
-	assert.Contains(t, out, "No lock file of upload "+id+"'s runs was found on this machine: "+state+" doesn't exist")
+	assert.Contains(t, out, "No lock file of upload "+id+"'s runs was found under this state directory ("+state+
+		"): it doesn't exist")
 	assert.Contains(t, out, "A run of the upload whose state directory was moved or removed while it runs isn't detected")
 	assert.NotContains(t, out, "No run holds the lock")
 	_, err = os.Lstat(filepath.Join(home, ".cargoship"))

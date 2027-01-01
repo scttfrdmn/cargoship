@@ -96,7 +96,7 @@ func TestResumeClean_KeepsTheStateAndLockFileOfAnUploadARunHolds(t *testing.T) {
 				require.NoError(t, err, out)
 			}
 			assert.Contains(t, out, "upload "+id)
-			assert.Contains(t, out, "a run of it on this machine is going")
+			assert.Contains(t, out, "a run of it under this state directory ("+filepath.Dir(lockFile3159(t, id))+") is going")
 			assert.Contains(t, out, fmt.Sprintf("pid %d", os.Getpid()), "it names the run's process")
 			assert.True(t, resume.StateExists(id), "the clean keeps the state of an upload a run holds:\n%s", out)
 			assert.FileExists(t, lockFile3159(t, id), "and its lock file:\n%s", out)
@@ -124,7 +124,7 @@ func TestResumeClean_KeepsTheStateOfAnUploadWhoseLockItCantTake(t *testing.T) {
 			out, err := runResumeClean(t, tc.args(id)...)
 			require.Error(t, err, out)
 			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
-			assert.Contains(t, out+err.Error(), "the lock of its runs on this machine can't be taken")
+			assert.Contains(t, out+err.Error(), "the lock of its runs under this state directory ("+filepath.Dir(lock)+") can't be taken")
 			assert.True(t, resume.StateExists(id), "the clean keeps the state:\n%s", out)
 			assert.FileExists(t, lock, "and the lock file:\n%s", out)
 		})

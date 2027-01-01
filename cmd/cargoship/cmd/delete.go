@@ -745,7 +745,7 @@ func NewDeleteCmd() *cobra.Command {
 					refused = true
 				}
 				// #1563, #1616, #1891, #1940, #2877, #3053, and #3155 review,
-				// round 3: a run of the upload on this machine holds its lock.
+				// round 3: a run of the upload under this state directory holds its lock.
 				if printRefusals(interrupted.refusal(uploadID), orphan.refusal(uploadID), open.refusal(bucket, uploadID),
 					drops.refusal(prefixURL(bucket, prefix), allowDropping), misbalanced.refusal("delete", misbalancedWhy),
 					nestedRefusal(), stampsRefusal, deleteLocked(uploadID, nestedLocks(allowNested, touched)...)) || refused {
@@ -1180,15 +1180,17 @@ func firstRefusal(refusals ...error) error {
 	return nil
 }
 
-// deleteLocks are the locks a delete of upload deleting holds of the runs on
-// this machine of each upload whose objects it removes (#3155 review, rounds
-// 3 and 4): its own, and with --allow-nested-uploads each upload's stored in
-// a root nested in its own. Every delete under an upload's uploads/<id>/
-// holds the lock of that upload's runs, as a run's failure cleanup and a
-// refused version's delete do (#3137), so the delete doesn't remove what a
-// run of the upload here stores, or the objects a manifest that run is about
-// to write names, and no run of it starts here until the delete is done. A
-// run on another host isn't under the lock; #3112 fences those. A dataset
+// deleteLocks are the locks a delete of upload deleting holds of the runs
+// under this state directory of each upload whose objects it removes (#3155
+// review, rounds 3 and 4): its own, and with --allow-nested-uploads each
+// upload's stored in a root nested in its own. Every delete under an
+// upload's uploads/<id>/ holds the lock of that upload's runs, as a run's
+// failure cleanup and a refused version's delete do (#3137), so the delete
+// doesn't remove what a run of the upload under this state directory
+// stores, or the objects a manifest that run is about to write names, and
+// no run of it starts there until the delete is done. A run under another
+// home directory, on this host or another, isn't under the lock
+// (resume.UnderStateDir, #3210); #3112 fences those. A dataset
 // prune takes them too, of the versions whose manifests it removes or
 // stores again (#3186, lockedVersions).
 type deleteLocks struct {
@@ -1296,9 +1298,10 @@ func (l *deleteLocks) lock(id string) (*resume.UploadLock, error) {
 		return lock, err
 	}
 	if !l.noDir {
-		_, _ = fmt.Fprintf(l.dryNote, "ℹ️  No lock file of upload %s's runs was found on this machine: %s doesn't exist. "+
+		_, _ = fmt.Fprintf(l.dryNote, "ℹ️  No lock file of upload %s's runs was found %s: it doesn't exist. "+
 			"The %s would create it, then create the lock file there and take the lock. A run of the upload whose "+
-			"state directory was moved or removed while it runs isn't detected\n", id, missing.Dir, l.scope.verb)
+			"state directory was moved or removed while it runs isn't detected\n", id, resume.UnderStateDir(missing.Dir),
+			l.scope.verb)
 	}
 	l.noDir = true
 	return nil, nil
@@ -1343,9 +1346,9 @@ func deleteLockRefusal(warn io.Writer, s lockScope, id string, err error) error 
 	case errors.As(err, &unopenable):
 		return fmt.Errorf("%s: %w", s.refusing, err)
 	}
-	return fmt.Errorf("%s: the lock of the runs of %s on this machine can't be taken, so whether one is going can't "+
+	return fmt.Errorf("%s: the lock of the runs of %s %s can't be taken, so whether one is going can't "+
 		"be told: %w. Check that no cargoship process of upload %s is running, as any user, and run the %s again once "+
-		"that is fixed", s.refusing, of, err, id, s.verb)
+		"that is fixed", s.refusing, of, resume.UnderThisStateDir(), err, id, s.verb)
 }
 
 // deleteLocked is the refusal a dry run of upload uploadID's delete says the
@@ -1399,13 +1402,15 @@ type lockedDeleteError struct {
 	held  *resume.UploadLockedError
 }
 
-// Error names the upload, the run's process and host, as its lock file
-// records them, and the way on.
+// Error names the upload, the state directory whose runs the lock keeps
+// out (#3210), the run's process and host, as its lock file records them,
+// and the way on.
 func (e *lockedDeleteError) Error() string {
-	return fmt.Sprintf("%s: a run of %s on this machine is going, as %s holds the lock of its runs, %s, and what this "+
+	return fmt.Sprintf("%s: a run of %s %s is going, as %s holds the lock of its runs, %s, and what this "+
 		"%s removes is what that run stores, or what the manifest it writes names%s (#3137). Let that run finish, or "+
 		"stop it, and run the %s's dry run again. %s", e.scope.refusing, e.scope.name(e.held.UploadID, true),
-		e.held.Holder(), e.held.Path, e.scope.verb, e.scope.rewrites, e.scope.verb, e.held.StaleLock())
+		e.held.StateDir(), e.held.Holder(), e.held.Path, e.scope.verb, e.scope.rewrites, e.scope.verb,
+		e.held.StaleLock())
 }
 
 // Unwrap returns the lock's refusal.
