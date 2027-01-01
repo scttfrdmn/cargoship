@@ -408,3 +408,17 @@ func (u *UploadLock) Release() error {
 	u.l = nil
 	return err
 }
+
+// Unlock releases the lock and keeps its lock file, for the lock of an
+// upload whose state a later release saved (#3166 review round 4): a clean
+// that took it keeps that state, and the lock file beside it, which that
+// release's runs take. Release removed the file. It is safe to call more
+// than once, and after Release.
+func (u *UploadLock) Unlock() error {
+	if u == nil || u.l == nil {
+		return nil
+	}
+	err := u.l.Close()
+	u.l = nil
+	return err
+}

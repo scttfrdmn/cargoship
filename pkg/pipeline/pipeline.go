@@ -690,7 +690,7 @@ type CompletedUploadError struct {
 	// Note is what to say of the upload's local resume state (#1756): it is
 	// marked completed now, or "" with none on this machine. MarkErr is set
 	// instead when the state couldn't be marked, and names the files to
-	// delete.
+	// delete, or the format floor's refusal of the state (#3166).
 	Note    string
 	MarkErr error
 }
@@ -706,6 +706,19 @@ func (e *CompletedUploadError) Error() string {
 
 // Unwrap returns ErrUploadCompleted.
 func (e *CompletedUploadError) Unwrap() error { return ErrUploadCompleted }
+
+// OrRefusal is e as a resume's finding: e, unless the format floor refused
+// the upload's local resume state as it was to be marked completed (MarkErr,
+// #3166 review round 4). Then it is a refusal, which names the state by the
+// floor and exits 1, as a floor refusal does wherever it is found: as
+// MarkErr it was a warning beside the upload found complete, and the run
+// exited 0. It isn't a *CompletedUploadError, so no caller takes it for one.
+func (e *CompletedUploadError) OrRefusal() error {
+	if !errors.Is(e.MarkErr, floor.ErrBelow) && !errors.Is(e.MarkErr, floor.ErrNewer) {
+		return e
+	}
+	return fmt.Errorf("upload %s is stored (s3://%s/%s exists), but %w", e.UploadID, e.Bucket, e.Key, e.MarkErr)
+}
 
 // FoundCompleted is the CompletedUploadError of uploadID, whose final manifest
 // is stored at s3://bucket/key, after marking the upload's local resume state
@@ -732,7 +745,7 @@ func refuseCompletedResume(ctx context.Context, client headObjectAPI, bucket, pr
 	for _, key := range manifest.ManifestObjectKeys(prefix, uploadID) {
 		_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 		if err == nil {
-			return FoundCompleted(uploadID, bucket, key, false)
+			return FoundCompleted(uploadID, bucket, key, false).OrRefusal()
 		}
 		if !isNoSuchKeyErr(err) {
 			return fmt.Errorf("check whether upload %s already completed (s3://%s/%s; HeadObject on a missing key "+

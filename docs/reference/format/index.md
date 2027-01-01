@@ -163,7 +163,11 @@ A marker other than this release's is a later release's floor, refused with
 "written by a later release than this one; upgrade cargoship to read it". No
 command removes or writes over what a later release wrote: `resume clean`,
 an upload ID's included, keeps such a state, its lock file and its budget
-reservation, and fails. The way on is to upgrade.
+reservation, and fails. It keeps a state beside a parent snapshot a later
+release saved, with the snapshot, and such a snapshot no state is left for,
+and fails too; a resume refuses such a snapshot before it writes anything.
+No refusal of what a later release wrote says to remove, move or clean it:
+the way on is to upgrade.
 
 Why a `required_features` entry rather than a format version bump: the field
 exists since 2.3, so the schema doesn't change, and the next version number is

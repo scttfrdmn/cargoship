@@ -1878,8 +1878,19 @@ func (s *orphanSnapshotSweep) due(now time.Time) bool {
 // the agent's log. The ones it removed are logged too.
 func sweepOrphanedSnapshots(logger *slog.Logger) {
 	n, err := resume.CleanupOrphanedParentSnapshots(orphanSnapshotAge)
-	if err != nil {
-		logger.Warn("parent snapshots: couldn't remove those no resume state is left for", "err", err)
+	var failed []error
+	for _, e := range joinedErrors(err) {
+		if e == nil {
+			continue
+		}
+		if floorRefused(e) { // #3166 review round 4: kept, and named by the floor
+			logger.Warn("the format floor refused a parent snapshot no resume state is left for, so it is kept", "err", e)
+			continue
+		}
+		failed = append(failed, e)
+	}
+	if len(failed) > 0 {
+		logger.Warn("parent snapshots: couldn't remove those no resume state is left for", "err", errors.Join(failed...))
 	}
 	if n > 0 {
 		logger.Info("removed the parent snapshots no resume state is left for", "removed", n,

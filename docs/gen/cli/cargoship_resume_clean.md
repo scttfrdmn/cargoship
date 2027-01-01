@@ -16,7 +16,10 @@ release before v0.58.0 saved, which the format floor refuses, the other
 forms leave: they clean the rest, then name it, and fail (exit 1). One a
 later release saved, which the floor refuses too, no form removes, an
 upload ID's included: each keeps it, its lock file and its budget
-reservation, names it, says to upgrade cargoship, and fails (exit 1).
+reservation, names it, says to upgrade cargoship, and fails (exit 1). So
+each does with a state beside a parent snapshot a later release saved,
+which it keeps with the snapshot, and with such a snapshot no state is left
+for.
 
 A run that stopped after it stored data leaves a budget reservation, which
 says to resume its upload. Removing an unfinished upload's state first marks

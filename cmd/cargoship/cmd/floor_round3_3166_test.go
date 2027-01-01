@@ -87,6 +87,8 @@ func TestResume_ALaterReleasesStateIsKeptByEveryForm(t *testing.T) {
 		{"resume clean --older-than", func(string) []string { return []string{"clean", "--older-than", "1h"} }},
 		{"resume clean --completed", func(string) []string { return []string{"clean", "--completed"} }},
 		{"resume clean ID", func(id string) []string { return []string{"clean", id} }},
+		// #3166 review round 4: and `resume <id>`, which named no file.
+		{"resume ID", func(id string) []string { return []string{id} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			emptyHome(t)
@@ -126,6 +128,10 @@ func TestResume_ALaterReleasesStateIsKeptByEveryForm(t *testing.T) {
 // the state is as that release stored it, and no reservation is marked.
 // The ID form removes one a release before v0.58.0 saved, as its way on
 // says, so only a later release's is its case.
+//
+// #3166 review round 4: and of a later release's state, each form keeps the
+// lock file too, which that release's runs take: releasing the lock, on the
+// way out, removed it.
 func TestResumeClean_RefusesAStateTheFloorRefusesOnTheReadUnderTheLock(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -149,8 +155,12 @@ func TestResumeClean_RefusesAStateTheFloorRefusesOnTheReadUnderTheLock(t *testin
 			}
 			leftRun(t, store, id, "x")
 			path := stateFileOf(t, id)
+			lockFile := lockFileOf(t, id)
 			var stored string
-			write := func(string) { stored = string(asFloorFile(t, path, tc.mark)) }
+			write := func(string) {
+				stored = string(asFloorFile(t, path, tc.mark))
+				require.NoError(t, os.WriteFile(lockFile, nil, 0o600), "the lock file of that release's run")
+			}
 
 			n, warn, err := tc.clean(id, beforeTake3159(write))
 			require.Error(t, err, "a clean went on past a state the floor refused:\n%s", warn)
@@ -165,6 +175,7 @@ func TestResumeClean_RefusesAStateTheFloorRefusesOnTheReadUnderTheLock(t *testin
 				assert.ErrorIs(t, err, floor.ErrNewer)
 				assert.Contains(t, err.Error(), "upgrade cargoship to read it; its file, "+path+", is kept as it is")
 				assert.NotContains(t, err.Error(), "cargoship resume clean", "nothing says to remove it")
+				assert.FileExists(t, lockFile, "and its lock file is kept, as the format doc says")
 			}
 			assert.Equal(t, 0, n, "%s\n%v", warn, err)
 			assert.Equal(t, stored, readFile3166(t, path), "the state is as that release stored it:\n%s", warn)

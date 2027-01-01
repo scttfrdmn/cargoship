@@ -4762,28 +4762,94 @@ func skippedStatePath(s resume.SkippedState) string {
 // anything is stored, naming each file; the warnings before it say why each
 // was skipped. So a broken file of another upload blocks a --resume only
 // while it may be this one's, until it is moved aside.
+//
+// #3166 review round 4: one the format floor refused is named by the floor
+// (skippedStatesError).
 func resumeSkippedError(source, bucket, prefix string, found *resume.UploadState, skipped []resume.SkippedState) error {
-	files := make([]string, 0, len(skipped))
+	e := &skippedStatesError{}
 	for _, s := range skipped {
-		files = append(files, skippedStatePath(s))
+		if refused := resume.FloorRefusal(s.UploadID, s.Err); refused != nil {
+			e.refused = append(e.refused, refused)
+			continue
+		}
+		e.files = append(e.files, skippedStatePath(s))
 	}
-	what := fmt.Sprintf("no readable resume state of an upload of %s to s3://%s/%s was found, and these resume "+
-		"states can't be read, so any of them may be it", source, bucket, prefix)
+	e.what = fmt.Sprintf("no readable resume state of an upload of %s to s3://%s/%s was found, and %s, so any of "+
+		"them may be it", source, bucket, prefix, e.these())
 	switch {
 	case found == nil:
 	case found.IsComplete():
-		what = fmt.Sprintf("the readable resume state of an upload of %s to s3://%s/%s is of upload %s, which "+
-			"completed, and these resume states can't be read, so any of them may be a later upload of it to resume",
-			source, bucket, prefix, found.UploadID)
+		e.what = fmt.Sprintf("the readable resume state of an upload of %s to s3://%s/%s is of upload %s, which "+
+			"completed, and %s, so any of them may be a later upload of it to resume", source, bucket, prefix,
+			found.UploadID, e.these())
 	default:
-		what = fmt.Sprintf("the readable resume state of an upload of %s to s3://%s/%s is of upload %s, last saved "+
-			"%s, and these resume states can't be read and may have been saved since, so any of them may be a later "+
-			"upload of it to resume", source, bucket, prefix, found.UploadID, found.LastSave.Format(time.RFC3339))
+		e.what = fmt.Sprintf("the readable resume state of an upload of %s to s3://%s/%s is of upload %s, last saved "+
+			"%s, and %s, so any of them may be a later upload of it to resume", source, bucket, prefix, found.UploadID,
+			found.LastSave.Format(time.RFC3339), e.since())
 	}
-	return fmt.Errorf("--resume: %s: %s. Nothing was uploaded. Fix each, move it aside, or remove it with "+
-		"`cargoship resume clean <upload-id>`, and run it again; without --resume the run starts a new upload",
-		what, strings.Join(files, ", "))
+	return e
 }
+
+// skippedStatesError is resumeSkippedError's refusal. #3166 review round 4:
+// it named each state it skipped as one that can't be read, to fix, move
+// aside or remove with `cargoship resume clean <upload-id>`, the ones the
+// format floor refused included: so one a later release saved, which that
+// release reads and `resume clean` keeps, was to be removed. Those are
+// named by the floor now (resume.FloorRefusal), each with the way on from
+// it, which for a later release's is to upgrade, and errors.Is finds the
+// floor's error in it. The fix, move or removal is of the files that can't
+// be read alone.
+type skippedStatesError struct {
+	what    string   // what the look found, and of the skipped states
+	files   []string // the state files that can't be read
+	refused []error  // the format floor's refusals of the rest
+}
+
+// these names the skipped states, by why each was skipped.
+func (e *skippedStatesError) these() string {
+	switch {
+	case len(e.refused) == 0:
+		return "these resume states can't be read"
+	case len(e.files) == 0:
+		return "the format floor refused these resume states"
+	}
+	return "these resume states can't be read, or the format floor refused them"
+}
+
+// since is these, of states that may have been saved since the one found.
+func (e *skippedStatesError) since() string {
+	switch {
+	case len(e.refused) == 0:
+		return "these resume states can't be read and may have been saved since"
+	case len(e.files) == 0:
+		return "the format floor refused these resume states, which may have been saved since"
+	}
+	return "these resume states can't be read, or the format floor refused them, and may have been saved since"
+}
+
+// Error names each skipped state, and the way on from it.
+func (e *skippedStatesError) Error() string {
+	named := strings.Join(e.files, ", ")
+	for _, r := range e.refused {
+		if named != "" {
+			named += "; "
+		}
+		named += r.Error()
+	}
+	way := "Fix each, move it aside, or remove it with `cargoship resume clean <upload-id>`, and run it again"
+	switch {
+	case len(e.files) == 0:
+		way = "Go on from each as its refusal says, and run it again"
+	case len(e.refused) > 0:
+		way = "Fix each that can't be read, move it aside, or remove it with `cargoship resume clean <upload-id>`; go " +
+			"on from each the format floor refused as its refusal says; and run it again"
+	}
+	return fmt.Sprintf("--resume: %s: %s. Nothing was uploaded. %s; without --resume the run starts a new upload",
+		e.what, named, way)
+}
+
+// Unwrap returns the format floor's refusals.
+func (e *skippedStatesError) Unwrap() []error { return e.refused }
 
 // resumeEncryption returns the KMS key and manifest encryption a resuming
 // `upload` uses: the ones the interrupted upload started with (#913, #1527).
