@@ -188,6 +188,7 @@ func TestNestedFloor_JudgesEachRootsManifests(t *testing.T) {
 		assert.Equal(t, "/p/uploads/A/sub/uploads/"+tc.id+"/", u.root)
 		assert.Equal(t, at(tc.id, tc.name), u.key)
 		assert.Equal(t, "upload "+tc.id+", its manifest s3://b/"+u.key+": "+tc.text, u.err.Error())
+		assert.False(t, u.interrupted, "%s holds a final manifest, or a manifest of another name", tc.id)
 	}
 	assert.Equal(t, []read{
 		{at("L", manifest.ManifestFileNameGZ), "L", false}, {at("B", manifest.ManifestFileNameGZ), "B", false},
@@ -215,8 +216,8 @@ func TestNestedFloor_JudgesEachRootsManifests(t *testing.T) {
 	assert.Contains(t, msg, "No flag of this release's deletes past it, --allow-nested-uploads included")
 	assert.NotContains(t, msg, "--allow-unreadable")
 
-	assert.NoError(t, nestedUnreadableRefusal("refusing to delete upload A", false, "b", nil, nil))
-	err = nestedUnreadableRefusal("refusing to delete upload A, so nothing was deleted", false, "b", j.unreadable, nil)
+	assert.NoError(t, nestedUnreadableRefusal("refusing to delete upload A", false, "b", nil))
+	err = nestedUnreadableRefusal("refusing to delete upload A, so nothing was deleted", false, "b", j.unreadable)
 	require.Error(t, err)
 	msg = err.Error()
 	t.Log(msg)
@@ -268,16 +269,17 @@ func TestNestedWayOn_GivesTheWayOnFromWhatStoppedTheLook(t *testing.T) {
 		{"a read that may pass", true, listed(manifest.ListedPassing, final), "retry once S3 and KMS serve it"},
 		{"a manifest it doesn't judge, for delete", false, listed(manifest.ListedNotJudged, final),
 			nestedNotJudgedUpgrade + "pass --allow-unreadable as well, which deletes it unjudged"},
-		{"a partial manifest it doesn't judge, for prune", true, listed(manifest.ListedNotJudged, partial),
-			nestedNotJudgedUpgrade + "delete the upload stored there first, unjudged, with `cargoship delete " +
-				"s3://b/p/uploads/A/x/uploads/B --allow-unreadable`, then prune again"},
+		{"an interrupted upload's partial manifest it doesn't judge, for prune", true,
+			listed(manifest.ListedNotJudged, partial), nestedNotJudgedUpgrade + "delete the upload stored there " +
+				"first, unjudged, with `cargoship delete s3://b/p/uploads/A/x/uploads/B --allow-unreadable`, then " +
+				"prune again"},
+		// Round 17, rule K: prune says to remove nothing by hand.
+		{"a partial manifest it doesn't judge beside a final one, for prune", true,
+			listed(manifest.ListedNotJudged, partial), nestedNotJudgedUpgrade + nestedPruneCantPass},
 		{"a final manifest it doesn't judge, for prune", true, listed(manifest.ListedNotJudged, final),
-			nestedNotJudgedUpgrade + "remove that object first, unjudged, as no cargoship command deletes an upload " +
-				"whose final manifest it can't read, with aws s3api delete-object --bucket b --key " + final +
-				", then prune again"},
+			nestedNotJudgedUpgrade + nestedPruneCantPass},
 		{"a manifest's name it doesn't know, for prune", true, listed(manifest.ListedNotJudged, unknown),
-			nestedNotJudgedUpgrade + "remove that object first, unjudged, with aws s3api delete-object --bucket b " +
-				"--key " + unknown + ", then prune again"},
+			nestedNotJudgedUpgrade + nestedPruneCantPass},
 		{"a manifest's name it doesn't know, for delete", false, listed(manifest.ListedNotJudged, unknown),
 			nestedNotJudgedUpgrade + "pass --allow-unreadable as well, which deletes it unjudged"},
 		{"a GET S3 refuses of a key a terminal acts on", false, listed(manifest.ListedGetDenied, unsafeFinal),
@@ -287,11 +289,8 @@ func TestNestedWayOn_GivesTheWayOnFromWhatStoppedTheLook(t *testing.T) {
 		{"a listing S3 refuses of a root a terminal acts on", false, &nestedListError{root: "p/uploads/A/x\ny/",
 			err: deniedAPI}, `allow s3:ListBucket on bucket "b" for that prefix (` + unsafeKeyWhy + "), then run it again"},
 		{"a final manifest it doesn't judge of a key a terminal acts on, for prune", true,
-			listed(manifest.ListedNotJudged, unsafeFinal), nestedNotJudgedUpgrade + "remove that object first, " +
-				"unjudged, as no cargoship command deletes an upload whose final manifest it can't read, with a " +
-				"delete-object of s3://b/" + termsafe.Line(unsafeFinal) + " (shown escaped: " + unsafeKeyWhy +
-				"), then prune again"},
-		{"a partial manifest it doesn't judge of a key a terminal acts on, for prune", true,
+			listed(manifest.ListedNotJudged, unsafeFinal), nestedNotJudgedUpgrade + nestedPruneCantPass},
+		{"an interrupted upload's partial manifest it doesn't judge of a key a terminal acts on, for prune", true,
 			listed(manifest.ListedNotJudged, unsafePartial), nestedNotJudgedUpgrade + "delete the upload stored " +
 				"there first, unjudged, with a `cargoship delete --allow-unreadable` of s3://b/" +
 				termsafe.Line("p/uploads/A/x\ny/uploads/B") + escapedKey + ", then prune again"},
@@ -311,18 +310,28 @@ func TestNestedWayOn_GivesTheWayOnFromWhatStoppedTheLook(t *testing.T) {
 		{"a pre-floor manifest, for delete", false, listed(manifest.ListedPreFloor, final),
 			nestedNotJudgedUpgrade + "pass --allow-unreadable as well, which deletes it unjudged, or delete the upload " +
 				"stored there with that release's `cargoship delete`"},
-		{"a pre-floor partial manifest, for prune", true, listed(manifest.ListedPreFloor, partial),
+		{"an interrupted upload's pre-floor partial manifest, for prune", true, listed(manifest.ListedPreFloor, partial),
 			nestedNotJudgedUpgrade + "delete the upload stored there first, unjudged, with `cargoship delete " +
 				"s3://b/p/uploads/A/x/uploads/B --allow-unreadable`, or with that release's `cargoship delete`, then " +
 				"prune again"},
 		{"a pre-floor final manifest, for prune", true, listed(manifest.ListedPreFloor, final),
-			nestedNotJudgedUpgrade + "delete the upload stored there first with that release's `cargoship delete`, or " +
-				"remove that object, unjudged, with aws s3api delete-object --bucket b --key " + final +
-				", then prune again"},
+			nestedNotJudgedUpgrade + nestedPruneCantPass},
 		{"another failure", false, errors.New("other"), "retry once S3 serves it"},
 	} {
-		assert.Equal(t, tc.way, nestedWayOn(tc.prune, "b", tc.err), tc.name)
+		interrupted := strings.HasPrefix(tc.name, "an interrupted upload's")
+		way := nestedUnreadWay(tc.prune, "b", nestedUnread{err: tc.err, interrupted: interrupted})
+		assert.Equal(t, tc.way, way, tc.name)
+		if !interrupted {
+			assert.Equal(t, tc.way, nestedWayOn(tc.prune, "b", tc.err), tc.name)
+		}
+		if tc.prune {
+			for _, hand := range []string{"aws s3api", "delete-object", "remove that object"} {
+				assert.NotContains(t, way, hand, "%s: a prune says to remove nothing by hand", tc.name)
+			}
+		}
 	}
+	assert.Equal(t, nestedNotJudgedUpgrade+nestedPruneCantPass, nestedWayOn(true, "b",
+		listed(manifest.ListedNotJudged, partial)), "with no word of the root, the root is no interrupted upload's")
 	assert.Equal(t, nestedLookFact+": retry once S3 lists it", nestedLookWay(false, "b",
 		&nestedListError{root: "p/", err: slow}))
 
@@ -331,7 +340,7 @@ func TestNestedWayOn_GivesTheWayOnFromWhatStoppedTheLook(t *testing.T) {
 		return nestedUnread{root: root, key: root + manifest.ManifestFileNameGZ, err: listed(fault, root+manifest.ManifestFileNameGZ)}
 	}
 	out := nestedWays(false, "b", []nestedUnread{u("C", manifest.ListedNotJudged), u("D", manifest.ListedGetDenied),
-		u("E", manifest.ListedNotJudged), u("F\nG", manifest.ListedNotJudged)}, nil)
+		u("E", manifest.ListedNotJudged), u("F\nG", manifest.ListedNotJudged)})
 	t.Log(out)
 	assert.Equal(t, "upload B: read\nupload B: read; allow s3:GetObject on s3://b/p/uploads/A/uploads/D/"+
 		manifest.ManifestFileNameGZ+", then run it again\nupload B: read\nupload B: read\nFor each of "+
@@ -340,17 +349,66 @@ func TestNestedWayOn_GivesTheWayOnFromWhatStoppedTheLook(t *testing.T) {
 	floortest.AssertEachWayOnOnce(t, out, "upgrade cargoship", "pass --allow-unreadable as well", "allow s3:GetObject")
 	assert.NotContains(t, out, "G/\n", "no root is shown with a newline of its own")
 
-	// Round 15: a prune's manifest it doesn't judge that a version it keeps
-	// reads may be a file of the dataset's own, so its way on keeps it.
-	kept := func(k string) bool { return strings.Contains(k, "/C/") }
-	out = nestedWays(true, "b", []nestedUnread{u("C", manifest.ListedNotJudged), u("E", manifest.ListedNotJudged),
-		u("D", manifest.ListedGetDenied)}, kept)
+	// Round 17, rule K: a prune's way on past one it doesn't judge is the
+	// delete of an interrupted upload there, and otherwise that it can't go
+	// past it; never a removal by hand.
+	partialOf := func(id string, interrupted bool) nestedUnread {
+		root := "p/uploads/A/uploads/" + id + "/"
+		key := root + manifest.PartialManifestFileNameGZ
+		return nestedUnread{root: root, key: key, err: listed(manifest.ListedNotJudged, key), interrupted: interrupted}
+	}
+	out = nestedWays(true, "b", []nestedUnread{u("C", manifest.ListedNotJudged), partialOf("E", true),
+		u("D", manifest.ListedGetDenied), partialOf("H", false)})
 	t.Log(out)
-	assert.Contains(t, out, "upload B: read; "+nestedKeptWay+"\n")
-	assert.Contains(t, out, "upload B: read; "+nestedNotJudgedUpgrade+"remove that object first")
-	floortest.AssertEachWayOnOnce(t, out, "keep it", "remove that object first", "allow s3:GetObject")
-	out = nestedWays(false, "b", []nestedUnread{u("C", manifest.ListedNotJudged)}, kept)
-	assert.NotContains(t, out, "keep it", "a delete of the upload deletes its own file with it")
+	assert.Contains(t, out, "For each of s3://b/p/uploads/A/uploads/C/; s3://b/p/uploads/A/uploads/H/: "+
+		nestedNotJudgedUpgrade+nestedPruneCantPass)
+	assert.Contains(t, out, "upload B: read; "+nestedNotJudgedUpgrade+"delete the upload stored there first, unjudged, "+
+		"with `cargoship delete s3://b/p/uploads/A/uploads/E --allow-unreadable`, then prune again\n")
+	floortest.AssertEachWayOnOnce(t, out, nestedPruneCantPass, "cargoship delete", "allow s3:GetObject")
+	for _, hand := range []string{"aws s3api", "delete-object", "remove that object", "keep it"} {
+		assert.NotContains(t, out, hand, "a prune says to remove nothing by hand")
+	}
+}
+
+// TestNestedFloor_MarksAnInterruptedUploadsRoot pins #3166 review round 17:
+// only a root whose objects named as a manifest is are partial manifests
+// alone, as an interrupted upload's root holds, gets prune's way on of the
+// delete of the upload there (nestedNotJudgedWay). One with a final
+// manifest, its compaction backup or a manifest of another name beside
+// them may hold a completed upload, or a later release's.
+func TestNestedFloor_MarksAnInterruptedUploadsRoot(t *testing.T) {
+	notJudged := func(key string) error {
+		return &manifest.ListedManifestError{Bucket: "b", Key: key, Fault: manifest.ListedNotJudged, Err: errors.New("junk")}
+	}
+	f := &nestedFloor{bucket: "b", read: func(_ context.Context, key, _ string, _ bool) error { return notJudged(key) }}
+	for _, tc := range []struct {
+		name        string
+		objects     []string
+		interrupted bool
+	}{
+		{"a partial manifest", []string{manifest.PartialManifestFileNameGZ, "shard-0/c1", "files/a"}, true},
+		{"both partial manifests", []string{manifest.PartialManifestFileNameGZ,
+			manifest.PartialEncryptedManifestFileNameGZ}, true},
+		{"a partial manifest and a final one", []string{manifest.PartialManifestFileNameGZ,
+			manifest.ManifestFileNameGZ}, false},
+		{"a partial manifest and a final one's backup", []string{manifest.PartialManifestFileNameGZ,
+			manifest.ManifestFileNameGZ + manifest.CompactionBackupSuffix}, false},
+		{"a partial manifest and one of another name", []string{manifest.PartialManifestFileNameGZ,
+			"manifest.v3.json.zst"}, false},
+		{"a final manifest", []string{manifest.ManifestFileNameGZ}, false},
+	} {
+		r := nestedTouch{root: "p/uploads/A/uploads/B/"}
+		for _, o := range tc.objects {
+			r.objects = append(r.objects, r.root+o)
+		}
+		j := f.judge(context.Background(), nestedTouched{roots: []nestedTouch{r}})
+		require.Len(t, j.unreadable, 1, tc.name)
+		assert.Equal(t, tc.interrupted, j.unreadable[0].interrupted, tc.name)
+		way := nestedWays(true, "b", j.unreadable)
+		assert.Equal(t, tc.interrupted, strings.Contains(way, "cargoship delete s3://b/p/uploads/A/uploads/B "+
+			"--allow-unreadable"), "%s:\n%s", tc.name, way)
+		assert.Equal(t, !tc.interrupted, strings.Contains(way, nestedPruneCantPass), "%s:\n%s", tc.name, way)
+	}
 }
 
 // TestNestedRootUpload pins where a nested root's manifests are read from.

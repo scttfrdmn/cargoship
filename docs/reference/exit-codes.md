@@ -409,8 +409,14 @@ row says.
   or KMS refused, enabling the KMS key or cancelling its deletion,
   restoring an archived object, a retry, or, for one it can't judge, which a
   later release may have written, the upgrade first, then `delete`'s
-  `--allow-unreadable`, or, for a prune, the delete of that upload, or of
-  that object by hand ([#3166](https://github.com/scttfrdmn/cargoship/issues/3166),
+  `--allow-unreadable`, or, for a prune, `cargoship delete` of the nested
+  root with `--allow-unreadable` when it is an interrupted upload's (partial
+  manifests and no final one); past any other, this release's prune can't
+  go, and it never says to remove an object by hand, as no CargoShip
+  command gets past a final manifest it can't read yet
+  ([#3226](https://github.com/scttfrdmn/cargoship/issues/3226),
+  [#3227](https://github.com/scttfrdmn/cargoship/issues/3227);
+  [#3166](https://github.com/scttfrdmn/cargoship/issues/3166),
   [#2877](https://github.com/scttfrdmn/cargoship/issues/2877),
   [#2935](https://github.com/scttfrdmn/cargoship/issues/2935),
   [#2964](https://github.com/scttfrdmn/cargoship/issues/2964);

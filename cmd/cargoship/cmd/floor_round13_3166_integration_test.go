@@ -99,8 +99,9 @@ func TestDelete_ANestedRootsManifestIsReadAtTheKeyListed(t *testing.T) {
 // fix s3:GetObject or kms:Decrypt and retry, which no grant gets past, so it
 // refused for good. Its way on is the delete that deletes it first, and
 // following it, the prune goes ahead. A partial manifest's upload is one
-// `cargoship delete --allow-unreadable` deletes; a final manifest's is one no
-// cargoship command deletes, so its object is removed by hand.
+// `cargoship delete --allow-unreadable` deletes. A final manifest's is one no
+// cargoship command deletes (#3226); round 17, rule K: its way on was to
+// remove it by hand, and is now that this release's prune can't go past it.
 func TestPrune_ADamagedNestedManifestGivesTheDeleteThatDeletesIt(t *testing.T) {
 	for _, partial := range []bool{false, true} {
 		name := map[bool]string{false: "a final manifest", true: "a partial manifest"}[partial]
@@ -119,9 +120,7 @@ func TestPrune_ADamagedNestedManifestGivesTheDeleteThatDeletesIt(t *testing.T) {
 			url := "s3://" + e.bucket + "/" + n.bPrefix + "/uploads/" + n.b.UploadID
 			// Round 14, rule I: it may be a later release's, so the way on
 			// begins with the upgrade.
-			way := nestedNotJudgedUpgrade + "remove that object first, unjudged, as no cargoship command deletes an " +
-				"upload whose final manifest it can't read, with " + keyCommand("delete-object", "--key", e.bucket, damaged) +
-				", then prune again"
+			way := nestedNotJudgedUpgrade + nestedPruneCantPass
 			if partial {
 				way = nestedNotJudgedUpgrade + "delete the upload stored there first, unjudged, with `cargoship delete " +
 					shellarg.Quote(url) + " --allow-unreadable`, then prune again"
@@ -142,17 +141,19 @@ func TestPrune_ADamagedNestedManifestGivesTheDeleteThatDeletesIt(t *testing.T) {
 				for _, not := range []string{"s3:GetObject", "kms:Decrypt", "retry"} {
 					assert.NotContains(t, msg, not, "no grant or retry reads it")
 				}
+				noRemovalByHand3166(t, msg, stdout, stderr)
 				assert.Equal(t, before, e.keys(t, n.prefix), "%v: nothing is changed", args)
+			}
+			if !partial {
+				return // no way on of this release's prunes past it
 			}
 
 			// The way on, followed.
-			if partial {
+			{
 				staleListing(t, nil) // its partial manifest was saved over 5 minutes ago
 				out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes", "--allow-unreadable")
 				require.NoError(t, err, "the delete the way on names deletes it:\n%s", out)
 				assert.Empty(t, keysUnder2877(e.keys(t, n.prefix), n.bRoot()), "B is deleted:\n%s", out)
-			} else {
-				e.deleteKeys(t, damaged)
 			}
 			stdout, stderr, err := e.pruneSplit(t, n.prefix, n.v2.DatasetID, 1, "--"+allowNestedUploadsFlag)
 			t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)

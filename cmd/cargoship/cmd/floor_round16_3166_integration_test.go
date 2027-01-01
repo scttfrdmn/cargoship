@@ -54,15 +54,16 @@ func namingBody3166(t *testing.T, prefix string, m *manifest.Manifest, key strin
 }
 
 // TestPrune_JudgesWhatItKeepsAgainJustBeforeTheDeletes pins item 1: what a
-// prune keeps (nestedKeptWay) was judged once, from the plan's versions and
-// the first keys it would delete, and the look just before the deletes
-// judged with it. An upload stored since the plan, here another dataset's
-// version stored again naming it, that reads a web app's manifest.json in a
-// nested root in the pruned version's files/ had that look's refusal say to
-// remove it by hand, which would lose it from that upload. The first look
-// judged only by the dataset's versions too, so it said the same of one an
-// upload stored before the plan reads. Each says to keep it now, and
-// nothing is deleted.
+// prune kept was judged once, from the plan's versions and the first keys
+// it would delete, and the look just before the deletes judged with it. An
+// upload stored since the plan, here another dataset's version stored
+// again naming it, that reads a web app's manifest.json in a nested root in
+// the pruned version's files/ had that look's refusal say to remove it by
+// hand, which would lose it from that upload. The first look judged only by
+// the dataset's versions too, so it said the same of one an upload stored
+// before the plan reads. Round 17, rule K: no kept set is judged, and a
+// prune says to remove nothing by hand, so each says this release's prune
+// can't go past it, and nothing is deleted.
 func TestPrune_JudgesWhatItKeepsAgainJustBeforeTheDeletes(t *testing.T) {
 	for _, since := range []bool{true, false} {
 		t.Run(map[bool]string{true: "stored since the plan", false: "stored before it"}[since], func(t *testing.T) {
@@ -111,9 +112,9 @@ func TestPrune_JudgesWhatItKeepsAgainJustBeforeTheDeletes(t *testing.T) {
 				assert.Contains(t, msg, "so nothing was changed")
 			}
 			assert.Contains(t, msg, "s3://"+e.bucket+"/"+late)
-			assert.Contains(t, msg, "; "+nestedKeptWay, msg)
-			floortest.AssertEachWayOnOnce(t, msg, "upgrade cargoship", "keep it")
-			assert.NotContains(t, msg, "remove that object", "removing it loses it from the upload that reads it:\n%s", msg)
+			assert.Contains(t, msg, "; "+nestedNotJudgedUpgrade+nestedPruneCantPass, msg)
+			floortest.AssertEachWayOnOnce(t, msg, "upgrade cargoship", nestedPruneCantPass)
+			noRemovalByHand3166(t, msg, stdout, stderr)
 			left := e.keys(t, prefix)
 			assert.Contains(t, left, target, "nothing was deleted")
 			assert.Contains(t, left, late, "nothing was deleted")

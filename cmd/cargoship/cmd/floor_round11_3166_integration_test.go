@@ -175,8 +175,9 @@ func TestDelete_ANestedUploadOfALaterReleaseIsRefusedWhateverTheFlags(t *testing
 // --allow-nested-uploads, unread. One a later release stored refuses the
 // prune whatever the flags, in a dry run too. One a release before v0.58.0
 // stored was pruned with the flag; round 15, rule J: it isn't judged, so the
-// flag refuses too, saying to upgrade first, and naming that release's
-// delete; followed by hand, the prune goes ahead.
+// flag refuses too, saying to upgrade first. Round 17, rule K: it said then
+// to remove it by hand, or to delete it with that release; it says now that
+// this release's prune can't go past it.
 func TestPrune_ANestedUploadOfALaterReleaseIsRefusedWhateverTheFlags(t *testing.T) {
 	for _, k := range floorKinds3166 {
 		t.Run(k.name, func(t *testing.T) {
@@ -187,21 +188,16 @@ func TestPrune_ANestedUploadOfALaterReleaseIsRefusedWhateverTheFlags(t *testing.
 			e.putRawManifest(t, n.bPrefix, n.b.UploadID, k.raw(n.b.UploadID))
 			if k.way == floor.ManifestWayOn {
 				before := e.keys(t, n.prefix)
-				_, _, err := e.pruneSplit(t, n.prefix, n.v2.DatasetID, 1, "--"+allowNestedUploadsFlag)
+				stdout, stderr, err := e.pruneSplit(t, n.prefix, n.v2.DatasetID, 1, "--"+allowNestedUploadsFlag)
 				require.Error(t, err, "the flag alone doesn't prune past a manifest it doesn't read whole")
 				assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 				msg := err.Error()
-				way := nestedNotJudgedUpgrade + "delete the upload stored there first with " + nestedBelowDelete +
-					", or remove that object, unjudged, with " + keyCommand("delete-object", "--key", e.bucket, target) +
-					", then prune again"
-				assert.Contains(t, msg, "; "+way)
-				floortest.AssertEachWayOnOnce(t, msg, "upgrade cargoship", nestedBelowDelete, "remove that object")
+				assert.Contains(t, msg, "; "+nestedNotJudgedUpgrade+nestedPruneCantPass)
+				floortest.AssertEachWayOnOnce(t, msg, "upgrade cargoship", nestedPruneCantPass)
+				noRemovalByHand3166(t, msg, stdout, stderr)
+				assert.NotContains(t, msg, nestedBelowDelete, "round 17, rule K: no delete of a root a version names")
 				assert.NotContains(t, msg, floor.ManifestWayOn, "its own way on is no way on from a nested root")
 				assert.Equal(t, before, e.keys(t, n.prefix), "nothing is changed")
-				e.deleteKeys(t, target) // the way on, followed
-				stdout, stderr, err := e.pruneSplit(t, n.prefix, n.v2.DatasetID, 1, "--"+allowNestedUploadsFlag)
-				t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)
-				require.NoError(t, err, "then the prune goes ahead")
 				return
 			}
 			before := e.keys(t, n.prefix)

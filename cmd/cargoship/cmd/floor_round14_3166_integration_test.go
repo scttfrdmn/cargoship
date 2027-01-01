@@ -105,8 +105,8 @@ func TestDelete_ANestedManifestOfANameItDoesntReadIsNotJudged(t *testing.T) {
 
 // TestPrune_ANestedManifestOfANameItDoesntReadIsNotJudged is item 1 for
 // prune, which has no --allow-unreadable: it refuses, exit 1, saying to
-// upgrade first, and then what removes the object by hand; followed, the
-// prune goes ahead.
+// upgrade first. Round 17, rule K: it said then to remove the object by
+// hand; it says now that this release's prune can't go past it.
 func TestPrune_ANestedManifestOfANameItDoesntReadIsNotJudged(t *testing.T) {
 	e := newUploadEmulator(t)
 	n := e.pruneNested3166(t, "r14prunename")
@@ -114,8 +114,7 @@ func TestPrune_ANestedManifestOfANameItDoesntReadIsNotJudged(t *testing.T) {
 	e.onlyObject3166(t, n.bRoot(), key, []byte("cargoship-test 3166 r14: a later release's manifest"))
 	before := e.keys(t, n.prefix)
 
-	way := nestedNotJudgedUpgrade + "remove that object first, unjudged, with " +
-		keyCommand("delete-object", "--key", e.bucket, key) + ", then prune again"
+	way := nestedNotJudgedUpgrade + nestedPruneCantPass
 	for _, args := range [][]string{{"--dry-run", "--" + allowNestedUploadsFlag}, {"--" + allowNestedUploadsFlag}} {
 		stdout, stderr, err := e.pruneSplit(t, n.prefix, n.v2.DatasetID, 1, args...)
 		t.Logf("%v stdout:\n%s\nstderr:\n%s", args, stdout, stderr)
@@ -124,14 +123,10 @@ func TestPrune_ANestedManifestOfANameItDoesntReadIsNotJudged(t *testing.T) {
 		msg := err.Error()
 		assert.Contains(t, msg, "refusing to prune dataset "+n.v2.DatasetID+", so nothing was changed")
 		assert.Contains(t, msg, "; "+way)
-		floortest.AssertEachWayOnOnce(t, msg, "upgrade cargoship", "remove that object first")
+		floortest.AssertEachWayOnOnce(t, msg, "upgrade cargoship", nestedPruneCantPass)
+		noRemovalByHand3166(t, msg, stdout, stderr)
 		assert.Equal(t, before, e.keys(t, n.prefix), "%v: nothing is changed", args)
 	}
-
-	e.deleteKeys(t, key)
-	stdout, stderr, err := e.pruneSplit(t, n.prefix, n.v2.DatasetID, 1, "--"+allowNestedUploadsFlag)
-	t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)
-	require.NoError(t, err, "then the prune goes ahead")
 }
 
 // TestDelete_ASealedNestedManifestThisReleaseCantOpenIsALaterReleases pins
@@ -212,11 +207,9 @@ func TestNested_AnOverBoundManifestSaysToUpgradeFirst(t *testing.T) {
 		assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 		msg := err.Error()
 		assert.Contains(t, msg, "exceeds safety limit")
-		way := nestedNotJudgedUpgrade + "remove that object first, unjudged, as no cargoship command deletes an upload " +
-			"whose final manifest it can't read, with " + keyCommand("delete-object", "--key", e.bucket, key) +
-			", then prune again"
-		assert.Contains(t, msg, "; "+way, "the way on begins with the upgrade")
-		floortest.AssertEachWayOnOnce(t, msg, "upgrade cargoship", "remove that object first")
+		assert.Contains(t, msg, "; "+nestedNotJudgedUpgrade+nestedPruneCantPass, "the way on begins with the upgrade")
+		floortest.AssertEachWayOnOnce(t, msg, "upgrade cargoship", nestedPruneCantPass)
+		noRemovalByHand3166(t, msg, stdout, stderr)
 		assert.Equal(t, before, e.keys(t, n.prefix), "nothing is changed")
 	})
 }
@@ -267,10 +260,9 @@ func TestNested_AKeyATerminalActsOnWritesNoLineAndNamesNoGrant(t *testing.T) {
 		assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 		msg := err.Error()
 		assert.Contains(t, msg, "s3://"+e.bucket+"/"+termsafe.Line(key), "the key is shown escaped")
-		assert.Contains(t, msg, "; "+nestedNotJudgedUpgrade+"remove that object first, unjudged, with a delete-object "+
-			"of s3://"+e.bucket+"/"+termsafe.Line(key)+" (shown escaped: "+unsafeKeyWhy+"), then prune again",
-			"the way on names no command built from the escaped key")
-		floortest.AssertEachWayOnOnce(t, msg, "upgrade cargoship", "remove that object first")
+		assert.Contains(t, msg, "; "+nestedNotJudgedUpgrade+nestedPruneCantPass, "the way on names no command")
+		floortest.AssertEachWayOnOnce(t, msg, "upgrade cargoship", nestedPruneCantPass)
+		noRemovalByHand3166(t, msg, stdout, stderr)
 		assert.NotContains(t, msg, "\n"+inject, "the key writes no line of its own")
 		assert.NotContains(t, stderr, "\n"+inject, "the key writes no line of its own")
 		assert.NotContains(t, msg, "aws s3api", "no command is built from the escaped key")

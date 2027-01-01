@@ -183,7 +183,14 @@ get past a nested root it can't list, or, without delete's `--allow-unreadable`,
 one whose manifest it doesn't read whole, marked with this release's floor:
 either may hold a later release's upload. One a release before v0.58.0
 wrote is known only by the marker it lacks, which a later format may lack
-too, so it is one of these.
+too, so it is one of these. Past one the upgraded release can't read
+either, prune never says to remove an object by hand: it names
+`cargoship delete` of the nested root with `--allow-unreadable` for an
+interrupted upload, whose root holds partial manifests and no final one,
+and otherwise says this release's prune can't go past it, as no CargoShip
+command of this release gets past a final manifest it can't read yet
+([#3226](https://github.com/scttfrdmn/cargoship/issues/3226),
+[#3227](https://github.com/scttfrdmn/cargoship/issues/3227)).
 A resume state and the parent snapshot beside it are
 one unit, judged by the state file's floor. `resume clean`, an upload ID's
 included, keeps a later release's state with its parent snapshot, its lock

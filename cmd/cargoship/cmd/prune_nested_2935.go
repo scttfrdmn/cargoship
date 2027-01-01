@@ -18,12 +18,8 @@ type prunedNested struct {
 	*nestedUploads
 	touched           nestedTouched
 	bucket, datasetID string
-	prefix            string
-	names             map[string]bool      // what the dataset's versions' manifests name
-	planned           []*manifest.Manifest // the versions the plan prunes and keeps
-	pruned            map[string]bool      // the IDs of the versions it prunes
-	kept              map[string]bool      // what it keeps that a manifest it read names (keepKeys)
-	allow             bool                 // --allow-nested-uploads
+	names             map[string]bool // what the dataset's versions' manifests name
+	allow             bool            // --allow-nested-uploads
 	// #3166 review round 11, rule A: the reader of the manifests in the
 	// nested roots touched, and what it judged of them (nestedFloor): a
 	// later release's refuses the prune whatever the flags, and, round 12,
@@ -51,22 +47,15 @@ type prunedNested struct {
 // too); a dry run (dryRun) says it on errW, as it says a failed listing of
 // a pruned version's root, and goes on.
 func lookForPrunedNested(ctx context.Context, errW io.Writer, client s3.ListObjectsV2APIClient, read *nestedFloor, bucket,
-	prefix, datasetID string, plan *manifest.PrunePlan, all []*manifest.Manifest, deletionKeys []string, allow,
-	dryRun bool) (*prunedNested, error) {
+	prefix, datasetID string, plan *manifest.PrunePlan, deletionKeys []string, allow, dryRun bool) (*prunedNested, error) {
 	p := &prunedNested{nestedUploads: newNestedUploads(prefix, deletionKeys, prunedOwnRoots(prefix, plan)), bucket: bucket,
-		datasetID: datasetID, prefix: prefix, names: map[string]bool{}, planned: slices.Concat(plan.Prune, plan.Keep),
-		pruned: map[string]bool{}, allow: allow, errW: errW, dryRun: dryRun, versions: lockedVersions(plan), floor: read}
-	for _, m := range p.planned {
+		datasetID: datasetID, names: map[string]bool{}, allow: allow, errW: errW, dryRun: dryRun,
+		versions: lockedVersions(plan), floor: read}
+	for _, m := range slices.Concat(plan.Prune, plan.Keep) {
 		if m != nil {
 			namedKeysOf(m, prefix, func(k string) { p.names[k] = true })
 		}
 	}
-	for _, m := range plan.Prune {
-		if m != nil {
-			p.pruned[m.UploadID] = true
-		}
-	}
-	p.keepKeys(all, deletionKeys, nil)
 	// #2964: a file under a nested root's files/ that none of the dataset's
 	// versions names marks the root. Round 1: whatever names it, unless the
 	// root is in a pruned direct version's files/, where its tree is.
@@ -93,51 +82,17 @@ func lookForPrunedNested(ctx context.Context, errW io.Writer, client s3.ListObje
 
 // lookAgain looks again, just before the deletes of deletionKeys, in each
 // nested root one of them is in, as nestedUploads.lookObjects does with
-// again. #3166 review round 16: what it keeps is judged again from the same
-// read as those deletes (keepKeys): the manifests listed just before them,
-// after, and the prior keys it keeps, keptPriors.
+// again.
 func (p *prunedNested) lookAgain(ctx context.Context, errW io.Writer, client s3.ListObjectsV2APIClient,
-	deletionKeys []string, after []*manifest.Manifest, keptPriors []string) error {
+	deletionKeys []string) error {
 	if err := p.lookObjects(ctx, client, p.bucket, deletionKeys, nestedSeen{}, true); err != nil {
 		return fmt.Errorf("refusing to prune dataset %s, so nothing was deleted (the compacted versions are valid): "+
 			"unable to look again for an upload stored inside the roots of the versions it removes (%s): %w. %s",
 			p.datasetID, nestedUploadsIssue, err, nestedLookWay(true, p.bucket, err))
 	}
-	p.keepKeys(after, deletionKeys, keptPriors)
 	p.touched = p.touching(deletionKeys)
 	p.judged = p.floor.judge(ctx, p.touched)
 	return nil
-}
-
-// keepKeys sets what the prune keeps that a manifest it read names (kept),
-// from the same read as the deletes of deletionKeys (#3166 review round 16,
-// as #3203): each key the versions the plan prunes and keeps, or a manifest
-// of read, name, but one that only the versions it prunes name and that it
-// deletes, and each prior key it keeps, keptPriors. A version it keeps, or
-// another upload, may read one, so its removal by hand would lose it
-// (nestedKeptWay). Round 15 judged it once, from the plan's versions and
-// the first deletionKeys, so the look just before the deletes could say to
-// remove a manifest.json a version stored since the plan reads.
-func (p *prunedNested) keepKeys(read []*manifest.Manifest, deletionKeys, keptPriors []string) {
-	deleting := make(map[string]bool, len(deletionKeys))
-	for _, k := range deletionKeys {
-		deleting[k] = true
-	}
-	p.kept = map[string]bool{}
-	for _, m := range slices.Concat(p.planned, read) {
-		if m == nil {
-			continue
-		}
-		pruned := p.pruned[m.UploadID]
-		namedKeysOf(m, p.prefix, func(k string) {
-			if !pruned || !deleting[k] {
-				p.kept[k] = true
-			}
-		})
-	}
-	for _, k := range keptPriors {
-		p.kept[k] = true
-	}
 }
 
 // refusal is the prune's refusal over p.touched, changed saying what it
@@ -158,12 +113,8 @@ func (p *prunedNested) refusal(changed string) error {
 	if !p.allow {
 		return p.touched.refusal(p.bucket, refusing, "dataset "+p.datasetID+"'s", p.named)
 	}
-	return nestedUnreadableRefusal(refusing, true, p.bucket, p.judged.unreadable, p.keeps)
+	return nestedUnreadableRefusal(refusing, true, p.bucket, p.judged.unreadable)
 }
-
-// keeps says whether the prune keeps key k, which a manifest it read names
-// (keepKeys).
-func (p *prunedNested) keeps(k string) bool { return p.kept[k] }
 
 // prunedOwnRoots returns the roots of the versions plan prunes, read under
 // prefix, that prune takes as theirs: each one's upload roots, in both

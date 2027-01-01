@@ -618,7 +618,7 @@ func NewDeleteCmd() *cobra.Command {
 				if allowUnreadable {
 					return nil
 				}
-				return nestedUnreadableRefusal(refusing, false, bucket, nestedJudge.unreadable, nil)
+				return nestedUnreadableRefusal(refusing, false, bucket, nestedJudge.unreadable)
 			}
 
 			// #1891: and the files it takes out of its dataset. Nothing

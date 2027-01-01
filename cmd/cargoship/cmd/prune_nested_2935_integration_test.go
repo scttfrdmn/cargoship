@@ -241,9 +241,10 @@ func TestPrune_RefusesOverADatasetCompactedInsideAPrunedVersionsRoot(t *testing.
 // beside, that directory, as nothing but a check tells it from a planted
 // upload's. The refusal says a pruned version names that file and how to
 // tell who wrote it. Its manifest.json isn't one this release reads whole,
-// so, since #3166 review round 15, the flag refuses it too, and, as the
-// version it keeps reads it, says to keep it, never to remove it by hand,
-// which would lose it from that version. A directory named uploads that
+// so, since #3166 review round 15, the flag refuses it too; round 17, rule
+// K: saying this release's prune can't go past it, never to remove it by
+// hand, which would lose it from the version that reads it (#3227 is a
+// judgement of a dataset's own file). A directory named uploads that
 // holds no manifest-named file refuses nothing.
 func TestPrune_SaysAFileAPrunedVersionNamesMayBeItsOwn(t *testing.T) {
 	for _, web := range []bool{true, false} {
@@ -286,9 +287,9 @@ func TestPrune_SaysAFileAPrunedVersionNamesMayBeItsOwn(t *testing.T) {
 			assert.Equal(t, ExitError, ExitCode(err), stderr)
 			msg := err.Error()
 			assert.Contains(t, msg, "s3://"+e.bucket+"/"+root+"manifest.json", msg)
-			assert.Contains(t, msg, "; "+nestedKeptWay, msg)
-			floortest.AssertEachWayOnOnce(t, msg, "upgrade cargoship", "keep it")
-			assert.NotContains(t, msg, "remove that object", "removing a file a kept version names loses it:\n%s", msg)
+			assert.Contains(t, msg, "; "+nestedNotJudgedUpgrade+nestedPruneCantPass, msg)
+			floortest.AssertEachWayOnOnce(t, msg, "upgrade cargoship", nestedPruneCantPass)
+			noRemovalByHand3166(t, msg, stdout, stderr)
 			left := e.keys(t, prefix)
 			assert.Equal(t, before, left, "a refused prune deletes nothing")
 			assert.Contains(t, left, root+"manifest.json", "the kept version reads it")

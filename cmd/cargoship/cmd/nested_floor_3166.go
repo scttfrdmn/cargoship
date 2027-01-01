@@ -37,7 +37,12 @@ import (
 // flag alone deletes the root only when each is a manifest this release
 // reads whole, the format floor's marker included. One a release before
 // v0.58.0 wrote is known by no more than the marker it lacks, which a later
-// format may lack too, so it needs --allow-unreadable as well.
+// format may lack too, so it needs --allow-unreadable as well. Round 17,
+// rule K: a prune never says to remove an object by hand, and judges no
+// set of what it keeps to choose that: each round the set was found
+// incomplete, and each gap lost data. Past one it doesn't judge, it names
+// the delete of an interrupted upload there, and otherwise says it can't go
+// past it (nestedNotJudgedWay).
 
 // nestedManifestRead reads the manifest object at key, of upload id, as a
 // nested root's listing found it; sealedBeside says whether that root holds
@@ -82,10 +87,13 @@ type nestedJudged struct {
 }
 
 // nestedUnread is a nested root whose manifest at key a look couldn't read,
-// and the read's error, naming the upload (nestedItem).
+// and the read's error, naming the upload (nestedItem). interrupted says
+// that each object the root holds named as a manifest is is a partial
+// manifest, as an interrupted upload's root holds (#3166 review round 17).
 type nestedUnread struct {
-	root, key string
-	err       error
+	root, key   string
+	err         error
+	interrupted bool
 }
 
 // nestedManifestOrder is the order judge reads a nested root's manifests
@@ -115,6 +123,9 @@ func (f *nestedFloor) judge(ctx context.Context, t nestedTouched) nestedJudged {
 			name := manifest.ListedFormat(path.Base(k))
 			return name == manifest.EncryptedManifestFileNameGZ || name == manifest.EncryptedManifestFileName
 		})
+		interrupted := len(keys) > 0 && !slices.ContainsFunc(keys, func(k string) bool {
+			return !isPartialManifestName(manifest.ListedFormat(path.Base(k)))
+		})
 		var later error
 		var unread *nestedUnread
 		for _, k := range keys {
@@ -123,7 +134,8 @@ func (f *nestedFloor) judge(ctx context.Context, t nestedTouched) nestedJudged {
 			case errors.Is(err, floor.ErrNewer):
 				later = nestedItem(id, k, f.bucket, err)
 			case unread == nil && nestedUnjudged(err):
-				unread = &nestedUnread{root: r.root, key: k, err: nestedItem(id, k, f.bucket, err)}
+				unread = &nestedUnread{root: r.root, key: k, err: nestedItem(id, k, f.bucket, err),
+					interrupted: interrupted}
 			}
 			if later != nil {
 				break
@@ -226,37 +238,27 @@ func nestedLaterRefusal(refusing string, later []error) error {
 // read, unreadable (nestedFloor.judge), or nil when there are none.
 // --allow-nested-uploads doesn't get past it: any of them may be a later
 // release's. Each item gives the way on from what stopped its read
-// (nestedWayOn), and each way on is stated once (nestedWays). kept, a
-// prune's, says whether it keeps a key a manifest it read names.
-func nestedUnreadableRefusal(refusing string, prune bool, bucket string, unreadable []nestedUnread,
-	kept func(string) bool) error {
+// (nestedUnreadWay), and each way on is stated once (nestedWays).
+func nestedUnreadableRefusal(refusing string, prune bool, bucket string, unreadable []nestedUnread) error {
 	if len(unreadable) == 0 {
 		return nil
 	}
 	return fmt.Errorf("%s: what it would delete is in, or beside, %d upload root(s) inside its own, uploads/<id>/ below "+
 		"it, whose manifest it couldn't read, so it can't tell whether a later release stored the upload there, and "+
 		"--%s alone doesn't delete one it can't judge:\n%s", refusing, len(unreadable), allowNestedUploadsFlag,
-		nestedWays(prune, bucket, unreadable, kept))
+		nestedWays(prune, bucket, unreadable))
 }
 
 // nestedWays is unreadable listed, one to a line, each with the way on from
-// it (nestedWayOn) when no other gives that way, then each way on that more
-// than one gives, once, naming their roots: #3166 review round 8, rule F,
-// each way on stated once. For a prune, a manifest it doesn't judge that it
-// keeps (kept) gives nestedKeptWay: its removal by hand would lose what a
-// version it keeps, or another upload, may read (#3166 review rounds 15
-// and 16). One only the versions it prunes name is deleted with them.
-func nestedWays(prune bool, bucket string, unreadable []nestedUnread, kept func(string) bool) string {
+// it (nestedUnreadWay) when no other gives that way, then each way on that
+// more than one gives, once, naming their roots: #3166 review round 8, rule
+// F, each way on stated once.
+func nestedWays(prune bool, bucket string, unreadable []nestedUnread) string {
 	ways := make([]string, len(unreadable))
 	gives := map[string][]string{}
 	var order []string
 	for i, u := range unreadable {
-		ways[i] = nestedWayOn(prune, bucket, u.err)
-		var read *manifest.ListedManifestError
-		if prune && kept != nil && kept(u.key) && errors.As(u.err, &read) &&
-			(read.Fault == manifest.ListedNotJudged || read.Fault == manifest.ListedPreFloor) {
-			ways[i] = nestedKeptWay
-		}
+		ways[i] = nestedUnreadWay(prune, bucket, u)
 		if gives[ways[i]] == nil {
 			order = append(order, ways[i])
 		}
@@ -294,7 +296,9 @@ func nestedWays(prune bool, bucket string, unreadable []nestedUnread, kept func(
 // waited for, and an archived object restored (#3166 review round 15: each
 // said to upgrade, then to delete it unjudged, where it reads once its key
 // or its storage class allows). One it doesn't judge may be a later
-// release's, so upgrade first, then what gets past it (nestedNotJudgedWay).
+// release's, so upgrade first, then what gets past it (nestedNotJudgedWay):
+// err says nothing of what its root holds, so a prune's is that it can't
+// go past it, and nestedUnreadWay gives the way from an interrupted upload's.
 // Anything else may pass: retry. No grant or command names a key that can't
 // be shown as it is (lineSafe, #3079).
 func nestedWayOn(prune bool, bucket string, err error) string {
@@ -337,9 +341,21 @@ func nestedWayOn(prune bool, bucket string, err error) string {
 	case manifest.ListedLater:
 		return floor.NewerWayOn
 	case manifest.ListedNotJudged, manifest.ListedPreFloor:
-		return nestedNotJudgedWay(prune, read.Bucket, read.Key, read.Fault == manifest.ListedPreFloor)
+		return nestedNotJudgedWay(prune, read.Bucket, read.Key, read.Fault == manifest.ListedPreFloor, false)
 	}
 	return "retry once S3 and KMS serve it"
+}
+
+// nestedUnreadWay is the way on from u, a nested root a delete or, prune, a
+// dataset prune in bucket couldn't read the manifest of: nestedWayOn's,
+// but from one it doesn't judge, nestedNotJudgedWay's for what the root
+// holds, an interrupted upload's partial manifests alone or not.
+func nestedUnreadWay(prune bool, bucket string, u nestedUnread) string {
+	var read *manifest.ListedManifestError
+	if errors.As(u.err, &read) && (read.Fault == manifest.ListedNotJudged || read.Fault == manifest.ListedPreFloor) {
+		return nestedNotJudgedWay(prune, read.Bucket, read.Key, read.Fault == manifest.ListedPreFloor, u.interrupted)
+	}
+	return nestedWayOn(prune, bucket, u.err)
 }
 
 // nestedNotJudgedUpgrade is how the way on from a manifest in a nested
@@ -347,16 +363,12 @@ func nestedWayOn(prune bool, bucket string, err error) string {
 const nestedNotJudgedUpgrade = "it may be a later release's, so upgrade cargoship first; if the upgraded release " +
 	"can't read it either, "
 
-// nestedKeptWay is the way on from a manifest in a nested root a prune
-// doesn't judge that it keeps, as a manifest it read names it
-// (prunedNested.keepKeys), as a direct version's of a tree that holds a web
-// app's uploads/<name>/manifest.json is: it may be a later release's, so
-// upgrade first; but a version it keeps, or another upload, may read it,
-// which its removal by hand would lose it from, and no flag of this release
-// prunes past it.
-const nestedKeptWay = nestedNotJudgedUpgrade + "keep it: the prune keeps it, as a version it keeps, or another " +
-	"upload, may read it, a file of the dataset's own, say, which removing it would lose, and no flag of this " +
-	"release's prunes past it"
+// nestedPruneCantPass is how the way on from a manifest in a nested root a
+// prune doesn't judge ends when the root isn't an interrupted upload's
+// (#3166 review round 17, rule K): no cargoship command of this release
+// deletes an upload whose final manifest it can't read (#3226), and a prune
+// never says to remove an object by hand.
+const nestedPruneCantPass = "this release's prune can't go past it"
 
 // nestedBelowDelete is how the way on from a manifest in a nested root
 // that reads as one a release before v0.58.0 wrote (ListedPreFloor) names
@@ -367,48 +379,38 @@ const nestedBelowDelete = "that release's `cargoship delete`"
 // nestedNotJudgedWay is the way on from the object at key in bucket, a
 // manifest in a nested root this release doesn't judge (rules I and J): it
 // may be a later release's, so upgrade first (nestedNotJudgedUpgrade), and
-// then what deletes it unjudged. A delete does with --allow-unreadable. A
-// prune, which has no such flag, has the upload there deleted first: a
-// partial manifest's by `cargoship delete --allow-unreadable`, which deletes
-// an interrupted upload whose partial manifest it can't read; a final
-// manifest's, and any other, by hand, as no cargoship command deletes an
-// upload whose final manifest it can't read (#3226). For one that reads as
-// a release's before v0.58.0 (below), that release's delete deletes the
-// upload too (nestedBelowDelete).
-func nestedNotJudgedWay(prune bool, bucket, key string, below bool) string {
-	name := manifest.ListedFormat(path.Base(key))
+// then what deletes it unjudged. A delete does with --allow-unreadable, the
+// operator's choice. A prune, which has no such flag, names only the delete
+// of the upload there when the root is an interrupted upload's, holding
+// partial manifests alone (interrupted): `cargoship delete --allow-unreadable`
+// deletes an interrupted upload whose partial manifest it can't read. Of any
+// other it says it can't go past it (nestedPruneCantPass): #3166 review
+// round 17, rule K, it never says to remove an object by hand. For one that
+// reads as a release's before v0.58.0 (below), that release's delete deletes
+// the upload too (nestedBelowDelete).
+func nestedNotJudgedWay(prune bool, bucket, key string, below, interrupted bool) string {
 	switch {
 	case !prune && below:
 		return nestedNotJudgedUpgrade + "pass --allow-unreadable as well, which deletes it unjudged, or delete the " +
 			"upload stored there with " + nestedBelowDelete
 	case !prune:
 		return nestedNotJudgedUpgrade + "pass --allow-unreadable as well, which deletes it unjudged"
-	case isPartialManifestName(name):
-		prefix, id := nestedRootUpload(key[:strings.LastIndex(key, "/")+1])
-		url := "s3://" + bucket + "/" + prefix + uploadsSegment + id
-		if prefix != "" {
-			url = "s3://" + bucket + "/" + prefix + "/" + uploadsSegment + id
-		}
-		run := "`cargoship delete " + shellarg.Quote(url) + " --allow-unreadable`"
-		if !lineSafe(url) {
-			run = "a `cargoship delete --allow-unreadable` of " + termsafe.Line(url) + escapedKey
-		}
-		if below {
-			run += ", or with " + nestedBelowDelete
-		}
-		return nestedNotJudgedUpgrade + "delete the upload stored there first, unjudged, with " + run +
-			", then prune again"
-	case name == "":
-		return nestedNotJudgedUpgrade + "remove that object first, unjudged, with " +
-			keyCommand("delete-object", "--key", bucket, key) + ", then prune again"
-	case below:
-		return nestedNotJudgedUpgrade + "delete the upload stored there first with " + nestedBelowDelete +
-			", or remove that object, unjudged, with " + keyCommand("delete-object", "--key", bucket, key) +
-			", then prune again"
+	case !interrupted:
+		return nestedNotJudgedUpgrade + nestedPruneCantPass
 	}
-	return nestedNotJudgedUpgrade + "remove that object first, unjudged, as no cargoship command deletes an upload " +
-		"whose final manifest it can't read, with " + keyCommand("delete-object", "--key", bucket, key) +
-		", then prune again"
+	prefix, id := nestedRootUpload(key[:strings.LastIndex(key, "/")+1])
+	url := "s3://" + bucket + "/" + prefix + uploadsSegment + id
+	if prefix != "" {
+		url = "s3://" + bucket + "/" + prefix + "/" + uploadsSegment + id
+	}
+	run := "`cargoship delete " + shellarg.Quote(url) + " --allow-unreadable`"
+	if !lineSafe(url) {
+		run = "a `cargoship delete --allow-unreadable` of " + termsafe.Line(url) + escapedKey
+	}
+	if below {
+		run += ", or with " + nestedBelowDelete
+	}
+	return nestedNotJudgedUpgrade + "delete the upload stored there first, unjudged, with " + run + ", then prune again"
 }
 
 // nestedLookFact is what a command whose look for an upload root nested in
