@@ -237,7 +237,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			// refused before it stores anything doesn't say how it frames.
 			var frameWarn bytes.Buffer
 			cfg := newResumePipelineConfig(state, incrementalGuard(parent, s3Client, role, numbered), kmsClient, &frameWarn)
-			cfg.ReadKMSClient = readKMS // #2381 review: the other uploads' manifests, encrypted ones too
+			cfg.ReadKMSClient, cfg.TrustFlags = readKMS, flags // #2381 review; #3154 review, round 4: the flags its errors name
 			if err := replanResume(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, cfg, state.SourceDir,
 				way, judged, trusted); err != nil {
 				return err
@@ -784,7 +784,17 @@ func markRemovedStates(ctx context.Context, hostname func() (string, error), rem
 // error carries the first. A failed resume keeps what it stored and its
 // state, so running it again continues it, with flags, the trust flags it
 // was given (resumeTrust, #2620 review).
+//
+// The #3154 review, round 2: of a final manifest stored at the upload's key
+// as the resume ran, it added that advice, though a resume run again finds
+// that manifest and says the upload completed, which only verify --deep can
+// say. That error is returned as it is (storedWhileResuming), and names
+// the trust flags the resume was given (round 3, 1), which the pipeline
+// puts in it (round 4, 1: PipelineConfig.TrustFlags).
 func resumeFailure(warn io.Writer, uploadID, flags string, result *pipeline.Result) error {
+	if s := storedWhileResuming(result); s != nil {
+		return s
+	}
 	if len(result.Errors) == 0 {
 		return fmt.Errorf("resume of upload %s did not complete, and reported no error", uploadID)
 	}
@@ -799,6 +809,45 @@ func resumeFailure(warn io.Writer, uploadID, flags string, result *pipeline.Resu
 	return fmt.Errorf("resume of upload %s failed with %d error(s), the first: %w. What it stored and its state are kept: "+
 		"fix the cause and run `cargoship resume %s%s` again", uploadID, len(result.Errors), result.Errors[0],
 		shellArg(uploadID), flags)
+}
+
+// storedWhileResuming returns the error of result's resume whose final
+// manifest's write found a final manifest stored at the upload's key while
+// it ran, nil when it has none (pipeline.ManifestStoredWhileResumingError,
+// #3154). Each command that resumes returns it as it is: it says how to
+// judge that manifest, and a command's own advice to run the resume again
+// would have the resume say the upload completed, unjudged.
+//
+// The #3154 review, round 4, 1: the pipeline builds it complete, with the
+// trust flags the resume was given (PipelineConfig.TrustFlags), so the
+// pipeline's own print of it, the command's list of the run's errors and
+// this one are the same. Round 3 added them here, to this one alone, so
+// stderr named the commands bare first.
+func storedWhileResuming(result *pipeline.Result) error {
+	if result == nil {
+		return nil
+	}
+	for _, err := range result.Errors {
+		var s *pipeline.ManifestStoredWhileResumingError
+		if errors.As(err, &s) {
+			return s
+		}
+	}
+	return nil
+}
+
+// pipelineFailure is the error of an upload or create upload run whose
+// pipeline completed with errors, with what its cleanup left in S3 (#1359),
+// or a resume's of a final manifest stored while it ran, as it is
+// (storedWhileResuming).
+func pipelineFailure(result *pipeline.Result) error {
+	if s := storedWhileResuming(result); s != nil {
+		return s
+	}
+	if cerr := result.CleanupError(); cerr != nil {
+		return fmt.Errorf("pipeline completed with %d errors; %w", len(result.Errors), cerr)
+	}
+	return fmt.Errorf("pipeline completed with %d errors", len(result.Errors))
 }
 
 // resumeInterruptedError is a `cargoship resume` that SIGINT or SIGTERM
@@ -1175,13 +1224,23 @@ func resumeGuards(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 	return parent, numbered, judged, nil
 }
 
+// keepResumedRun gives config, upload --resume's pipeline config of state's
+// upload, what the run keeps of it: the provenance it was started with
+// (pipeline.KeepRecordedProvenance, #2202), and the trust flags this run was
+// given, as each `cargoship resume` it names repeats them (resumeTrust).
+// The errors the pipeline builds name them (#3154 review, round 4, 1).
+func keepResumedRun(config *pipeline.PipelineConfig, state *resume.UploadState, given prevFile) {
+	pipeline.KeepRecordedProvenance(config, state)
+	config.TrustFlags = resumeTrust(state, given)
+}
+
 // resumeTrust is the trust flags given, the --trust-plaintext-manifest and
 // --trust-manifest-key of a `cargoship resume` of state's upload, as that
 // command takes them (resumeTrustFlags): none for an upload that builds on no
 // version, which refuses them (resumeTrustApplies).
 func resumeTrust(state *resume.UploadState, given prevFile) string {
 	prev := ""
-	if state.Settings != nil {
+	if state != nil && state.Settings != nil {
 		prev = state.Settings.PreviousUploadID
 	}
 	return resumeTrustFlags(prev, given.trust, given.trustKeys)

@@ -344,6 +344,15 @@ type Pipeline struct {
 	// Local state tracking (Issue #119: Enhanced resume)
 	uploadState   interface{} // *resume.UploadState for local state persistence (type: *github.com/scttfrdmn/cargoship/pkg/resume.UploadState)
 	uploadStateMu sync.Mutex  // Protects uploadState updates
+	// resumedCycle is the cycle (resume.UploadSettings.Cycle) the local
+	// resume state of the upload a resume continues recorded as the run
+	// started, before any of its saves (localUploadState): "" for an
+	// upload's, with no state to read, or for a state of another source or
+	// destination. The #3154 review, rounds 8 and 9: the advice of a final
+	// manifest stored while a run with no cycle resumed keys on it, as the
+	// state at its ID may since be one this run saved, which records the
+	// run's cycle (ManifestStoredWhileResumingError.Cycle).
+	resumedCycle string
 	// accessRecords are the access times the scan tiered the source's files
 	// by, with the file each was read of, by slash-separated relative path
 	// and as RecordedAccess.String encodes them, for the local resume state
@@ -635,6 +644,14 @@ type PipelineConfig struct {
 	// once a re-read of its files finds their bytes unchanged (#2369).
 	ResumeMode     bool
 	ResumeUploadID string // Upload ID to resume (empty = auto-detect)
+	// TrustFlags are the trust flags the command that resumes was given,
+	// each with a leading space and its value quoted for the shell, as
+	// `cargoship resume` takes them: " --trust-plaintext-manifest",
+	// " --trust-manifest-key K". The commands a resume's error names repeat
+	// them (ManifestStoredWhileResumingError): a verify --deep without them
+	// refuses the chain they trust, which reads as the files not restoring
+	// (#3154). Empty for a command that takes none.
+	TrustFlags string
 	// transferModeKept is set by KeepTransferMode: the resume state or the
 	// partial manifest said how the upload stores its files (#1359).
 	transferModeKept bool
