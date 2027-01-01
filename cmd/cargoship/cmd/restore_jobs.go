@@ -704,6 +704,19 @@ func judgeDownload(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, 
 	return downloadJudgement{unchecked: unchecked}
 }
 
+// downloadReads is what a `restore jobs download` of targets, through se, to
+// dir reads, as the process that writes them (#3185 round 2): it probes dir
+// first (ProbeDestination), so the files --skip-existing keeps there
+// (skipped) are those BatchRestore, deciding by the same answers, keeps. It
+// asks again, as the restore's probes were another process's. keys are the
+// chunks the rest need, but for merged's (keysPast), whose HEADs judge what
+// the download reads.
+func downloadReads(se restoreTargets, targets []string, dir string, merged []manifest.RefusedTarget) (skipped, keys []string) {
+	se.ProbeDestination(targets, dir)
+	skipped = se.SkippedTargets(targets, dir)
+	return skipped, keysPast(se, targets, merged, skipped)
+}
+
 // filesReading is how many of targets, but those in skipped, a download
 // reads from one of keys: their files fail when its reads of keys do. Each
 // file is in one object.
@@ -966,7 +979,8 @@ func noFlagLifts(refusal error) bool {
 
 // unprobed reports whether refusal is two files at one path only by an
 // answer assumed because a probe of the destination failed
-// (manifest.ErrProbeFailed, #2128 review).
+// (manifest.ErrProbeFailed, #2128 review), or, under --newest-name-wins, an
+// older name a newer one supersedes only by such an answer (#3185 round 2).
 func unprobed(refusal error) bool {
 	return errors.Is(refusal, manifest.ErrOutputCollision) && errors.Is(refusal, manifest.ErrProbeFailed)
 }
@@ -1214,9 +1228,9 @@ again once the destination can be written, or to another destination with
 				// sends no request. #2475: BatchRestore keeps those files,
 				// and reads none of them: one gone while the HEADs ran
 				// fails, unread, as its object may not have been judged.
-				skipped := se.ProbeDestination(targets, job.OutputDir).SkippedTargets(targets, job.OutputDir) // #3185
+				skipped, keys := downloadReads(se, targets, job.OutputDir, merged)
 				judged = judgeDownload(ctx, termsafe.Stdout(), chunkRestorer(s3Client, job.RestoreDays, se, storage), storage, bucket,
-					job, keysPast(se, targets, merged, skipped))
+					job, keys)
 				retryable = filesReading(se, targets, skipped, judged.unchecked)
 				stats, err = se.SetKeptTargets(skipped).BatchRestore(ctx, targets, job.OutputDir)
 				signals.read(stats)

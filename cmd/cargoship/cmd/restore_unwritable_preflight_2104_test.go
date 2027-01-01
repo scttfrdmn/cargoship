@@ -68,6 +68,23 @@ type refusing struct {
 
 func (r refusing) UnwritableTargets([]string, string) []manifest.RefusedTarget { return r.refused }
 
+// RetrievedTargets leaves the targets r refuses out of those whose chunks
+// are retrieved, as the extractor's own leaves out those its
+// UnwritableTargets refuses (#3185 round 2).
+func (r refusing) RetrievedTargets(targets []string, destDir string) []string {
+	gone := make(map[string]bool, len(r.refused))
+	for _, ref := range r.refused {
+		gone[ref.Target] = true
+	}
+	var rest []string
+	for _, t := range r.SelectiveExtractor.RetrievedTargets(targets, destDir) {
+		if !gone[t] {
+			rest = append(rest, t)
+		}
+	}
+	return rest
+}
+
 // refusal is the refusal of target, a path the manifest records, that
 // refusing gives.
 func refusal(target string) manifest.RefusedTarget {

@@ -10,17 +10,21 @@ import (
 // targets there asks (collisionsProbing): whether it ignores case and
 // Unicode normalization, and, of a restore holding a pair of names its
 // volume could alias, whether that volume makes 8.3 short names. It keeps
-// their answers, so that the restore's pre-flight (UnwritableTargets,
+// the answers they give, so that the restore's pre-flight (UnwritableTargets,
 // SkippedTargets) selects the files the restore writes by the answers
 // BatchRestore then selects them by (restoreSelection, #3185). Each probe
-// removes what it made there, as BatchRestore's do.
+// removes what it made there, as BatchRestore's do. A probe that fails gives
+// no answer, and none is kept for it: the pre-flight judges as though it
+// hadn't asked, and BatchRestore asks again (#3185 round 2). The chunks a
+// restore retrieves don't depend on any answer (RetrievedTargets).
 //
-// A restore that isn't a dry run calls it before its pre-flight. A dry run
-// doesn't: it writes nothing at destDir (#2112). Nor is a destDir that
-// isn't there made to be probed: the pre-flight then leaves a file out only
-// where every answer the probes can give leaves it out (supersededThere),
-// and BatchRestore asks once it has made destDir. It returns se, for
-// chaining.
+// A restore that isn't a dry run calls it before its pre-flight, in the
+// process that writes: restore, and restore jobs download, which asks
+// again. A dry run doesn't: it writes nothing at destDir (#2112). Nor is a
+// destDir that isn't there made to be probed: the pre-flight then leaves a
+// file out only where every answer the probes can give leaves it out
+// (supersededThere), and BatchRestore asks once it has made destDir. It
+// returns se, for chaining.
 func (se *SelectiveExtractor) ProbeDestination(targets []string, destDir string) *SelectiveExtractor {
 	root, err := os.OpenRoot(destDir)
 	if err != nil {
@@ -48,13 +52,18 @@ func (se *SelectiveExtractor) resolveEntries(targets []string) []*FileEntry {
 // (collisionsProbing). It decides by the answers of the probes of destDir
 // taken before (ProbeDestination, an earlier restore there), or asks them
 // now, and keeps them (#3185): the pre-flight (fetched) and BatchRestore
-// select by the same answers.
+// select by the same answers. #3185 round 2: only answers the probes gave
+// are kept. One a failed probe assumed isn't (answered), so the next
+// restore there asks again, and no name is left out by it
+// (supersededOnAGuess).
 func (se *SelectiveExtractor) restoreSelection(root *os.Root, destDir string, entries []*FileEntry) (
 	superseded map[string]string, copies []leftOutCopy, err error) {
 	a := se.keptProbes(destDir)
 	if a == nil {
 		a = se.askProbes(root)
-		se.keepProbes(destDir, a)
+		if a.answered() {
+			se.keepProbes(destDir, a)
+		}
 	}
 	probe := se.shortNamesProbe
 	if se.probe != nil {
@@ -98,11 +107,10 @@ func (se *SelectiveExtractor) fetched(destDir string, entries []*FileEntry) []*F
 // supersededThere is the names of entries a newer version's name supersedes
 // at destDir (restoreSelection), for a pre-flight, which probes nothing: by
 // the answers of the probes taken there (ProbeDestination), or, where none
-// were, as in a dry run, or of a destination that isn't there yet, the names
-// every answer the probes can give supersedes (probeAnswers). So a file is
-// left out only where the restore leaves it out, and never on a guess,
-// which would leave out of a Glacier retrieval a chunk the restore reads. A
-// restore refused for every answer, by a collision, leaves out none.
+// were, as in a dry run, of a destination that isn't there yet, or of one
+// whose probe failed, the names every answer the probes can give supersedes
+// (supersededEvery). So a file is left out only where the restore leaves it
+// out, and never on a guess.
 func (se *SelectiveExtractor) supersededThere(destDir string, entries []*FileEntry) map[string]string {
 	if a := se.keptProbes(destDir); a != nil {
 		superseded, _, err := se.collisionsAnswered(destDir, entries, a, a.shortNames(nil))
@@ -111,6 +119,14 @@ func (se *SelectiveExtractor) supersededThere(destDir string, entries []*FileEnt
 		}
 		return superseded
 	}
+	return se.supersededEvery(destDir, entries)
+}
+
+// supersededEvery is the names of entries a newer version's name supersedes
+// at destDir by every answer its probes can give (probeAnswers), which no
+// probe's answer changes. A restore refused for every answer, by a
+// collision, leaves out none.
+func (se *SelectiveExtractor) supersededEvery(destDir string, entries []*FileEntry) map[string]string {
 	var every map[string]string
 	for i, a := range probeAnswers() {
 		superseded, _, err := se.outputCollisions(destDir, entries, a.fold, a.foldNorm, nil, assumedAnswers{})
@@ -124,4 +140,49 @@ func (se *SelectiveExtractor) supersededThere(destDir string, entries []*FileEnt
 		maps.DeleteFunc(every, func(old, _ string) bool { return superseded[old] == "" })
 	}
 	return every
+}
+
+// RetrievedTargets is each of targets, resolved as BatchRestore resolves
+// them, whose chunks a restore of targets to destDir retrieves from Glacier,
+// and counts and prices (ChunkKeysForPaths): decided by no probe's answer
+// (#3185 round 2), as a dry run decides, in every process. Under
+// --newest-name-wins it leaves out a name a newer version's supersedes only
+// where every answer the probes can give supersedes it (supersededEvery),
+// and of the rest, those UnwritableTargets refuses and SkippedTargets keeps,
+// judged so. BatchRestore, whatever its probes answer, restore's and restore
+// jobs download's alike, writes only files among them, so it reads no chunk
+// the retrieval left out. It may retrieve one it then doesn't read: that of
+// a name the probes' answers supersede there.
+func (se *SelectiveExtractor) RetrievedTargets(targets []string, destDir string) []string {
+	all := se.resolveEntries(targets)
+	entries := all
+	if se.newestNameWins {
+		entries = withoutSuperseded(all, se.supersededEvery(destDir, all))
+	}
+	gone := make(map[string]bool)
+	for _, r := range se.unwritableOf(targets, destDir, all, entries) {
+		gone[r.Target] = true
+	}
+	for _, t := range se.keptOf(targets, destDir, entries) {
+		gone[t] = true
+	}
+	var retrieved []string
+	for i, target := range targets {
+		if entries[i] != nil && !gone[target] {
+			retrieved = append(retrieved, target)
+		}
+	}
+	return retrieved
+}
+
+// SetDestinationProbes has se take caseProbe's answer, where it is set, for
+// whether a restore's destination ignores case (caseInsensitive), and
+// normProbe's for whether it ignores Unicode normalization
+// (normalizationInsensitive), in place of the probes that ask it there: for
+// a test of a caller, whose destination's answers it can't choose (#3185
+// round 2). An error is a probe that failed, with the answer it assumed.
+// Returns the receiver for chaining.
+func (se *SelectiveExtractor) SetDestinationProbes(caseProbe, normProbe func(*os.Root) (bool, error)) *SelectiveExtractor {
+	se.caseProbe, se.normProbe = caseProbe, normProbe
+	return se
 }
