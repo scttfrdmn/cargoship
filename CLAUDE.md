@@ -1,9 +1,11 @@
 # CargoShip Development with Claude Code
 
 ## Project Context
-CargoShip is a high-performance S3 upload optimization tool for large-scale data transfers with advanced staging, compression, and chunking. (Multi-region is an experimental/roadmap library, not a shipping upload feature — see the Multi-Region section.)
+CargoShip is a verifiable data-archiving tool for S3: an open archive format, end-to-end SHA-256 verification, selective recovery, and recovery without CargoShip, built on a cost-aware transfer layer (staging, compression, content-aware chunking, prefix sharding). (Multi-region is an experimental/roadmap library, not a shipping upload feature — see the Multi-Region section.)
 
 **Current Version**: v0.57.0 (Released 2026-12-30)
+
+**Formal assurance** lives in `formal/` (epic #3130): the M0 contract and assumptions, then a Lean 4 model. Never say CargoShip "is formally verified"; name each proven property, the model version, its assumptions and its conformance status (#3125).
 
 ## Response Style
 - Concise by default. No explanations unless asked.
@@ -109,7 +111,7 @@ Streaming architecture: Scanner → Chunker → Archiver → S3 Uploader
 ### Budget & Cost Management (pkg/aws/cost/)
 - Dual budget controls: Cost budgets (USD) + volume quotas (GB)
 - Project-based tracking: Each manifest upload ID = project
-- ML forecasting: 4 models (linear, exponential, moving_average, ensemble)
+- Forecasting (`cost forecast`, `burnrate`, `exhaustion`) is cut in the v0.60.0 redesign (#3109, decision 8 on #3113); don't extend it
 - Multi-channel alerts: Email (SMTP), Slack, CloudWatch, custom webhooks
 
 ### Chunking Engine (pkg/chunking/)

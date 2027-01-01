@@ -32,11 +32,14 @@ func (f *frozenS3) RestoreObject(context.Context, *s3.RestoreObjectInput, ...fun
 // own keys, none of them refused or kept, and that it doesn't refuse.
 type keyTargets struct{}
 
-func (keyTargets) UnwritableTargets([]string, string) []manifest.RefusedTarget { return nil }
-func (keyTargets) SkippedTargets([]string, string) []string                    { return nil }
-func (keyTargets) ChunkKeysForPaths(paths []string) []string                   { return paths }
-func (keyTargets) RestoreRefusal(context.Context, []string, string) error      { return nil }
-func (keyTargets) CompactedRootErr([]string) error                             { return nil }
+func (keyTargets) ProbeDestination([]string, string) *manifest.SelectiveExtractor { return nil }
+func (keyTargets) UnwritableTargets([]string, string) []manifest.RefusedTarget    { return nil }
+func (keyTargets) SkippedTargets([]string, string) []string                       { return nil }
+func (keyTargets) RetrievedTargets(targets []string, _ string) []string           { return targets }
+func (keyTargets) WrittenTargets(targets []string, _ string) []string             { return targets }
+func (keyTargets) ChunkKeysForPaths(paths []string) []string                      { return paths }
+func (keyTargets) RestoreRefusal(context.Context, []string, string) error         { return nil }
+func (keyTargets) CompactedRootErr([]string) error                                { return nil }
 
 // keysRun is a restore of the chunks keys, through keyTargets.
 func keysRun(keys []string) restoreRun { return restoreRun{se: keyTargets{}, targets: keys} }

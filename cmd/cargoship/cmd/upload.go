@@ -1719,8 +1719,8 @@ Examples:
 				}
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
-			// #3155 review, round 3: the lock of the upload's runs on this
-			// machine (#3137) is held until the command returns, past the
+			// #3155 review, round 3: the lock of the upload's runs under this
+			// state directory (#3137) is held until the command returns, past the
 			// deletes a refused version makes once the run returns
 			// (refusedRun), which so run under it, as the run's own cleanup does.
 			defer func() { _ = pipe.Close() }()
@@ -3516,8 +3516,8 @@ func refusedRun(ctx context.Context, client *s3.Client, bucket, prefix, uploadID
 // #3137, #3155 review: the delete keeps the rule the pipeline's failure
 // cleanup keeps (manifest.StoredFinalManifest): nothing is deleted while a
 // final manifest of the upload is stored, or whether one is can't be told
-// (keptForAnotherRun). A run on another host is never under the lock of
-// the upload's runs on this machine: such a run that completed the upload
+// (keptForAnotherRun). A run on another host, or under another home directory, is never under the lock of
+// the upload's runs under this state directory: such a run that completed the upload
 // stored at this run's keys.
 //
 // #3155 review, round 2: hold is marked refused only once nothing keeps
@@ -3528,7 +3528,7 @@ func refusedRun(ctx context.Context, client *s3.Client, bucket, prefix, uploadID
 // the reservation names (refusedDeleteWay).
 //
 // Round 3: the HEAD and the delete run under the lock of the upload's runs
-// on this machine, which the command holds until it returns
+// under this state directory, which the command holds until it returns
 // (Pipeline.Close), and each way on the error gives is the one the
 // reservation hold leaves gives (keptForAnotherRun, unansweredLeft).
 func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,

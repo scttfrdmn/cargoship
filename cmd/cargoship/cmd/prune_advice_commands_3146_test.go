@@ -90,8 +90,8 @@ func TestPruneAdvice_CommandsArePlainAndReadBack_3146(t *testing.T) {
 			{"aws", "s3", "rm", "s3://" + bucket + "/" + bakKey},
 		}, []string{compactionRunMetaKey + "=" + run, "in any letter case", "Otherwise leave it alone"}},
 		{"a compaction's check by its ETag", compactionCheck(bucket, key, "u2", run, etagged), [][]string{
-			{"aws", "s3api", "head-object", "--bucket", bucket, "--key", key},
-		}, []string{`its ETag is "0123abcd"`}},
+			headETagCommand3201(bucket, key),
+		}, []string{`compare it to "0123abcd"`}},
 		{"a compaction's check by its SHA-256", compactionCheck(bucket, key, "u2", run, plain), [][]string{
 			{"aws", "s3", "cp", "s3://" + bucket + "/" + key, compactionCheckFile("u2", run)},
 			hash,

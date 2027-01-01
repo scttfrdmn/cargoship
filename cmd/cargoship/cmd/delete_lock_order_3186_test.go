@@ -22,7 +22,7 @@ func TestLockDelete_TakesItsLocksSortedByUploadID(t *testing.T) {
 	emptyHome(t)
 	const a, b = "20261231-3186a0000000000a", "20261231-3186b0000000000b"
 	for _, id := range []string{a, b} {
-		run, err := resume.LockUpload(id) // as a run of each on this machine holds it
+		run, err := resume.LockUpload(id) // as a run of each under this state directory holds it
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = run.Release() })
 	}

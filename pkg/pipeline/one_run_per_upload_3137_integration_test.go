@@ -232,12 +232,12 @@ func TestResume_WithNoSavedProgressKeepsTheOriginalRunsChunks(t *testing.T) {
 // TestUpload_ASecondRunOfAnUploadOnThisMachineIsRefused pins #3137's local
 // lock: nothing stopped a second run of an upload while one ran. A resume of
 // it (here as a cron `upload --resume` would start one) is refused while a
-// run of it on this machine holds its lock, and the refusal names that run's
+// run of it under this state directory holds its lock, and the refusal names that run's
 // process.
 //
 // #3155 review, round 3, item A: the lock was released as Run returned, so
 // the deletes a command makes once the run returns, as a refused version's
-// (refusedIncremental), ran without it, and a cron resume on this machine
+// (refusedIncremental), ran without it, and a cron resume under this state directory
 // could take it in between. It is held until Close now, which the command
 // calls once its last cleanup or delete is done.
 func TestUpload_ASecondRunOfAnUploadOnThisMachineIsRefused(t *testing.T) {
@@ -251,7 +251,7 @@ func TestUpload_ASecondRunOfAnUploadOnThisMachineIsRefused(t *testing.T) {
 	second.S3Client = f.plain
 	second.ResumeMode, second.ResumeUploadID = true, f.id
 	_, err = NewPipeline(&second)
-	require.Error(t, err, "a second run of upload %s on this machine must be refused while one runs", f.id)
+	require.Error(t, err, "a second run of upload %s under this state directory must be refused while one runs", f.id)
 	assert.ErrorContains(t, err, fmt.Sprintf("pid %d", os.Getpid()), "the refusal names the process that holds the lock")
 	assert.ErrorContains(t, err, f.id)
 

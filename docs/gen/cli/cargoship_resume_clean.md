@@ -54,7 +54,7 @@ Examples:
   cargoship resume clean 20260721-a1b2c3d4e5f60718
 
 State files, typically 10-50 KB, and lock files are in ~/.cargoship/state/.
-It removes an upload's lock file with its state, under its lock, and keeps both while a run here holds it.
+It removes an upload's lock file with its state, under its lock, and keeps both while a run under this state directory holds it.
 
 
 ```

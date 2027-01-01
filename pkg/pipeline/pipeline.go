@@ -189,7 +189,7 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 	// Initialize manifest builder if enabled and using real S3
 	if config.EnableManifest && config.UseRealS3 {
 		// Issue #157: a resume loads the partial manifest its upload saved.
-		// #3137: under the lock of the upload's runs on this machine, which
+		// #3137: under the lock of the upload's runs under this state directory, which
 		// a fresh run takes too.
 		builder, err := p.openUpload(ctx, config)
 		if err != nil {

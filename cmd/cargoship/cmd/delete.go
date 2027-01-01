@@ -745,7 +745,7 @@ func NewDeleteCmd() *cobra.Command {
 					refused = true
 				}
 				// #1563, #1616, #1891, #1940, #2877, #3053, and #3155 review,
-				// round 3: a run of the upload on this machine holds its lock.
+				// round 3: a run of the upload under this state directory holds its lock.
 				if printRefusals(interrupted.refusal(uploadID), orphan.refusal(uploadID), open.refusal(bucket, uploadID),
 					drops.refusal(prefixURL(bucket, prefix), allowDropping), misbalanced.refusal("delete", misbalancedWhy),
 					nestedRefusal(), stampsRefusal, deleteLocked(uploadID, nestedLocks(allowNested, touched)...)) || refused {
@@ -1180,15 +1180,17 @@ func firstRefusal(refusals ...error) error {
 	return nil
 }
 
-// deleteLocks are the locks a delete of upload deleting holds of the runs on
-// this machine of each upload whose objects it removes (#3155 review, rounds
-// 3 and 4): its own, and with --allow-nested-uploads each upload's stored in
-// a root nested in its own. Every delete under an upload's uploads/<id>/
-// holds the lock of that upload's runs, as a run's failure cleanup and a
-// refused version's delete do (#3137), so the delete doesn't remove what a
-// run of the upload here stores, or the objects a manifest that run is about
-// to write names, and no run of it starts here until the delete is done. A
-// run on another host isn't under the lock; #3112 fences those. A dataset
+// deleteLocks are the locks a delete of upload deleting holds of the runs
+// under this state directory of each upload whose objects it removes (#3155
+// review, rounds 3 and 4): its own, and with --allow-nested-uploads each
+// upload's stored in a root nested in its own. Every delete under an
+// upload's uploads/<id>/ holds the lock of that upload's runs, as a run's
+// failure cleanup and a refused version's delete do (#3137), so the delete
+// doesn't remove what a run of the upload under this state directory
+// stores, or the objects a manifest that run is about to write names, and
+// no run of it starts there until the delete is done. A run under another
+// home directory, on this host or another, isn't under the lock
+// (resume.UnderStateDir, #3210); #3112 fences those. A dataset
 // prune takes them too, of the versions whose manifests it removes or
 // stores again (#3186, lockedVersions).
 type deleteLocks struct {
@@ -1296,9 +1298,10 @@ func (l *deleteLocks) lock(id string) (*resume.UploadLock, error) {
 		return lock, err
 	}
 	if !l.noDir {
-		_, _ = fmt.Fprintf(l.dryNote, "ℹ️  No lock file of upload %s's runs was found on this machine: %s doesn't exist. "+
+		_, _ = fmt.Fprintf(l.dryNote, "ℹ️  No lock file of upload %s's runs was found %s: it doesn't exist. "+
 			"The %s would create it, then create the lock file there and take the lock. A run of the upload whose "+
-			"state directory was moved or removed while it runs isn't detected\n", id, missing.Dir, l.scope.verb)
+			"state directory was moved or removed while it runs isn't detected\n", id, resume.UnderStateDir(missing.Dir),
+			l.scope.verb)
 	}
 	l.noDir = true
 	return nil, nil
@@ -1337,15 +1340,15 @@ func deleteLockRefusal(warn io.Writer, s lockScope, id string, err error) error 
 	case errors.As(err, &held):
 		return &lockedDeleteError{scope: s, held: held}
 	case errors.Is(err, resume.ErrInvalidUploadID):
-		_, _ = fmt.Fprintf(warn, "⚠️  The %s goes on without the lock of the runs of %s on this "+
-			"machine: no run takes a lock of that ID, as a run refuses it (%v)\n", s.subject, of, err)
+		_, _ = fmt.Fprintf(warn, "⚠️  The %s goes on without the lock of the runs of %s %s: no run takes a lock "+
+			"of that ID, as a run refuses it (%v)\n", s.subject, of, resume.UnderThisStateDir(), err)
 		return nil
 	case errors.As(err, &unopenable):
 		return fmt.Errorf("%s: %w", s.refusing, err)
 	}
-	return fmt.Errorf("%s: the lock of the runs of %s on this machine can't be taken, so whether one is going can't "+
+	return fmt.Errorf("%s: the lock of the runs of %s %s can't be taken, so whether one is going can't "+
 		"be told: %w. Check that no cargoship process of upload %s is running, as any user, and run the %s again once "+
-		"that is fixed", s.refusing, of, err, id, s.verb)
+		"that is fixed", s.refusing, of, resume.UnderThisStateDir(), err, id, s.verb)
 }
 
 // deleteLocked is the refusal a dry run of upload uploadID's delete says the
@@ -1387,25 +1390,26 @@ func nestedLocks(allowed bool, touched nestedTouched) []string {
 	return ids
 }
 
-// lockedDeleteError is a delete of upload deleting refused as a run on this
-// machine of an upload whose objects it removes, its own or a nested one,
-// holds the lock of its runs (#3155 review, rounds 3 and 4), or a dataset
-// prune refused as one of a version whose manifest it removes or stores
-// again, or of a nested upload, does (#3186): its scope says which. It
-// unwraps to the lock's
-// *resume.UploadLockedError.
+// lockedDeleteError is a delete of upload deleting refused as a run under
+// this state directory of an upload whose objects it removes, its own or a
+// nested one, holds the lock of its runs (#3155 review, rounds 3 and 4), or
+// a dataset prune refused as one of a version whose manifest it removes or
+// stores again, or of a nested upload, does (#3186): its scope says which.
+// It unwraps to the lock's *resume.UploadLockedError.
 type lockedDeleteError struct {
 	scope lockScope
 	held  *resume.UploadLockedError
 }
 
-// Error names the upload, the run's process and host, as its lock file
-// records them, and the way on.
+// Error names the upload, the state directory whose runs the lock keeps
+// out (#3210), the run's process and host, as its lock file records them,
+// and the way on.
 func (e *lockedDeleteError) Error() string {
-	return fmt.Sprintf("%s: a run of %s on this machine is going, as %s holds the lock of its runs, %s, and what this "+
+	return fmt.Sprintf("%s: a run of %s %s is going, as %s holds the lock of its runs, %s, and what this "+
 		"%s removes is what that run stores, or what the manifest it writes names%s (#3137). Let that run finish, or "+
 		"stop it, and run the %s's dry run again. %s", e.scope.refusing, e.scope.name(e.held.UploadID, true),
-		e.held.Holder(), e.held.Path, e.scope.verb, e.scope.rewrites, e.scope.verb, e.held.StaleLock())
+		e.held.StateDir(), e.held.Holder(), e.held.Path, e.scope.verb, e.scope.rewrites, e.scope.verb,
+		e.held.StaleLock())
 }
 
 // Unwrap returns the lock's refusal.
@@ -4804,12 +4808,22 @@ func listUploadManifestsChecked(ctx context.Context, s3Client *s3.Client, kmsCli
 // by upload ID, the object each manifest was read from, with its ETag.
 func listUploadManifestSources(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string) ([]*manifest.Manifest,
 	[]unreadableManifest, map[string]manifest.ManifestSource, error) {
-	ids, _, err := listUploadIDs(ctx, s3Client, bucket, prefix)
+	manifests, unreadable, sources, _, err := listUploadManifestsAndBackups(ctx, s3Client, kmsClient, bucket, prefix)
+	return manifests, unreadable, sources, err
+}
+
+// listUploadManifestsAndBackups is listUploadManifestSources, and also
+// returns the .pre-compact.bak objects its listing found beside the
+// manifests (listUploadKeys), which a prune names (takeCensus, the #3201
+// review, rounds 2 and 5).
+func listUploadManifestsAndBackups(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket,
+	prefix string) ([]*manifest.Manifest, []unreadableManifest, map[string]manifest.ManifestSource, []listedBackup, error) {
+	ids, _, backups, err := listUploadKeys(ctx, s3Client, bucket, prefix)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	manifests, unreadable, sources := readFinalManifestSources(ctx, s3Client, kmsClient, bucket, prefix, ids)
-	return manifests, dropDataFilesAtManifestKeys(bucket, prefix, manifests, unreadable), sources, nil
+	return manifests, dropDataFilesAtManifestKeys(bucket, prefix, manifests, unreadable), sources, backups, nil
 }
 
 // listUploadIDs returns the IDs of the uploads under prefix that have a final
@@ -4817,6 +4831,23 @@ func listUploadManifestSources(ctx context.Context, s3Client *s3.Client, kmsClie
 // uploads, which resume finishes (#1625). Each is in list order. It lists the
 // locations listUploadManifestsChecked describes.
 func listUploadIDs(ctx context.Context, s3Client *s3.Client, bucket, prefix string) (final, interrupted []string, err error) {
+	final, interrupted, _, err = listUploadKeys(ctx, s3Client, bucket, prefix)
+	return final, interrupted, err
+}
+
+// listedBackup is a .pre-compact.bak a listing of an uploads prefix found
+// (listUploadKeys): its key, the upload whose manifest it is beside, and
+// when it was stored, which is when its compaction began.
+type listedBackup struct {
+	key, id string
+	stored  time.Time
+}
+
+// listUploadKeys is listUploadIDs, and also returns, in list order, the
+// backups a compaction leaves beside a manifest.json.gz (preCompactBackupSuffix)
+// that its listing found, under each of the uploads prefixes.
+func listUploadKeys(ctx context.Context, s3Client *s3.Client, bucket, prefix string) (final, interrupted []string,
+	backups []listedBackup, err error) {
 	seen := make(map[string]bool)
 	partial := make(map[string]bool)
 	var partialOrder []string
@@ -4828,7 +4859,7 @@ func listUploadIDs(ctx context.Context, s3Client *s3.Client, bucket, prefix stri
 		for paginator.HasMorePages() {
 			page, err := paginator.NextPage(ctx)
 			if err != nil {
-				return nil, nil, fmt.Errorf("failed to list uploads: %w", err)
+				return nil, nil, nil, fmt.Errorf("failed to list uploads: %w", err)
 			}
 			for _, obj := range page.Contents {
 				// Only final manifest objects tell us an upload's identity and
@@ -4836,6 +4867,9 @@ func listUploadIDs(ctx context.Context, s3Client *s3.Client, bucket, prefix stri
 				id, name, ok := manifest.UploadIDFromKey(listPrefix, aws.ToString(obj.Key))
 				switch {
 				case !ok:
+				case name == manifest.ManifestFileNameGZ+preCompactBackupSuffix:
+					backups = append(backups, listedBackup{key: aws.ToString(obj.Key), id: id,
+						stored: aws.ToTime(obj.LastModified)})
 				case isFinalManifestName(name) && !seen[id]:
 					seen[id] = true
 					final = append(final, id)
@@ -4851,7 +4885,7 @@ func listUploadIDs(ctx context.Context, s3Client *s3.Client, bucket, prefix stri
 			interrupted = append(interrupted, id)
 		}
 	}
-	return final, interrupted, nil
+	return final, interrupted, backups, nil
 }
 
 // readFinalManifestSources reads the final manifest of each upload in ids,

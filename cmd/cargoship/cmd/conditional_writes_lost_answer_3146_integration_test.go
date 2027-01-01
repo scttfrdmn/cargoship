@@ -90,7 +90,7 @@ func TestPrune_ACompactionAnEarlierAttemptStoredKeepsItsBackup(t *testing.T) {
 				return []*raceStep{anotherCommandStores(t, e, prefix, kept)}
 			},
 			want: []string{"may be compacted", "an earlier one, whose answer was lost, may have stored it, or may yet",
-				"is neither the manifest prune read", "it may be this prune's compaction"},
+				"is neither the manifest prune read", "may be the compaction this prune sent"},
 		},
 		{
 			name: "its GET reads another command's, and its HEAD then finds none",
@@ -102,8 +102,8 @@ func TestPrune_ACompactionAnEarlierAttemptStoredKeepsItsBackup(t *testing.T) {
 				return []*raceStep{other, refuse, none}
 			},
 			want: []string{"may be compacted", "found an object there that isn't the compaction it sent, and then none",
-				"Whether the backup marks a compaction depends on the version's manifest",
-				"it may be this prune's compaction"},
+				"If it matches none of these, the manifest changed since",
+				"may be the compaction this prune sent"},
 			not: []string{"is gone: another command", "No object is at", "the backup marks none: delete it",
 				"is gone, so the backup marks no compaction: delete it", "still answers Not Found"},
 		},
@@ -117,7 +117,7 @@ func TestPrune_ACompactionAnEarlierAttemptStoredKeepsItsBackup(t *testing.T) {
 				return []*raceStep{lost, refuse, denied}
 			},
 			want: []string{"may be compacted", "again, to tell, failed", "so that no attempt the store hasn't answered",
-				"it may be this prune's compaction"},
+				"may be the compaction this prune sent"},
 		},
 	}
 	for i, tc := range tests {

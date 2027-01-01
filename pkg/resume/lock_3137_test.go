@@ -21,7 +21,7 @@ func lockFileOf(t *testing.T, id string) string {
 }
 
 // TestLockUpload_RefusesASecondRun pins #3137's local lock: nothing stopped a
-// second run of an upload on this machine while one ran, and the two stored
+// second run of an upload under this state directory while one ran, and the two stored
 // at the same keys. The second is refused, naming the process that holds the
 // lock, and what to do. Another upload has a lock of its own, and once the
 // lock is released its file is gone and the next run takes it.
@@ -41,8 +41,10 @@ func TestLockUpload_RefusesASecondRun(t *testing.T) {
 	if locked.UploadID != id || locked.PID != os.Getpid() || locked.Path != lockFileOf(t, id) || locked.Started.IsZero() {
 		t.Errorf("locked = %+v, want upload %s, pid %d and path %s", locked, id, os.Getpid(), lockFileOf(t, id))
 	}
+	// #3210: the lock is a file in the state directory, so it keeps out only
+	// the runs under it, those with this home directory; the refusal names it.
 	for _, want := range []string{
-		"upload " + id + " is already running on this machine",
+		"upload " + id + " is already running under this state directory (" + filepath.Dir(lockFileOf(t, id)) + "): ",
 		fmt.Sprintf("another process (pid %d", os.Getpid()),
 		"holds its lock, " + lockFileOf(t, id),
 		"A run that crashed holds no lock",

@@ -4,8 +4,9 @@
 
 - **What this is.** Stage M0 of the formal-assurance epic (#3130), issue #3131. It
   states the properties a model of CargoShip's archival semantics is to specify and
-  the code is to keep. Every claim and decision below is a **proposal** for the
-  maintainer. None is signed off.
+  the code is to keep. Each claim and decision is a **proposal** for the
+  maintainer until its sign-off box is ticked. Signed off on 2026-12-31: D1, D2,
+  D3 (amended) and the profile. The map and the claims are not yet signed off.
 - **Model version: none.** M0 comes before any model. No Lean model is in this
   repository; the proof of concept is imported by #3132 (v0.59.0), and the models
   that would discharge these claims are #3133 (M1–M2) and #3134 (M3). Nothing in
@@ -52,7 +53,9 @@ Each claim has:
   report, exactly as #3131 lists them.
 - **Current state.** One verdict, met / partly met / not met / pending a named
   issue, with the code that supports it, at `file:line`.
-- **Maintainer sign-off: ☐.** Left unticked.
+- **Maintainer sign-off: ☐.** Ticked (☑, dated) once the maintainer signs the
+  claim off. On 2026-12-31 the maintainer signed off D1, D2, D3 (amended) and
+  the profile; the map and the claims are not yet signed off.
 
 ## 2. Definitions
 
@@ -143,7 +146,7 @@ recompute their checksums (`cmd/cargoship/cmd/verify.go:434`).
 
 ## 4. Decisions
 
-### D1. What a "dataset" is (proposal)
+### D1. What a "dataset" is (signed off 2026-12-31)
 
 **Proposal.** A dataset is a finite map from path (section 2) to:
 
@@ -194,9 +197,9 @@ Pending #3209.
 one file in the source. A restore that would write two paths to one name is
 refused before anything is written (CS-12).
 
-Maintainer sign-off: ☐
+Maintainer sign-off: ☑ (2026-12-31)
 
-### D2. What a live source means (proposal)
+### D2. What a live source means (signed off 2026-12-31)
 
 **Proposal.** CargoShip claims per-file stable reads and a listed omission set.
 It claims a whole-tree snapshot only when the operator freezes the source
@@ -241,9 +244,9 @@ externally.
    source, such as a file-system snapshot, or one nothing writes during the run.
    CargoShip doesn't detect whether that holds.
 
-Maintainer sign-off: ☐
+Maintainer sign-off: ☑ (2026-12-31)
 
-### D3. What "success" means (proposal)
+### D3. What "success" means (signed off 2026-12-31)
 
 **Proposal.**
 
@@ -267,7 +270,13 @@ Maintainer sign-off: ☐
    (A-S3-03). "Verified" is what a `verify --deep` or a restore reports
    afterwards (CS-11).
 
-Maintainer sign-off: ☐
+Maintainer sign-off: ☑ (2026-12-31, with the amendment below)
+
+**Amendment (maintainer, 2026-12-31).** A version that is published but
+incomplete, with omissions or a failed post-step, gets its own exit code, 3.
+Exit 1 stays "nothing published": refused, unknown or competing. It ships
+with #3123 in v0.59.0 (#3218). The exit code is still not the commit predicate; it
+now tells a script whether a version exists.
 
 ## 5. The assurance profile
 
@@ -297,7 +306,7 @@ them too.
 | P8 | **A stable environment.** No other principal writes, overwrites or deletes an upload's keys, and no lifecycle rule expires them (A-S3-09). The bucket has versioning and Object Lock off, so a delete removes the object (A-S3-07). The KMS keys stay usable (A-KMS-01). | Not checked by the code; external. `cargoship lifecycle` can install a rule that deletes every object after 2555 days, and says so (`pkg/aws/lifecycle/manager.go:151`, `:225-234`). `cargoship fleet lock-status` rates versioning that is off as Critical and recommends versioning and Object Lock (`pkg/fleet/immutability.go:137-158`). A fleet that follows that advice is outside P (G-12). | (operator obligation) |
 | P9 | **No destructive maintenance concurrent with publication.** No prune, delete or balance of a dataset runs while a version of it is being published. | **Not met.** A version published during a delete or prune is named after the deletes, not prevented (`cmd/cargoship/cmd/removed_needed_3139.go:169-195`; #3139, merged). | #3112, #3134 |
 
-Maintainer sign-off on the profile: ☐
+Maintainer sign-off on the profile: ☑ (2026-12-31)
 
 ### 5.3 Cases the code refuses
 

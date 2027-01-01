@@ -414,7 +414,7 @@ type Pipeline struct {
 	uploadedKeys   []string     // All uploaded S3 keys for cleanup on failure
 	uploadedKeysMu sync.Mutex   // Protects uploadedKeys list
 	uploadIDTaken  bool         // #1436: the final manifest's key was taken by another upload; set and read on Run's goroutine
-	// uploadLocks are the locks of this run's upload's runs on this machine
+	// uploadLocks are the locks of this run's upload's runs under this state directory
 	// (#3137, lockUpload): taken in NewPipeline, released by Close (#3155
 	// review, round 3).
 	uploadLocks []*resume.UploadLock

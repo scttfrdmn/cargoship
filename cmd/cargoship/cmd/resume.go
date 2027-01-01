@@ -468,7 +468,7 @@ Examples:
   cargoship resume clean 20260721-a1b2c3d4e5f60718
 
 State files, typically 10-50 KB, and lock files are in ~/.cargoship/state/.
-It removes an upload's lock file with its state, under its lock, and keeps both while a run here holds it.
+It removes an upload's lock file with its state, under its lock, and keeps both while a run under this state directory holds it.
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var maxAge time.Duration
@@ -566,7 +566,7 @@ func cleanedStatesResult(count int, kind string, err error) error {
 //
 // #3159: before the mark, it takes the lock of the upload's runs
 // (cleanLock, as lock), and releasing it once the state is removed removes
-// the lock file. One a run on this machine holds, or one it can't take,
+// the lock file. One a run under this state directory holds, or one it can't take,
 // keeps the state and the lock file, and is the error. Review, round 2:
 // what it does it decides from a read of the state made holding the lock.
 // From one made before, a run that completed the upload in between had its
@@ -693,7 +693,7 @@ func removedStateOf(id string, state *resume.UploadState) cost.RemovedResumeStat
 //
 // #3159: it takes the lock of the runs of each upload whose state it would
 // remove, before the marks, and holds it until the states are removed;
-// releasing it removes the lock file. One a run on this machine holds keeps
+// releasing it removes the lock file. One a run under this state directory holds keeps
 // the state and the lock file, as such a reservation does, and warn says
 // so; one it can't take does too, and the clean fails as for a state it
 // couldn't remove. Review, round 2: the listing chooses the states, and
@@ -2436,7 +2436,7 @@ func makeProgressBar(percent float64, width int) string {
 // (refuseFloorStates, #3166).
 //
 // #3159: each under the lock of its upload's runs, which it releases once
-// done, which removes the lock file; one a run on this machine holds keeps
+// done, which removes the lock file; one a run under this state directory holds keeps
 // the state and the lock file, and warn says so, as does one it can't take,
 // which fails the clean too (cleanLocks). Review, round 2: each the
 // listing found completed is judged completed again on a read made holding

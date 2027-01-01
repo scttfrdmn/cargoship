@@ -9,7 +9,7 @@ import (
 
 // runClosed runs p on root, and then closes it, as a command closes its
 // pipeline once it is done with the run's upload (#3155 review, round 3): so
-// the lock of the upload's runs on this machine is released, and a later run
+// the lock of the upload's runs under this state directory is released, and a later run
 // of the upload in the test, as a resume, can take it.
 func runClosed(ctx context.Context, p *Pipeline, root string) (*Result, error) {
 	defer func() { _ = p.Close() }()

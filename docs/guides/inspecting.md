@@ -436,8 +436,8 @@ running (compare the backup's LastModified with when the last one ran), the
 version's manifest was a compaction when prune read it, so record on the backup
 that its compaction is checked, as prune does once its check passes, and keep
 it where it is; the warning gives the `aws s3api copy-object` that sets
-`cargoship-compaction: checked` on it, and the check that the manifest still is
-a compaction. Then run prune again. Before it
+`cargoship-compaction: checked` on it, and the check that the manifest is
+still the one prune read. Then run prune again. Before it
 deletes anything, that run checks that every object the kept versions name is
 stored. If it finds an object the compacted version names missing, the
 compaction named an object that another command deleted, such as a `balance` of
@@ -449,28 +449,68 @@ prune compacted while this one ran isn't compacted again.
 
 **What to do with a `.pre-compact.bak`: one rule.** It depends on the version's
 manifest, which every message names. A compaction records no
-`previous_manifest_id` (and, from v0.55.0, a `compaction` record). The
-messages give the check, which needs `jq`:
+`previous_manifest_id` (and, from v0.55.0, a `compaction` record). A backup
+beside a compaction marks it: record on it that its compaction is checked, and
+keep it. A backup beside a manifest that builds on the version before it marks
+nothing: delete it. That is a prune that stopped after storing the backup and
+before storing the compaction, or a backup stored over its compaction, which
+undoes it. While it is there, no prune compacts the version, and a writer that
+can't read its manifests takes the version for compacted. Act only once no
+prune is running, as one leaves its backup there while it compacts.
+
+Prune says what the manifest was when it read it, or that it may be the
+compaction prune sent, and gives the check that the manifest is still that
+object, as it may have changed by the time you act: its ETag, which
 
 ```bash
-(set -o pipefail; aws s3 cp s3://BUCKET/PREFIX/uploads/ID/manifest.json.gz - | gunzip |
-  jq -er 'if (.previous_manifest_id // "") != "" then "BUILDS-ON" elif (.upload_id // "") != "" then "COMPACTION" else error("not a manifest") end')
+aws s3api head-object --bucket BUCKET --key PREFIX/uploads/ID/manifest.json.gz --query ETag --output text
 ```
 
-It prints `COMPACTION` for a compaction and `BUILDS-ON` for a manifest that
-builds on the version before it. No output, an error or a non-zero exit (S3
-refuses the GET, the key is gone, or the object isn't a gzipped manifest)
-means it couldn't check: then neither mark the backup nor delete it. Act only
-once no prune is running, as one leaves its backup there while it compacts. A
-backup beside a compaction (`COMPACTION`) marks it: record on it that its
-compaction is checked, and keep it. A backup beside a manifest that builds on
-the version before it (`BUILDS-ON`) marks nothing: delete it. That is a prune
-that stopped after storing the backup and before storing the compaction, or a
-backup stored over its compaction, which undoes it. While it is there, no
-prune compacts the version, and a writer that can't read its manifests takes
-the version for compacted. Prune says which branch the manifest was in when it
-read it, and gives the check, as the manifest may have changed by the time you
-act; where it couldn't tell, it gives both.
+prints, compared with the value the message names, such as `"0123abcd"`, in
+S3's quotes, or the same value without them, on a store that gives ETags
+without quotes. Prune names it in that form whatever form it read the ETag in:
+a store's listing may give it without the quotes its HEAD gives. For a
+compaction the store gave no ETag for, it is the manifest's SHA-256: a download
+to a file, and the platform's hash of it (`shasum -a 256` on Unix,
+`Get-FileHash -Algorithm SHA256` in PowerShell). If it matches, take its
+branch. If it doesn't, the manifest changed since: neither mark the backup nor delete it,
+and run prune again, which reads the manifest again, and, once it has made its
+plan, names the backup, with what to do with it where the backup stops what that
+prune does. So too if the check can't be made (S3 refuses the read, or
+the key is gone), or where prune couldn't tell. Where the store gave no ETag
+for the manifest prune read, nothing tells that it is still that object, and
+the message takes no branch.
+
+A prune, and its dry run, once it has made its plan, names each
+`.pre-compact.bak` its listing finds, at `PREFIX/uploads/ID/` or at
+`PREFIX//uploads/ID/`, in an `ℹ️` note on stderr once it is done. A prune
+refused before it has made its plan names none. The note is information. It names what the backup is and what
+it is beside: its key and LastModified, the version it is beside, by upload ID
+(one the prune's plan removes, or one of another dataset, says so), and the
+manifest of that version prune read, with its ETag, or that S3 gave none, and
+whether it recorded a `previous_manifest_id`. It asks for nothing, and doesn't
+change the exit code. A backup that records that its compaction is checked
+isn't named, nor one another message of the prune names: a backup that blocks
+the prune is reported by the message that says so, with what to do with it.
+Before v0.58.0 prune named a backup only where it kept a version or stopped a
+compaction, so one beside a version it kept and didn't compact was never named
+again.
+
+Each check is a plain command, quoted for the platform's shell, that runs as
+it is in a POSIX shell and in PowerShell. Before v0.58.0 the check read the
+manifest's content with `aws s3 cp … - | gunzip | jq …`, a pipe PowerShell
+doesn't run, which needs `gunzip` and `jq`
+([#3162](https://github.com/scttfrdmn/cargoship/issues/3162)). Whether the
+manifest is a compaction is what prune read of it; what you check is only that
+the manifest is still that object.
+
+A `prune --dry-run` that finds a backup at the key the prune stores its own at,
+beside a version the prune would compact, says so, with the same rule, and
+exits `1`, as the prune does: the prune stores its own backup only where there
+is none, and stops on that one.
+Before v0.58.0 the dry run didn't look, and exited `0`. Both say first not to
+act on the backup while another prune of the dataset may be running, as it may
+be the one that prune stored, which its undo reads.
 
 Before v0.55.0 that advice, and that of the errors of a compaction prune can't
 check or undo, was to copy the backup elsewhere and delete it. A compaction

@@ -31,5 +31,6 @@ func TestCompactionUnchecked_GivesTheCompactionsSHA256WithoutAnETag(t *testing.T
 
 	sent.ETag = `"abc"`
 	err = compactionUnchecked("u1", "run-1", "bk", "p/uploads/u1/manifest.json.gz"+preCompactBackupSuffix, sent, errors.New("cause"))
-	assert.Contains(t, err.Error(), `its ETag is "abc" (`+"`aws s3api head-object --bucket bk --key p/uploads/u1/manifest.json.gz`)")
+	assert.Contains(t, err.Error(), "read its ETag (`aws s3api head-object --bucket bk --key p/uploads/u1/manifest.json.gz "+
+		`--query ETag --output text`+"`), and compare it to \"abc\"")
 }
