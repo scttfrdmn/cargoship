@@ -283,7 +283,8 @@ func TestDownload_JudgesOnlyTheKeysTheRestoreRetrieved_3185(t *testing.T) {
 			if tc.s3.err != nil {
 				retried = int64(len(reads))
 			}
-			assert.Equal(t, retried, filesReading(se, reads, nil, judged.unchecked), "a retry reads only files it writes")
+			retryable, _ := retryableFiles(se, reads, nil, judged.unchecked)
+			assert.Equal(t, retried, retryable, "a retry reads only files it writes")
 		})
 	}
 }
@@ -349,7 +350,7 @@ func TestDownload_StaysReadyWhenOnlyItsUncheckedReadsFail_3185(t *testing.T) {
 			judged := judgeDownload(context.Background(), io.Discard,
 				s3pkg.NewGlacierRestorer(&headsS3{err: errors.New("cargoship-test 3185: HEAD refused")}, 0), guard, "b", job, keys)
 			require.ElementsMatch(t, retrieved, judged.unchecked, "each chunk the restore retrieved, the older name's too")
-			retryable := filesReading(se, reads, nil, judged.unchecked)
+			retryable, _ := retryableFiles(se, reads, nil, judged.unchecked)
 			require.Equal(t, int64(21), retryable, "the files the download writes: not the older name")
 			stats, err := se.SetKeptTargets(skipped).BatchRestore(context.Background(), targets, dest)
 			require.NoError(t, err)
@@ -358,6 +359,92 @@ func TestDownload_StaysReadyWhenOnlyItsUncheckedReadsFail_3185(t *testing.T) {
 			require.Positive(t, stats.FailedUnnamed(len(stats.Errors)), "more failed than the reasons kept")
 			assert.Equal(t, tc.ready, downloadStaysReady(stats, judged, retryable, nil),
 				"the job stays ready only where each file failed as a read the download withheld")
+		})
+	}
+}
+
+// TestDownload_AMergedFileItDoesntWriteIsNoRetry_3185 pins round 5 of #3185:
+// n, the files a download fails that a retry can restore, is one set, of
+// the files it writes. Round 4 added to it every merged file, those a prune
+// before v0.52.0 merged into the version, which the download refuses unread
+// (CompactedRootRefused, #2689 review round 12, 2), taken of every target.
+// A merged file the download doesn't write, here the older name of a
+// case-only rename that --newest-name-wins supersedes, doesn't fail, so it
+// gave n one file of slack: a real failure past the reasons a RestoreStats
+// keeps fitted in it, and the job stayed ready on every download.
+//
+// The 20 reasons kept are of files --skip-existing kept, gone by the time
+// they would be read (#2475), which fail in the order of the targets,
+// before any read. So the real failure, a file the manifest records no
+// object for (#3163), the target after them, is past the reasons kept,
+// whatever order the 21 reads the download withholds fail in. The merged
+// file is given as CompactedRootRefused gives one: BatchRestore supersedes
+// it before it would refuse it, so the restore's counts are those of a
+// merged file.
+func TestDownload_AMergedFileItDoesntWriteIsNoRetry_3185(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		real  bool // a real failure past the reasons kept
+		ready bool
+	}{
+		{name: "and a real failure past the reasons kept", real: true},
+		{name: "and no other failure", ready: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var extra []manifest.FileEntry
+			var gone []string
+			for i := range 20 {
+				name := fmt.Sprintf("g%02d.bin", i)
+				extra = append(extra, manifest.FileEntry{Path: "/src/" + name, Size: 1, S3Key: "uploads/v2/" + name})
+				gone = append(gone, name)
+			}
+			if tc.real {
+				extra = append(extra, manifest.FileEntry{Path: "/src/gone.txt", Size: 1}) // no object
+			}
+			m, targets := caseRenameWide3185(20, extra...)
+			dest := t.TempDir()
+			for _, name := range gone {
+				require.NoError(t, os.WriteFile(filepath.Join(dest, name), []byte("cargoship-test 3185"), 0o600))
+			}
+			guard := manifest.NewManifestStorageGuard(nil, "b", "", "v2").FailReads() // as the download's
+			se := manifest.NewSelectiveExtractor(m, guard, 0).SetBucket("b").SetNewestNameWins(true).
+				SetExisting(manifest.ExistingSkip).
+				SetDestinationProbes(func(*os.Root) (bool, error) { return true, nil }, // case ignored
+					func(*os.Root) (bool, error) { return false, nil })
+			merged := []manifest.RefusedTarget{{Target: older3185, Path: older3185,
+				Err: fmt.Errorf("%s: cargoship-test 3185: merged, and its read couldn't tell it is the dataset's", older3185)}}
+			retrieved := se.ChunkKeysForPaths(se.RetrievedTargets(targets, dest))
+			job := &restore.Job{ID: "j3185", ChunkKeys: retrieved, ReadClasses: map[string]string{}}
+			for _, k := range retrieved {
+				job.ReadClasses[k] = string(s3types.StorageClassStandard)
+			}
+
+			skipped, keys, written := downloadReads(se, targets, dest, merged)
+			require.Len(t, skipped, 20, "the files --skip-existing keeps")
+			judged := judgeDownload(context.Background(), io.Discard,
+				s3pkg.NewGlacierRestorer(&headsS3{err: errors.New("cargoship-test 3185: HEAD refused")}, 0), guard, "b", job, keys)
+			require.Len(t, judged.unchecked, 21, "the newer name's chunk and the 20 objects, not the merged file's")
+			retryable, refused := retryableFiles(se, written, merged, judged.unchecked)
+			require.Equal(t, int64(21), retryable, "the files it writes that read an unchecked object")
+			assert.Empty(t, refused, "the merged file isn't one it writes")
+			for _, name := range gone {
+				require.NoError(t, os.Remove(filepath.Join(dest, name))) // gone by the time they would be read
+			}
+			stats, err := se.SetKeptTargets(skipped).BatchRestore(context.Background(), targets, dest)
+			require.NoError(t, err)
+			require.Equal(t, int64(1), stats.Superseded, "the merged file, not written")
+			require.Equal(t, int64(20), stats.KeptGone)
+			failed := int64(20 + 21)
+			if tc.real {
+				failed++
+			}
+			require.Equal(t, failed, stats.Failed, "%v", stats.Errors)
+			require.Len(t, stats.Errors, 20)
+			for _, r := range stats.Errors {
+				require.Contains(t, r, manifest.ErrKeptGone.Error(), "the reasons kept are of the files gone")
+			}
+			assert.Equal(t, tc.ready, downloadStaysReady(stats, judged, retryable, refused),
+				"the job stays ready only where each file failed as one a retry can restore")
 		})
 	}
 }

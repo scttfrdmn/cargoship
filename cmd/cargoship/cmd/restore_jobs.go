@@ -716,25 +716,41 @@ func judgeDownload(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, 
 // or merged refuses, need (keysPast). The download HEADs, judges and counts
 // those and no other, and reads some of them. They were the chunks of every
 // target but those, so a superseded name's the restore didn't retrieve was
-// HEADed, and listed as a read the restore didn't price. reads are the
-// targets it writes (WrittenTargets), but merged's: those whose files fail
-// when their reads do (filesReading), which no superseded name is among.
-// Round 4: so onlyUnchecked compares the files that failed with those alone.
+// HEADed, and listed as a read the restore didn't price. written are the
+// targets it writes (WrittenTargets), which no superseded name is among: the
+// one set n, the files it may fail that a retry can restore, is of them
+// (retryableFiles, round 5).
 func downloadReads(se restoreTargets, targets []string, dir string, merged []manifest.RefusedTarget) (skipped, keys,
-	reads []string) {
+	written []string) {
 	se.ProbeDestination(targets, dir)
 	skipped = se.SkippedTargets(targets, dir)
 	keys = keysPast(se, se.RetrievedTargets(targets, dir), merged, skipped)
-	refused := make(map[string]bool, len(merged))
-	for _, r := range merged {
-		refused[r.Target] = true
+	return skipped, keys, se.WrittenTargets(targets, dir)
+}
+
+// retryableFiles is how many of written, the files a download writes
+// (downloadReads), it fails however its reads go, and a retry can restore
+// (#3185 round 5): each of merged among them, which it refuses unread (#2689
+// review round 12, 2), and each other that reads one of unchecked, the
+// objects it couldn't check first (filesReading). refused is those of
+// merged. The rest of merged are files it doesn't write, superseded, a copy
+// left out, or kept by --skip-existing, none of which fails: round 4 counted
+// each of them in n, so a real failure past the reasons kept fitted in their
+// slack, and the job stayed ready on every download.
+func retryableFiles(se restoreTargets, written []string, merged []manifest.RefusedTarget, unchecked []string) (int64,
+	[]manifest.RefusedTarget) {
+	writes := make(map[string]bool, len(written))
+	for _, t := range written {
+		writes[t] = true
 	}
-	for _, t := range se.WrittenTargets(targets, dir) {
-		if !refused[t] {
-			reads = append(reads, t)
+	var refused []manifest.RefusedTarget
+	var names []string
+	for _, r := range merged {
+		if writes[r.Target] {
+			refused, names = append(refused, r), append(names, r.Target)
 		}
 	}
-	return skipped, keys, reads
+	return filesReading(se, written, names, unchecked) + int64(len(refused)), refused
 }
 
 // filesReading is how many of targets, but those in skipped, a download
@@ -771,8 +787,9 @@ func filesReading(se restoreTargets, targets, skipped, keys []string) int64 {
 // 3's N2). n counts, and a reason may be, a file --skip-existing kept that
 // was gone by the time it would be read too (manifest.ErrKeptGone, #2475).
 //
-// n counts only files the download writes (downloadReads), so Failed is
-// compared with it alone (#3185 round 4). A file a newer name supersedes, or
+// n is of the files the download writes (retryableFiles), and those
+// --skip-existing kept that failed as gone (downloadStaysReady), so Failed
+// is compared with it alone (#3185 round 4). A file a newer name supersedes, or
 // a copy left out (#1972), is neither in n nor failed. Before, n counted
 // them, so they were added to Failed past the reasons kept (#2465 review,
 // round 4's N1); once n no longer counted them, a download whose only
@@ -802,14 +819,22 @@ func onlyUncheckedOr(stats *manifest.RestoreStats, n int64, refused map[string]b
 
 // downloadStaysReady reports whether a download whose files failed leaves
 // its job ready, to be downloaded again, rather than failed: each failed as
-// a read of an object it couldn't check first (judged.unchecked), of the
-// retryable files it writes that read one (filesReading), as a file
+// a read of an object it couldn't check first (judged.unchecked), as a file
 // --skip-existing kept that was gone by then (#2475), or as a merged file it
-// refused (#2689 review round 12, 2).
+// refused (#2689 review round 12, 2), of merged, those it writes.
+//
+// n, which onlyUnchecked compares Failed with, is one set (#3185 round 5):
+// retryable, of the files the download writes, the merged ones and those
+// that read an unchecked object (retryableFiles), and stats.KeptGone, the
+// files it kept that failed as gone. Each fails whenever the download runs,
+// and no file is in two of them. Failed counts each file that failed once,
+// of any target, so a failure of none of them, past the reasons kept, is
+// one more than n. It added all of merged, a merged file the download
+// doesn't write among them, which doesn't fail.
 func downloadStaysReady(stats *manifest.RestoreStats, judged downloadJudgement, retryable int64,
 	merged []manifest.RefusedTarget) bool {
 	return (len(judged.unchecked) > 0 || stats.KeptGone > 0 || len(merged) > 0) &&
-		onlyUncheckedOr(stats, retryable+stats.KeptGone+int64(len(merged)), refusalTexts(merged))
+		onlyUncheckedOr(stats, retryable+stats.KeptGone, refusalTexts(merged))
 }
 
 // refusalTexts is the text of each refusal of refused, as RestoreStats
@@ -1265,10 +1290,10 @@ again once the destination can be written, or to another destination with
 				// sends no request. #2475: BatchRestore keeps those files,
 				// and reads none of them: one gone while the HEADs ran
 				// fails, unread, as its object may not have been judged.
-				skipped, keys, reads := downloadReads(se, targets, job.OutputDir, merged)
+				skipped, keys, written := downloadReads(se, targets, job.OutputDir, merged)
 				judged = judgeDownload(ctx, termsafe.Stdout(), chunkRestorer(s3Client, job.RestoreDays, se, storage), storage, bucket,
 					job, keys)
-				retryable = filesReading(se, reads, nil, judged.unchecked)
+				retryable, merged = retryableFiles(se, written, merged, judged.unchecked) // merged: those it writes
 				stats, err = se.SetKeptTargets(skipped).BatchRestore(ctx, targets, job.OutputDir)
 				signals.read(stats)
 			}
