@@ -283,8 +283,7 @@ func TestDownload_JudgesOnlyTheKeysTheRestoreRetrieved_3185(t *testing.T) {
 			if tc.s3.err != nil {
 				retried = int64(len(reads))
 			}
-			retryable, _ := retryableFiles(se, reads, nil, judged.unchecked)
-			assert.Equal(t, retried, retryable, "a retry reads only files it writes")
+			assert.Equal(t, retried, uncheckedFiles(se, reads, nil, judged.unchecked), "a retry reads only files it writes")
 		})
 	}
 }
@@ -350,7 +349,7 @@ func TestDownload_StaysReadyWhenOnlyItsUncheckedReadsFail_3185(t *testing.T) {
 			judged := judgeDownload(context.Background(), io.Discard,
 				s3pkg.NewGlacierRestorer(&headsS3{err: errors.New("cargoship-test 3185: HEAD refused")}, 0), guard, "b", job, keys)
 			require.ElementsMatch(t, retrieved, judged.unchecked, "each chunk the restore retrieved, the older name's too")
-			retryable, _ := retryableFiles(se, reads, nil, judged.unchecked)
+			retryable := uncheckedFiles(se, reads, nil, judged.unchecked)
 			require.Equal(t, int64(21), retryable, "the files the download writes: not the older name")
 			stats, err := se.SetKeptTargets(skipped).BatchRestore(context.Background(), targets, dest)
 			require.NoError(t, err)
@@ -424,9 +423,8 @@ func TestDownload_AMergedFileItDoesntWriteIsNoRetry_3185(t *testing.T) {
 			judged := judgeDownload(context.Background(), io.Discard,
 				s3pkg.NewGlacierRestorer(&headsS3{err: errors.New("cargoship-test 3185: HEAD refused")}, 0), guard, "b", job, keys)
 			require.Len(t, judged.unchecked, 21, "the newer name's chunk and the 20 objects, not the merged file's")
-			retryable, refused := retryableFiles(se, written, merged, judged.unchecked)
+			retryable := uncheckedFiles(se, written, merged, judged.unchecked)
 			require.Equal(t, int64(21), retryable, "the files it writes that read an unchecked object")
-			assert.Empty(t, refused, "the merged file isn't one it writes")
 			for _, name := range gone {
 				require.NoError(t, os.Remove(filepath.Join(dest, name))) // gone by the time they would be read
 			}
@@ -443,7 +441,8 @@ func TestDownload_AMergedFileItDoesntWriteIsNoRetry_3185(t *testing.T) {
 			for _, r := range stats.Errors {
 				require.Contains(t, r, manifest.ErrKeptGone.Error(), "the reasons kept are of the files gone")
 			}
-			assert.Equal(t, tc.ready, downloadStaysReady(stats, judged, retryable, refused),
+			require.Zero(t, stats.MergedRefused, "superseded, the merged file isn't refused")
+			assert.Equal(t, tc.ready, downloadStaysReady(stats, judged, retryable, merged),
 				"the job stays ready only where each file failed as one a retry can restore")
 		})
 	}
