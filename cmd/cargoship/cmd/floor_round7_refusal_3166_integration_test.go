@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
+	"github.com/scttfrdmn/cargoship/pkg/fleet"
 )
 
 // TestDashFleet_AHeartbeatTheFloorRefusedIsShownInFull pins #3166 review
@@ -22,6 +23,6 @@ func TestDashFleet_AHeartbeatTheFloorRefusedIsShownInFull(t *testing.T) {
 	ws, err := dashFleet{client: e.s3, bucket: e.bucket, prefix: "nas"}.ListWriters(context.Background())
 	require.NoError(t, err)
 	w := dashWriter3166(t, ws, "old")
-	assert.Contains(t, w.Refusal, "heartbeat s3://"+e.bucket+"/"+key+": "+floor.Message+"; upgrade writer old's "+
-		"agent to v0.58.0 or later, and its next heartbeat carries the floor")
+	require.Error(t, w.Refusal)
+	assert.Equal(t, "heartbeat s3://"+e.bucket+"/"+key+": "+floor.Message+"; "+fleet.HeartbeatWayOn, w.Refusal.Error())
 }

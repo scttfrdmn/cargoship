@@ -91,28 +91,3 @@ func TestKey(t *testing.T) {
 		t.Errorf("Feature = %q, want floor-%s", Feature, Mark)
 	}
 }
-
-// TestUnnamedManifests pins what a summary adds after its count of the
-// manifests it doesn't name, for those of them a release before v0.58.0
-// wrote (#3166 review round 7): the fact and the manifest's way on, once,
-// and nothing when there are none.
-func TestUnnamedManifests(t *testing.T) {
-	for _, tc := range []struct {
-		below, more int
-		want        string
-	}{
-		{0, 3, ""},
-		{1, 1, ", which a release before v0.58.0 wrote: " + ManifestWayOn},
-		{3, 3, ", each written by a release before v0.58.0: for each, " + ManifestWayOn},
-		{1, 4, ", 1 of them written by a release before v0.58.0: for that one, " + ManifestWayOn},
-		{2, 4, ", 2 of them written by a release before v0.58.0: for each of those, " + ManifestWayOn},
-	} {
-		got := UnnamedManifests(tc.below, tc.more)
-		if got != tc.want {
-			t.Errorf("UnnamedManifests(%d, %d) = %q, want %q", tc.below, tc.more, got, tc.want)
-		}
-		if tc.below > 0 && strings.Count(got, ManifestWayOn) != 1 {
-			t.Errorf("UnnamedManifests(%d, %d) = %q: the way on, once", tc.below, tc.more, got)
-		}
-	}
-}

@@ -226,8 +226,7 @@ func TestDelete_WarnsOfAHeartbeatTheFloorRefusesByTheFloor(t *testing.T) {
 		// #3166 review round 6: the fact, then the way on from a heartbeat,
 		// once, and no manifest's, to upload it again.
 		{"v0.57.0's heartbeat", `{"writer_id":"w1","host":"h"}`, floor.ErrBelow,
-			[]string{object + "written by a release before v0.58.0; upgrade writer w1's agent to v0.58.0 or later, and " +
-				"its next heartbeat carries the floor\n"}, []string{"upgrade cargoship", "upload it again"}},
+			[]string{object + "written by a release before v0.58.0; " + fleet.HeartbeatWayOn + "\n"}, []string{"upgrade cargoship", "upload it again"}},
 		{"a later release's heartbeat", `{"format_floor":"` + laterMark + `","writer_id":"w1","host":"h"}`,
 			floor.ErrNewer, []string{object + `its format_floor is "` + laterMark + `"`, "upgrade cargoship to read it"},
 			[]string{"agent"}},

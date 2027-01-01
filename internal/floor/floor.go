@@ -59,8 +59,13 @@ const ManifestWayOn = "restore it with that release's signed binary (still downl
 var ErrBelow = errors.New(Message)
 
 // ErrNewer is the error, wrapped, of what carries a marker other than this
-// release's: a later release's floor, which this release doesn't read.
-var ErrNewer = errors.New("written by a later release than this one; upgrade cargoship to read it")
+// release's: a later release's floor, which this release doesn't read. Its
+// text is the fact alone; Check adds the way on from it, NewerWayOn (#3166
+// review round 8).
+var ErrNewer = errors.New("written by a later release than this one")
+
+// NewerWayOn is the way on from what a later release wrote: to upgrade.
+const NewerWayOn = "upgrade cargoship to read it"
 
 // maxShownMark bounds how much of an untrusted marker an error repeats.
 const maxShownMark = 32
@@ -75,29 +80,7 @@ func Refusal(what string) error {
 // from it (ManifestWayOn). Every refusal of a manifest without the marker
 // is one, the envelope of an encrypted one included, and no other is.
 func ManifestRefusal(what string) error {
-	return fmt.Errorf("%w; %s", Refusal(what), ManifestWayOn)
-}
-
-// UnnamedManifests is what a summary that names some of the unreadable
-// manifests it counts, and counts the rest, more of them, as "and <more>
-// more", adds after that count for below of the rest, the ones the floor
-// refused as a release before v0.58.0 wrote them: the fact and the way on
-// from them, once (#3166 review round 7). A refusal left out of a summary
-// took its way on with it, so a summary of six, whose sixth was such a
-// manifest, gave none. It is "" when below is 0.
-func UnnamedManifests(below, more int) string {
-	switch {
-	case below <= 0:
-		return ""
-	case below == 1 && more == 1:
-		return ", which a release before " + Release + " wrote: " + ManifestWayOn
-	case below == more:
-		return ", each written by a release before " + Release + ": for each, " + ManifestWayOn
-	case below == 1:
-		return ", 1 of them written by a release before " + Release + ": for that one, " + ManifestWayOn
-	}
-	return fmt.Sprintf(", %d of them written by a release before %s: for each of those, %s", below, Release,
-		ManifestWayOn)
+	return WithWay(Refusal(what), ManifestWayOn)
 }
 
 // Check returns nil when mark, the marker what records, is Mark. It returns
@@ -113,7 +96,8 @@ func Check(what, mark string) error {
 	if len(mark) > maxShownMark {
 		mark = mark[:maxShownMark] + "…"
 	}
-	return fmt.Errorf("%s: its %s is %s, not %q: %w", what, Key, strconv.Quote(mark), Mark, ErrNewer)
+	return WithWay(fmt.Errorf("%s: its %s is %s, not %q: %w", what, Key, strconv.Quote(mark), Mark, ErrNewer),
+		NewerWayOn)
 }
 
 // header is what CheckJSON decodes: Key's field alone.

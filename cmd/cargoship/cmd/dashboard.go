@@ -236,6 +236,10 @@ func (d dashFleet) ListWriters(ctx context.Context) ([]tui.WriterSummary, error)
 			out = append(out, unreadableWriterSummary(id, rerr))
 		}
 	}
+	// #3166 review round 8: by writer ID, so the rows, and the refusals
+	// under them, keep their order from one refresh to the next; those of
+	// unreadable came in a map's order.
+	slices.SortStableFunc(out, func(a, b tui.WriterSummary) int { return strings.Compare(a.WriterID, b.WriterID) })
 	return out, nil
 }
 
@@ -243,16 +247,16 @@ func (d dashFleet) ListWriters(ctx context.Context) ([]tui.WriterSummary, error)
 // heartbeat couldn't be read, rerr. #3166 review round 7: one the format
 // floor refused was read, and is refused for what wrote it, so its Status
 // says so, with the way on, in the width of the column, and the refusal,
-// which names the heartbeat and the floor, is shown in full under the table
+// which names the heartbeat and the floor, is shown under the table
 // (tui.WriterSummary.Refusal). The cell cut "heartbeat unreadable: " and
 // the refusal to the column's width, which left out the floor and the way
 // on.
 func unreadableWriterSummary(id string, rerr error) tui.WriterSummary {
 	switch {
 	case errors.Is(rerr, floor.ErrNewer):
-		return tui.WriterSummary{WriterID: id, LastError: "floor: upgrade cargoship", Refusal: rerr.Error()}
+		return tui.WriterSummary{WriterID: id, LastError: "floor: upgrade cargoship", Refusal: rerr}
 	case errors.Is(rerr, floor.ErrBelow):
-		return tui.WriterSummary{WriterID: id, LastError: "floor: upgrade its agent", Refusal: rerr.Error()}
+		return tui.WriterSummary{WriterID: id, LastError: "floor: upgrade its agent", Refusal: rerr}
 	}
 	return tui.WriterSummary{WriterID: id, LastError: "heartbeat unreadable: " + rerr.Error()}
 }

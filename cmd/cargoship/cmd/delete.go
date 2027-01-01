@@ -3438,19 +3438,24 @@ type unreadableManifest struct {
 // unreadableSummaryFor names up to five unreadable uploads with their errors,
 // each upload's ID and error as termsafe.LineFor writes them to w, so one
 // read from a listing or a manifest stays on the line that names it (#3054,
-// #3071). #3166 review round 7: it counts the rest with the way on from
-// those the format floor refused as a release before v0.58.0 wrote them
-// (floor.UnnamedManifests), which the error of each one named gives.
+// #3071), and counts the rest. #3166 review round 8, rule F: it states each
+// way on from the format floor's refusals of them once (floor.List): one
+// that more than one of them gives, or one an upload it counts gives, after
+// them.
 func unreadableSummaryFor(w io.Writer, u []unreadableManifest) string {
-	var parts []string
+	errs := make([]error, len(u))
 	for i, m := range u {
-		if i == 5 {
-			parts = append(parts, fmt.Sprintf("and %d more", len(u)-5)+floor.UnnamedManifests(belowFloor(u[5:]), len(u)-5))
-			break
-		}
-		parts = append(parts, fmt.Sprintf("%s (%s)", termsafe.LineFor(w, m.UploadID), termsafe.LineFor(w, fmt.Sprint(m.Err))))
+		errs[i] = m.Err
 	}
-	return strings.Join(parts, "; ")
+	named, after := floor.List(errs, 5)
+	parts := make([]string, 0, len(named)+1+len(after))
+	for i, text := range named {
+		parts = append(parts, fmt.Sprintf("%s (%s)", termsafe.LineFor(w, u[i].UploadID), termsafe.LineFor(w, text)))
+	}
+	if n := len(u) - len(named); n > 0 {
+		parts = append(parts, fmt.Sprintf("and %d more", n))
+	}
+	return strings.Join(append(parts, after...), "; ")
 }
 
 // belowFloor counts the manifests of u the format floor refused as a release

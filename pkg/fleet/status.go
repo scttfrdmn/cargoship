@@ -43,15 +43,22 @@ func (e *UnreadableHeartbeatsError) Error() string {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	parts := make([]string, 0, len(ids))
-	for _, id := range ids {
-		parts = append(parts, fmt.Sprintf("%s: %v", id, e.Writers[id]))
+	errs := make([]error, len(ids))
+	for i, id := range ids {
+		errs[i] = e.Writers[id]
+	}
+	// #3166 review round 8, rule F: each way on once (floor.List).
+	named, after := floor.List(errs, len(errs))
+	parts := make([]string, 0, len(ids)+len(after))
+	for i, text := range named {
+		parts = append(parts, fmt.Sprintf("%s: %s", ids[i], text))
 	}
 	hint := " (a fleet with a KMS key needs kms:Decrypt on it to read them)"
 	if e.floorOnly() {
 		hint = "" // #3166: each was read, and is refused for what wrote it
 	}
-	return fmt.Sprintf("could not read the heartbeat of %d writer(s)%s: %s", len(ids), hint, strings.Join(parts, "; "))
+	return fmt.Sprintf("could not read the heartbeat of %d writer(s)%s: %s", len(ids), hint,
+		strings.Join(append(parts, after...), "; "))
 }
 
 // floorOnly reports whether every heartbeat e names was refused by the
@@ -65,22 +72,31 @@ func (e *UnreadableHeartbeatsError) floorOnly() bool {
 	return len(e.Writers) > 0
 }
 
-// heartbeatFloorRefusal is err, the read of writer writerID's heartbeat,
-// when the format floor refused it (#3166), with the way on from it; nil when
-// the floor didn't refuse it. err names the heartbeat's object. #3166 review
+// HeartbeatWayOn is the way on from a heartbeat an agent before v0.58.0
+// wrote, which the format floor refused (#3166): it goes once its writer's
+// agent is upgraded, as the next heartbeat it writes carries the floor.
+// #3166 review round 8, rule F: it named the writer, so a list of the
+// heartbeats of many writers gave the one way on once for each; it is the
+// same for every writer, and a list states it once (floor.List), each
+// heartbeat, which its writer's key names, without it.
+const HeartbeatWayOn = "upgrade its writer's agent to " + floor.Release + " or later, and the next heartbeat it " +
+	"writes carries the floor"
+
+// heartbeatFloorRefusal is err, the read of a writer's heartbeat, when the
+// format floor refused it (#3166), with the way on from it; nil when the
+// floor didn't refuse it. err names the heartbeat's object. #3166 review
 // round 5: one an agent before v0.58.0 wrote (floor.ErrBelow) goes once that
-// writer's agent is upgraded, as its next heartbeat carries the floor; the
-// floor's message alone said to restore it and upload it again. One a later
-// release's agent wrote (floor.ErrNewer) says to upgrade cargoship, as err
-// does. Every command that reads a heartbeat (ReadWriterStatus,
-// ListWriterStatuses) names one so.
-func heartbeatFloorRefusal(writerID string, err error) error {
+// writer's agent is upgraded (HeartbeatWayOn); the floor's message alone
+// said to restore it and upload it again. One a later release's agent wrote
+// (floor.ErrNewer) says to upgrade cargoship, as err does. Every command
+// that reads a heartbeat (ReadWriterStatus, ListWriterStatuses) names one
+// so.
+func heartbeatFloorRefusal(err error) error {
 	switch {
 	case errors.Is(err, floor.ErrNewer):
 		return err
 	case errors.Is(err, floor.ErrBelow):
-		return fmt.Errorf("%w; upgrade writer %s's agent to %s or later, and its next heartbeat carries the floor",
-			err, writerID, floor.Release)
+		return floor.WithWay(err, HeartbeatWayOn)
 	}
 	return nil
 }
@@ -638,7 +654,7 @@ func getWriterStatus(ctx context.Context, api s3ReadAPI, bucket, writerPrefix st
 	// Review round 5: with the way on from it (heartbeatFloorRefusal), which
 	// every reader of it gives.
 	if err := floor.CheckJSON("heartbeat s3://"+bucket+"/"+StatusKey(writerPrefix), data); err != nil {
-		if refused := heartbeatFloorRefusal(path.Base(writerPrefix), err); refused != nil {
+		if refused := heartbeatFloorRefusal(err); refused != nil {
 			return WriterStatus{}, refused
 		}
 		return WriterStatus{}, err

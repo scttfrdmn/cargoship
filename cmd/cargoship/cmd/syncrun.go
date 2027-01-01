@@ -4748,7 +4748,7 @@ func refusedCacheRecords(p syncRunParams) error {
 	if len(refused) == 0 {
 		return nil
 	}
-	return cacheFloorRefusal(p, errors.Join(refused...))
+	return cacheFloorRefusal(p, floor.Join(refused...)) // #3166 review round 8: each way on once
 }
 
 // cacheFloorRefusal is the refusal of p's cycle for err, the format floor's
@@ -4759,10 +4759,11 @@ func refusedCacheRecords(p syncRunParams) error {
 // release before v0.58.0 wrote (floor.ErrBelow), it is to move them aside,
 // and then to write a full version with `cargoship sync --force`.
 //
-// #3166 review round 7: each way on is for the records it is for, named by
-// what wrote them, once. A join that held a later release's record as well
-// gave none for the others, and neither did a store it didn't know the
-// directory of.
+// #3166 review round 7: a join that held a later release's record as well
+// gave no way on for the others, and neither did a store it didn't know the
+// directory of. Round 8, rule F: each record's refusal gives its way on,
+// once (floor.Join), and a later release's is to upgrade; this adds only
+// the cycle's steps, after it.
 func cacheFloorRefusal(p syncRunParams, err error) error {
 	refused := fmt.Errorf("can't use the manifest cache's records for s3://%s/%s: %w", p.bucket, p.prefix, err)
 	var below, newer int // what wrote each record err joins
@@ -4786,12 +4787,12 @@ func cacheFloorRefusal(p syncRunParams, err error) error {
 		return fmt.Errorf("%w. To go on with this release, move each file named here out of %s; then %s", refused,
 			dir, force)
 	}
-	them := plural(newer, "it", "them")
-	return fmt.Errorf("%w. To go on, for the %s named here as written by a later release than this one: upgrade "+
-		"cargoship, which reads %s; nothing here moves or writes over %s. For the %s named as written by a release "+
-		"before %s, which no later release reads either: move %s out of %s; then %s", refused,
-		plural(newer, "file", "files"), them, them, plural(below, "file", "files"), floor.Release,
-		plural(below, "it", "each"), dir, force)
+	// #3166 review round 8: a later release's record refuses every cycle
+	// of this release, --force too, until cargoship is upgraded, as its
+	// refusal says. The step for the others comes after that.
+	return fmt.Errorf("%w. After upgrading, move the %s named here as written by a release before %s, which no "+
+		"later release reads either, out of %s; then %s", refused, plural(below, "file", "files"), floor.Release, dir,
+		force)
 }
 
 // refusedCacheEntry is the refusal of p's manifest cache entry that one of

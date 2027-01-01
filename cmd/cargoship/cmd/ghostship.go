@@ -707,7 +707,7 @@ const fleetConfigFileWayOn = "add the top-level line `" + floor.Key + ": " + flo
 // release's says to upgrade, as err does.
 func fleetConfigFloorRefusal(err error, way string) error {
 	if errors.Is(err, floor.ErrBelow) {
-		return fmt.Errorf("%w; %s", err, way)
+		return floor.WithWay(err, way)
 	}
 	return err
 }

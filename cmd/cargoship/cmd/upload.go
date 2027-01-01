@@ -27,6 +27,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -4828,21 +4829,27 @@ func (e *skippedStatesError) since() string {
 }
 
 // Error names each skipped state, and the way on from it.
+//
+// #3166 review round 8, rule F: it states each way on from the format
+// floor's refusals once (floor.List), which a way on shared by more than
+// one of them follows, so the way says "as stated here", not "as its
+// refusal says".
 func (e *skippedStatesError) Error() string {
+	refusals, after := floor.List(e.refused, len(e.refused))
 	named := strings.Join(e.files, ", ")
-	for _, r := range e.refused {
+	for _, r := range append(refusals, after...) {
 		if named != "" {
 			named += "; "
 		}
-		named += r.Error()
+		named += r
 	}
 	way := "Fix each, move it aside, or remove it with `cargoship resume clean <upload-id>`, and run it again"
 	switch {
 	case len(e.files) == 0:
-		way = "Go on from each as its refusal says, and run it again"
+		way = "Go on from each as stated here, and run it again"
 	case len(e.refused) > 0:
 		way = "Fix each that can't be read, move it aside, or remove it with `cargoship resume clean <upload-id>`; go " +
-			"on from each the format floor refused as its refusal says; and run it again"
+			"on from each the format floor refused as stated here; and run it again"
 	}
 	return fmt.Sprintf("--resume: %s: %s. Nothing was uploaded. %s; without --resume the run starts a new upload",
 		e.what, named, way)

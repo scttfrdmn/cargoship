@@ -728,7 +728,7 @@ func cleanOldStates(ctx context.Context, warn io.Writer, hostname func() (string
 	}
 	marks, err := markRemovedStates(ctx, hostname, unfinished)
 	if err != nil {
-		return 0, &keptStatesError{errors.Join(fmt.Errorf("kept every resume state, removing none: %w", err), refused,
+		return 0, &keptStatesError{floor.Join(fmt.Errorf("kept every resume state, removing none: %w", err), refused,
 			locks.refusals())}
 	}
 	for _, s := range unfinished {
@@ -740,7 +740,7 @@ func cleanOldStates(ctx context.Context, warn io.Writer, hostname func() (string
 		remove = append(remove, s.UploadID)
 	}
 	removed, err := resume.RemoveStates(remove, maxAge, warn)
-	return len(removed), errors.Join(err, marks.settle(warn, removed), locks.err(), refused, locks.refusals())
+	return len(removed), floor.Join(err, marks.settle(warn, removed), locks.err(), refused, locks.refusals())
 }
 
 // keptStatesError is the error of a clean that removed no state.
@@ -2476,8 +2476,8 @@ func cleanCompletedStates(warn io.Writer, lock cleanLocker) (int, error) {
 		}
 	}
 
-	return count, errors.Join(resume.NotRemovedError(failed+locks.failed), refused, locks.refusals(),
-		errors.Join(kept...)) // #2319
+	return count, floor.Join(resume.NotRemovedError(failed+locks.failed), refused, locks.refusals(),
+		floor.Join(kept...)) // #2319; #3166 review round 8: each way on once
 }
 
 // warnSkippedStates writes a warning line on w for each state file
@@ -2503,7 +2503,7 @@ func refuseFloorStates(w io.Writer, skipped []resume.SkippedState) error {
 		}
 		_, _ = fmt.Fprintf(w, "⚠️  Warning: %s\n", s)
 	}
-	return errors.Join(refused...)
+	return floor.Join(refused...) // #3166 review round 8: each way on once
 }
 
 // joinedErrors returns the errors err joins (errors.Join), or err alone.

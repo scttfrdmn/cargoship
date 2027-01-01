@@ -2,7 +2,6 @@ package config
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -46,7 +45,7 @@ func checkFloor(path string, top *yaml.Node) error {
 	}
 	err := floor.Check(path, mark)
 	if errors.Is(err, floor.ErrBelow) {
-		return fmt.Errorf("%w; %s", err, floorWayOn)
+		return floor.WithWay(err, floorWayOn)
 	}
 	return err
 }

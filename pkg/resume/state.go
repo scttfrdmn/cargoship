@@ -433,8 +433,8 @@ func floorRefusalAt(uploadID string, err error, file, with string) error {
 	if errors.Is(err, floor.ErrNewer) {
 		return floorWayError{fmt.Errorf("%w; its file, %s, is kept as it is", err, file)}
 	}
-	return floorWayError{fmt.Errorf("%w; its file is %s, which `cargoship resume clean %s` removes%s", err, file,
-		shellarg.Quote(uploadID), with)}
+	return floorWayError{floor.WithWay(err, fmt.Sprintf("its file is %s, which `cargoship resume clean %s` removes%s",
+		file, shellarg.Quote(uploadID), with))}
 }
 
 // stateWhat names the resume state of upload uploadID in a refusal of it.
@@ -806,7 +806,7 @@ func RemoveStates(ids []string, maxAge time.Duration, warn io.Writer) ([]string,
 		}
 	}
 
-	return removed, errors.Join(NotRemovedError(failed), errors.Join(refused...))
+	return removed, floor.Join(append([]error{NotRemovedError(failed)}, refused...)...) // #3166 review round 8
 }
 
 // ErrNotRemoved marks a cleanup that removed what it could, but not every

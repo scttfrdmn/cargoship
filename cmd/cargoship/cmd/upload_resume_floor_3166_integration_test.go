@@ -68,7 +68,7 @@ func TestUploadResume_NamesAStateTheFloorRefusedByTheFloor(t *testing.T) {
 				assert.Contains(t, msg, "these resume states can't be read, or the format floor refused them")
 				assert.Contains(t, msg, corrupt+"; the resume state of upload "+refusedID+": ")
 				assert.Contains(t, msg, "Fix each that can't be read, move it aside, or remove it with `cargoship "+
-					"resume clean <upload-id>`; go on from each the format floor refused as its refusal says")
+					"resume clean <upload-id>`; go on from each the format floor refused as stated here")
 				assert.Contains(t, msg, "upgrade cargoship to read it; its file, "+file+", is kept as it is")
 			case tc.mark == "":
 				assert.ErrorIs(t, err, floor.ErrBelow)

@@ -821,35 +821,25 @@ type UnreadableManifestsError struct {
 }
 
 // Error names the first five manifests, each with its error, and counts the
-// rest. #3166 review round 7: of the rest, the ones the format floor
-// refused as a release before v0.58.0 wrote them are counted with the way
-// on from them (floor.UnnamedManifests), which the error of each named one
-// gives.
+// rest. #3166 review round 8, rule F: it states each way on from the format
+// floor's refusals of them once (floor.List): one that more than one of
+// them gives, or one a manifest it counts gives, after them.
 func (e *UnreadableManifestsError) Error() string {
 	const show = 5
-	parts := make([]string, 0, show+1)
+	errs := make([]error, len(e.Manifests))
 	for i, u := range e.Manifests {
-		if i == show {
-			parts = append(parts, fmt.Sprintf("and %d more", len(e.Manifests)-show)+
-				floor.UnnamedManifests(belowFloor(e.Manifests[show:]), len(e.Manifests)-show))
-			break
-		}
-		parts = append(parts, fmt.Sprintf("%s (%v)", u.UploadID, u.Err))
+		errs[i] = u.Err
+	}
+	named, after := floor.List(errs, show)
+	parts := make([]string, 0, len(named)+1+len(after))
+	for i, text := range named {
+		parts = append(parts, fmt.Sprintf("%s (%s)", e.Manifests[i].UploadID, text))
+	}
+	if n := len(e.Manifests) - len(named); n > 0 {
+		parts = append(parts, fmt.Sprintf("and %d more", n))
 	}
 	return fmt.Sprintf("%d manifest(s) under s3://%s/%s exist but could not be read: %s",
-		len(e.Manifests), e.Bucket, e.ListPrefix, strings.Join(parts, "; "))
-}
-
-// belowFloor counts the manifests of ms the format floor refused as a
-// release before v0.58.0 wrote them (floor.ErrBelow).
-func belowFloor(ms []UnreadableManifest) int {
-	n := 0
-	for _, m := range ms {
-		if errors.Is(m.Err, floor.ErrBelow) {
-			n++
-		}
-	}
-	return n
+		len(e.Manifests), e.Bucket, e.ListPrefix, strings.Join(append(parts, after...), "; "))
 }
 
 // Unwrap returns the underlying read errors, so errors.As sees an AccessDenied

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
+	"github.com/scttfrdmn/cargoship/internal/floor/floortest"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/tui"
 )
@@ -87,6 +88,7 @@ func TestDataset_AManifestTheFloorRefusedIsNotAnAccessProblem(t *testing.T) {
 			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 			msg := err.Error()
 			assert.Contains(t, msg, floor.Message+"; "+floor.ManifestWayOn, "the way on from it")
+			floortest.AssertEachWayOnOnce(t, msg, floor.ManifestWayOn) // #3166 review round 8, rule F
 			assert.NotContains(t, msg, "fix access", "an access problem's way on")
 		})
 	}

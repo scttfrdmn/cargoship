@@ -106,7 +106,7 @@ func (c *cleanLocks) release() {
 // refusals is the refusal of the states the format floor refused on the
 // read again (fresh), each named with its file and the way on from it, or
 // nil for none (#3166 review round 3).
-func (c *cleanLocks) refusals() error { return errors.Join(c.refused...) }
+func (c *cleanLocks) refusals() error { return floor.Join(c.refused...) }
 
 // err is the error of the locks it couldn't take: one that matches
 // resume.ErrNotRemoved, as for a state it couldn't remove (#2319), or nil.

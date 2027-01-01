@@ -219,15 +219,35 @@ func (s *shownJobsError) Unwrap() error { return s.e }
 
 // text is Error's text, with each name, and each error, which may hold one,
 // as name returns it.
+//
+// #3166 review round 8, rule F: it states each way on from the format
+// floor's refusals once (floor.List), one that more than one file gives
+// after them all.
 func (e *UnreadableJobsError) text(name func(string) string) string {
-	descs := make([]string, len(e.Files))
+	errs := make([]error, len(e.Files))
+	for i, f := range e.Files {
+		errs[i] = f.Err
+	}
+	refusals, after := floor.List(errs, len(errs))
+	descs := make([]string, len(e.Files), len(e.Files)+len(after))
 	for i, f := range e.Files {
 		descs[i] = f.describe(name)
+		if floorRefused(f.Err) {
+			descs[i] = name(refusals[i]) // #3166: it names the job and its file
+		}
+	}
+	for _, w := range after {
+		descs = append(descs, strings.ToUpper(w[:1])+w[1:])
 	}
 	if len(descs) == 1 {
 		return descs[0]
 	}
-	return fmt.Sprintf("%d restore jobs can't be read. %s", len(descs), strings.Join(descs, ". "))
+	return fmt.Sprintf("%d restore jobs can't be read. %s", len(e.Files), strings.Join(descs, ". "))
+}
+
+// floorRefused reports whether err is the format floor's refusal (#3166).
+func floorRefused(err error) bool {
+	return errors.Is(err, floor.ErrBelow) || errors.Is(err, floor.ErrNewer)
 }
 
 // describe says why f can't be read and what to do, with its ID, its path
@@ -238,7 +258,7 @@ func (e *UnreadableJobsError) text(name func(string) string) string {
 // it, and its retrieval paid for again.
 func (f UnreadableJob) describe(name func(string) string) string {
 	why := name(fmt.Sprint(f.Err))
-	if errors.Is(f.Err, floor.ErrBelow) || errors.Is(f.Err, floor.ErrNewer) {
+	if floorRefused(f.Err) {
 		return why // #3166: it names the job and its file
 	}
 	if !f.Torn {
@@ -470,7 +490,7 @@ const jobWayOn = "finish its restore with that release's signed binary (still do
 // release saved says to upgrade, as err does.
 func jobFloorRefusal(err error) error {
 	if errors.Is(err, floor.ErrBelow) {
-		return fmt.Errorf("%w; %s", err, jobWayOn)
+		return floor.WithWay(err, jobWayOn)
 	}
 	return err
 }

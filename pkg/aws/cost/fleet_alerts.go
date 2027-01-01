@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	smithy "github.com/aws/smithy-go"
@@ -77,29 +78,29 @@ func (m *Manager) NotifyWarnedWriter(ctx context.Context, writerID, detail strin
 // is refused for what wrote it, so its advice is the way on from it: to
 // upgrade the writer's agent, for one an agent before v0.58.0 wrote, or
 // the monitor's cargoship, for a later release's. It was to check S3's
-// health and the monitor's network.
+// health and the monitor's network. Round 8, rule F: the way on is the
+// refusal's (floor.WayOn), stated once, in the Recommendation; the
+// Description gives the refusal without it (floor.Fact).
 func (m *Manager) NotifyUnreadableWriter(ctx context.Context, writerID string, readErr error, threshold time.Duration) error {
+	what := fmt.Sprintf("writer %q's heartbeat could not be read, so it can't be checked against the %s threshold: %v",
+		writerID, threshold, readErr)
 	advice := "Give the monitor's identity s3:GetObject on writers/<id>/status.json and, for a fleet with a KMS key, " +
 		"kms:Decrypt on that key."
-	switch {
-	case errors.Is(readErr, floor.ErrBelow):
-		advice = fmt.Sprintf("The format floor refused it, as an agent before %s wrote it: upgrade writer %s's agent "+
-			"to %s or later, and its next heartbeat carries the floor.", floor.Release, writerID, floor.Release)
-	case errors.Is(readErr, floor.ErrNewer):
-		advice = "The format floor refused it, as a later release's agent wrote it: upgrade the monitor's cargoship, " +
-			"which reads it."
-	case !deniedAccess(readErr):
+	if way := floor.WayOn(readErr); way != "" {
+		what = fmt.Sprintf("the format floor refused writer %q's heartbeat, so it can't be checked against the %s "+
+			"threshold: %s", writerID, threshold, floor.Fact(readErr))
+		advice = strings.ToUpper(way[:1]) + way[1:] + "."
+	} else if !deniedAccess(readErr) {
 		advice = fmt.Sprintf("The read failed with %v, which isn't a permission refusal: check S3's health and the "+
 			"monitor's network, and whether it persists across passes.", readErr)
 	}
 	alert := &BudgetAlert{
-		ID:        fmt.Sprintf("unreadable-%s-%d", writerID, time.Now().Unix()),
-		Timestamp: time.Now(),
-		Type:      AlertTypeStaleWriter,
-		Severity:  SeverityCritical,
-		ProjectID: writerID,
-		Description: fmt.Sprintf("writer %q's heartbeat could not be read, so it can't be checked against the %s threshold: %v",
-			writerID, threshold, readErr),
+		ID:             fmt.Sprintf("unreadable-%s-%d", writerID, time.Now().Unix()),
+		Timestamp:      time.Now(),
+		Type:           AlertTypeStaleWriter,
+		Severity:       SeverityCritical,
+		ProjectID:      writerID,
+		Description:    what,
 		StaleSeconds:   threshold.Seconds(),
 		Recommendation: advice + " Until it can read the heartbeat, a writer that stops isn't noticed.",
 		ActionRequired: true,

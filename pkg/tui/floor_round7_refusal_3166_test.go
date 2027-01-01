@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -16,8 +17,9 @@ import (
 // is shown in full under the table (WriterSummary.Refusal), and a writer
 // whose heartbeat was read shows no such line.
 func TestDashboard_TheFleetViewShowsAHeartbeatRefusalInFull(t *testing.T) {
-	refusal := "heartbeat s3://b/p/writers/old/status.json: " + floor.Message + "; upgrade writer old's agent to " +
-		"v0.58.0 or later, and its next heartbeat carries the floor"
+	// #3166 review round 8: a refusal, as pkg/fleet reads it.
+	refusal := floor.WithWay(fmt.Errorf("heartbeat s3://b/p/writers/old/status.json: %w", floor.ErrBelow),
+		"upgrade its writer's agent to v0.58.0 or later, and the next heartbeat it writes carries the floor")
 	d := NewDashboard(context.Background(), nil, fakeInventory{}, fakeAnalyzer{}, fakeFleet{}, "s3://b/p",
 		DashboardFleet, time.Second, nil)
 	d.Update(dataMsg{writers: []WriterSummary{
@@ -25,7 +27,7 @@ func TestDashboard_TheFleetViewShowsAHeartbeatRefusalInFull(t *testing.T) {
 		{WriterID: "old", LastError: "floor: upgrade its agent", Refusal: refusal},
 	}})
 	out := d.View()
-	if !strings.Contains(out, refusal) {
+	if !strings.Contains(out, refusal.Error()) {
 		t.Errorf("the Fleet view doesn't show the refusal in full:\n%s", out)
 	}
 	if !strings.Contains(out, "floor: upgrade its agent") {

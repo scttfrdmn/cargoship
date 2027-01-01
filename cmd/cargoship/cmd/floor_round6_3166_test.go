@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
+	"github.com/scttfrdmn/cargoship/internal/floor/floortest"
 	"github.com/scttfrdmn/cargoship/pkg/config"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -32,12 +33,12 @@ import (
 const manifestWayOn = "upload it again"
 
 // assertOneWayOn asserts that msg, a refusal of what a release before
-// v0.58.0 wrote, gives way, the way on from its kind, once, and no
-// manifest's.
+// v0.58.0 wrote, gives way, the way on from its kind, once
+// (floortest.AssertEachWayOnOnce, #3166 review round 8), and no manifest's.
 func assertOneWayOn(t *testing.T, msg, way string) {
 	t.Helper()
 	assert.Contains(t, msg, floor.Message+"; "+way, "the fact, then the way on from it")
-	assert.Equal(t, 1, strings.Count(msg, way), "the way on, once: %s", msg)
+	floortest.AssertEachWayOnOnce(t, msg, way)
 	assert.NotContains(t, msg, manifestWayOn, "a manifest's way on: %s", msg)
 	assert.NotContains(t, msg, "restore it with that release", "a manifest's way on: %s", msg)
 }
@@ -110,13 +111,13 @@ func TestFloorRefusals_EachKindGivesItsOwnWayOnOnce(t *testing.T) {
 	t.Run("a heartbeat, delete's live-writer check", func(t *testing.T) {
 		got := liveWriterWarning(context.Background(), io.Discard, heartbeat3054{[]byte(`{"writer_id":"w1"}`)}, "b",
 			"base/writers/w1", "u", time.Now())
-		assertOneWayOn(t, got, "upgrade writer w1's agent to v0.58.0 or later, and its next heartbeat carries the floor")
+		assertOneWayOn(t, got, fleet.HeartbeatWayOn)
 	})
 	t.Run("a heartbeat, fleet status's read", func(t *testing.T) {
 		_, _, err := fleet.ReadWriterStatus(context.Background(), heartbeat3054{[]byte(`{"writer_id":"w1"}`)}, "b",
 			"base/writers/w1")
 		require.ErrorIs(t, err, floor.ErrBelow)
-		assertOneWayOn(t, err.Error(), "upgrade writer w1's agent to v0.58.0 or later")
+		assertOneWayOn(t, err.Error(), fleet.HeartbeatWayOn)
 	})
 	t.Run("a config file, any command", func(t *testing.T) {
 		v057Home(t, v057Config)

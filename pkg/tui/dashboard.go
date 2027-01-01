@@ -130,11 +130,14 @@ type WriterSummary struct {
 	ConfigVersion    int
 	LastError        string    // fleet status's LAST ERROR: a failing source's error, else its config_error, else a warning
 	UpdatedAt        time.Time // last check-in; age is derived at render time
-	// Refusal is the format floor's refusal of the writer's heartbeat, with
-	// the way on from it (#3166), which the Fleet view shows in full under
-	// its table, as the Status column cuts a cell to its width (#3166
-	// review round 7); empty when the floor didn't refuse it.
-	Refusal string
+	// Refusal is the format floor's refusal of the writer's heartbeat
+	// (#3166), which names the heartbeat and the floor, with the way on
+	// from it (floor.WayOn), and which the Fleet view shows under its
+	// table, as the Status column cuts a cell to its width (#3166 review
+	// round 7). Round 8, rule F: the view lists those of all its writers
+	// as one list (floor.List), which states each way on once. nil when
+	// the floor didn't refuse it.
+	Refusal error
 }
 
 // Dashboard is a read-only Bubble Tea dashboard over CargoShip's real local
@@ -526,7 +529,7 @@ func (d *Dashboard) renderCosts() string {
 func (d *Dashboard) renderUploads() string {
 	body := "Uploads — in-progress / resumable (resume with: cargoship resume <id>)\n\n" + d.uploadTable.View()
 	for _, line := range d.unreadable.lines() {
-		body += "\n\n  " + d.errStyle.Render(line)
+		body += "\n\n  " + d.errLine(line) // #3166 review round 8: it names upload IDs, from file names
 	}
 	if d.fetchErr != nil {
 		body += "\n\n  " + d.errLine("could not read upload state: "+d.fetchErr.Error())
@@ -612,15 +615,51 @@ func (d *Dashboard) renderInventory() string {
 
 func (d *Dashboard) renderFleet() string {
 	body := fmt.Sprintf("Fleet — writers reporting under %s\n\n%s", termsafe.Line(d.target), d.fleetTable.View())
-	for _, w := range d.writers {
-		if w.Refusal != "" {
-			body += "\n\n  " + d.errLine(w.Refusal)
+	if lines := refusalLines(d.writers); len(lines) > 0 {
+		for i, line := range lines {
+			lines[i] = d.errLine(line)
 		}
+		body += "\n\n  " + strings.Join(lines, "\n  ")
 	}
 	if d.fleetErr != nil {
 		body += "\n\n  " + d.errLine("could not list writers: "+d.fleetErr.Error())
 	}
 	return body
+}
+
+// refusalsShown is how many heartbeat refusals the Fleet view shows in
+// full under its table; it counts the rest.
+const refusalsShown = 5
+
+// refusalLines are the Fleet view's lines under its table of the format
+// floor's refusals of writers' heartbeats (WriterSummary.Refusal), by
+// writer ID: the first refusalsShown, then how many more, which `cargoship
+// fleet status` names, then each way on that more than one of them gives,
+// or that one counted gives, once (floor.List). #3166 review round 8: it
+// was a line for each writer, in the order of a map, so the lines of a
+// fleet of agents before v0.58.0 ran on and changed places on each
+// refresh, and each repeated the way on.
+func refusalLines(writers []WriterSummary) []string {
+	var refused []WriterSummary
+	for _, w := range writers {
+		if w.Refusal != nil {
+			refused = append(refused, w)
+		}
+	}
+	sort.SliceStable(refused, func(i, j int) bool { return refused[i].WriterID < refused[j].WriterID })
+	errs := make([]error, len(refused))
+	for i, w := range refused {
+		errs[i] = w.Refusal
+	}
+	lines, after := floor.List(errs, refusalsShown)
+	if n := len(refused) - len(lines); n > 0 {
+		lines = append(lines, fmt.Sprintf("and %d more heartbeats the format floor refused, which `cargoship fleet "+
+			"status` names", n))
+	}
+	for _, w := range after {
+		lines = append(lines, strings.ToUpper(w[:1])+w[1:])
+	}
+	return lines
 }
 
 func (d *Dashboard) renderAnalyze() string {
