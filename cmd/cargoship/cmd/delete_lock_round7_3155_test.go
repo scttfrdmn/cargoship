@@ -133,7 +133,7 @@ func TestDeleteDryRun_MakesNoStateDirectory(t *testing.T) {
 	said := captureStdout(t, func() { dry = deleteLocked(id) })
 	require.NoError(t, dry, "the delete can make the state directory that isn't there, and take the lock in it")
 	for _, want := range []string{
-		"No lock file of upload " + id + "'s runs was found on this machine: " + state + " doesn't exist",
+		"No lock file of upload " + id + "'s runs was found under this state directory (" + state + "): it doesn't exist",
 		"The delete would create it, then create the lock file there and take the lock",
 		"A run of the upload whose state directory was moved or removed while it runs isn't detected",
 	} {

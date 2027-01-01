@@ -22,15 +22,42 @@ const LockExtension = ".lock"
 // upload's lock file: the state directory can't be written.
 var ErrLockUnwritable = errors.New("the local resume state directory can't be written")
 
+// UnderStateDir is how a message names the runs the lock of an upload's
+// runs keeps out (#3210): "under this state directory (dir)", of the state
+// directory dir that the lock file is in, or "under this state directory"
+// where there is none to name, as with no home directory. The lock is a
+// file there, so it excludes only runs that share that directory, those
+// with the same home directory. A run under another home directory isn't
+// excluded, whether on this host (another user, sudo with root's home
+// directory, another container) or on another, until the fencing in S3 of
+// #3112. Messages said "on this machine", which it isn't.
+func UnderStateDir(dir string) string {
+	if dir == "" {
+		return "under this state directory"
+	}
+	return "under this state directory (" + dir + ")"
+}
+
+// UnderThisStateDir is UnderStateDir of this process's state directory
+// (GetStateDir), or of none where it has no home directory to find it in.
+func UnderThisStateDir() string {
+	dir, err := GetStateDir()
+	if err != nil {
+		dir = ""
+	}
+	return UnderStateDir(dir)
+}
+
 // errLockGone is lockError's answer, at a first try, to a lock file that
 // was there and that this process may not open, which was gone as it looked
 // again: its holder released the lock, and removed it, in between. So the
 // lock is tried again (#3155 review, rounds 6 and 7).
 var errLockGone = errors.New("the lock file went away as it was looked at")
 
-// UploadLockedError means another run of an upload on this machine holds its
-// lock (#3137). The holder's host, pid and start time are what its lock file
-// records; zero when it records none.
+// UploadLockedError means another run of an upload under this state
+// directory holds its lock (#3137, #3210: UnderStateDir). The holder's
+// host, pid and start time are what its lock file records; zero when it
+// records none.
 type UploadLockedError struct {
 	UploadID string
 	Path     string    // the lock file
@@ -39,14 +66,19 @@ type UploadLockedError struct {
 	Started  time.Time // when the holder took the lock, zero when the lock file doesn't say
 }
 
-// Error names the upload, the holder as its lock file records it, and the
-// recovery from a lock no process holds.
+// Error names the upload, the state directory whose runs the lock keeps
+// out, the holder as its lock file records it, and the recovery from a lock
+// no process holds.
 func (e *UploadLockedError) Error() string {
-	return fmt.Sprintf("upload %s is already running on this machine: %s holds its lock, %s. Two runs of one "+
+	return fmt.Sprintf("upload %s is already running %s: %s holds its lock, %s. Two runs of one "+
 		"upload store at the same keys, and one's failure cleanup can delete what the other's manifest names "+
 		"(#3137), so this one is refused. Let that run finish, or stop it, and run this again. %s", e.UploadID,
-		e.Holder(), e.Path, e.StaleLock())
+		e.StateDir(), e.Holder(), e.Path, e.StaleLock())
 }
+
+// StateDir is UnderStateDir of the state directory the lock file is in
+// (#3210).
+func (e *UploadLockedError) StateDir() string { return UnderStateDir(filepath.Dir(e.Path)) }
 
 // Holder is the process that holds the lock, as its lock file records it:
 // "another process (pid N on host H, started T)", with what it records of
@@ -86,13 +118,15 @@ func (e *UploadLockedError) StaleLock() string {
 		"file systems do: remove it (rm %s), and run this again", taking, gone, shellarg.Quote(e.Path))
 }
 
-// UploadLock is a held lock on one upload's runs on this machine (#3137).
+// UploadLock is a held lock on one upload's runs under this state directory
+// (#3137).
 type UploadLock struct {
 	l *filelock.Lock
 }
 
-// LockUpload takes the lock of upload uploadID's runs on this machine,
-// without waiting, for a run of the upload to hold for its lifetime (#3137).
+// LockUpload takes the lock of upload uploadID's runs under this state
+// directory, without waiting, for a run of the upload to hold for its
+// lifetime (#3137).
 // Two runs of one upload store at the same keys, and one's failure cleanup
 // could delete what the other's manifest names. The lock file is
 // <uploadID>.lock in the state directory, and records the holder's host, pid
@@ -101,9 +135,11 @@ type UploadLock struct {
 //
 // The operating system releases the lock when its holder exits, however it
 // exits, so a run that crashed holds none; the lock file it leaves is taken
-// by the next run. The lock is per machine: a run of the upload on another
-// host isn't excluded by it. Runs on two hosts are fenced in S3 from v0.59.0
-// (#3112). When the lock file can be neither found nor created, as when
+// by the next run. The lock is per state directory, so per home directory
+// (UnderStateDir, #3210): a run of the upload under another home directory,
+// on this host or another, isn't excluded by it. Runs that share no lock
+// file are fenced in S3 from v0.59.0 (#3112). When the lock file can be
+// neither found nor created, as when
 // there is no home directory to find the state directory in, or the state
 // directory can't be searched or written, the error wraps
 // ErrLockUnwritable, and names the directory and its fix.
@@ -368,11 +404,12 @@ func unwritableDir(dir string, err error) error {
 	return fmt.Errorf("%w: %s (%v)", ErrLockUnwritable, dir, why)
 }
 
-// LockUnopenableError means the lock file of upload UploadID's runs on this
-// machine is there, at Path, but this process may not open it (Err), as one
-// a run of the upload as another user left, root's under sudo (#3155 review,
-// round 4). Whether a run holds the lock can't be told, and a run of the
-// upload as that user may still be going, so what needs the lock is refused.
+// LockUnopenableError means the lock file of upload UploadID's runs under
+// this state directory is there, at Path, but this process may not open it
+// (Err), as one a run of the upload as another user left, root's under sudo
+// (#3155 review, round 4). Whether a run holds the lock can't be told, and
+// a run of the upload as that user may still be going, so what needs the
+// lock is refused.
 type LockUnopenableError struct {
 	UploadID string
 	Path     string
@@ -388,11 +425,11 @@ func (e *LockUnopenableError) Error() string {
 	if errors.As(e.Err, &pe) {
 		why = pe.Err
 	}
-	return fmt.Sprintf("the lock file of upload %s's runs on this machine, %s, is there but can't be opened (%v), so "+
+	return fmt.Sprintf("the lock file of upload %s's runs %s, %s, is there but can't be opened (%v), so "+
 		"whether a run of it holds the lock can't be told: a run of it as another user, as root under sudo, leaves "+
 		"such a file, and may still be going. Check that no cargoship process of upload %s is running, as any user; "+
-		"then remove the file (rm %s, with sudo if rm is refused), and run this again", e.UploadID, e.Path, why,
-		e.UploadID, shellarg.Quote(e.Path))
+		"then remove the file (rm %s, with sudo if rm is refused), and run this again", e.UploadID,
+		UnderStateDir(filepath.Dir(e.Path)), e.Path, why, e.UploadID, shellarg.Quote(e.Path))
 }
 
 // Unwrap returns why the file can't be opened.

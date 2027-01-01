@@ -138,7 +138,7 @@ func TestUploadResume_ARefusedVersionKeepsAnotherRunsUpload(t *testing.T) {
 }
 
 // TestUploadResume_ARefusedVersionsDeleteHoldsTheUploadsLock pins #3155
-// review, round 3, item A: the lock of upload X's runs on this machine was
+// review, round 3, item A: the lock of upload X's runs under this state directory was
 // released as the pipeline's Run returned, so refusedIncremental's HEAD of
 // X's final manifest, and its delete of what X stored, ran without it: a
 // cron `cargoship resume X` here could take the lock in between, and store

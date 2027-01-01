@@ -18,8 +18,9 @@ import (
 // no path, and a second run makes a new one and takes that. So the clean
 // takes each upload's lock, as a run takes it, without making the state
 // directory, before it removes the state; releasing it removes the lock
-// file. One a run on this machine holds keeps the state and the lock file,
-// and so does one it can't take, which can't tell whether a run holds it.
+// file. One a run under this state directory holds keeps the state and the
+// lock file, and so does one it can't take, which can't tell whether a run
+// holds it.
 // No run of an upload starts while the clean holds its lock.
 type cleanLocks struct {
 	lock   cleanLocker
@@ -109,11 +110,11 @@ func cleanLock(id string) (l *resume.UploadLock, held bool, err error) {
 	case errors.As(err, &noDir), errors.Is(err, resume.ErrInvalidUploadID):
 		return nil, false, nil
 	case errors.As(err, &locked):
-		return nil, true, fmt.Errorf("a run of it on this machine is going, as %s holds the lock of its runs, %s, "+
+		return nil, true, fmt.Errorf("a run of it %s is going, as %s holds the lock of its runs, %s, "+
 			"which keeps a second run of it out (#3137): its state and lock file are kept, as removing the lock file "+
-			"would let a second run in. Let that run finish, or stop it, and run this again. %s", locked.Holder(),
-			locked.Path, locked.StaleLock())
+			"would let a second run in. Let that run finish, or stop it, and run this again. %s", locked.StateDir(),
+			locked.Holder(), locked.Path, locked.StaleLock())
 	}
-	return nil, false, fmt.Errorf("the lock of its runs on this machine can't be taken, so whether a run of it is "+
-		"going can't be told: %w", err)
+	return nil, false, fmt.Errorf("the lock of its runs %s can't be taken, so whether a run of it is "+
+		"going can't be told: %w", resume.UnderThisStateDir(), err)
 }

@@ -17,7 +17,7 @@ import (
 // runs (#3186).
 //
 // #3202 review, round 2: of the versions it keeps, round 1 took none. A
-// resume of one on this machine writes that version's manifest, which
+// resume of one under this state directory writes that version's manifest, which
 // names the objects of the versions it continues: a run that wrote it
 // after the prune compacted the version named the pruned versions'
 // objects, which the prune then deleted.
@@ -61,7 +61,7 @@ func pruneScope(datasetID, changed string, versions map[string]string) lockScope
 // upload nested in a pruned version's roots that what it deletes touches.
 // Every delete under an upload's uploads/<id>/ holds the lock of that
 // upload's runs, and a run writes its upload's manifest holding it, so a
-// run on this machine that holds one, as a resume that a final manifest
+// run under this state directory that holds one, as a resume that a final manifest
 // landed under late, or a resume of a kept version, refuses the prune,
 // naming it, and so does a lock it can't take. It takes them in one order,
 // by upload ID (deleteLocks.take), and holds them until release. Called

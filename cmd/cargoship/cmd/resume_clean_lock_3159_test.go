@@ -74,7 +74,7 @@ func TestResumeClean_RemovesTheLockFileOfAnUploadItCleans(t *testing.T) {
 // TestResumeClean_KeepsTheStateAndLockFileOfAnUploadARunHolds pins #3159:
 // removing the lock file of upload runs that a run holds would let a
 // second run of the upload in, which the lock keeps out (#3137), so the
-// clean takes each lock first. One a run on this machine holds keeps the
+// clean takes each lock first. One a run under this state directory holds keeps the
 // upload's state and its lock file, and the clean says so, naming the run's
 // process. Named by its ID, the clean fails, exit 1, as for a state a
 // budget reservation of a running upload keeps (#3046).
@@ -83,7 +83,7 @@ func TestResumeClean_KeepsTheStateAndLockFileOfAnUploadARunHolds(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			id := fmt.Sprintf("20261231-3159a1d0000000%d", i)
 			saveState3159(t, id, tc.done, time.Now().Add(-tc.started))
-			run, err := resume.LockUpload(id) // as a run of the upload on this machine holds it
+			run, err := resume.LockUpload(id) // as a run of the upload under this state directory holds it
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = run.Release() })
 
@@ -96,7 +96,7 @@ func TestResumeClean_KeepsTheStateAndLockFileOfAnUploadARunHolds(t *testing.T) {
 				require.NoError(t, err, out)
 			}
 			assert.Contains(t, out, "upload "+id)
-			assert.Contains(t, out, "a run of it on this machine is going")
+			assert.Contains(t, out, "a run of it under this state directory ("+filepath.Dir(lockFile3159(t, id))+") is going")
 			assert.Contains(t, out, fmt.Sprintf("pid %d", os.Getpid()), "it names the run's process")
 			assert.True(t, resume.StateExists(id), "the clean keeps the state of an upload a run holds:\n%s", out)
 			assert.FileExists(t, lockFile3159(t, id), "and its lock file:\n%s", out)
@@ -124,7 +124,7 @@ func TestResumeClean_KeepsTheStateOfAnUploadWhoseLockItCantTake(t *testing.T) {
 			out, err := runResumeClean(t, tc.args(id)...)
 			require.Error(t, err, out)
 			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
-			assert.Contains(t, out+err.Error(), "the lock of its runs on this machine can't be taken")
+			assert.Contains(t, out+err.Error(), "the lock of its runs under this state directory ("+filepath.Dir(lock)+") can't be taken")
 			assert.True(t, resume.StateExists(id), "the clean keeps the state:\n%s", out)
 			assert.FileExists(t, lock, "and the lock file:\n%s", out)
 		})
