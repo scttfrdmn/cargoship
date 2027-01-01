@@ -38,9 +38,11 @@ func TestHeartbeat_RefusedWithoutTheFormatFloor(t *testing.T) {
 			"nas/writers/old/status.json": old,
 		},
 	}
-	// #3166 review round 5: with the way on from it.
-	want := "heartbeat s3://bucket/nas/writers/old/status.json: " + floor.Message + "; upgrade writer old's agent to " +
-		"v0.58.0 or later, and its next heartbeat carries the floor"
+	// #3166 review round 5: with the way on from it. Round 6: that alone,
+	// once; the floor's message gave a manifest's before it, to restore the
+	// heartbeat and upload it again.
+	want := "heartbeat s3://bucket/nas/writers/old/status.json: written by a release before v0.58.0; upgrade writer " +
+		"old's agent to v0.58.0 or later, and its next heartbeat carries the floor"
 
 	st, found, err := ReadWriterStatus(ctx, api, "bucket", "nas/writers/new")
 	if err != nil || !found || st.Floor != floor.Mark {

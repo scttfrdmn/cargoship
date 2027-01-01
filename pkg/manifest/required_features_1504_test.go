@@ -79,7 +79,7 @@ func TestFromJSON_RequiredFeatures(t *testing.T) {
 					assert.Nil(t, m, form)
 					require.True(t, errors.Is(err, floor.ErrBelow), "%s: %v", form, err)
 					assert.False(t, errors.Is(err, ErrNeedsNewerCargoship), form)
-					assert.Equal(t, "manifest: "+floor.Message, err.Error(), form)
+					assert.Equal(t, floor.ManifestRefusal("manifest").Error(), err.Error(), form)
 					continue
 				}
 				if len(tt.refused) == 0 {

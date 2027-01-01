@@ -221,14 +221,16 @@ func TestDelete_WarnsOfAHeartbeatTheFloorRefusesByTheFloor(t *testing.T) {
 		body string
 		is   error
 		want []string
-		not  string
+		not  []string
 	}{
+		// #3166 review round 6: the fact, then the way on from a heartbeat,
+		// once, and no manifest's, to upload it again.
 		{"v0.57.0's heartbeat", `{"writer_id":"w1","host":"h"}`, floor.ErrBelow,
-			[]string{object + floor.Message, "; upgrade writer w1's agent to v0.58.0 or later, and its next heartbeat " +
-				"carries the floor"}, "upgrade cargoship"},
+			[]string{object + "written by a release before v0.58.0; upgrade writer w1's agent to v0.58.0 or later, and " +
+				"its next heartbeat carries the floor\n"}, []string{"upgrade cargoship", "upload it again"}},
 		{"a later release's heartbeat", `{"format_floor":"` + laterMark + `","writer_id":"w1","host":"h"}`,
 			floor.ErrNewer, []string{object + `its format_floor is "` + laterMark + `"`, "upgrade cargoship to read it"},
-			"agent"},
+			[]string{"agent"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
@@ -239,7 +241,9 @@ func TestDelete_WarnsOfAHeartbeatTheFloorRefusesByTheFloor(t *testing.T) {
 			for _, w := range tc.want {
 				assert.Contains(t, got, w)
 			}
-			assert.NotContains(t, got, tc.not)
+			for _, n := range tc.not {
+				assert.NotContains(t, got, n)
+			}
 			assert.NotContains(t, got, "Couldn't read", "a refusal by the floor, not a read that failed")
 			_, _, err := fleet.ReadWriterStatus(context.Background(), heartbeat3054{[]byte(tc.body)}, "b",
 				"base/writers/w1")

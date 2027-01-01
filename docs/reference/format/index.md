@@ -138,25 +138,29 @@ CargoShip is alpha. v0.58.0, the alpha reset
 ([#3111](https://github.com/scttfrdmn/cargoship/issues/3111)), dropped the code
 that read what earlier releases wrote. So v0.58.0 and every later release write a
 marker, the format floor, in their data, state and config, and refuse anything
-without it, everywhere they read it, with one message:
+without it, everywhere they read it, with one fact:
 
 ```text
-written by a release before v0.58.0; restore it with that release's signed binary (still downloadable), then upload it again
+written by a release before v0.58.0
 ```
 
-The message follows the name of what was refused, and a refused read exits 1.
-The release that wrote the data still reads it: its signed binary stays
-downloadable from the [releases page](https://github.com/scttfrdmn/cargoship/releases).
+The fact follows the name of what was refused, and then the way on from that
+kind, once; a refused read exits 1. Only a manifest's way on is to restore the
+data with that release and upload it again: "restore it with that release's
+signed binary (still downloadable), then upload it again". The release that
+wrote the data still reads it: its signed binary stays downloadable from the
+[releases page](https://github.com/scttfrdmn/cargoship/releases). Each other
+kind's way on is in the table below.
 
 | What | The marker | Refused without it |
 |------|------------|--------------------|
-| A manifest: final, partial, and encrypted, once decrypted | `floor-v0.58` in `required_features` (and so in `format_features`) | Every read of it: restore, verify, info, sync's previous version, delete, prune, balance |
-| An encrypted manifest's envelope | `binding_version` 1 or later (identity binding, [#1426](https://github.com/scttfrdmn/cargoship/issues/1426)) | Before it is decrypted |
-| Resume state, the parent snapshot beside it | `"format_floor": "v0.58"` | `resume`, an upload that resumes, and `resume list` and `resume clean` (but `clean <id>`, which removes it), which list or clean the rest first, and a `resume clean` that reads it again under the upload's lock. Each names the state file. `upload` and `create`, which pass over it, warn of it |
-| A restore job | `"format_floor": "v0.58"` | `restore jobs`, and a restore that continues a job |
+| A manifest: final, partial, and encrypted, once decrypted | `floor-v0.58` in `required_features` (and so in `format_features`) | Every read of it: restore, verify, info, sync's previous version, delete, prune, balance. The way on: restore it with that release's signed binary, then upload it again |
+| An encrypted manifest's envelope | `binding_version` 1 or later (identity binding, [#1426](https://github.com/scttfrdmn/cargoship/issues/1426)) | Before it is decrypted. The way on is a manifest's |
+| Resume state, the parent snapshot beside it | `"format_floor": "v0.58"` | `resume`, an upload that resumes, and `resume list` and `resume clean` (but `clean <id>`, which removes it), which list or clean the rest first, and a `resume clean` that reads it again under the upload's lock. Each names the state file. `upload` and `create`, which pass over it, warn of it. The way on: `cargoship resume clean <id>` removes it |
+| A restore job | `"format_floor": "v0.58"` | `restore jobs`, and a restore that continues a job. The way on: finish its restore with that release's signed binary, or remove the file |
 | The manifest cache: an entry, a pending version, a last scan, a rewrites record | `"format_floor": "v0.58"` | Every sync cycle, `--force` too, before it uploads or writes anything, the entry an agent before v0.52.0 kept under the watch path as written included, which the cycle no longer moves. To go on, move each file the refusal names out of the cache directory, then run the `cargoship sync --force` it gives |
 | A fleet heartbeat (`writers/<id>/status.json`) | `"format_floor": "v0.58"` | `fleet status`, `fleet monitor`. `delete`'s live-writer check, which only warns, warns of it. Each names the heartbeat, with the way on: upgrade the writer's agent, or, for a later release's, cargoship |
-| A config file (`.cargoship.yaml`) and a fleet config | the top-level line `format_floor: v0.58` | Every command that reads it. A config file that sets no key, as an empty one, needs none |
+| A config file (`.cargoship.yaml`) and a fleet config | the top-level line `format_floor: v0.58` | Every command that reads it. A config file that sets no key, as an empty one, needs none. The way on: add the line to it; a fleet config is then signed again with `ghostship sign-config`, and published |
 | The fleet config an agent last adopted, saved in its baseline (`~/.cargoship/fleet-baseline/`) | the config's `format_floor: v0.58` | `ghostship run`, which names the baseline file: remove it, and the next pull adopts the signed config as a first adoption, with no rollback check against the removed one. `ghostship validate-config --baseline FILE` too: add the line to that local copy |
 
 A marker other than this release's is a later release's floor, refused with

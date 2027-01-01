@@ -493,7 +493,7 @@ Examples:
 				}
 				raw, cfg, unknown, lerr := readGhostshipConfig(configPath)
 				if lerr != nil {
-					return lerr
+					return fleetConfigFloorRefusal(lerr)
 				}
 				if err := checkUnknownKeys(cmd.ErrOrStderr(), "config "+configPath, unknown, strict); err != nil {
 					return err

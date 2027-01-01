@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,19 +57,29 @@ func TestState_RefusesWhatAReleaseBeforeTheFloorSaved(t *testing.T) {
 
 	asV057(t, statePath)
 	asV057(t, snapPath)
-	wantState := "the resume state of upload " + id + ": " + floor.Message
+	// #3166 review round 6: each read gives the way on from a state, once,
+	// and not a manifest's, to upload it again.
+	wantState := "the resume state of upload " + id + ": " + floor.Message + "; its file is " + statePath +
+		", which `cargoship resume clean " + id + "` removes"
 	for name, read := range map[string]func() error{
 		"LoadState":        func() error { _, err := LoadState(id); return err },
 		"LoadStateSummary": func() error { _, err := LoadStateSummary(id); return err },
 		"MarkCompleted":    func() error { return MarkCompleted(id) },
+		"FloorRefusal of LoadState": func() error {
+			_, err := LoadState(id)
+			return FloorRefusal(id, err)
+		},
 	} {
 		err := read()
 		require.ErrorIs(t, err, floor.ErrBelow, name)
 		assert.Equal(t, wantState, err.Error(), name)
+		assert.NotContains(t, err.Error(), "upload it again", name)
 	}
 	_, err = LoadParentSnapshot(id)
 	require.ErrorIs(t, err, floor.ErrBelow)
-	assert.Equal(t, "the parent snapshot of upload "+id+": "+floor.Message, err.Error())
+	assert.Equal(t, "the parent snapshot of upload "+id+": "+floor.Message+"; its file is "+snapPath+
+		", which `cargoship resume clean "+id+"` removes, with the upload's state", err.Error())
+	assert.Equal(t, err.Error(), ParentSnapshotFloorRefusal(id, err).Error(), "the way on, once")
 
 	for name, list := range map[string]func() ([]SkippedState, error){
 		"ListStates":         func() ([]SkippedState, error) { _, s, err := ListStates(); return s, err },
@@ -87,6 +98,8 @@ func TestState_RefusesWhatAReleaseBeforeTheFloorSaved(t *testing.T) {
 		assert.Contains(t, mine.String(), floor.Message, name)
 		assert.Contains(t, mine.String(), "its file is "+statePath+", which `cargoship resume clean "+id+"` removes",
 			name)
+		assert.Equal(t, 1, strings.Count(mine.String(), "resume clean"), "%s: the way on, once: %s", name, mine)
+		assert.NotContains(t, mine.String(), "upload it again", name)
 	}
 
 	// A state a later release saved is refused as that.
@@ -114,4 +127,5 @@ func TestState_RefusesWhatAReleaseBeforeTheFloorSaved(t *testing.T) {
 	require.NotNil(t, newer)
 	assert.Contains(t, newer.String(), "upgrade cargoship to read it; its file, "+statePath+", is kept as it is")
 	assert.NotContains(t, newer.String(), "resume clean", "nothing says to remove a later release's state")
+	assert.Equal(t, 1, strings.Count(newer.String(), "is kept as it is"), "once: %s", newer)
 }

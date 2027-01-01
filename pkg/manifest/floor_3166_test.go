@@ -147,7 +147,7 @@ func releasedManifests(t *testing.T) map[string][]byte {
 func requireFloorRefusal(t *testing.T, err error, exact string) {
 	t.Helper()
 	require.Error(t, err)
-	want := "manifest: " + floor.Message
+	want := floor.ManifestRefusal("manifest").Error()
 	assert.True(t, errors.Is(err, floor.ErrBelow), "%v", err)
 	assert.False(t, errors.Is(err, ErrNeedsNewerCargoship), "%v", err)
 	assert.True(t, strings.HasSuffix(err.Error(), want), "%v", err)
@@ -186,7 +186,7 @@ func TestFloor_EachManifestReaderRefusesOneV057Wrote(t *testing.T) {
 		// reads it back with the reader under test.
 		read func(t *testing.T, v057 bool) (*Manifest, error)
 	}{
-		{name: "a final manifest, FromJSON", exact: "manifest: " + floor.Message,
+		{name: "a final manifest, FromJSON", exact: floor.ManifestRefusal("manifest").Error(),
 			read: func(t *testing.T, v057 bool) (*Manifest, error) {
 				data, err := floorManifest(false).ToJSON()
 				require.NoError(t, err)
@@ -195,7 +195,7 @@ func TestFloor_EachManifestReaderRefusesOneV057Wrote(t *testing.T) {
 				}
 				return FromJSON(data)
 			}},
-		{name: "a final manifest, compact JSON", exact: "manifest: " + floor.Message,
+		{name: "a final manifest, compact JSON", exact: floor.ManifestRefusal("manifest").Error(),
 			read: func(t *testing.T, v057 bool) (*Manifest, error) {
 				data, err := floorManifest(false).ToCompactJSON()
 				require.NoError(t, err)
@@ -204,7 +204,7 @@ func TestFloor_EachManifestReaderRefusesOneV057Wrote(t *testing.T) {
 				}
 				return FromJSON(data)
 			}},
-		{name: "a final manifest, gzipped, FromJSONAuto", exact: "manifest: " + floor.Message,
+		{name: "a final manifest, gzipped, FromJSONAuto", exact: floor.ManifestRefusal("manifest").Error(),
 			read: func(t *testing.T, v057 bool) (*Manifest, error) {
 				data, err := floorManifest(false).ToJSONCompressed()
 				require.NoError(t, err)
@@ -215,7 +215,7 @@ func TestFloor_EachManifestReaderRefusesOneV057Wrote(t *testing.T) {
 				}
 				return FromJSONAuto(data)
 			}},
-		{name: "a final manifest, LoadManifestFromFile", exact: "manifest: " + floor.Message,
+		{name: "a final manifest, LoadManifestFromFile", exact: floor.ManifestRefusal("manifest").Error(),
 			read: func(t *testing.T, v057 bool) (*Manifest, error) {
 				data, err := floorManifest(false).ToJSON()
 				require.NoError(t, err)

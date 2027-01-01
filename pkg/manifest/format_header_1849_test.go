@@ -60,7 +60,7 @@ func TestFromJSON_ANewerFormatThatChangesAFieldNeedsANewerCargoship(t *testing.T
 			}
 			if tc.below {
 				assert.True(t, errors.Is(err, floor.ErrBelow), "%v", err)
-				assert.Equal(t, "manifest: "+floor.Message, err.Error())
+				assert.Equal(t, floor.ManifestRefusal("manifest").Error(), err.Error())
 				return
 			}
 			assert.False(t, errors.Is(err, ErrNeedsNewerCargoship), "it is damaged: %v", err)

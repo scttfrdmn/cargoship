@@ -74,7 +74,7 @@ func TestOutsideSourceRoot_ReleasedFixtures(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			m, err := FromJSONAuto(data)
 			assert.Nil(t, m)
-			requireFloorRefusal(t, err, "manifest: "+floor.Message)
+			requireFloorRefusal(t, err, floor.ManifestRefusal("manifest").Error())
 		})
 	}
 }

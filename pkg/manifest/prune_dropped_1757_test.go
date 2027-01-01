@@ -78,7 +78,7 @@ func TestTrackDeletes_AgainstTheReleasedFixtures(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			m, err := FromJSONAuto(raw)
 			assert.Nil(t, m)
-			requireFloorRefusal(t, err, "manifest: "+floor.Message)
+			requireFloorRefusal(t, err, floor.ManifestRefusal("manifest").Error())
 		})
 	}
 }

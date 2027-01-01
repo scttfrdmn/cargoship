@@ -109,7 +109,7 @@ func TestKeyNamingRecordedBucket_TheReleasedFixtures(t *testing.T) {
 				assert.Nil(t, m, p)
 				require.Error(t, err, p)
 				assert.ErrorIs(t, err, floor.ErrBelow, p)
-				assert.Equal(t, "manifest: "+floor.Message, err.Error(), p)
+				assert.Equal(t, floor.ManifestRefusal("manifest").Error(), err.Error(), p)
 			}
 		})
 	}

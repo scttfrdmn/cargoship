@@ -388,7 +388,8 @@ func TestDecryptManifest_RefusesLegacyUnbound(t *testing.T) {
 	if legacy.BindingVersion != 0 {
 		t.Fatalf("fixture should be unbound, got BindingVersion=%d", legacy.BindingVersion)
 	}
-	want := "encrypted manifest with no identity binding (binding_version 0): " + floor.Message
+	want := "encrypted manifest with no identity binding (binding_version 0): " + floor.Message + "; " +
+		floor.ManifestWayOn // #3166 review round 6: a manifest's way on
 	for _, id := range []ManifestIdentity{{}, {UploadID: "whatever"}} {
 		mockKMS.decryptCalls = 0
 		got, err := enc.DecryptManifest(ctx, legacy, id)

@@ -26,7 +26,11 @@ const v057Config = "# my settings\naws:\n  region: eu-west-1\nsecurity:\n  requi
 // matched in any case, as the readers fold case.
 func TestConfigFile_RefusedWithoutTheFormatFloor(t *testing.T) {
 	keys := map[string]string{"aws.profile": "work"}
-	refusal := func(path string) string { return path + ": " + floor.Message }
+	// #3166 review round 6: with a config file's way on, once, and not a
+	// manifest's, to upload it again.
+	refusal := func(path string) string {
+		return path + ": " + floor.Message + "; add the top-level line `format_floor: v0.58` to it"
+	}
 	readers := []struct {
 		name string
 		read func(t *testing.T, path string) error
@@ -88,6 +92,7 @@ func TestConfigFile_RefusedWithoutTheFormatFloor(t *testing.T) {
 			err := r.read(t, path)
 			require.ErrorIs(t, err, floor.ErrBelow)
 			assert.Equal(t, r.want(path), err.Error())
+			assert.NotContains(t, err.Error(), "upload it again")
 		})
 		t.Run(r.name+" refuses a later floor's config", func(t *testing.T) {
 			err := r.read(t, file(t, "format_floor: v0.59\n"+v057Config))

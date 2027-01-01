@@ -35,7 +35,7 @@ const (
 	// FormatFeatureFloor is the format floor's marker (#3166): every manifest
 	// this release writes lists it in Manifest.RequiredFeatures, and a reader
 	// refuses one that doesn't, as a release before v0.58.0 wrote it
-	// (floor.Message). A release from v0.51.0 to v0.57.x refuses a manifest
+	// (floor.ManifestRefusal). A release from v0.51.0 to v0.57.x refuses a manifest
 	// that lists it, as a feature it doesn't know.
 	FormatFeatureFloor = floor.Feature
 
@@ -1453,12 +1453,14 @@ func checkFormat(version string, features []string) error {
 // checkFloor returns the format floor's refusal (floor.ErrBelow, #3166) of
 // a manifest whose required_features, features, lack FormatFeatureFloor: a
 // release before v0.58.0 wrote it, and this build reads nothing such a
-// release wrote. The signed binary of that release still does.
+// release wrote. The signed binary of that release still does: the
+// refusal's way on, a manifest's (floor.ManifestRefusal, #3166 review
+// round 6).
 func checkFloor(features []string) error {
 	if slices.Contains(features, FormatFeatureFloor) {
 		return nil
 	}
-	return floor.Refusal("manifest")
+	return floor.ManifestRefusal("manifest")
 }
 
 // checkCurrentVersion accepts, beside the format floor's marker, only the

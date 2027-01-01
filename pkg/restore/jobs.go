@@ -449,14 +449,30 @@ func (s *Store) read(id string) (*Job, error) {
 	what := fmt.Sprintf("restore job %s at %s", id, s.jobPath(id))
 	if err := json.Unmarshal(data, &job); err != nil {
 		if ferr := floor.CheckJSON(what, data); ferr != nil {
-			return nil, ferr
+			return nil, jobFloorRefusal(ferr)
 		}
 		return nil, &notAJobError{err: err}
 	}
 	if err := floor.Check(what, job.Floor); err != nil {
-		return nil, err
+		return nil, jobFloorRefusal(err)
 	}
 	return &job, nil
+}
+
+// jobWayOn is the way on from a restore job a release before v0.58.0 saved
+// (#3166 review round 6): that release's restore continues it, and its
+// `restore jobs` checks it, or the file goes. floor.ErrBelow's text, the
+// fact alone, gives none.
+const jobWayOn = "finish its restore with that release's signed binary (still downloadable), or remove the file"
+
+// jobFloorRefusal is err, the format floor's refusal of a job file, with the
+// way on from one a release before v0.58.0 saved (jobWayOn). One a later
+// release saved says to upgrade, as err does.
+func jobFloorRefusal(err error) error {
+	if errors.Is(err, floor.ErrBelow) {
+		return fmt.Errorf("%w; %s", err, jobWayOn)
+	}
+	return err
 }
 
 // List returns all jobs, sorted by creation time (oldest first). When a job

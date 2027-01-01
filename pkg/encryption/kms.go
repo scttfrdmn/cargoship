@@ -217,9 +217,10 @@ func (e *KMSEncryptor) DecryptManifestWithKey(ctx context.Context, encrypted *En
 	// #3166: an unbound manifest (binding_version 0), which a release before
 	// v0.30.0 wrote, is refused, as everything a release before v0.58.0 wrote
 	// is (the format floor). It was decrypted with no context, so nothing
-	// bound it to the upload it claims.
+	// bound it to the upload it claims. #3166 review round 6: with a
+	// manifest's way on (floor.ManifestRefusal).
 	if encrypted.BindingVersion < 1 {
-		return nil, "", floor.Refusal("encrypted manifest with no identity binding (binding_version 0)")
+		return nil, "", floor.ManifestRefusal("encrypted manifest with no identity binding (binding_version 0)")
 	}
 	// CSH-SEC-004: a bound manifest is decrypted only under the identity the
 	// caller independently expects (the upload it is fetching). A bound manifest

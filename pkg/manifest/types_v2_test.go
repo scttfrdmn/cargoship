@@ -130,7 +130,7 @@ func TestManifestV1IsRefused(t *testing.T) {
 	m, err := FromJSON([]byte(v1JSON))
 	require.ErrorIs(t, err, floor.ErrBelow)
 	assert.Nil(t, m)
-	assert.Equal(t, "manifest: "+floor.Message, err.Error())
+	assert.Equal(t, floor.ManifestRefusal("manifest").Error(), err.Error())
 }
 
 // TestManifestV2OmitEmpty verifies new Manifest-level v2 fields are omitted when nil.

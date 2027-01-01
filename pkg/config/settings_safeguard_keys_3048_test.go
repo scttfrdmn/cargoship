@@ -151,7 +151,8 @@ func TestReadFileSettings_TheOldDocsBudgetStays_3048(t *testing.T) {
 func TestReadFileSettings_TheCostToolsExampleStays_3048(t *testing.T) {
 	path := filepath.Join("..", "..", "examples", "cost-config.yaml")
 	_, err := ReadFileSettings(path)
-	if !errors.Is(err, floor.ErrBelow) || err.Error() != path+": "+floor.Message {
+	if !errors.Is(err, floor.ErrBelow) || err.Error() != path+": "+floor.Message+"; add the top-level line `"+
+		FloorLine+"` to it" {
 		t.Errorf("ReadFileSettings(examples/cost-config.yaml) = %v, want the format floor's refusal", err)
 	}
 	data, err := os.ReadFile(path) // #nosec G304 -- the repository's own example

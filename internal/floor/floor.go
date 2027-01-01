@@ -4,8 +4,9 @@
 //
 // CargoShip is alpha. v0.58.0, the alpha reset (#3111), dropped the code
 // that read what older releases wrote, so what they wrote is refused,
-// everywhere it is read, with one message (Message). The release that wrote
-// it still reads it: its signed binary stays downloadable.
+// everywhere it is read, with one fact (Message), and the way on from it
+// that works for what it is, once. The release that wrote it still reads
+// it: its signed binary stays downloadable.
 //
 // The marker takes the form each format allows:
 //
@@ -40,9 +41,18 @@ const Key = "format_floor"
 // so of its format_features), written on every manifest.
 const Feature = "floor-v0.58"
 
-// Message is the one refusal of data, state and config without the marker.
-const Message = "written by a release before v0.58.0; restore it with that release's signed binary " +
-	"(still downloadable), then upload it again"
+// Message is the one refusal of data, state and config without the marker:
+// the fact alone. #3166 review round 6: it gave a manifest's way on, to
+// restore and upload again, which was every kind's, a resume state's, a
+// config file's and a heartbeat's included, beside the way on that works
+// for each. Each kind's refusal adds its own, once: ManifestRefusal a
+// manifest's.
+const Message = "written by a release before " + Release
+
+// ManifestWayOn is the way on from a manifest a release before v0.58.0
+// wrote (ManifestRefusal), and from the data it records: the way on from
+// that manifest alone.
+const ManifestWayOn = "restore it with that release's signed binary (still downloadable), then upload it again"
 
 // ErrBelow is the error, wrapped, of what is refused for lacking the
 // marker. Its text is Message.
@@ -59,6 +69,13 @@ const maxShownMark = 32
 // Message, wrapping ErrBelow.
 func Refusal(what string) error {
 	return fmt.Errorf("%s: %w", what, ErrBelow)
+}
+
+// ManifestRefusal is Refusal(what) of a manifest, what, with the way on
+// from it (ManifestWayOn). Every refusal of a manifest without the marker
+// is one, the envelope of an encrypted one included, and no other is.
+func ManifestRefusal(what string) error {
+	return fmt.Errorf("%w; %s", Refusal(what), ManifestWayOn)
 }
 
 // Check returns nil when mark, the marker what records, is Mark. It returns

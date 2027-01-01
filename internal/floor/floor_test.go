@@ -8,12 +8,17 @@ import (
 )
 
 // TestMessage pins the one refusal #3166 names, word for word, and that
-// ErrBelow's text is it.
+// ErrBelow's text is it. #3166 review round 6: the fact alone, with no way
+// on, which each kind adds; a manifest's is ManifestRefusal's.
 func TestMessage(t *testing.T) {
-	const want = "written by a release before v0.58.0; restore it with that release's signed binary " +
-		"(still downloadable), then upload it again"
+	const want = "written by a release before v0.58.0"
 	if Message != want {
 		t.Errorf("Message = %q, want %q", Message, want)
+	}
+	err := ManifestRefusal("manifest")
+	if !errors.Is(err, ErrBelow) || err.Error() != "manifest: written by a release before v0.58.0; restore it with "+
+		"that release's signed binary (still downloadable), then upload it again" {
+		t.Errorf("ManifestRefusal = %v, want the manifest's way on, once", err)
 	}
 	if ErrBelow.Error() != Message {
 		t.Errorf("ErrBelow = %q, want Message", ErrBelow)

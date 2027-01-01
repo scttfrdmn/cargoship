@@ -135,7 +135,7 @@ func TestBudgetReconcile_CountsACompactedVersionAsV054Did(t *testing.T) {
 			for _, i := range tc.listed {
 				id := fx.UploadIDs[i]
 				assert.Contains(t, warned.String(), `warning: the manifest "s3://b/archives//dataset/uploads/`+id+
-					`/manifest.json.gz" can't be read: manifest: `+floor.Message+`, so reconcile counts none of upload "`+id+
+					`/manifest.json.gz" can't be read: `+floor.ManifestRefusal("manifest").Error()+`, so reconcile counts none of upload "`+id+
 					`"'s data, and leaves any entry of it unmeasured (manifest_only)`)
 				u, ok := got[id]
 				require.True(t, ok, "upload %s is listed", id)

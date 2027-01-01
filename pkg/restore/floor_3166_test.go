@@ -37,7 +37,10 @@ func TestJob_RefusesWhatAReleaseBeforeTheFloorSaved(t *testing.T) {
 		require.NoError(t, os.WriteFile(s.jobPath(job.ID), data, 0o600))
 	}
 	rewrite(func(f map[string]json.RawMessage) { delete(f, floor.Key) })
-	want := "restore job " + job.ID + " at " + s.jobPath(job.ID) + ": " + floor.Message
+	// #3166 review round 6: with a job's way on, once, and not a manifest's,
+	// to upload it again.
+	want := "restore job " + job.ID + " at " + s.jobPath(job.ID) + ": " + floor.Message + "; finish its restore " +
+		"with that release's signed binary (still downloadable), or remove the file"
 
 	_, err = s.Load(job.ID)
 	var u *UnreadableJobsError
@@ -46,6 +49,7 @@ func TestJob_RefusesWhatAReleaseBeforeTheFloorSaved(t *testing.T) {
 	assert.ErrorIs(t, u.Files[0].Err, floor.ErrBelow)
 	assert.False(t, u.Files[0].Torn, "it isn't a torn file")
 	assert.Equal(t, want, err.Error())
+	assert.NotContains(t, err.Error(), "upload it again")
 
 	jobs, err := s.List()
 	assert.Empty(t, jobs)
@@ -66,4 +70,5 @@ func TestJob_RefusesWhatAReleaseBeforeTheFloorSaved(t *testing.T) {
 	_, err = s.Load(job.ID)
 	require.True(t, errors.As(err, &u), "%v", err)
 	assert.ErrorIs(t, u.Files[0].Err, floor.ErrNewer)
+	assert.NotContains(t, err.Error(), "remove the file", "nothing says to remove a later release's job")
 }

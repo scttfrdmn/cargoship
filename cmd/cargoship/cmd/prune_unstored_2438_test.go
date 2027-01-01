@@ -42,7 +42,7 @@ func TestRefuseUnstoredKeptObjects(t *testing.T) {
 		m, err := manifest.LoadManifestFromFile(path)
 		assert.Nil(t, m)
 		require.ErrorIs(t, err, floor.ErrBelow)
-		assert.Equal(t, "manifest: "+floor.Message, err.Error())
+		assert.Equal(t, floor.ManifestRefusal("manifest").Error(), err.Error())
 		return nil
 	}))
 	require.Equal(t, 1, manifests, "the fixture's manifest is read")

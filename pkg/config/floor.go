@@ -1,6 +1,8 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -12,9 +14,16 @@ import (
 // FloorLine is the line that marks a config file as one for v0.58.0 and
 // later (#3166): the top-level key floor.Key set to floor.Mark. Every writer
 // of a config file writes it, and every reader refuses a file that sets a
-// key without it, with floor.Message: a release before v0.58.0 read the
-// file, and this one reads it otherwise.
+// key without it, with floor.Message and the way on, to add the line
+// (floorWayOn): a release before v0.58.0 read the file, and this one reads
+// it otherwise.
 const FloorLine = floor.Key + ": " + floor.Mark
+
+// floorWayOn is the way on from a config file a release before v0.58.0 read
+// (#3166 review round 6): floor.ErrBelow's text, the fact alone, gives none,
+// and the one it gave, a manifest's, to restore and upload again, doesn't
+// work for a config file.
+const floorWayOn = "add the top-level line `" + FloorLine + "` to it"
 
 // checkFloor refuses top, the top-level mapping of the YAML config file at
 // path, when it sets any key but no format floor (#3166). One that sets no
@@ -35,7 +44,11 @@ func checkFloor(path string, top *yaml.Node) error {
 			mark = v.Value
 		}
 	}
-	return floor.Check(path, mark)
+	err := floor.Check(path, mark)
+	if errors.Is(err, floor.ErrBelow) {
+		return fmt.Errorf("%w; %s", err, floorWayOn)
+	}
+	return err
 }
 
 // checkFloorData is checkFloor of data, the YAML config file at path. Data

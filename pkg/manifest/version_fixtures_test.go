@@ -41,7 +41,7 @@ func TestVersionFixturesParseAndValidate(t *testing.T) {
 			m, err := FromJSON(data)
 			assert.Nil(t, m)
 			require.True(t, errors.Is(err, floor.ErrBelow), "%s: %v", file, err)
-			assert.Equal(t, "manifest: "+floor.Message, err.Error())
+			assert.Equal(t, floor.ManifestRefusal("manifest").Error(), err.Error())
 		})
 	}
 }
