@@ -239,9 +239,9 @@ else. A file that sets any key needs it, as every example on this site carries
 it. A file that sets no key, such as an empty or comments-only one, needs none.
 
 Without it, every command that reads the file refuses to run, exit `1`, naming
-the file, with the floor's fact and the way on from it: ``refusing to run:
-<file>: written by a release before v0.58.0; add the top-level line
-`format_floor: v0.58` to it``. `config --validate` and `config --show`
+the file, with the floor's fact and the way on from it:
+``refusing to run: <file>: written by a release before v0.58.0; add the
+top-level line `format_floor: v0.58` to it``. `config --validate` and `config --show`
 report it the same way, exit `1`: it is a file an older release read, not the
 mistake in a file that exits `2`. Add the line at the top of the file
 (`cargoship config --edit` opens it), or write the file again with
