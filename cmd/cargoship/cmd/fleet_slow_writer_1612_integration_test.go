@@ -18,14 +18,18 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
-// rawHeartbeat writes body as writer w1's heartbeat under base, as an agent
-// writes it.
+// rawHeartbeat writes body, a JSON object, as writer w1's heartbeat under
+// base, as an agent writes it: with the format floor added (#3166), as every
+// agent since v0.58.0 writes it.
 func (e *uploadEmulator) rawHeartbeat(t *testing.T, base, body string) {
 	t.Helper()
+	require.True(t, strings.HasPrefix(body, "{"), body)
+	body = `{"format_floor":"` + floor.Mark + `",` + body[1:]
 	_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
 		Key: aws.String(fleet.StatusKey(pipeline.WriterPrefix(base, "w1"))), Body: bytes.NewReader([]byte(body))})
 	require.NoError(t, err)

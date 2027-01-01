@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/aws/lifecycle"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -152,6 +153,10 @@ func TestTagExisting_KeepsAPlantedManifestsObjectsOutsideItsRoots(t *testing.T) 
 		kept(t, e, prefix, []string{"--allow-outside-objects"}, victim, false, want)
 	})
 
+	// Since the format floor (#3166) the planted version, which claims
+	// format 2.0, as a writer before #1637 wrote it, carries no floor: it is
+	// an unreadable manifest, so none of its keys, the prior key's victim
+	// among them, is tagged, with the flag or not, and the run exits 1.
 	t.Run("through a chunk's prior key", func(t *testing.T) {
 		e := newUploadEmulator(t)
 		require.NoError(t, e.sync(t, writeSourceTree(t, map[string]string{"a.bin": bigFile("v1 "+line, 6)}), ""))
@@ -169,18 +174,19 @@ func TestTagExisting_KeepsAPlantedManifestsObjectsOutsideItsRoots(t *testing.T) 
 		e.putObject(t, victim, "cargoship-test 2770: an object of the bucket no manifest here names\n")
 		planted := e.plantPriorKey2663(t, v1, victim)
 
-		for _, args := range [][]string{{"--dry-run"}, nil} {
-			kept(t, e, "", args, victim, true,
-				"s3://"+e.bucket+"/"+victim+", the key a release before #1637 read s3://"+e.bucket+"/uploads/"+
-					planted.UploadID+"/"+victim+" at, which upload "+planted.UploadID+" names: it is in no upload's root")
+		for _, args := range [][]string{{"--dry-run"}, nil, {"--allow-outside-objects"}} {
+			out, err := e.tagExisting(t, "", args...)
+			t.Log(out)
+			require.Error(t, err, "%v:\n%s", args, out)
+			assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
+			assert.ErrorContains(t, err, planted.UploadID, "%v: it names the planted version", args)
+			assert.ErrorContains(t, err, floor.Message, "%v", args)
+			assert.Empty(t, e.tags(t, victim)[lifecycle.ChunkTagKey], "%v: %s must not be tagged", args, victim)
+			if args != nil && args[0] == "--dry-run" {
+				noneTagged2770(t, e, fmt.Sprint(args))
+			}
 		}
 		restTagged(t, e, "", v1, "")
-		out, err := e.tagExisting(t, "", "--allow-outside-objects")
-		if err != nil {
-			// The planted version's other chunks aren't stored.
-			assert.NotContains(t, err.Error(), "kept untagged", out)
-		}
-		assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, victim)[lifecycle.ChunkTagKey], "the flag tags it:\n%s", out)
 	})
 }
 
