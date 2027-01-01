@@ -212,11 +212,16 @@ func TestSkippedState_NamesAStateTheFloorRefusedByTheFloor(t *testing.T) {
 				assert.NotContains(t, warn.String(), "cargoship resume clean", "nothing says to remove a later release's state")
 			}
 
+			// The record's fields, decoded, as a text handler escapes the
+			// backslashes of a Windows path.
 			var log bytes.Buffer
-			logSkippedState(slog.New(slog.NewTextHandler(&log, nil)), skipped[0])
-			assert.Contains(t, log.String(), `msg="the format floor refused a local resume state, so it is skipped"`)
-			assert.Contains(t, log.String(), "upload_id="+id)
-			assert.Contains(t, log.String(), stateFileOf(t, id))
+			logSkippedState(slog.New(slog.NewJSONHandler(&log, nil)), skipped[0])
+			var rec map[string]any
+			require.NoError(t, json.Unmarshal(log.Bytes(), &rec), log.String())
+			assert.Equal(t, "the format floor refused a local resume state, so it is skipped", rec["msg"])
+			assert.Equal(t, id, rec["upload_id"])
+			logged, _ := rec["err"].(string)
+			assert.Contains(t, logged, tc.way(id), "the log names its file, and the way on")
 			assert.NotContains(t, log.String(), "can't be read")
 		})
 	}
