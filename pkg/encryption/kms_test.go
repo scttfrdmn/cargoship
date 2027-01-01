@@ -187,6 +187,11 @@ func TestDecryptManifestWithInvalidAlgorithm(t *testing.T) {
 	if _, err := encryptor.DecryptManifest(ctx, encrypted, ManifestIdentity{UploadID: "u"}); !errors.Is(err, floor.ErrNewer) {
 		t.Errorf("a later identity binding is a later release's: %v", err)
 	}
+	encrypted.BindingVersion = -1
+	if _, err := encryptor.DecryptManifest(ctx, encrypted, ManifestIdentity{UploadID: "u"}); err == nil ||
+		floor.Refused(err) {
+		t.Errorf("a negative identity binding is no release's, and no floor refusal: %v", err)
+	}
 	long := strings.Repeat("x", 100)
 	encrypted.Algorithm, encrypted.BindingVersion = long+"\n", CurrentBindingVersion
 	if _, err := encryptor.DecryptManifest(ctx, encrypted, ManifestIdentity{}); err == nil ||

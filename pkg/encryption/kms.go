@@ -233,6 +233,11 @@ func (e *KMSEncryptor) DecryptManifestWithKey(ctx context.Context, encrypted *En
 	case encrypted.BindingVersion > CurrentBindingVersion:
 		return nil, "", floor.Later(fmt.Errorf("encrypted manifest with identity binding v%d, which this release "+
 			"doesn't know (it reads v%d)", encrypted.BindingVersion, CurrentBindingVersion))
+	case encrypted.BindingVersion < 0:
+		// #3166 review round 15: no release writes one, so it is no
+		// release's before v0.30.0, and no floor refusal.
+		return nil, "", fmt.Errorf("encrypted manifest with identity binding v%d, which no release writes",
+			encrypted.BindingVersion)
 	}
 
 	// #3166: an unbound manifest (binding_version 0), which a release before

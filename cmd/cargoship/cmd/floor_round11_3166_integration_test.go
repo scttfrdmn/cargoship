@@ -169,25 +169,14 @@ func TestDelete_ANestedUploadOfALaterReleaseIsRefusedWhateverTheFlags(t *testing
 	}
 }
 
-// TestDelete_ANestedUploadOfAPreFloorReleaseKeepsTheFlagsWay pins the rest
-// of item 2 for delete: a nested upload a release before v0.58.0 stored is
-// refused without the flag, as any nested upload is, and deleted with it.
-func TestDelete_ANestedUploadOfAPreFloorReleaseKeepsTheFlagsWay(t *testing.T) {
-	e := newUploadEmulator(t)
-	n := e.nest2877(t, "r11nestedbelow", false)
-	e.putRawManifest(t, n.bPrefix, n.b, belowRaw3166(n.b))
-	url := n.url(e.bucket)
-	e.refusedOver2877(t, url, n.prefix, n.bRoot())
-	deletedWithFlag2877(t, url, e.bucket, n.bRoot())
-	assert.Empty(t, keysUnder2877(e.keys(t, n.prefix), n.aRoot()), "the flag deletes as before")
-}
-
 // TestPrune_ANestedUploadOfALaterReleaseIsRefusedWhateverTheFlags pins
 // item 2 for dataset prune: a pruned version whose manifest names the
 // manifest of an upload stored in its root had prune delete it with
 // --allow-nested-uploads, unread. One a later release stored refuses the
-// prune whatever the flags, in a dry run too; one a release before v0.58.0
-// stored is pruned with the flag.
+// prune whatever the flags, in a dry run too. One a release before v0.58.0
+// stored was pruned with the flag; round 15, rule J: it isn't judged, so the
+// flag refuses too, saying to upgrade first, and naming that release's
+// delete; followed by hand, the prune goes ahead.
 func TestPrune_ANestedUploadOfALaterReleaseIsRefusedWhateverTheFlags(t *testing.T) {
 	for _, k := range floorKinds3166 {
 		t.Run(k.name, func(t *testing.T) {
@@ -197,8 +186,22 @@ func TestPrune_ANestedUploadOfALaterReleaseIsRefusedWhateverTheFlags(t *testing.
 			e.plantKey2662(t, n.prefix, n.v1, target)
 			e.putRawManifest(t, n.bPrefix, n.b.UploadID, k.raw(n.b.UploadID))
 			if k.way == floor.ManifestWayOn {
-				e.prunedWithFlag2935(t, n.prefix, n.v2.DatasetID, n.bRoot())
-				assert.NotContains(t, e.keys(t, n.prefix), target, "the flag prunes as before")
+				before := e.keys(t, n.prefix)
+				_, _, err := e.pruneSplit(t, n.prefix, n.v2.DatasetID, 1, "--"+allowNestedUploadsFlag)
+				require.Error(t, err, "the flag alone doesn't prune past a manifest it doesn't read whole")
+				assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+				msg := err.Error()
+				way := nestedNotJudgedUpgrade + "delete the upload stored there first with " + nestedBelowDelete +
+					", or remove that object, unjudged, with " + keyCommand("delete-object", "--key", e.bucket, target) +
+					", then prune again"
+				assert.Contains(t, msg, "; "+way)
+				floortest.AssertEachWayOnOnce(t, msg, "upgrade cargoship", nestedBelowDelete, "remove that object")
+				assert.NotContains(t, msg, floor.ManifestWayOn, "its own way on is no way on from a nested root")
+				assert.Equal(t, before, e.keys(t, n.prefix), "nothing is changed")
+				e.deleteKeys(t, target) // the way on, followed
+				stdout, stderr, err := e.pruneSplit(t, n.prefix, n.v2.DatasetID, 1, "--"+allowNestedUploadsFlag)
+				t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)
+				require.NoError(t, err, "then the prune goes ahead")
 				return
 			}
 			before := e.keys(t, n.prefix)

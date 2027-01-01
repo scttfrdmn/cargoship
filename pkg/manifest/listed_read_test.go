@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -71,14 +72,19 @@ func gz(t *testing.T, data []byte) []byte {
 	return buf.Bytes()
 }
 
-// deniedKMS is a KMS that refuses every Decrypt with code.
+// deniedKMS is a KMS that refuses every Decrypt with code, and msg when
+// set.
 type deniedKMS struct {
 	fakeKMS
-	code string
+	code, msg string
 }
 
 func (k *deniedKMS) Decrypt(context.Context, *kms.DecryptInput, ...func(*kms.Options)) (*kms.DecryptOutput, error) {
-	return nil, &smithy.GenericAPIError{Code: k.code, Message: "cargoship-test 3166 r13"}
+	msg := k.msg
+	if msg == "" {
+		msg = "cargoship-test 3166 r13"
+	}
+	return nil, &smithy.GenericAPIError{Code: k.code, Message: msg}
 }
 
 // TestReadListedManifest_ReadsTheKeyListedAndSaysWhyItCouldnt pins #3166
@@ -131,6 +137,7 @@ func TestReadListedManifest_ReadsTheKeyListedAndSaysWhyItCouldnt(t *testing.T) {
 
 	err = read(rooted+ManifestFileNameGZ, false, nil)
 	require.ErrorIs(t, err, floor.ErrNewer, "the rooted key listed is read, not p/...")
+	assert.Equal(t, ListedLater, fault(t, err), "round 15: a later release's is classified as the rest are")
 	assert.Contains(t, err.Error(), "s3://b/"+rooted+ManifestFileNameGZ)
 	assert.Equal(t, floor.NewerWayOn, floor.WayOn(err))
 	assert.NoError(t, read(legacy+ManifestFileNameGZ, false, nil), "the pre-#1012 key listed is read")
@@ -163,12 +170,30 @@ func TestReadListedManifest_ReadsTheKeyListedAndSaysWhyItCouldnt(t *testing.T) {
 	assert.NoError(t, read("q/uploads/C/"+ManifestFileNameGZ, true, nil), "a sealed one beside it isn't a downgrade")
 	assert.NoError(t, read("q/uploads/D/"+PartialEncryptedManifestFileNameGZ, false, sealedKMS))
 
-	for code, want := range map[string]ListedFault{"AccessDeniedException": ListedKMSDenied,
-		"ThrottlingException": ListedPassing, "InvalidCiphertextException": ListedNotJudged,
-		"DisabledException": ListedNotJudged} {
-		_, err := ReadListedManifest(ctx, s, &deniedKMS{code: code}, "b", "q/uploads/D/"+PartialEncryptedManifestFileNameGZ,
-			"B", false)
-		assert.Equal(t, want, fault(t, err), code)
+	for _, tc := range []struct {
+		code, msg string
+		want      ListedFault
+	}{
+		{"AccessDeniedException", "", ListedKMSDenied},
+		{"ThrottlingException", "", ListedPassing},
+		{"InvalidCiphertextException", "", ListedNotJudged},
+		// #3166 review round 15: a key in a state it can't be used in is
+		// the way on from it, never an upgrade.
+		{"DisabledException", "", ListedKeyDisabled},
+		{"KeyUnavailableException", "", ListedKeyUnavailable},
+		{"KMSInvalidStateException", "arn:aws:kms:us-west-2:111122223333:key/k is pending deletion.",
+			ListedKeyPendingDeletion},
+		{"KMSInvalidStateException", `key k is in state "PendingDeletion"`, ListedKeyPendingDeletion},
+		{"KMSInvalidStateException", "the custom key store is disconnected", ListedKeyUnavailable},
+	} {
+		_, err := ReadListedManifest(ctx, s, &deniedKMS{code: tc.code, msg: tc.msg}, "b",
+			"q/uploads/D/"+PartialEncryptedManifestFileNameGZ, "B", false)
+		assert.Equal(t, tc.want, fault(t, err), "%s %s", tc.code, tc.msg)
+	}
+	for code, want := range map[string]ListedFault{"InvalidObjectState": ListedArchived,
+		"KMS.DisabledException": ListedKeyDisabled, "KMS.KeyUnavailableException": ListedKeyUnavailable} {
+		s.gets["q/uploads/S/"+ManifestFileNameGZ] = &smithy.GenericAPIError{Code: code, Message: "cargoship-test 3166 r15"}
+		assert.Equal(t, want, fault(t, read("q/uploads/S/"+ManifestFileNameGZ, false, nil)), "S3 answers %s", code)
 	}
 	_, err = ReadListedManifest(ctx, s, nil, "b", "q/uploads/B/shard-0/c", "B", false)
 	assert.Equal(t, ListedNotJudged, fault(t, err), "no manifest by its name")
@@ -178,13 +203,15 @@ func TestReadListedManifest_ReadsTheKeyListedAndSaysWhyItCouldnt(t *testing.T) {
 }
 
 // TestReadListedManifest_JudgesOnlyWhatItReadsWhole pins #3166 review round
-// 14, rule I: the nested look is default-deny. A manifest this release reads
-// whole is judged, and one a release before v0.58.0 wrote only once it
-// decoded whole, or its envelope did; a sealed one of an algorithm or an
-// identity binding this release doesn't know is a later release's
-// (floor.ErrNewer); anything else, of a name it reads none from, over a
-// bound, or that doesn't decode whole, is not judged (ListedNotJudged), with
-// no request for a name it doesn't read.
+// 14, rule I, as round 15's rule J has it: the nested look is default-deny,
+// and only a manifest this release reads whole, marked with the format
+// floor, is judged. One that reads as a release's before v0.58.0 is not
+// (ListedPreFloor), and is no floor refusal; a sealed one of an algorithm
+// or an identity binding this release doesn't know is a later release's
+// (ListedLater, floor.ErrNewer); anything else, of a name it reads none
+// from, over a bound, JSON's null, {} or an object of other fields, a
+// sealed one no release wrote, or one that doesn't decode whole, is not
+// judged (ListedNotJudged), with no request for a name it doesn't read.
 func TestReadListedManifest_JudgesOnlyWhatItReadsWhole(t *testing.T) {
 	ctx := context.Background()
 	current, err := (&Manifest{Version: ManifestVersion, UploadID: "B"}).ToJSON()
@@ -197,7 +224,7 @@ func TestReadListedManifest_JudgesOnlyWhatItReadsWhole(t *testing.T) {
 		if whole {
 			e["encrypted_dek"], e["iv"], e["encrypted_data"] = "AAAA", "AAAA", "AAAA"
 		}
-		if binding > 0 {
+		if binding != 0 {
 			e["binding_version"] = binding
 		}
 		data, err := json.Marshal(e)
@@ -214,12 +241,17 @@ func TestReadListedManifest_JudgesOnlyWhatItReadsWhole(t *testing.T) {
 			"q/uploads/O/" + ManifestFileName:                            current,
 			"q/uploads/W/" + ManifestFileName:                            below,
 			"q/uploads/X/" + ManifestFileName:                            belowHeaderOnly,
+			"q/uploads/Y/" + ManifestFileName:                            []byte("null"),
+			"q/uploads/Z/" + ManifestFileName:                            []byte("{}"),
+			"q/uploads/Z2/" + ManifestFileName:                           []byte(`{"anything":1}`),
 			"q/uploads/A/" + EncryptedManifestFileName:                   envelope("AES-256-GCM-SIV", 1, true),
 			"q/uploads/V/" + EncryptedManifestFileName:                   envelope("AES-256-GCM", 2, true),
 			"q/uploads/N/" + EncryptedManifestFileName:                   envelope("", 1, true),
 			"q/uploads/U/" + EncryptedManifestFileName:                   envelope("AES-256-GCM", 0, true),
 			"q/uploads/P/" + EncryptedManifestFileName:                   envelope("AES-256-GCM", 0, false),
+			"q/uploads/M/" + EncryptedManifestFileName:                   envelope("AES-256-GCM", -1, true),
 			"q/uploads/Q/" + PartialEncryptedManifestFileNameGZ:          gz(t, envelope("AES-256-GCM-SIV", 1, true)),
+			"q/uploads/R/" + PartialEncryptedManifestFileNameGZ:          gz(t, envelope("AES-256-GCM", 0, true)),
 		},
 		lengths: map[string]int64{"q/uploads/O/" + ManifestFileName: MaxManifestObjectBytes + 1},
 	}
@@ -227,19 +259,19 @@ func TestReadListedManifest_JudgesOnlyWhatItReadsWhole(t *testing.T) {
 		_, err := ReadListedManifest(ctx, s, &fakeKMS{}, "b", key, "B", false)
 		return err
 	}
-	notJudged := func(t *testing.T, key, text string) {
+	judged := func(t *testing.T, key string, want ListedFault, text string) {
 		t.Helper()
 		err := read(key)
 		var e *ListedManifestError
 		require.ErrorAs(t, err, &e, key)
-		assert.Equal(t, ListedNotJudged, e.Fault, "%s: %v", key, err)
-		assert.False(t, floor.Refused(err), key)
+		assert.Equal(t, want, e.Fault, "%s: %v", key, err)
+		assert.False(t, floor.Refused(err), "%s: not judged is no floor refusal", key)
 		assert.Contains(t, err.Error(), text, key)
 	}
 
-	notJudged(t, q+"manifest.v3.json.zst", "s3://b/"+q+"manifest.v3.json.zst is named as a manifest is, but by no name "+
-		"this release reads one from")
-	notJudged(t, q+ManifestFileName+".bak", "by no name this release reads one from")
+	judged(t, q+"manifest.v3.json.zst", ListedNotJudged, "s3://b/"+q+"manifest.v3.json.zst is named as a manifest "+
+		"is, but by no name this release reads one from")
+	judged(t, q+ManifestFileName+".bak", ListedNotJudged, "by no name this release reads one from")
 	assert.NotContains(t, s.getKeys, q+"manifest.v3.json.zst", "no name it doesn't read is read")
 	assert.NotContains(t, s.getKeys, q+ManifestFileName+".bak", "no name it doesn't read is read")
 
@@ -247,24 +279,53 @@ func TestReadListedManifest_JudgesOnlyWhatItReadsWhole(t *testing.T) {
 	err = read("q/uploads/L/" + ManifestFileNameGZ + CompactionBackupSuffix)
 	require.ErrorIs(t, err, floor.ErrNewer, "a later release's backup is a later release's")
 
-	notJudged(t, "q/uploads/O/"+ManifestFileName, "exceeds safety limit")
+	judged(t, "q/uploads/O/"+ManifestFileName, ListedNotJudged, "exceeds safety limit")
 
-	err = read("q/uploads/W/" + ManifestFileName)
-	require.ErrorIs(t, err, floor.ErrBelow, "a pre-floor manifest that decodes whole is judged")
-	notJudged(t, "q/uploads/X/"+ManifestFileName, "it records no format floor, as a release before "+floor.Release+
-		" wrote, but doesn't decode as a manifest whole")
+	// Round 15, rule J: one that reads as pre-floor is not judged, its
+	// fact alone given, with no way on of its own.
+	judged(t, "q/uploads/W/"+ManifestFileName, ListedPreFloor, "s3://b/q/uploads/W/"+ManifestFileName+": manifest: "+
+		floor.Message)
+	assert.NotContains(t, read("q/uploads/W/"+ManifestFileName).Error(), floor.ManifestWayOn)
+	judged(t, "q/uploads/X/"+ManifestFileName, ListedNotJudged, "it records no format floor, as a release before "+
+		floor.Release+" wrote, but it doesn't decode as a manifest whole")
+	for _, id := range []string{"Y", "Z", "Z2"} {
+		judged(t, "q/uploads/"+id+"/"+ManifestFileName, ListedNotJudged, "it records no format floor, as a release "+
+			"before "+floor.Release+" wrote, but it records no format version or upload ID")
+	}
 
 	for _, key := range []string{"q/uploads/A/" + EncryptedManifestFileName, "q/uploads/V/" + EncryptedManifestFileName,
 		"q/uploads/Q/" + PartialEncryptedManifestFileNameGZ} {
 		err := read(key)
 		require.ErrorIs(t, err, floor.ErrNewer, "%s: only a later release writes it", key)
+		var e *ListedManifestError
+		require.ErrorAs(t, err, &e, key)
+		assert.Equal(t, ListedLater, e.Fault, key)
 		assert.Equal(t, floor.NewerWayOn, floor.WayOn(err), key)
 		assert.Contains(t, err.Error(), "s3://b/"+key, key)
 	}
-	notJudged(t, "q/uploads/N/"+EncryptedManifestFileName, "none recorded")
+	judged(t, "q/uploads/N/"+EncryptedManifestFileName, ListedNotJudged, "none recorded")
 
-	err = read("q/uploads/U/" + EncryptedManifestFileName)
-	require.ErrorIs(t, err, floor.ErrBelow, "a whole unbound envelope is a release before v0.30.0's")
-	notJudged(t, "q/uploads/P/"+EncryptedManifestFileName, "it records no identity binding, as a release before "+
-		"v0.30.0 wrote, but isn't a whole envelope")
+	judged(t, "q/uploads/U/"+EncryptedManifestFileName, ListedPreFloor, "no identity binding")
+	judged(t, "q/uploads/P/"+EncryptedManifestFileName, ListedNotJudged, "it records no identity binding, as a "+
+		"release before v0.30.0 wrote, but isn't a whole envelope")
+	judged(t, "q/uploads/M/"+EncryptedManifestFileName, ListedNotJudged, "identity binding v-1, which no release writes")
+	judged(t, "q/uploads/R/"+PartialEncryptedManifestFileNameGZ, ListedNotJudged, "a sealed partial manifest that "+
+		"records no identity binding, which no release writes")
+}
+
+// TestCheckMajorVersion_ShowsTheVersionQuotedAndCut pins #3166 review round
+// 15, item 4: a later release's refusal of a newer major format version
+// showed the version as it is, so a terminal acted on its escape sequence
+// and its newline. It is quoted and cut, as checkCurrentVersion shows one.
+func TestCheckMajorVersion_ShowsTheVersionQuotedAndCut(t *testing.T) {
+	for _, v := range []string{"9.0\x1b[2J\nInjected", "9." + strings.Repeat("x", 200)} {
+		data, err := json.Marshal(map[string]any{"version": v, "upload_id": "B", "required_features": []string{FormatFeatureFloor}})
+		require.NoError(t, err)
+		_, err = FromJSON(data)
+		require.ErrorIs(t, err, floor.ErrNewer, v)
+		assert.Contains(t, err.Error(), "manifest format version "+shownVersion(v)+" is newer")
+		assert.NotContains(t, err.Error(), "\x1b", "no escape sequence reaches the terminal")
+		assert.NotContains(t, err.Error(), "\nInjected", "no line of its own")
+		assert.NotContains(t, err.Error(), strings.Repeat("x", 200), "it is cut")
+	}
 }

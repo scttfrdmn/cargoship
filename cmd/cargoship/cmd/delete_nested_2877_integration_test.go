@@ -388,7 +388,9 @@ func TestDelete_RefusesOverAnUploadInsideItsRootedRoot(t *testing.T) {
 // accepts: a direct upload of a tree that holds uploads/<id>/manifest.json
 // itself, as a web site's may, is refused too, as nothing but a check tells
 // it from a planted upload's. The refusal says the manifest names that file
-// and how to tell who wrote it, and the flag deletes it. A planted A that
+// and how to tell who wrote it. Its manifest.json isn't one this release
+// reads whole, so, since #3166 review round 15, only the flag with
+// --allow-unreadable as well deletes it. A planted A that
 // names B's manifest gets the same refusal, and so turns nothing off. A tree
 // whose uploads/<id>/ holds no manifest-named file refuses nothing, nor does
 // one whose uploads/<id>/ holds files/ (#2964), as A's manifest names them.
@@ -408,8 +410,11 @@ func TestDelete_SaysAFileItsManifestNamesMayBeItsOwn(t *testing.T) {
 		refusal := e.refusedOver2877(t, url, prefix, root)
 		assert.Contains(t, refusal, "s3://"+e.bucket+"/"+root+"manifest.json may be upload "+id+"'s own file", refusal)
 		assert.Contains(t, refusal, "aws s3api head-object", refusal)
-		deletedWithFlag2877(t, url, e.bucket, root)
-		assert.Empty(t, e.keys(t, prefix), "the flag deletes the upload whole")
+		// #3166 review round 15: a web app's manifest.json is one this
+		// release doesn't read whole, so the flag alone refuses it.
+		e.unjudgedNested3166(t, url, prefix, root+"manifest.json")
+		deletedWithFlag2877(t, url, e.bucket, root, "--allow-unreadable")
+		assert.Empty(t, e.keys(t, prefix), "the flags delete the upload whole")
 	})
 	t.Run("a planted manifest", func(t *testing.T) {
 		e := newUploadEmulator(t)

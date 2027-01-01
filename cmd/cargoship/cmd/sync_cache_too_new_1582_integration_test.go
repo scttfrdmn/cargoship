@@ -39,7 +39,7 @@ var newerManifests = []struct {
 		}
 		out["version"] = "3.0"
 		return out
-	}, []string{"needs a newer cargoship", "manifest format version 3.0 is newer than this cargoship reads"}},
+	}, []string{"needs a newer cargoship", "manifest format version \"3.0\" is newer than this cargoship reads"}},
 }
 
 // rewriteCachedManifest rewrites the manifest in store's one entry with

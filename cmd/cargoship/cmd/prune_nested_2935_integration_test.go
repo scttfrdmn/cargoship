@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/floor/floortest"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -239,7 +240,10 @@ func TestPrune_RefusesOverADatasetCompactedInsideAPrunedVersionsRoot(t *testing.
 // as a web site's may, is refused when prune would delete a file in, or
 // beside, that directory, as nothing but a check tells it from a planted
 // upload's. The refusal says a pruned version names that file and how to
-// tell who wrote it, and the flag prunes. A directory named uploads that
+// tell who wrote it. Its manifest.json isn't one this release reads whole,
+// so, since #3166 review round 15, the flag refuses it too, and, as the
+// version it keeps reads it, says to keep it, never to remove it by hand,
+// which would lose it from that version. A directory named uploads that
 // holds no manifest-named file refuses nothing.
 func TestPrune_SaysAFileAPrunedVersionNamesMayBeItsOwn(t *testing.T) {
 	for _, web := range []bool{true, false} {
@@ -275,9 +279,18 @@ func TestPrune_SaysAFileAPrunedVersionNamesMayBeItsOwn(t *testing.T) {
 			assert.Contains(t, refusal, "s3://"+e.bucket+"/"+root+"manifest.json may be dataset "+vs[1].DatasetID+"'s own file",
 				refusal)
 			assert.Contains(t, refusal, "aws s3api head-object", refusal)
-			e.prunedWithFlag2935(t, prefix, vs[1].DatasetID, root)
+			before := e.keys(t, prefix)
+			stdout, stderr, err := e.pruneSplit(t, prefix, vs[1].DatasetID, 1, "--"+allowNestedUploadsFlag)
+			require.Error(t, err, "a web app's manifest.json is one this release doesn't read whole:\nstdout:\n%s\nstderr:\n%s",
+				stdout, stderr)
+			assert.Equal(t, ExitError, ExitCode(err), stderr)
+			msg := err.Error()
+			assert.Contains(t, msg, "s3://"+e.bucket+"/"+root+"manifest.json", msg)
+			assert.Contains(t, msg, "; "+nestedKeptWay, msg)
+			floortest.AssertEachWayOnOnce(t, msg, "upgrade cargoship", "keep it")
+			assert.NotContains(t, msg, "remove that object", "removing a file a kept version names loses it:\n%s", msg)
 			left := e.keys(t, prefix)
-			assert.NotContains(t, left, icon, "the flag prunes as v0.55.0 did")
+			assert.Equal(t, before, left, "a refused prune deletes nothing")
 			assert.Contains(t, left, root+"manifest.json", "the kept version reads it")
 		})
 	}
@@ -333,11 +346,18 @@ func TestPrune_RefusesBesideAnUploadRootUnderThePrefixCleaned(t *testing.T) {
 	e.refusedPrune2935(t, prefix, top, ds, root)
 	// #3166 review round 12: with the flag, a manifest there it can't read,
 	// as this one, is refused too, as prune has no --allow-unreadable; one
-	// it can judge, as a pre-floor one, the flag prunes past as v0.55.0 did.
-	_, _, err := e.pruneSplit(t, prefix, ds, 1, "--"+allowNestedUploadsFlag)
-	require.Error(t, err, "the flag alone doesn't prune past a manifest it can't read")
-	assert.Contains(t, err.Error(), "--"+allowNestedUploadsFlag+" alone doesn't delete one it can't judge")
-	e.putObject(t, root+manifest.ManifestFileNameGZ, string(rawGz3166(t, belowRaw3166("20261227-c2935c2935c2935c2"))))
+	// it reads whole, the flag prunes past as v0.55.0 did. Round 15, rule J:
+	// a pre-floor one is one it doesn't read whole.
+	const c = "20261227-c2935c2935c2935c2"
+	for _, body := range [][]byte{[]byte("cargoship-test 2935 not a manifest"), rawGz3166(t, belowRaw3166(c))} {
+		e.put2141(t, root+manifest.ManifestFileNameGZ, body)
+		_, _, err := e.pruneSplit(t, prefix, ds, 1, "--"+allowNestedUploadsFlag)
+		require.Error(t, err, "the flag alone doesn't prune past a manifest it doesn't read whole")
+		assert.Contains(t, err.Error(), "--"+allowNestedUploadsFlag+" alone doesn't delete one it can't judge")
+	}
+	current, err := (&manifest.Manifest{Version: manifest.ManifestVersion, UploadID: c}).ToJSON()
+	require.NoError(t, err)
+	e.put2141(t, root+manifest.ManifestFileNameGZ, gzip3166(t, current))
 	e.prunedWithFlag2935(t, prefix, ds, root)
 	left := e.keys(t, top)
 	assert.NotContains(t, left, cleaned+"files/a.txt", "the flag prunes as v0.55.0 did")

@@ -348,17 +348,22 @@ v0.55.0 did, and names each such root once it is done. It reads each
 object there named as a manifest is (manifest.*), whatever the name,
 first, at the key it listed: one a later release wrote, or sealed as only
 a later release seals one, is refused whatever the flags, and the refusal
-says to upgrade cargoship; one it can't read for another reason is refused
-too, as prune has no --allow-unreadable, and the refusal names what gets
-past it: the grant S3 or KMS refused, or a retry, or, for one it can't
-judge (of a name it reads none from, over a bound, or that doesn't
-decode), the upgrade first, as a later release may have written it, and
-then the delete of that upload, with cargoship delete --allow-unreadable
-for a partial manifest, or, as no cargoship command deletes an upload
-whose final manifest it can't read, the removal of that object by hand;
-one a release before v0.58.0 wrote, parsed whole, is pruned with the
-rest. The budget entries of
-an upload stored there close with what was deleted only in a budget store
+says to upgrade cargoship; any other it doesn't read whole, marked with
+this release's format floor, is refused too, as prune has no
+--allow-unreadable, and the refusal names what gets past it: the grant S3
+or KMS refused; enabling the KMS key it is encrypted under, or cancelling
+its deletion; restoring an archived one; a retry; or, for one it can't
+judge (a release's before v0.58.0, which lacks the marker as a later
+format may, one of a name it reads none from, over a bound, or that
+doesn't decode), the upgrade first, as a later release may have written
+it, and then the delete of that upload, with cargoship delete
+--allow-unreadable for a partial manifest, or with the cargoship delete of
+the release before v0.58.0 that wrote it, or, as no cargoship command of
+this release deletes an upload whose final manifest it can't read, the
+removal of that object by hand, unless a version the prune keeps reads
+it, as a tree that holds a web app's uploads/&lt;name&gt;/manifest.json may, when
+the refusal says to keep it, as no flag prunes past it. The budget entries
+of an upload stored there close with what was deleted only in a budget store
 here that records them at that location; one in another store, such as
 another machine's, stays open until budget reconcile runs with that store.
 To tell, prune lists the roots of the versions it removes, one LIST per

@@ -14,6 +14,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
@@ -29,14 +30,17 @@ import (
 // release's manifest went unjudged, and was deleted. ReadListedManifest
 // reads the key listed, and says why a read failed, for the way on.
 //
-// Round 14, rule I: the nested look is default-deny. What it doesn't
-// positively judge, a manifest this release reads whole or a pre-floor one
-// that parses whole and lacks the marker, is not judged (ListedNotJudged),
-// as a later release's manifest of a name, an encoding or a size this
-// release doesn't know may be one.
+// Round 14, rule I: the nested look is default-deny. Round 15, rule J, in
+// place of rule I's pre-floor clause: a manifest is judged only when this
+// release reads it whole, marked with the format floor, within its bounds
+// and past every check. One a release before v0.58.0 wrote is known by no
+// more than the marker it lacks, which a later format may lack too, so it
+// is not judged either (ListedPreFloor). Every failure is classified once
+// (ListedFault), and each class has its own way on: later, access, state,
+// transient, or not judged.
 
-// ListedFault is why ReadListedManifest couldn't read a manifest object, as
-// the way on from it depends on it.
+// ListedFault is why ReadListedManifest didn't read a manifest object
+// whole, as the way on from it depends on it.
 type ListedFault int
 
 const (
@@ -53,19 +57,47 @@ const (
 	// ListedKMSDenied is KMS refusing the Decrypt of a sealed manifest's
 	// data key: kms:Decrypt on the key that sealed it is missing.
 	ListedKMSDenied
-	// ListedNotJudged is an object this release can't judge, which may be a
-	// later release's: of a manifest's name it reads none from, not gzip or
-	// not JSON, over one of its bounds, not sealed for its upload, a
-	// plaintext one that claims manifest encryption with no sealed one
-	// beside it (ErrManifestDowngrade), one that records no format floor
-	// but doesn't decode as a manifest whole, or one whose read failed
-	// otherwise than by a denial, a throttle or its being gone.
+	// ListedKeyDisabled is a KMS key the object is encrypted under that is
+	// disabled (DisabledException), as KMS, or S3 for an object encrypted
+	// under it, answers: enabling it is the way on.
+	ListedKeyDisabled
+	// ListedKeyPendingDeletion is such a key pending deletion
+	// (KMSInvalidStateException that says so): cancelling its deletion, and
+	// enabling it, is the way on.
+	ListedKeyPendingDeletion
+	// ListedKeyUnavailable is such a key KMS can't use now: unavailable
+	// (KeyUnavailableException), or in another state that may pass, as a
+	// disconnected custom key store's. Retrying is the way on.
+	ListedKeyUnavailable
+	// ListedArchived is an object in an archive storage class that isn't
+	// restored (InvalidObjectState): restoring it is the way on.
+	ListedArchived
+	// ListedLater is an object a later release wrote (floor.ErrNewer): a
+	// later floor, a format feature or a major version this release doesn't
+	// know, or a sealed envelope of an algorithm or an identity binding it
+	// doesn't know. Upgrading is the way on, and nothing deletes past it.
+	ListedLater
+	// ListedPreFloor is an object that reads as a manifest a release before
+	// v0.58.0 wrote: a manifest with no format floor that decodes whole, or
+	// an unbound sealed final one whose envelope is whole. It is not judged,
+	// as a later format may lack the marker too.
+	ListedPreFloor
+	// ListedNotJudged is any other object this release can't judge, which
+	// may be a later release's: of a manifest's name it reads none from,
+	// not gzip or not JSON, over one of its bounds, not sealed for its
+	// upload, a sealed one no release wrote, a plaintext one that claims
+	// manifest encryption with no sealed one beside it
+	// (ErrManifestDowngrade), or one whose read failed otherwise than as
+	// the faults above say.
 	ListedNotJudged
 )
 
 // ListedManifestError is ReadListedManifest's error for a manifest object it
-// couldn't read: its key in its bucket, why (Fault), and the read's error,
-// which names the object, its key shown on one line (termsafe.Line).
+// didn't read whole: its key in its bucket, why (Fault), and the read's
+// error, which names the object, its key shown on one line (termsafe.Line).
+// A later release's (ListedLater) wraps the format floor's refusal; a
+// pre-floor one's (ListedPreFloor) states its fact alone (floor.Fact), and
+// is no floor refusal (floor.Refused), as it isn't judged.
 type ListedManifestError struct {
 	Bucket, Key string
 	Fault       ListedFault
@@ -116,12 +148,10 @@ func ShownURL(bucket, key string) string { return "s3://" + bucket + "/" + terms
 // (ErrManifestDowngrade). One that records another upload ID is read all the
 // same, as a copy's is.
 //
-// It returns the format floor's refusal of what another release wrote as
-// it is (floor.Refused): of a later release's (floor.ErrNewer), and of one a
-// release before v0.58.0 wrote (floor.ErrBelow) only once it decoded whole,
-// or its sealed envelope did. Every other failure is a *ListedManifestError.
-// A GET that answers no such key is ListedGone only when a HEAD of the key
-// answers so too.
+// Every failure is a *ListedManifestError, classified once (ListedFault):
+// a later release's wraps the format floor's refusal (floor.ErrNewer). A GET
+// that answers no such key is ListedGone only when a HEAD of the key answers
+// so too.
 func ReadListedManifest(ctx context.Context, s3Client S3ObjectReader, kmsClient encryption.KMSClient, bucket, key,
 	uploadID string, sealedBeside bool) (*Manifest, error) {
 	url := ShownURL(bucket, key)
@@ -142,21 +172,52 @@ func ReadListedManifest(ctx context.Context, s3Client S3ObjectReader, kmsClient 
 				"is not trusted", ErrManifestDowngrade, claim, termsafe.Line(uploadID))
 		}
 	}
-	switch {
-	case err == nil:
+	if err == nil {
 		return m, nil
-	case floor.Refused(err):
-		return nil, fmt.Errorf("manifest %s: %w", url, err)
 	}
-	fault := ListedNotJudged
-	switch {
-	case isKMSAccessDenied(err):
-		fault = ListedKMSDenied
-	case strings.Contains(name, ".encrypted.") && kmsPassingFailure(err):
-		fault = ListedPassing
-	}
-	return nil, &ListedManifestError{Bucket: bucket, Key: key, Fault: fault,
+	e := &ListedManifestError{Bucket: bucket, Key: key, Fault: ListedNotJudged,
 		Err: fmt.Errorf("manifest %s exists but could not be read: %w", url, err)}
+	switch state := keyStateFault(err); {
+	case errors.Is(err, floor.ErrNewer):
+		e.Fault, e.Err = ListedLater, fmt.Errorf("manifest %s: %w", url, err)
+	case errors.Is(err, floor.ErrBelow):
+		e.Fault, e.Err = ListedPreFloor, fmt.Errorf("manifest %s: %s", url, floor.Fact(err))
+	case isKMSAccessDenied(err):
+		e.Fault = ListedKMSDenied
+	case state != 0:
+		e.Fault = state
+	case strings.Contains(name, ".encrypted.") && kmsPassingFailure(err):
+		e.Fault = ListedPassing
+	}
+	return nil, e
+}
+
+// keyStateFault is the fault of err when it is KMS's answer, or S3's for an
+// object encrypted under a KMS key, that the key is in a state it can't be
+// used in (ListedKeyDisabled, ListedKeyPendingDeletion or
+// ListedKeyUnavailable), and 0 otherwise. S3 gives KMS's code with "KMS."
+// before it. KMSInvalidStateException is a key pending deletion only when
+// its message says so; otherwise it is one in a state that may pass, as a
+// disconnected custom key store's, or a replica still being created.
+func keyStateFault(err error) ListedFault {
+	var apiErr smithy.APIError
+	if !errors.As(err, &apiErr) {
+		return 0
+	}
+	switch strings.TrimPrefix(apiErr.ErrorCode(), "KMS.") {
+	case "DisabledException":
+		return ListedKeyDisabled
+	case "KeyUnavailableException":
+		return ListedKeyUnavailable
+	case "KMSInvalidStateException":
+		m := strings.ToLower(apiErr.ErrorMessage())
+		if strings.Contains(m, "pending deletion") || strings.Contains(m, "pendingdeletion") ||
+			strings.Contains(m, "pending replica deletion") || strings.Contains(m, "pendingreplicadeletion") {
+			return ListedKeyPendingDeletion
+		}
+		return ListedKeyUnavailable
+	}
+	return 0
 }
 
 // parseListedObject is the manifest data, the object of a manifest name
@@ -179,7 +240,7 @@ func parseListedObject(ctx context.Context, kmsClient encryption.KMSClient, name
 		if partial {
 			id = partialIdentity(uploadID)
 		}
-		if data, err = openListed(ctx, kmsClient, data, id); err != nil {
+		if data, err = openListed(ctx, kmsClient, data, id, partial); err != nil {
 			if partial {
 				return nil, floor.PartialManifestRefusal(err)
 			}
@@ -205,19 +266,26 @@ func gunzipListed(data []byte) ([]byte, error) {
 }
 
 // openListed returns the manifest JSON that data, a sealed manifest's
-// envelope, holds, decrypted with kmsClient under id, decompressed when the
-// sealed plaintext is gzipped, as a final manifest's is. The format floor's
-// refusal of the envelope (encryption.DecryptManifestBytesWithKey) is
-// returned as it is: of an unbound one, which a release before v0.30.0
-// wrote, once the envelope decoded, and of one a later release wrote.
+// envelope, partial or final, holds, decrypted with kmsClient under id,
+// decompressed when the sealed plaintext is gzipped, as a final manifest's
+// is. The format floor's refusal of the envelope
+// (encryption.DecryptManifestBytesWithKey) is returned as it is: of one a
+// later release wrote, and of an unbound final one, which a release before
+// v0.30.0 wrote, once the envelope decoded whole. An unbound partial one is
+// one no release wrote (#3166 review round 15): sealed partial manifests
+// came in v0.43.0, bound from the first.
 func openListed(ctx context.Context, kmsClient encryption.KMSClient, data []byte,
-	id encryption.ManifestIdentity) ([]byte, error) {
+	id encryption.ManifestIdentity, partial bool) ([]byte, error) {
 	if kmsClient == nil {
 		return nil, fmt.Errorf("a KMS client is required to decrypt it")
 	}
 	var sealed encryption.EncryptedManifest
 	if err := json.Unmarshal(data, &sealed); err != nil {
 		return nil, fmt.Errorf("parse the envelope: %w", err)
+	}
+	if partial && sealed.BindingVersion == 0 {
+		return nil, fmt.Errorf("a sealed partial manifest that records no identity binding, which no release writes: " +
+			"each since v0.43.0, which first sealed one, binds it")
 	}
 	plain, _, err := encryption.DecryptManifestBytesWithKey(ctx, kmsClient, &sealed, id)
 	if errors.Is(err, floor.ErrBelow) && !wholeEnvelope(&sealed) {
@@ -236,8 +304,8 @@ func openListed(ctx context.Context, kmsClient encryption.KMSClient, data []byte
 // wholeEnvelope reports whether e, a sealed manifest's envelope, holds a
 // data key, an IV and the sealed data, each base64 as a writer stores it:
 // what the nested look takes an unbound envelope as one a release before
-// v0.30.0 wrote by (#3166 review round 14, rule I), as the format floor
-// refuses it before it is opened.
+// v0.30.0 wrote by (ListedPreFloor), as the format floor refuses it before
+// it is opened.
 func wholeEnvelope(e *encryption.EncryptedManifest) bool {
 	for _, f := range []string{e.EncryptedDEK, e.IV, e.EncryptedData} {
 		if _, err := base64.StdEncoding.DecodeString(f); f == "" || err != nil {
@@ -248,21 +316,28 @@ func wholeEnvelope(e *encryption.EncryptedManifest) bool {
 }
 
 // parseListedJSON is FromJSON of data, a manifest's JSON, but for its
-// refusal as pre-floor (floor.ErrBelow) of data that doesn't decode as a
-// manifest whole: FromJSON refuses that as pre-floor by its header alone
-// (checkFormatHeader), where the nested look takes only a manifest it
-// parsed whole that lacks the marker as one a release before v0.58.0 wrote
-// (#3166 review round 14, rule I). That is no floor refusal.
+// refusal as pre-floor (floor.ErrBelow) of data that isn't a manifest such
+// a release wrote: one that doesn't decode as a manifest whole, which
+// FromJSON refuses as pre-floor by its header alone (checkFormatHeader), or
+// that records no format version or upload ID, as JSON's null, {} and an
+// object of other fields decode to. That is no floor refusal, so no
+// pre-floor fact is given of it (ListedPreFloor): #3166 review round 15.
 func parseListedJSON(data []byte) (*Manifest, error) {
 	m, err := FromJSON(data)
 	if !errors.Is(err, floor.ErrBelow) {
 		return m, err
 	}
-	if derr := json.Unmarshal(data, new(Manifest)); derr != nil {
-		return nil, fmt.Errorf("it records no format floor, as a release before %s wrote, but doesn't decode as a "+
-			"manifest whole: %v", floor.Release, derr)
+	var whole Manifest
+	why := ""
+	switch derr := json.Unmarshal(data, &whole); {
+	case derr != nil:
+		why = "doesn't decode as a manifest whole: " + derr.Error()
+	case whole.Version == "" || whole.UploadID == "":
+		why = "records no format version or upload ID, which every release's manifest records"
+	default:
+		return nil, err
 	}
-	return nil, err
+	return nil, fmt.Errorf("it records no format floor, as a release before %s wrote, but it %s", floor.Release, why)
 }
 
 // getListed reads the object at key in bucket whole, bounded as a manifest
@@ -299,13 +374,20 @@ func getListed(ctx context.Context, s3Client S3ObjectReader, bucket, key string)
 }
 
 // requestFault is why err, S3's answer to a GET or a HEAD of a manifest
-// object other than that there is none, is a failure: a denial
-// (ListedGetDenied), one that may pass (ListedPassing), or another answer,
-// which leaves the object unjudged (ListedNotJudged).
+// object other than that there is none, is a failure: an archived object
+// (ListedArchived), a denial (ListedGetDenied), a KMS key the object is
+// encrypted under that S3 can't use (keyStateFault), one that may pass
+// (ListedPassing), or another answer, which leaves the object unjudged
+// (ListedNotJudged).
 func requestFault(err error) ListedFault {
-	switch {
+	if _, _, archived := archivedObject(err); archived {
+		return ListedArchived
+	}
+	switch f := keyStateFault(err); {
 	case isAccessDenied(err):
 		return ListedGetDenied
+	case f != 0:
+		return f
 	case passingFailure(err):
 		return ListedPassing
 	}

@@ -19,6 +19,7 @@ type prunedNested struct {
 	touched           nestedTouched
 	bucket, datasetID string
 	names             map[string]bool // what the dataset's versions' manifests name
+	kept              map[string]bool // what names holds that it doesn't delete (#3166 review round 15)
 	allow             bool            // --allow-nested-uploads
 	// #3166 review round 11, rule A: the reader of the manifests in the
 	// nested roots touched, and what it judged of them (nestedFloor): a
@@ -49,12 +50,20 @@ type prunedNested struct {
 func lookForPrunedNested(ctx context.Context, errW io.Writer, client s3.ListObjectsV2APIClient, read *nestedFloor, bucket,
 	prefix, datasetID string, plan *manifest.PrunePlan, deletionKeys []string, allow, dryRun bool) (*prunedNested, error) {
 	p := &prunedNested{nestedUploads: newNestedUploads(prefix, deletionKeys, prunedOwnRoots(prefix, plan)), bucket: bucket,
-		datasetID: datasetID, names: map[string]bool{}, allow: allow, errW: errW, dryRun: dryRun,
+		datasetID: datasetID, names: map[string]bool{}, kept: map[string]bool{}, allow: allow, errW: errW, dryRun: dryRun,
 		versions: lockedVersions(plan), floor: read}
 	for _, m := range slices.Concat(plan.Prune, plan.Keep) {
 		if m != nil {
 			namedKeysOf(m, prefix, func(k string) { p.names[k] = true })
 		}
+	}
+	// #3166 review round 15: what a version names that the prune doesn't
+	// delete, a version it keeps reads, through its parent's too.
+	for k := range p.names {
+		p.kept[k] = true
+	}
+	for _, k := range deletionKeys {
+		delete(p.kept, k)
 	}
 	// #2964: a file under a nested root's files/ that none of the dataset's
 	// versions names marks the root. Round 1: whatever names it, unless the
@@ -113,8 +122,12 @@ func (p *prunedNested) refusal(changed string) error {
 	if !p.allow {
 		return p.touched.refusal(p.bucket, refusing, "dataset "+p.datasetID+"'s", p.named)
 	}
-	return nestedUnreadableRefusal(refusing, true, p.bucket, p.judged.unreadable)
+	return nestedUnreadableRefusal(refusing, true, p.bucket, p.judged.unreadable, p.keeps)
 }
+
+// keeps says whether a version names key k that the prune doesn't delete,
+// as a version it keeps reads it.
+func (p *prunedNested) keeps(k string) bool { return p.kept[k] }
 
 // prunedOwnRoots returns the roots of the versions plan prunes, read under
 // prefix, that prune takes as theirs: each one's upload roots, in both

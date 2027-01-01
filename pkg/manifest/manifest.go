@@ -1478,11 +1478,19 @@ func checkCurrentVersion(v string) error {
 	if ok && merr == nil && nerr == nil && maj == supportedMajorVersion && mnr > currentMinorVersion {
 		return nil
 	}
+	return fmt.Errorf("manifest records format version %s beside the format floor's marker %q, which only format %s "+
+		"and later carry: it is damaged", shownVersion(v), FormatFeatureFloor, ManifestVersion)
+}
+
+// shownVersion is v, a format version a manifest records, as an error shows
+// it: cut to maxFeatureNameBytes and quoted, as nothing authenticates it
+// (#3166 review round 15: a later release's refusal showed it as it is, so
+// a terminal acted on it).
+func shownVersion(v string) string {
 	if len(v) > maxFeatureNameBytes {
 		v = v[:maxFeatureNameBytes] + "…"
 	}
-	return fmt.Errorf("manifest records format version %s beside the format floor's marker %q, which only format %s "+
-		"and later carry: it is damaged", strconv.Quote(v), FormatFeatureFloor, ManifestVersion)
+	return strconv.Quote(v)
 }
 
 // ErrNeedsNewerCargoship is returned, wrapped, for a manifest that requires a
@@ -1624,7 +1632,7 @@ func checkMajorVersion(v string) error {
 	}
 	if major > supportedMajorVersion {
 		return floor.Later(fmt.Errorf("%w: manifest format version %s is newer than this cargoship reads (%d.x)",
-			ErrNeedsNewerCargoship, v, supportedMajorVersion)) // #3166 review rounds 9 and 10
+			ErrNeedsNewerCargoship, shownVersion(v), supportedMajorVersion)) // #3166 review rounds 9, 10 and 15
 	}
 	return nil
 }
