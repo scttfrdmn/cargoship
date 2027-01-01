@@ -411,9 +411,9 @@ func readSignatureSidecar(path string) (sig fleet.ConfigSignature, signed bool, 
 // refuses as every fleet config: the refusal says to add the floor line to
 // that copy before comparing.
 func baselineReadError(baseline, config string, err error) error {
-	if errors.Is(err, floor.ErrBelow) {
-		return fmt.Errorf("baseline: %w. To compare %s with it, add the top-level line `%s: %s` to that local copy, %s, first",
-			err, config, floor.Key, floor.Mark, baseline)
+	if errors.Is(err, floor.ErrBelow) { // #3166 review round 9: the way on through floor.WithWay
+		return floor.WithWay(fmt.Errorf("baseline: %w", err), fmt.Sprintf("to compare %s with it, add the top-level "+
+			"line `%s: %s` to that local copy, %s, first", config, floor.Key, floor.Mark, baseline))
 	}
 	return fmt.Errorf("baseline: %w", err)
 }

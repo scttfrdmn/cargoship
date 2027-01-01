@@ -1543,8 +1543,10 @@ func checkRequiredFeatures(names []string) error {
 		}
 		quoted = append(quoted, strconv.Quote(name))
 	}
-	return fmt.Errorf("%w: its manifest requires the format feature(s) %s, which this version doesn't understand; upgrade cargoship to read it",
-		ErrNeedsNewerCargoship, strings.Join(quoted, ", "))
+	// #3166 review round 9: the way on through floor.WithWay, so a list of
+	// such refusals states it once (floor.List).
+	return floor.WithWay(fmt.Errorf("%w: its manifest requires the format feature(s) %s, which this version doesn't "+
+		"understand", ErrNeedsNewerCargoship, strings.Join(quoted, ", ")), floor.NewerWayOn)
 }
 
 // featuresInUse returns the format_features and required_features ToJSON
@@ -1619,8 +1621,8 @@ func checkMajorVersion(v string) error {
 		return nil
 	}
 	if major > supportedMajorVersion {
-		return fmt.Errorf("%w: manifest format version %s is newer than this cargoship reads (%d.x); upgrade cargoship to read it",
-			ErrNeedsNewerCargoship, v, supportedMajorVersion)
+		return floor.WithWay(fmt.Errorf("%w: manifest format version %s is newer than this cargoship reads (%d.x)",
+			ErrNeedsNewerCargoship, v, supportedMajorVersion), floor.NewerWayOn) // #3166 review round 9
 	}
 	return nil
 }

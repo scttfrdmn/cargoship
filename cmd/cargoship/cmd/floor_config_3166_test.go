@@ -252,8 +252,8 @@ func TestValidateConfig_AV057BaselineSaysToAddTheFloorLine(t *testing.T) {
 	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 	assert.ErrorIs(t, err, floor.ErrBelow)
 	assert.Contains(t, err.Error(), "baseline: fleet config: "+floor.Message+" ("+base+")")
-	assert.Contains(t, err.Error(), "To compare "+next+" with it, add the top-level line `format_floor: v0.58` to that "+
-		"local copy, "+base+", first")
+	assert.Contains(t, err.Error(), "; to compare "+next+" with it, add the top-level line `format_floor: v0.58` to "+
+		"that local copy, "+base+", first") // #3166 review round 9: through floor.WithWay
 
 	require.NoError(t, os.WriteFile(base, []byte(floored(v057Box)), 0o600))
 	out, err = runGhostship(t, "validate-config", next, "--baseline", base)

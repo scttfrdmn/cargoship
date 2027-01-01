@@ -92,9 +92,12 @@ func List(items []error, shown int) (named, after []string) {
 	return named, after
 }
 
-// wroteIt says what wrote what err, a floor refusal, refuses.
+// wroteIt says what wrote what err, a floor refusal, refuses: a later
+// release for ErrNewer's, or for one whose way on is NewerWayOn, as a
+// manifest a later release's format feature marks is (#3166 review round
+// 9), and a release before v0.58.0 otherwise.
 func wroteIt(err error) string {
-	if errors.Is(err, ErrNewer) {
+	if errors.Is(err, ErrNewer) || WayOn(err) == NewerWayOn {
 		return "a later release wrote"
 	}
 	return "a release before " + Release + " wrote"

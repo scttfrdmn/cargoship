@@ -217,8 +217,8 @@ func TestFloorRefusals_DeletesGuardDoesntSayToFixAccessForTheFloor(t *testing.T)
 		way        string
 	}{
 		{"the floor's alone", []unreadableManifest{old}, "); re-run with --allow-unreadable to delete it anyway"},
-		{"beside another", []unreadableManifest{old, damaged}, "); for those the format floor didn't refuse, fix " +
-			"access and retry, or re-run with --allow-unreadable to delete it anyway"},
+		{"beside another", []unreadableManifest{old, damaged}, "); for those a release before v0.58.0 or a later " +
+			"release didn't write, fix access and retry, or re-run with --allow-unreadable to delete it anyway"},
 		{"another alone", []unreadableManifest{damaged}, "); fix access and retry, or re-run with --allow-unreadable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -157,9 +157,10 @@ func TestFloorRefusals_EachKindGivesItsOwnWayOnOnce(t *testing.T) {
 		_, _, _, err := f.p.baseline()
 		require.ErrorIs(t, err, floor.ErrBelow)
 		msg := err.Error()
-		assert.Contains(t, msg, "fleet config: "+floor.Message+". Refusing the pulled config. To go on with this "+
+		// #3166 review round 9: the way on through floor.WithWay.
+		assert.Contains(t, msg, "fleet config: "+floor.Message+". Refusing the pulled config; to go on with this "+
 			"release, remove "+f.path())
-		assert.Equal(t, 1, strings.Count(msg, "remove "), "the way on, once: %s", msg)
+		floortest.AssertEachWayOnOnce(t, msg, "remove ")
 		assert.NotContains(t, msg, "sign it again", "not a fleet config's, which its file is no copy of")
 		assert.NotContains(t, msg, manifestWayOn)
 	})
@@ -171,9 +172,9 @@ func TestFloorRefusals_EachKindGivesItsOwnWayOnOnce(t *testing.T) {
 		_, err := runGhostship(t, "validate-config", next, "--baseline", base)
 		require.ErrorIs(t, err, floor.ErrBelow)
 		msg := err.Error()
-		assert.Contains(t, msg, "baseline: fleet config: "+floor.Message+" ("+base+"). To compare "+next+" with it, add "+
-			"the top-level line `format_floor: v0.58` to that local copy, "+base+", first")
-		assert.Equal(t, 1, strings.Count(msg, "add the top-level line"), "the way on, once: %s", msg)
+		assert.Contains(t, msg, "baseline: fleet config: "+floor.Message+" ("+base+"); to compare "+next+" with it, add "+
+			"the top-level line `format_floor: v0.58` to that local copy, "+base+", first") // round 9: floor.WithWay
+		floortest.AssertEachWayOnOnce(t, msg, "add the top-level line")
 		assert.NotContains(t, msg, "sign it again")
 		assert.NotContains(t, msg, manifestWayOn)
 	})

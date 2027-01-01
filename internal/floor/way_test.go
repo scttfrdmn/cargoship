@@ -46,6 +46,7 @@ func TestList(t *testing.T) {
 	newer := func(id string) error { return Check(id, "v0.59") }
 	other := errors.New("damaged")
 	unique := WithWay(Refusal("state u"), "its file is f, which `cargoship resume clean u` removes")
+	laterFormat := func(id string) error { return WithWay(fmt.Errorf("%s: needs a newer cargoship", id), NewerWayOn) }
 	for _, tc := range []struct {
 		name         string
 		items        []error
@@ -60,6 +61,11 @@ func TestList(t *testing.T) {
 			[]string{"for the one a release before v0.58.0 wrote: " + ManifestWayOn}},
 		{"one named, one counted", []error{below("a"), below("b")}, 1, []string{"a: manifest: " + Message},
 			[]string{"for each one a release before v0.58.0 wrote: " + ManifestWayOn}},
+		// #3166 review round 9: a later release's manifest, which a format
+		// feature this release doesn't know marks, isn't ErrNewer, and its
+		// way on is NewerWayOn.
+		{"a later release's format, twice", []error{laterFormat("x"), laterFormat("y")}, 1,
+			[]string{"x: needs a newer cargoship"}, []string{"for each one a later release wrote: " + NewerWayOn}},
 		{"each its own, and a later release's twice", []error{unique, newer("x"), newer("y")}, 5,
 			[]string{unique.Error(), `x: its format_floor is "v0.59", not "v0.58": ` + ErrNewer.Error(),
 				`y: its format_floor is "v0.59", not "v0.58": ` + ErrNewer.Error()},

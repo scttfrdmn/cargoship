@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -160,8 +161,10 @@ func TestSync_AManifestANewerCargoshipWroteIsNotToBeRemoved(t *testing.T) {
 	t.Log(err)
 	msg := err.Error()
 	assert.ErrorIs(t, err, manifest.ErrNeedsNewerCargoship)
-	assert.Contains(t, msg, "A newer cargoship wrote the manifest of upload "+ids[0]+", as the error above says: "+
-		"run that cargoship, or a later one, to read it. It isn't damaged, so don't remove it")
+	// #3166 review round 9: the way on, to upgrade, is the listing's, once.
+	assert.Contains(t, msg, "A newer cargoship wrote the manifest of upload "+ids[0]+". It isn't damaged, so don't "+
+		"remove it")
+	assert.Equal(t, 1, strings.Count(msg, floor.NewerWayOn), "the way on, once: %s", msg)
 	assert.NotContains(t, msg, "removed by hand")
 	assert.NotContains(t, msg, "cargoship delete")
 	assert.NotContains(t, msg, "--force")

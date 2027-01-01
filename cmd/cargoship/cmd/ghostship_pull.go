@@ -203,9 +203,10 @@ func (p *configPuller) floorBaseline(what string, err error) error {
 	if errors.Is(err, floor.ErrNewer) {
 		return fmt.Errorf("%s: %w; refusing the pulled config", what, err)
 	}
-	return fmt.Errorf("%s: %w. Refusing the pulled config. To go on with this release, remove %s: the next pull then "+
-		"adopts the signed config as a first adoption does, with no check for a rollback against the removed one",
-		what, err, p.store.Path(p.control(), p.writerID))
+	// #3166 review round 9: the way on through floor.WithWay.
+	return floor.WithWay(fmt.Errorf("%s: %w. Refusing the pulled config", what, err), fmt.Sprintf("to go on with "+
+		"this release, remove %s: the next pull then adopts the signed config as a first adoption does, with no check "+
+		"for a rollback against the removed one", p.store.Path(p.control(), p.writerID)))
 }
 
 // unrunnableBaselineNote explains a saved baseline that still guards but

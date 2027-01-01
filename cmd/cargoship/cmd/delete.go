@@ -3458,12 +3458,14 @@ func unreadableSummaryFor(w io.Writer, u []unreadableManifest) string {
 	return strings.Join(append(parts, after...), "; ")
 }
 
-// belowFloor counts the manifests of u the format floor refused as a release
-// before v0.58.0 wrote them (floor.ErrBelow).
-func belowFloor(u []unreadableManifest) int {
+// otherRelease counts the manifests of u that another release wrote: one
+// before v0.58.0, which the format floor refuses (floor.ErrBelow), or a
+// later one, whose format this release doesn't read
+// (manifest.ErrNeedsNewerCargoship). Each one's refusal gives its way on.
+func otherRelease(u []unreadableManifest) int {
 	n := 0
 	for _, m := range u {
-		if errors.Is(m.Err, floor.ErrBelow) {
+		if errors.Is(m.Err, floor.ErrBelow) || errors.Is(m.Err, manifest.ErrNeedsNewerCargoship) {
 			n++
 		}
 	}
@@ -3471,16 +3473,17 @@ func belowFloor(u []unreadableManifest) int {
 }
 
 // fixAccessWay is the way on from the manifests of u that can't be read
-// but the format floor didn't refuse: to fix the access, and retry. #3166
+// and no other release wrote (otherRelease): to fix the access, and retry. #3166
 // review round 7: it was given for all of them, though the way on from one
 // a release before v0.58.0 wrote is a manifest's, which its refusal in
-// unreadableSummaryFor gives. "" when the floor refused them all.
+// unreadableSummaryFor gives. "" when the floor refused them all. Round 9:
+// and from one a later release wrote, whose refusal says to upgrade.
 func fixAccessWay(u []unreadableManifest) string {
-	switch below := belowFloor(u); {
-	case below == len(u):
+	switch other := otherRelease(u); {
+	case other == len(u):
 		return ""
-	case below > 0:
-		return "for those the format floor didn't refuse, fix access and retry"
+	case other > 0:
+		return "for those a release before v0.58.0 or a later release didn't write, fix access and retry"
 	}
 	return "fix access and retry"
 }

@@ -4103,22 +4103,26 @@ func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) 
 	fmt.Fprintf(&b, "A full version doesn't get past this: every %s lists the manifests under s3://%s/%s and is "+
 		"refused while one can't be read, since it may be the newest version.", every, u.Bucket, u.ListPrefix)
 	if len(newer) > 0 {
+		// #3166 review round 9, rule F: the way on from such a manifest,
+		// to upgrade cargoship, is its refusal's, which the listing states
+		// once; this said it again, as "run that cargoship, or a later one",
+		// and pointed to "the error above" for it. It gives sync's steps
+		// alone: don't remove it, and remove a damaged one only after.
 		it, its, isnt := "it", "manifest", "it isn't"
 		if len(newer) > 1 {
 			it, its, isnt = "them", "manifests", "they aren't"
 		}
-		fmt.Fprintf(&b, " A newer cargoship wrote the %s of %s, as the error above says: run that cargoship, or a "+
-			"later one, to read %s. %s damaged, so don't remove %s.", its, uploadsNamed(newer), it,
-			strings.ToUpper(isnt[:1])+isnt[1:], it)
+		fmt.Fprintf(&b, " A newer cargoship wrote the %s of %s. %s damaged, so don't remove %s.", its,
+			uploadsNamed(newer), strings.ToUpper(isnt[:1])+isnt[1:], it)
 		switch {
 		case others == 1:
-			b.WriteString(" Run it first, before removing the damaged manifest here: it reads the whole chain, so it " +
-				"names every version the removal gives up.")
+			b.WriteString(" Remove the damaged manifest here only after upgrading: the upgraded cargoship reads the " +
+				"whole chain, so its refusal names every version the removal gives up.")
 		case others > 1:
 			// Round 4: it can't read the other damaged ones either.
-			b.WriteString(" Run it first, before removing a damaged manifest here: it reads the rest of the chain, so " +
-				"it names more of the versions the removal gives up, and, while another damaged manifest can't be " +
-				"read, those it may also give up.")
+			b.WriteString(" Remove a damaged manifest here only after upgrading: the upgraded cargoship reads the rest " +
+				"of the chain, so its refusal names more of the versions the removal gives up, and, while another " +
+				"damaged manifest can't be read, those it may also give up.")
 		}
 	}
 	if len(below) > 0 {
