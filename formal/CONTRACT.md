@@ -4,8 +4,9 @@
 
 - **What this is.** Stage M0 of the formal-assurance epic (#3130), issue #3131. It
   states the properties a model of CargoShip's archival semantics is to specify and
-  the code is to keep. Every claim and decision below is a **proposal** for the
-  maintainer. None is signed off.
+  the code is to keep. Each claim and decision is a **proposal** for the
+  maintainer until its sign-off box is ticked. Signed off on 2026-12-31: D1, D2,
+  D3 (amended) and the profile. The map and the claims are not yet signed off.
 - **Model version: none.** M0 comes before any model. No Lean model is in this
   repository; the proof of concept is imported by #3132 (v0.59.0), and the models
   that would discharge these claims are #3133 (M1–M2) and #3134 (M3). Nothing in
@@ -145,7 +146,7 @@ recompute their checksums (`cmd/cargoship/cmd/verify.go:434`).
 
 ## 4. Decisions
 
-### D1. What a "dataset" is (proposal)
+### D1. What a "dataset" is (signed off 2026-12-31)
 
 **Proposal.** A dataset is a finite map from path (section 2) to:
 
@@ -198,7 +199,7 @@ refused before anything is written (CS-12).
 
 Maintainer sign-off: ☑ (2026-12-31)
 
-### D2. What a live source means (proposal)
+### D2. What a live source means (signed off 2026-12-31)
 
 **Proposal.** CargoShip claims per-file stable reads and a listed omission set.
 It claims a whole-tree snapshot only when the operator freezes the source
@@ -245,7 +246,7 @@ externally.
 
 Maintainer sign-off: ☑ (2026-12-31)
 
-### D3. What "success" means (proposal)
+### D3. What "success" means (signed off 2026-12-31)
 
 **Proposal.**
 
