@@ -134,10 +134,12 @@ func TestFloorRefusals_DatasetDiffOfALaterReleasesVersion(t *testing.T) {
 // readable. It is a refusal, exit 1, each way on once, with the step
 // before the next run for a pre-floor one.
 func TestFloorRefusals_UploadIncrementalRefusesWhatTheFloorRefuses(t *testing.T) {
-	assert.NoError(t, refuseFloorUnread([]manifest.UnreadableManifest{{UploadID: "d", Err: errors.New("AccessDenied")}}))
+	assert.NoError(t, refuseFloorUnread([]manifest.UnreadableManifest{{UploadID: "d", Err: errors.New("AccessDenied")}},
+		incrementalWay{}))
 	err := refuseFloorUnread([]manifest.UnreadableManifest{
 		{UploadID: "old1", Err: belowManifest3166(t, "old1")}, {UploadID: "old2", Err: belowManifest3166(t, "old2")},
-		{UploadID: "later", Err: laterManifest3166(t, "later")}, {UploadID: "d", Err: errors.New("AccessDenied")}})
+		{UploadID: "later", Err: laterManifest3166(t, "later")}, {UploadID: "d", Err: errors.New("AccessDenied")}},
+		incrementalWay{})
 	require.Error(t, err)
 	msg := err.Error()
 	t.Log(msg)

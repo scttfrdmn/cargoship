@@ -320,24 +320,36 @@ func TestRunOneSync_TheCacheWayOnCompletesOnAPrefixWithOldUploads(t *testing.T) 
 	require.True(t, moveAt >= 0 && oldAt > moveAt && forceAt > oldAt, "the move, the old uploads, then the --force: %s", msg)
 	floortest.AssertEachWayOnOnce(t, msg, ". Then run `", "that release's `cargoship delete`")
 
-	// The way on without the uploads' step: the move and the --force.
+	// The way on without the uploads' step: the move and the --force. Round
+	// 11: the --force is refused on the old upload too, as the next cycle
+	// was once it had gone past it, and stores nothing.
 	require.NoError(t, os.Rename(entry, filepath.Join(t.TempDir(), filepath.Base(entry))))
-	forced := NewSyncCmd()
-	var out bytes.Buffer
-	forced.SetArgs([]string{src, "s3://" + e.bucket, "--writer-id", p.writerID, "--force", "--region", testRegion,
-		"--quiet"})
-	forced.SetOut(&out)
-	forced.SetErr(&out)
-	forced.SilenceUsage = true
-	require.NoError(t, forced.Execute(), "the full version goes past the old upload: %s", out.String())
-	touchFile(t, src, "f1.txt", "cargoship-test 3166 r10, changed again\n", time.Now().Add(-30*time.Minute))
-	_, err = runOneSync(ctx, p)
-	require.Error(t, err, "the next cycle lists the prefix, and is refused on the old upload")
+	force := func() (string, error) {
+		forced := NewSyncCmd()
+		var out bytes.Buffer
+		forced.SetArgs([]string{src, "s3://" + e.bucket, "--writer-id", p.writerID, "--force", "--region", testRegion,
+			"--quiet"})
+		forced.SetOut(&out)
+		forced.SetErr(&out)
+		forced.SilenceUsage = true
+		err := forced.Execute()
+		return out.String(), err
+	}
+	before := e.keys(t, p.prefix)
+	out, err := force()
+	t.Log(out, err)
+	require.Error(t, err, "the full version doesn't go past the old upload")
 	require.ErrorIs(t, err, floor.ErrBelow)
-	t.Log(err)
+	assert.Equal(t, ExitError, ExitCode(err))
+	floortest.AssertEachWayOnOnce(t, err.Error(), floor.ManifestWayOn, "that release's `cargoship delete`")
+	assert.Equal(t, before, e.keys(t, p.prefix), "nothing is stored")
 
-	// Its step: the old upload removed, as its release's delete removes it.
+	// Its step: the old upload removed, as its release's delete removes it;
+	// then the --force, and the cycles after it, go on.
 	e.deleteKeys(t, p.prefix+"/uploads/"+old+"/"+manifest.ManifestFileNameGZ)
+	out, err = force()
+	require.NoError(t, err, "with the old upload removed, the full version is stored: %s", out)
+	touchFile(t, src, "f1.txt", "cargoship-test 3166 r10, changed again\n", time.Now().Add(-30*time.Minute))
 	_, err = runOneSync(ctx, p)
 	require.NoError(t, err, "with each step taken, the cycles go on")
 }

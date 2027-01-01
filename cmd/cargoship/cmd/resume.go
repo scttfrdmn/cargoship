@@ -1434,6 +1434,14 @@ func judgeResumedVersion(ctx context.Context, warn io.Writer, client *s3.Client,
 		return judgedVersion{}, fmt.Errorf("upload refused: %w", err)
 	}
 	heads := resumedHeads(ctx, warn, store, prev, state)
+	// #3166 review round 11: nor past a manifest the format floor refuses,
+	// which may be one, as `upload --incremental` is refused on it. Only
+	// `upload --resume` was, by upload's own check, so `cargoship resume`
+	// and `create upload --resume` went on, or refused it as a usage error
+	// that said to make it readable (refuseUnreadHeadDowngrade).
+	if err := refuseFloorUnread(heads.unread, way); err != nil {
+		return judgedVersion{}, err
+	}
 	if err := refuseHeadDowngrade(heads.versions, id, state.KMSKeyID, state.EncryptManifest, way); err != nil {
 		return judgedVersion{}, err
 	}
@@ -1787,7 +1795,9 @@ type versionCheck struct {
 
 // before is the check before the resume uploads anything. Versions that
 // can't be read, or a listing that fails, get a warning, and the resume goes
-// on: the check at the manifest's write runs again. #1759 review round 4: a
+// on: the check at the manifest's write runs again. A version the format
+// floor refuses refuses the resume (floorRefusal, #3166 review round 11).
+// #1759 review round 4: a
 // listing that is denied refuses the resume with a *versionUnlistedError,
 // before it uploads anything. It was a warning, and the check at the write,
 // denied too, refused the version after the rest was uploaded, on every run.
@@ -1814,6 +1824,12 @@ func (c *versionCheck) run(ctx context.Context, atWrite bool) error {
 	var unreadable *manifest.UnreadableManifestsError
 	switch {
 	case errors.As(err, &unreadable):
+		// #3166 review round 11: one the format floor refuses refuses the
+		// resume, before it uploads anything, as a floor refusal is; it was
+		// a warning, and the check at the write passed it as warned of.
+		if err := c.floorRefusal(unreadable.Manifests); err != nil && !atWrite {
+			return err
+		}
 		// The rest were read; one of these could hold the number.
 		if !atWrite {
 			for _, u := range unreadable.Manifests {
@@ -1850,6 +1866,23 @@ func (c *versionCheck) run(ctx context.Context, atWrite bool) error {
 		}
 	}
 	return nil
+}
+
+// floorRefusal is the refusal of the resume when a manifest of unread, those
+// under the destination that couldn't be read, is one the format floor
+// refuses, other than the resumed upload's own and the version it builds
+// on, which its own checks judge (#3166 review round 11): it could already
+// be the version the upload resumes as. nil when none is.
+func (c *versionCheck) floorRefusal(unread []manifest.UnreadableManifest) error {
+	s := c.state.Settings
+	others := slices.DeleteFunc(slices.Clone(unread), func(u manifest.UnreadableManifest) bool {
+		return u.UploadID == c.state.UploadID || u.UploadID == s.PreviousUploadID
+	})
+	return floorUnreadRefusal(func(n int) string {
+		return fmt.Sprintf("resume refused: %d manifest(s) under the destination can't be read, so one of them could "+
+			"already be version %d of dataset %s, the number upload %s resumes as. Nothing was stored", n,
+			s.VersionOrdinal, s.DatasetID, c.state.UploadID)
+	}, others, "you resume upload "+c.state.UploadID+" again")
 }
 
 // unchecked is the refusal of the manifest's write when the number couldn't

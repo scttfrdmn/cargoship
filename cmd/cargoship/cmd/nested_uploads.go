@@ -37,7 +37,8 @@ func allowNestedUploadsUsage(removed string, multiparts bool) string {
 	return "Delete " + removed + " though some of what it " + takes + " is in, or beside, an upload root nested in " +
 		"its own, uploads/<id>/ below it, that holds what CargoShip writes in an upload's root (" +
 		nestedMarks(multiparts) + "), which it otherwise refuses: another upload may be stored there. It deletes them " +
-		"as releases before v0.56.0 did and names each such root once it is done. The budget entries of an upload " +
+		"as releases before v0.56.0 did and names each such root once it is done, but not past a manifest there a " +
+		"later release wrote, which is refused whatever the flags (#3166). The budget entries of an upload " +
 		"stored there close only in a budget store here that records them at that location; budget reconcile closes " +
 		"the others"
 }

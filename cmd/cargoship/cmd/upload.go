@@ -1325,7 +1325,7 @@ Examples:
 				})
 				// #3166 review round 10: nor past a manifest the format floor
 				// refuses, which may be one, as sync is refused on it.
-				if err := refuseFloorUnread(heads.unread); err != nil {
+				if err := refuseFloorUnread(heads.unread, way); err != nil {
 					return err
 				}
 				// #1652 review: and so no weaker than any version it follows as
@@ -4197,8 +4197,23 @@ func refuseHeadDowngrade(heads []*manifest.Manifest, prevUploadID, kmsKeyID stri
 // (unreadableManifestsWay). versionFromHead warned of them, and the upload
 // went on, or refuseUnreadHeadDowngrade refused it as a usage error, exit 2,
 // saying to make the manifest readable. Each refusal gives its way on, once
-// (floor.Join); this adds the step before the next run, as sync's does.
-func refuseFloorUnread(unread []manifest.UnreadableManifest) error {
+// (floor.Join); this adds the step before the next run (way.next), as
+// sync's does. Round 11: every resume of an interrupted incremental upload
+// refuses them too (judgeResumedVersion), where `upload --resume` alone did.
+func refuseFloorUnread(unread []manifest.UnreadableManifest, way incrementalWay) error {
+	return floorUnreadRefusal(func(n int) string {
+		return fmt.Sprintf("upload refused: %d manifest(s) under the destination can't be read, and any of them may "+
+			"be a version of this dataset that this upload would follow as its newest", n)
+	}, unread, way.next())
+}
+
+// floorUnreadRefusal is the refusal, headed by head of their count, of the
+// manifests of unread the format floor refuses, or nil when
+// it refuses none: each with its refusal, each way on once (floor.Join),
+// and, for those a release before v0.58.0 wrote, the step before next, the
+// run that follows: to remove each such upload with that release's
+// `cargoship delete`. The others are left to the caller's checks.
+func floorUnreadRefusal(head func(n int) string, unread []manifest.UnreadableManifest, next string) error {
 	var refused []error
 	var below []string
 	for _, u := range unread {
@@ -4219,13 +4234,10 @@ func refuseFloorUnread(unread []manifest.UnreadableManifest) error {
 		if len(below) > 1 {
 			what = "each such upload"
 		}
-		step = fmt.Sprintf("\nA release before %s wrote the manifest of %s: before the next `cargoship upload "+
-			"--incremental` to this destination, also remove %s with that release's `cargoship delete`", floor.Release,
-			uploadsNamed(below), what)
+		step = fmt.Sprintf("\nA release before %s wrote the manifest of %s: before %s, also remove %s with that "+
+			"release's `cargoship delete`", floor.Release, uploadsNamed(below), next, what)
 	}
-	return fmt.Errorf("upload refused: %d manifest(s) under the destination can't be read, and any of them may be a "+
-		"version of this dataset that this upload would follow as its newest:\n%w%s", len(refused),
-		floor.Join(refused...), step)
+	return fmt.Errorf("%s:\n%w%s", head(len(refused)), floor.Join(refused...), step)
 }
 
 // refuseUnreadHeadDowngrade is refuseHeadDowngrade for the manifests under
@@ -4386,6 +4398,16 @@ func (w incrementalWay) unread(pass string) string {
 	}
 	return fmt.Sprintf("make it readable and retry, or, as a resume keeps the encryption upload %s started with, %s, "+
 		"with %s to keep its encryption, or without --incremental to store a full version", w.resumed, w.restart(), pass)
+}
+
+// next names the run that follows a refusal, for a step to take before it:
+// the next `upload --incremental` to the destination, or, of a resumed
+// upload, the command that resumes it, run again (#3166 review round 11).
+func (w incrementalWay) next() string {
+	if w.resumed == "" {
+		return "the next `cargoship upload --incremental` to this destination"
+	}
+	return "you run " + w.again(w.resumed) + " again"
 }
 
 // restart is how a resume's refusal says to start a new upload instead:

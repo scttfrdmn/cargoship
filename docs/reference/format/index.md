@@ -157,12 +157,12 @@ kind's way on is in the table below.
 
 | What | The marker | Refused without it |
 |------|------------|--------------------|
-| A manifest: final, and encrypted, once decrypted | `floor-v0.58` in `required_features` (and so in `format_features`) | Every read of it: restore, verify, info, sync's previous version, delete, prune, balance. The way on: restore it with that release's signed binary, then upload it again; before the next sync or agent cycle over its prefix, also remove its upload with that release's `cargoship delete` |
+| A manifest: final, and encrypted, once decrypted | `floor-v0.58` in `required_features` (and so in `format_features`) | Every read of it: restore, verify, info, sync's previous version and the versions `sync --force` numbers after, an incremental upload's newest version, a resume's too (`upload --resume`, `resume`, `create upload --resume`), delete, prune, balance. A resume that reads the others under its prefix only for what they name, and removes none of it, warns of it, naming the object. The way on: restore it with that release's signed binary, then upload it again; before the next sync or agent cycle over its prefix, also remove its upload with that release's `cargoship delete` |
 | An interrupted upload's partial manifest, encrypted too | `floor-v0.58` in `required_features`, as a final manifest | Every read of it: `upload --resume`, `resume`, delete, prune. The upload has no final manifest to restore, so the way on: "finish the upload with that release's signed binary (still downloadable), with `cargoship upload --resume` or `cargoship resume <upload-id>`, or delete it with that release's `cargoship delete`". `cargoship delete --allow-unreadable` deletes every object under its `uploads/<id>/` too |
 | An encrypted manifest's envelope | `binding_version` 1 or later (identity binding, [#1426](https://github.com/scttfrdmn/cargoship/issues/1426)) | Before it is decrypted. The way on is a manifest's |
 | Resume state, the parent snapshot beside it | `"format_floor": "v0.58"` | `resume`, an upload that resumes, and `resume list` and `resume clean` (but `clean <id>`, which removes it), which list or clean the rest first, and a `resume clean` that reads it again under the upload's lock. Each names the state file. `upload` and `create`, which pass over it, warn of it. The way on: `cargoship resume clean <id>` removes it |
 | A restore job | `"format_floor": "v0.58"` | `restore jobs`, and a restore that continues a job. The way on: finish its restore with that release's signed binary, or remove the file |
-| The manifest cache: an entry, a pending version, a last scan, a rewrites record | `"format_floor": "v0.58"` | Every sync cycle, `--force` too, before it uploads or writes anything, the entry an agent before v0.52.0 kept under the watch path as written included, which the cycle no longer moves. For one a later release wrote, upgrade cargoship: until then it refuses every cycle, `--force` too. Then move each file the refusal names as written by a release before v0.58.0 out of the cache directory. If the prefix still holds uploads a release before v0.58.0 stored, remove each with that release's `cargoship delete` too, after restoring what you need from it with that release: a cycle that may list the manifests there is refused while one can't be read. Then run the `cargoship sync --force` the refusal gives |
+| The manifest cache: an entry, a pending version, a last scan, a rewrites record | `"format_floor": "v0.58"` | Every sync cycle, `--force` too, before it uploads or writes anything, the entry an agent before v0.52.0 kept under the watch path as written included, which the cycle no longer moves. For one a later release wrote, upgrade cargoship: until then it refuses every cycle, `--force` too. Then move each file the refusal names as written by a release before v0.58.0 out of the cache directory. If the prefix still holds uploads a release before v0.58.0 stored, remove each with that release's `cargoship delete` too, after restoring what you need from it with that release: a cycle that may list the manifests there is refused while one can't be read, and a `--force` while the floor refuses one. Then run the `cargoship sync --force` the refusal gives |
 | A fleet heartbeat (`writers/<id>/status.json`) | `"format_floor": "v0.58"` | `fleet status`, `fleet monitor` and its alert, and the dashboard's Fleet view. `delete`'s live-writer check, which only warns, warns of it. Each names the heartbeat, with the way on: upgrade the writer's agent, or, for a later release's, cargoship. The Fleet view names five, by writer ID, and counts the rest, which `fleet status` names |
 | A config file (`.cargoship.yaml`) and a fleet config | the top-level line `format_floor: v0.58` | Every command that reads it. A config file that sets no key, as an empty one, needs none. The way on: add the line to it, a fleet config file given to `ghostship validate-config`, `sign-config` or `run --config` included. The signed config an agent pulls needs the line added, then to be signed again with `ghostship sign-config`, and published |
 | The fleet config an agent last adopted, saved in its baseline (`~/.cargoship/fleet-baseline/`) | the config's `format_floor: v0.58` | `ghostship run`, which names the baseline file: remove it, and the next pull adopts the signed config as a first adoption, with no rollback check against the removed one. `ghostship validate-config --baseline FILE` too: add the line to that local copy |
@@ -175,15 +175,20 @@ cargoship to read it"). No refusal of what a later release wrote says to
 remove, move or clean it, or to fix access: the way on is to upgrade. No
 delete or prune deletes an upload, whatever its flags, while a later
 release's manifest is involved: the upload's own, final or partial, one in
-the chain it builds on, or one under its prefix, which may build on it.
-`--allow-unreadable` and `--allow-dependents` don't get past it. A resume state and the parent snapshot beside it are
+the chain it builds on, one under its prefix, which may build on it, or one
+in an upload root nested in its own, which `--allow-nested-uploads` deletes
+with it. `--allow-unreadable`, `--allow-dependents` and
+`--allow-nested-uploads` don't get past it. A resume state and the parent snapshot beside it are
 one unit, judged by the state file's floor. `resume clean`, an upload ID's
 included, keeps a later release's state with its parent snapshot, its lock
 file and its budget reservation, and fails; a state it removes goes with
 the snapshot beside it, whichever release saved that. A parent snapshot a
 later release saved that no state is left for is kept, and a `resume clean`
 that finds it fails. A resume refuses a parent snapshot the floor refuses
-before it writes anything.
+before it writes anything. A resume of a version that follows another in
+its dataset, and `sync --force`, refuses a manifest under its prefix the
+floor refuses before it stores anything: it could be the newest version the
+upload follows, or hold the number it takes.
 
 Why a `required_features` entry rather than a format version bump: the field
 exists since 2.3, so the schema doesn't change, and the next version number is

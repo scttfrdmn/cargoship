@@ -332,8 +332,8 @@ func newDatasetPruneCmd() *cobra.Command {
 			// CargoShip writes in an upload's root, in a dry run too, unless
 			// --allow-nested-uploads: another upload may be stored there,
 			// which a release before v0.56.0 deleted with them (#2877).
-			nested, err := lookForPrunedNested(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, datasetID, plan,
-				deletionKeys, allowNested, dryRun)
+			nested, err := lookForPrunedNested(ctx, cmd.ErrOrStderr(), s3Client, newNestedFloor(s3Client, kmsClient, bucket),
+				bucket, prefix, datasetID, plan, deletionKeys, allowNested, dryRun)
 			if err != nil {
 				return err
 			}

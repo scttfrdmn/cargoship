@@ -540,11 +540,25 @@ func (r removal) unjudgedRefusal(deleted int, unjudged []unjudgedUpload) error {
 	// the others (rule H): what another release wrote that release reads.
 	errs := make([]error, len(unjudged))
 	refused := 0
+	var belowPartial, later bool
 	for i, u := range unjudged {
 		errs[i] = u.err
 		if floor.Refused(u.err) {
 			refused++
 		}
+		later = later || errors.Is(u.err, floor.ErrNewer)
+		if !u.partial {
+			continue
+		}
+		// Round 11: this message's own step, not to resume an interrupted
+		// upload named here, supersedes a partial manifest's way on, to
+		// finish the upload with its release: such an item shows its fact
+		// alone (floor.Fact). A later release's keeps its way on, to
+		// upgrade, which the step doesn't supersede.
+		if floor.WayOn(u.err) == floor.PartialManifestWayOn {
+			errs[i] = errors.New(floor.Fact(u.err))
+		}
+		belowPartial = belowPartial || errors.Is(u.err, floor.ErrBelow)
 	}
 	named, after := floor.List(errs, len(errs))
 	then := "Fix what stops each read (s3:GetObject, or kms:Decrypt on its key), then run `cargoship verify --deep` " +
@@ -571,6 +585,18 @@ func (r removal) unjudgedRefusal(deleted int, unjudged []unjudgedUpload) error {
 		return u.partial && !errors.Is(u.err, errPartialGone)
 	}) {
 		then += " Don't resume an interrupted upload named here: it may need what was removed. " + interruptedRemedy()
+		// And what that delete takes here: while a later release's manifest
+		// is under the prefix, this release's delete refuses every upload
+		// there (laterReleaseRefusal); otherwise, --allow-unreadable, for one
+		// whose partial manifest a release before v0.58.0 wrote.
+		switch {
+		case later:
+			then += " Run that delete with the upgraded cargoship: while a manifest a later release wrote is under " +
+				"the prefix, this release's delete refuses every upload there."
+		case belowPartial:
+			then += " That delete takes --allow-unreadable for one a release before " + floor.Release + " wrote, as " +
+				"this release can't read its partial manifest."
+		}
 	}
 	if slices.ContainsFunc(unjudged, func(u unjudgedUpload) bool { return errors.Is(u.err, errPartialGone) }) {
 		then += " " + goneRemedy()

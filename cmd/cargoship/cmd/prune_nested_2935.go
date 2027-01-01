@@ -20,6 +20,11 @@ type prunedNested struct {
 	bucket, datasetID string
 	names             map[string]bool // what the dataset's versions' manifests name
 	allow             bool            // --allow-nested-uploads
+	// #3166 review round 11, rule A: the reader of the manifests in the
+	// nested roots touched, and those of them a later release wrote, which
+	// refuse the prune whatever the flags (nestedFloor).
+	floor *nestedFloor
+	later []error
 	// #3186: the locks of runs it takes (lock): of the versions whose
 	// manifests it removes or stores again, versions, and of the nested
 	// uploads it deletes with them.
@@ -39,11 +44,11 @@ type prunedNested struct {
 // prune, unless allow (--allow-nested-uploads), with which it is said on
 // errW; a dry run (dryRun) says it there, as it says a failed listing of a
 // pruned version's root, and goes on.
-func lookForPrunedNested(ctx context.Context, errW io.Writer, client s3.ListObjectsV2APIClient, bucket, prefix,
-	datasetID string, plan *manifest.PrunePlan, deletionKeys []string, allow, dryRun bool) (*prunedNested, error) {
+func lookForPrunedNested(ctx context.Context, errW io.Writer, client s3.ListObjectsV2APIClient, read *nestedFloor, bucket,
+	prefix, datasetID string, plan *manifest.PrunePlan, deletionKeys []string, allow, dryRun bool) (*prunedNested, error) {
 	p := &prunedNested{nestedUploads: newNestedUploads(prefix, deletionKeys, prunedOwnRoots(prefix, plan)), bucket: bucket,
 		datasetID: datasetID, names: map[string]bool{}, allow: allow, errW: errW, dryRun: dryRun,
-		versions: lockedVersions(plan)}
+		versions: lockedVersions(plan), floor: read}
 	for _, m := range slices.Concat(plan.Prune, plan.Keep) {
 		if m != nil {
 			namedKeysOf(m, prefix, func(k string) { p.names[k] = true })
@@ -74,6 +79,7 @@ func lookForPrunedNested(ctx context.Context, errW io.Writer, client s3.ListObje
 		}
 	}
 	p.touched = p.touching(deletionKeys)
+	p.later = p.floor.later(ctx, p.touched)
 	return p, nil
 }
 
@@ -92,17 +98,23 @@ func (p *prunedNested) lookAgain(ctx context.Context, errW io.Writer, client s3.
 			"removes, which --%s prunes with them: %v\n", allowNestedUploadsFlag, err)
 	}
 	p.touched = p.touching(deletionKeys)
+	p.later = p.floor.later(ctx, p.touched)
 	return nil
 }
 
 // refusal is the prune's refusal over p.touched, changed saying what it
 // left as it was; nil with --allow-nested-uploads, or when it touches none.
+// #3166 review round 11: a nested root whose manifest a later release wrote
+// refuses it whatever the flags (nestedLaterRefusal).
 func (p *prunedNested) refusal(changed string) error {
+	refusing := fmt.Sprintf("refusing to prune dataset %s, so %s", p.datasetID, changed)
+	if err := nestedLaterRefusal(refusing, p.later); err != nil {
+		return err
+	}
 	if p.allow {
 		return nil
 	}
-	return p.touched.refusal(p.bucket, fmt.Sprintf("refusing to prune dataset %s, so %s", p.datasetID, changed),
-		"dataset "+p.datasetID+"'s", p.named)
+	return p.touched.refusal(p.bucket, refusing, "dataset "+p.datasetID+"'s", p.named)
 }
 
 // prunedOwnRoots returns the roots of the versions plan prunes, read under

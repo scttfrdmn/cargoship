@@ -69,11 +69,14 @@ the original's objects under /PREFIX/uploads/<id>/
 A manifest a later release wrote (its format floor, or a format feature this
 release doesn't know) is refused whatever the flags, and the refusal says to
 upgrade cargoship: the upload's own, final or partial, one in the version
-chain it builds on, and one under the prefix, which may build on it.
---allow-unreadable and --allow-dependents don't get past it. One a release
-before v0.58.0 wrote is refused with the way on from it, and, as another
-manifest that can't be read, --allow-unreadable goes past it where it goes
-past one (https://github.com/scttfrdmn/cargoship/issues/3166).
+chain it builds on, one under the prefix, which may build on it, and one in
+an upload root nested in its own, which --allow-nested-uploads deletes with
+it. --allow-unreadable, --allow-dependents and --allow-nested-uploads don't
+get past it. One a release before v0.58.0 wrote is refused with the way on
+from it, and, as another manifest that can't be read, --allow-unreadable
+goes past it where it goes past one; in a nested upload root, it is one of
+what --allow-nested-uploads deletes
+(https://github.com/scttfrdmn/cargoship/issues/3166).
 
 A run that stopped before it saved any manifest (a sync that was interrupted
 or crashed, a failed ghostship cycle) leaves only its objects under
@@ -173,7 +176,9 @@ stored a file there after its last partial manifest, which doesn't name it:
 nothing tells that file from another upload's, and the refusal says it may
 be this upload's own, and how to tell.
 --allow-nested-uploads deletes them as v0.55.0 did, and names each such
-root once it is done. The budget entries of an upload stored there close
+root once it is done, unless a manifest there is one a later release wrote:
+that is refused whatever the flags, and the refusal says to upgrade
+cargoship. The budget entries of an upload stored there close
 with what was deleted only in a budget store here that records them at
 that location; one in another store, such as another machine's, stays open
 until budget reconcile runs with that store. It looks again just before
@@ -700,7 +705,9 @@ a tree that holds such a file itself, as a web
 site's uploads/x/manifest.json, is refused too: the refusal names each such
 file a pruned version's manifest names, and says how to tell who wrote it
 (aws s3api head-object, or CloudTrail). --allow-nested-uploads prunes as
-v0.55.0 did, and names each such root once it is done. The budget entries of
+v0.55.0 did, and names each such root once it is done, unless a manifest
+there is one a later release wrote: that is refused whatever the flags, and
+the refusal says to upgrade cargoship. The budget entries of
 an upload stored there close with what was deleted only in a budget store
 here that records them at that location; one in another store, such as
 another machine's, stays open until budget reconcile runs with that store.

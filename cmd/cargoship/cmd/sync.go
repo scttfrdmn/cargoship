@@ -451,12 +451,11 @@ version instead.
 					termsafe.Println("⚠️  Force mode: uploading every file as a full version")
 				}
 				syncType, fullReason = manifest.SyncTypeFull, "--force"
-				replaced, stored = forcedPredecessor(ctx, store, root)
-				listed = stored // #1890 review round 4: every manifest, for manifest.OnlyHead
 				var fdErr error
-				if replacedDataset, fdErr = forcedDataset(ctx, replaced, stored, maxDeletePercent >= 100); fdErr != nil { // #1639
+				if replaced, stored, replacedDataset, fdErr = forcedReplacement(ctx, store, root, maxDeletePercent >= 100); fdErr != nil {
 					return fdErr
 				}
+				listed = stored // #1890 review round 4: every manifest, for manifest.OnlyHead
 			}
 
 			// Step 2: Scan local filesystem
@@ -3444,13 +3443,41 @@ func findSyncVersions(ctx context.Context, s syncManifestStore, root manifest.So
 // full version continues that dataset (#1454). latest is nil when nothing is
 // stored for root, and when the manifests can't be listed or read; the sync
 // then starts a new dataset, as --force always did, and says why on stderr.
-func forcedPredecessor(ctx context.Context, s syncManifestStore, root manifest.SourceRoot) (latest *manifest.Manifest, all []*manifest.Manifest) {
-	all, err := manifest.ListAllManifestsWithDecryption(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix)
+//
+// #3166 review round 11: but not past a manifest the format floor refuses,
+// which may be the dataset's newest version: a floor refusal is a refusal,
+// and no "start afresh". It refuses the sync, before it stores anything,
+// with the way on from it (unreadableManifestsWay), as every sync and cycle
+// that lists the manifests is refused.
+func forcedPredecessor(ctx context.Context, s syncManifestStore, root manifest.SourceRoot) (latest *manifest.Manifest,
+	all []*manifest.Manifest, err error) {
+	all, err = manifest.ListAllManifestsWithDecryption(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix)
+	if u := (*manifest.UnreadableManifestsError)(nil); errors.As(err, &u) &&
+		slices.ContainsFunc(u.Manifests, func(m manifest.UnreadableManifest) bool { return floor.Refused(m.Err) }) {
+		return nil, nil, fmt.Errorf("sync --force refused, so nothing was stored: the versions under s3://%s/%s it would "+
+			"number this full version after can't all be read: %w. %s", s.bucket, s.prefix, err,
+			unreadableManifestsWay(u, "sync to this prefix"))
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  --force: the previous versions can't be read (%v), so this full version starts a new dataset\n", err)
-		return nil, nil
+		return nil, nil, nil
 	}
-	return manifest.LatestForRoot(all, root).Latest, all
+	return manifest.LatestForRoot(all, root).Latest, all, nil
+}
+
+// forcedReplacement is what a --force sync of root replaces: the latest
+// version of root among all the manifests stored (forcedPredecessor), and
+// the dataset as of it (forcedDataset, #1639), which guardOff
+// (--max-delete-percent 100) lets go uncounted.
+func forcedReplacement(ctx context.Context, s syncManifestStore, root manifest.SourceRoot,
+	guardOff bool) (latest *manifest.Manifest, all []*manifest.Manifest, dataset *manifest.Manifest, err error) {
+	if latest, all, err = forcedPredecessor(ctx, s, root); err != nil {
+		return nil, nil, nil, err
+	}
+	if dataset, err = forcedDataset(ctx, latest, all, guardOff); err != nil {
+		return nil, nil, nil, err
+	}
+	return latest, all, dataset, nil
 }
 
 // forcedDataset returns the dataset as of latest, the HEAD a --force sync

@@ -601,12 +601,20 @@ func NewDeleteCmd() *cobra.Command {
 					"%s, which --%s deletes with it: %v\n", named, allowNestedUploadsFlag, err)
 			}
 			touched := nested.touching(slices.Concat(objectKeys, mpuKeys(open.stale)))
+			// #3166 review round 11, rule A: and no nested root holds a
+			// manifest a later release wrote, whatever the flags
+			// (nestedFloor), read at each look.
+			nestedRead := newNestedFloor(s3Client, kmsClient, bucket)
+			nestedLater := nestedRead.later(ctx, touched)
 			nestedRefusal := func() error {
+				refusing := fmt.Sprintf("refusing to delete upload %s, so nothing was deleted", uploadID)
+				if err := nestedLaterRefusal(refusing, nestedLater); err != nil {
+					return err
+				}
 				if allowNested {
 					return nil
 				}
-				return touched.refusal(bucket, fmt.Sprintf("refusing to delete upload %s, so nothing was deleted", uploadID),
-					"upload "+uploadID+"'s", nested.named)
+				return touched.refusal(bucket, refusing, "upload "+uploadID+"'s", nested.named)
 			}
 
 			// #1891: and the files it takes out of its dataset. Nothing
@@ -992,6 +1000,7 @@ func NewDeleteCmd() *cobra.Command {
 					"upload %s, which --%s deletes with it: %v\n", named, allowNestedUploadsFlag, err)
 			}
 			touched = nested.touching(slices.Concat(objectKeys, mpuKeys(open.stale)))
+			nestedLater = nestedRead.later(ctx, touched)
 			if err := firstRefusal(nestedRefusal(), locks.take(nestedLocks(allowNested, touched)...)); err != nil {
 				return fmt.Errorf("%w (found re-checking just before the delete)", err)
 			}
