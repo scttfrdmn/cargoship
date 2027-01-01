@@ -95,7 +95,10 @@ type censusOf struct {
 // backupCensus is a prune's census of the backups its listing found
 // (takeCensus): a note of each, by its key, in listing order, said once
 // the prune is done (say), but for the keys another message of the prune
-// named (named, namedIn).
+// named (named, namedIn). It is taken once the prune has made its plan
+// (planPrune), as a note says whether the plan removes the version a backup
+// is beside: a prune refused before then takes none, and names no backup
+// (the #3201 review, round 6).
 type backupCensus struct {
 	bucket string
 	keys   []string
@@ -120,7 +123,8 @@ type backupCensus struct {
 // never said. What to do with a backup is said where it stops the prune,
 // with its advice (leftoverBackupAdvice). A note is said once the prune is
 // done (say), so it says the manifest as prune read it, which a compaction
-// may since have replaced.
+// may since have replaced. Round 6: it is taken once the prune has made its
+// plan (planPrune), and a prune refused before then takes none.
 func takeCensus(ctx context.Context, s3Client *s3.Client, bucket string, backups []listedBackup,
 	of censusOf) *backupCensus {
 	c := &backupCensus{bucket: bucket, notes: make(map[string]string, len(backups)), said: map[string]bool{}}
@@ -205,7 +209,9 @@ func (c *backupCensus) namedIn(err error) {
 // say says on w, once the prune is done, with *err, the error it ends
 // with, or nil, the note of each backup of c that no other message of the
 // prune named (named, namedIn). It asks for nothing, and changes nothing
-// prune does, its exit code included.
+// prune does, its exit code included. A prune says it only once it has
+// made its plan, which takes c (planPrune): one refused before then says
+// none (the #3201 review, round 6).
 func (c *backupCensus) say(w io.Writer, err *error) {
 	if c == nil {
 		return

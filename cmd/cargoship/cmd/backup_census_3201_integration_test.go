@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -141,7 +143,9 @@ func (e *uploadEmulator) copyManifestTo3201(t *testing.T, prefix, id, key string
 // where it kept a version (beside a compaction) or stopped a compaction
 // (beside the version compacted). One beside a version that builds on the
 // one before it, which the prune keeps and doesn't compact, was never said.
-// Each prune, and its dry run, now names every backup its listing finds:
+// A prune, and its dry run, once it has made its plan, now names every
+// backup its listing finds (round 6: one refused before then names none,
+// TestPrune_RefusedBeforeItsPlanNamesNoBackup_3201):
 // its key and LastModified, the version it is beside, and the manifest of
 // it prune read, with its ETag, quoted as S3 gives it, unquoted, or none,
 // and whether it records a previous_manifest_id. Round 5: and no more. The
@@ -212,8 +216,8 @@ func TestPrune_NamesABackupBesideAVersionItKeepsAndDoesntCompact_3201(t *testing
 // #3201 review, rounds 2, 3 and 5, for a backup that records no check
 // beside a compaction. A prune said one only where it kept a version the
 // prune would remove (printPins). Beside a compaction whose versions the
-// prune keeps anyway, it was never said. Each prune, and its dry run, names
-// it now, by the facts alone, and exits 0, as it does without it, on a
+// prune keeps anyway, it was never said. A prune, and its dry run, once it
+// has made its plan, names it now, by the facts alone, and exits 0, as it does without it, on a
 // store that gives no ETag too. Once it records a check, at either key, it
 // isn't named (TestPrune_NamesABackupAtTheLegacyKeyAsAnyOther_3201).
 func TestPrune_NamesABackupBesideACompactionThatKeepsNoVersion_3201(t *testing.T) {
@@ -412,4 +416,50 @@ func TestPrune_NamesABackupBesideAVersionItRemoves_3201(t *testing.T) {
 	assert.Contains(t, stdout, "Pruned 1 version(s)")
 	assertCensusNote3201(t, stderr, e.bucket, bak, rest)
 	assert.NotContains(t, versionsUnder(t, e, prefix), removed)
+}
+
+// TestPrune_RefusedBeforeItsPlanNamesNoBackup_3201 pins the #3201 review,
+// round 6. A prune names the backups its listing finds once it has made its
+// plan (planPrune), as a note says whether the plan removes the version a
+// backup is beside. One refused before then, here as a version is held
+// rooted (refuseRootedPrune, #2141), names none, and is refused as it is
+// without the backup, with the same error and exit code, in its dry run
+// too. It passed before round 6, which narrowed what the docs and comments
+// claimed of the census to match it.
+func TestPrune_RefusedBeforeItsPlanNamesNoBackup_3201(t *testing.T) {
+	e := newVersionedUploadEmulator(t)
+	ctx := context.Background()
+	const prefix = "x"
+	src := writeSourceTree(t, map[string]string{"keep.txt": "cargoship-test 3201 keep\n",
+		"old.txt": "cargoship-test 3201 old\n"})
+	require.NoError(t, runSyncCmd(t, e, src, prefix, "--track-deletes"))
+	v1 := e.newUploadID(t, prefix)
+	require.NoError(t, os.Remove(filepath.Join(src, "old.txt")))
+	require.NoError(t, runSyncCmd(t, e, src, prefix, "--track-deletes"))
+	v2 := e.newUploadID(t, prefix, v1)
+	m1, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, v1)
+	require.NoError(t, err)
+	dataset, err := manifest.DatasetIDOf(ctx, m1, nil)
+	require.NoError(t, err)
+	e.rootUpload(t, prefix, v1)
+
+	runs := [][]string{{"--dry-run"}, nil}
+	without := make([]error, len(runs))
+	for i, args := range runs {
+		stdout, stderr, err := e.pruneSplit(t, prefix, dataset, 1, args...)
+		require.Error(t, err, "%s%s", stdout, stderr)
+		require.Contains(t, err.Error(), "refusing to prune dataset "+dataset, "refused as a version is held rooted")
+		without[i] = err
+	}
+
+	bak := manifest.UploadKey(prefix, v2, manifest.ManifestFileNameGZ) + preCompactBackupSuffix
+	e.copyManifestTo3201(t, prefix, v2, bak)
+	for i, args := range runs {
+		stdout, stderr, err := e.pruneSplit(t, prefix, dataset, 1, args...)
+		require.Error(t, err, "%s%s", stdout, stderr)
+		assert.Equal(t, without[i].Error(), err.Error(), "%v: the backup changes nothing the refusal says", args)
+		assert.Equal(t, ExitCode(without[i]), ExitCode(err), "%v: nor its exit code", args)
+		assert.NotContains(t, stdout+stderr, "ℹ️  The backup", "%v: a prune refused before its plan names no backup", args)
+	}
+	assert.Contains(t, e.keys(t, prefix), bak, "the refused prunes left the backup")
 }

@@ -133,10 +133,10 @@ func newDatasetPruneCmd() *cobra.Command {
 				return err
 			}
 
-			// #1858 review round 3: and the versions that the backup of a
-			// compaction that may still be undone builds on, and the census
-			// of the backups listed, said once it is done (the #3201 review,
-			// rounds 2 and 5), in a dry run too.
+			// #1858 review round 3: and the versions the backup of a compaction
+			// that may still be undone builds on, and the census of the backups
+			// listed, said once it is done, in a dry run too (the #3201 review,
+			// rounds 2, 5, 6): taken with the plan, none by a prune refused before.
 			planned, err := planPrune(ctx, s3Client, bucket, prefix, keepLast, members, all, sources, backups, fetch)
 			if err != nil {
 				return err

@@ -474,15 +474,17 @@ compaction the store gave no ETag for, it is the manifest's SHA-256: a download
 to a file, and the platform's hash of it (`shasum -a 256` on Unix,
 `Get-FileHash -Algorithm SHA256` in PowerShell). If it matches, take its
 branch. If it doesn't, the manifest changed since: neither mark the backup nor delete it,
-and run prune again, which reads the manifest again, and names the backup, with
-what to do with it where the backup stops what that prune does. So too if the check can't be made (S3 refuses the read, or
+and run prune again, which reads the manifest again, and, once it has made its
+plan, names the backup, with what to do with it where the backup stops what that
+prune does. So too if the check can't be made (S3 refuses the read, or
 the key is gone), or where prune couldn't tell. Where the store gave no ETag
 for the manifest prune read, nothing tells that it is still that object, and
 the message takes no branch.
 
-Every prune, and its dry run, names each `.pre-compact.bak` its listing finds,
-at `PREFIX/uploads/ID/` or at `PREFIX//uploads/ID/`, in an `ℹ️` note on stderr
-once it is done. The note is information. It names what the backup is and what
+A prune, and its dry run, once it has made its plan, names each
+`.pre-compact.bak` its listing finds, at `PREFIX/uploads/ID/` or at
+`PREFIX//uploads/ID/`, in an `ℹ️` note on stderr once it is done. A prune
+refused before it has made its plan names none. The note is information. It names what the backup is and what
 it is beside: its key and LastModified, the version it is beside, by upload ID
 (one the prune's plan removes, or one of another dataset, says so), and the
 manifest of that version prune read, with its ETag, or that S3 gave none, and
