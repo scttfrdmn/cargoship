@@ -403,10 +403,11 @@ row says.
   exits `0`, and the prune refuses. Each refuses then whatever its flags,
   `--allow-nested-uploads` included, and so it does over a manifest there a
   later release wrote, or, without `delete`'s `--allow-unreadable`, one it
-  can't read, read at the key it listed. The refusal names the way on from
-  what stopped it: the grant S3 or KMS refused, a retry, or, for an object
-  there that isn't a manifest, `--allow-unreadable`, or, for a prune, the
-  delete of that upload first ([#3166](https://github.com/scttfrdmn/cargoship/issues/3166),
+  can't read, each object there named `manifest.*` read at the key it
+  listed. The refusal names the way on from what stopped it: the grant S3
+  or KMS refused, a retry, or, for one it can't judge, which a later release
+  may have written, the upgrade first, then `delete`'s `--allow-unreadable`,
+  or, for a prune, the delete of that upload, or of that object by hand ([#3166](https://github.com/scttfrdmn/cargoship/issues/3166),
   [#2877](https://github.com/scttfrdmn/cargoship/issues/2877),
   [#2935](https://github.com/scttfrdmn/cargoship/issues/2935),
   [#2964](https://github.com/scttfrdmn/cargoship/issues/2964);

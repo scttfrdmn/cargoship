@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -197,6 +198,15 @@ func (e *KMSEncryptor) DecryptManifest(ctx context.Context, encrypted *Encrypted
 	return plain, err
 }
 
+// shownMark is s, a field an envelope records, quoted, and cut to 32
+// characters, as an error repeats what nothing authenticates.
+func shownMark(s string) string {
+	if r := []rune(s); len(r) > 32 {
+		s = string(r[:32]) + "…"
+	}
+	return strconv.Quote(s)
+}
+
 // DecryptManifestWithKey is DecryptManifest, also returning the KMS key that
 // unwrapped the manifest's data key, as KMS reported it: a key ARN (#2300).
 //
@@ -209,9 +219,20 @@ func (e *KMSEncryptor) DecryptManifest(ctx context.Context, encrypted *Encrypted
 // against (Decrypt's KeyId). keyID is "" when neither says which key it was.
 func (e *KMSEncryptor) DecryptManifestWithKey(ctx context.Context, encrypted *EncryptedManifest,
 	expected ManifestIdentity) (plain []byte, keyID string, err error) {
-	// Validate algorithm
-	if encrypted.Algorithm != "AES-256-GCM" {
-		return nil, "", fmt.Errorf("unsupported encryption algorithm: %s (expected AES-256-GCM)", encrypted.Algorithm)
+	// Validate algorithm. #3166 review round 14: one this release doesn't
+	// know, and an identity binding later than the one it writes, are a
+	// later release's envelope, as only a later release writes one: refused
+	// as a later release's (floor.Later), whose way on is to upgrade. An
+	// envelope with no algorithm is none at all.
+	switch {
+	case encrypted.Algorithm == "":
+		return nil, "", fmt.Errorf("unsupported encryption algorithm: none recorded (expected AES-256-GCM)")
+	case encrypted.Algorithm != "AES-256-GCM":
+		return nil, "", floor.Later(fmt.Errorf("unsupported encryption algorithm %s (this release reads AES-256-GCM)",
+			shownMark(encrypted.Algorithm)))
+	case encrypted.BindingVersion > CurrentBindingVersion:
+		return nil, "", floor.Later(fmt.Errorf("encrypted manifest with identity binding v%d, which this release "+
+			"doesn't know (it reads v%d)", encrypted.BindingVersion, CurrentBindingVersion))
 	}
 
 	// #3166: an unbound manifest (binding_version 0), which a release before

@@ -211,9 +211,11 @@ func TestDelete_RefusesOverWhatAnUploadWritesInARootInsideItsOwn(t *testing.T) {
 				assert.Contains(t, refusal, "but no multipart upload that hasn't completed", refusal)
 			}
 			var also []string
-			if tc.key == manifest.PartialManifestFileNameGZ {
+			if strings.HasPrefix(tc.key, "manifest.") {
 				// #3166 review round 12: a partial manifest there it can't
-				// read needs --allow-unreadable as well.
+				// read needs --allow-unreadable as well. Round 14, rule I:
+				// so does any object there named as a manifest is that it
+				// doesn't read whole, a backup's included.
 				e.unjudgedNested3166(t, url, prefix, root+tc.key)
 				also = append(also, "--allow-unreadable")
 			}

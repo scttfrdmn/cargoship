@@ -176,14 +176,18 @@ stored a file there after its last partial manifest, which doesn't name it:
 nothing tells that file from another upload's, and the refusal says it may
 be this upload's own, and how to tell.
 --allow-nested-uploads deletes them as v0.55.0 did, and names each such
-root once it is done. It reads each manifest there, final and partial,
-first, at the key it listed: one a later release wrote is refused whatever
-the flags, and the refusal says to upgrade cargoship; one it can't read for
-another reason is refused unless --allow-unreadable is given as well, which
-deletes it unjudged, and the refusal names what else gets past it: the
-s3:GetObject on its key, or the kms:Decrypt on a sealed one's key, that S3
-or KMS refused, or a retry; one a release before v0.58.0 wrote is deleted
-with the rest. The budget entries of an upload stored there close
+root once it is done. It reads each object there named as a manifest is
+(manifest.*), whatever the name, first, at the key it listed: one a later
+release wrote, or sealed as only a later release seals one, is refused
+whatever the flags, and the refusal says to upgrade cargoship; one it
+can't read for another reason is refused unless --allow-unreadable is
+given as well, which deletes it unjudged, and the refusal names what else
+gets past it: the s3:GetObject on its key, or the kms:Decrypt on a sealed
+one's key, that S3 or KMS refused, or a retry, or, for one it can't judge
+(of a name it reads none from, over a bound, or that doesn't decode), the
+upgrade first, as a later release may have written it, and then
+--allow-unreadable; one a release before v0.58.0 wrote, parsed whole, is
+deleted with the rest. The budget entries of an upload stored there close
 with what was deleted only in a budget store here that records them at
 that location; one in another store, such as another machine's, stays open
 until budget reconcile runs with that store. It looks again just before
@@ -715,15 +719,18 @@ site's uploads/x/manifest.json, is refused too: the refusal names each such
 file a pruned version's manifest names, and says how to tell who wrote it
 (aws s3api head-object, or CloudTrail). --allow-nested-uploads prunes as
 v0.55.0 did, and names each such root once it is done. It reads each
-manifest there, final and partial, first, at the key it listed: one a
-later release wrote is refused whatever the flags, and the refusal says to
-upgrade cargoship; one it can't read for another reason is refused too, as
-prune has no --allow-unreadable, and the refusal names what gets past it:
-the grant S3 or KMS refused, or a retry, or, for an object that isn't a
-manifest at all, the delete of that upload first, with cargoship delete
---allow-unreadable for a partial manifest, or, as no cargoship command
-deletes an upload whose final manifest it can't read, the removal of that
-object by hand; one a release before v0.58.0 wrote is pruned with the
+object there named as a manifest is (manifest.*), whatever the name,
+first, at the key it listed: one a later release wrote, or sealed as only
+a later release seals one, is refused whatever the flags, and the refusal
+says to upgrade cargoship; one it can't read for another reason is refused
+too, as prune has no --allow-unreadable, and the refusal names what gets
+past it: the grant S3 or KMS refused, or a retry, or, for one it can't
+judge (of a name it reads none from, over a bound, or that doesn't
+decode), the upgrade first, as a later release may have written it, and
+then the delete of that upload, with cargoship delete --allow-unreadable
+for a partial manifest, or, as no cargoship command deletes an upload
+whose final manifest it can't read, the removal of that object by hand;
+one a release before v0.58.0 wrote, parsed whole, is pruned with the
 rest. The budget entries of
 an upload stored there close with what was deleted only in a budget store
 here that records them at that location; one in another store, such as

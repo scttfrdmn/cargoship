@@ -6,6 +6,7 @@ import (
 	"crypto/cipher"
 	"encoding/base64"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/service/kms"
@@ -169,8 +170,28 @@ func TestDecryptManifestWithInvalidAlgorithm(t *testing.T) {
 	if err == nil {
 		t.Error("Expected error for invalid algorithm, got nil")
 	}
-	if err != nil && err.Error() != "unsupported encryption algorithm: INVALID-ALGORITHM (expected AES-256-GCM)" {
+	// #3166 review round 14: only a later release writes an algorithm this
+	// release doesn't know, so it is refused as a later release's.
+	if err != nil && err.Error() != `unsupported encryption algorithm "INVALID-ALGORITHM" (this release reads AES-256-GCM); `+
+		floor.NewerWayOn {
 		t.Errorf("Unexpected error message: %v", err)
+	}
+	if !errors.Is(err, floor.ErrNewer) {
+		t.Errorf("an unknown algorithm is a later release's: %v", err)
+	}
+	encrypted.Algorithm = ""
+	if _, err := encryptor.DecryptManifest(ctx, encrypted, ManifestIdentity{}); err == nil || floor.Refused(err) {
+		t.Errorf("an envelope with no algorithm is none, not a later release's: %v", err)
+	}
+	encrypted.Algorithm, encrypted.BindingVersion = "AES-256-GCM", CurrentBindingVersion+1
+	if _, err := encryptor.DecryptManifest(ctx, encrypted, ManifestIdentity{UploadID: "u"}); !errors.Is(err, floor.ErrNewer) {
+		t.Errorf("a later identity binding is a later release's: %v", err)
+	}
+	long := strings.Repeat("x", 100)
+	encrypted.Algorithm, encrypted.BindingVersion = long+"\n", CurrentBindingVersion
+	if _, err := encryptor.DecryptManifest(ctx, encrypted, ManifestIdentity{}); err == nil ||
+		strings.Contains(err.Error(), long) || strings.Contains(err.Error(), "\n") {
+		t.Errorf("an algorithm is shown quoted and cut: %v", err)
 	}
 }
 

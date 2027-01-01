@@ -117,11 +117,14 @@ func TestPrune_ADamagedNestedManifestGivesTheDeleteThatDeletesIt(t *testing.T) {
 			}
 			e.putObject(t, damaged, "cargoship-test 3166 r13: not a manifest")
 			url := "s3://" + e.bucket + "/" + n.bPrefix + "/uploads/" + n.b.UploadID
-			way := "no cargoship command deletes an upload whose final manifest it can't read, so remove that object " +
-				"first, unjudged, with " + keyCommand("delete-object", "--key", e.bucket, damaged) + ", then prune again"
+			// Round 14, rule I: it may be a later release's, so the way on
+			// begins with the upgrade.
+			way := nestedNotJudgedUpgrade + "remove that object first, unjudged, as no cargoship command deletes an " +
+				"upload whose final manifest it can't read, with " + keyCommand("delete-object", "--key", e.bucket, damaged) +
+				", then prune again"
 			if partial {
-				way = "delete the upload stored there first, unjudged, with `cargoship delete " + shellarg.Quote(url) +
-					" --allow-unreadable`, then prune again"
+				way = nestedNotJudgedUpgrade + "delete the upload stored there first, unjudged, with `cargoship delete " +
+					shellarg.Quote(url) + " --allow-unreadable`, then prune again"
 			}
 			before := e.keys(t, n.prefix)
 

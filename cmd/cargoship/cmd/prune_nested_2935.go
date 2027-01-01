@@ -102,8 +102,9 @@ func (p *prunedNested) lookAgain(ctx context.Context, errW io.Writer, client s3.
 // refuses it whatever the flags (nestedLaterRefusal). Round 12: and, with
 // --allow-nested-uploads, one whose manifest it couldn't read, as prune has
 // no --allow-unreadable (nestedUnreadableRefusal). Round 13: one read whole
-// that isn't a manifest gives the delete that deletes it first
-// (nestedDamagedWay), as no grant or retry reads it.
+// that isn't a manifest gives the delete that deletes it first, as no grant
+// or retry reads it; round 14, once an upgrade, as it may be a later
+// release's (nestedNotJudgedWay).
 func (p *prunedNested) refusal(changed string) error {
 	refusing := fmt.Sprintf("refusing to prune dataset %s, so %s", p.datasetID, changed)
 	if err := nestedLaterRefusal(refusing, p.judged.later); err != nil {

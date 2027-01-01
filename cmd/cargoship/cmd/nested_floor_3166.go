@@ -30,7 +30,12 @@ import (
 // delete's --allow-unreadable as well, and a look that fails refuses the
 // command whatever its flags. Round 13: each is read at the key listed
 // (manifest.ReadListedManifest), and each refusal gives the way on from what
-// stopped it (nestedWayOn).
+// stopped it (nestedWayOn). Round 14, rule I: the look is default-deny. Each
+// object in a nested root named as a manifest is (nestedUploadMarker) is
+// read, whatever its name, and the flag alone deletes the root only when
+// each is a manifest this release reads whole or a pre-floor one it parsed
+// whole; any other may be a later release's, and its way on says to
+// upgrade first.
 
 // nestedManifestRead reads the manifest object at key, of upload id, as a
 // nested root's listing found it; sealedBeside says whether that root holds
@@ -81,19 +86,20 @@ type nestedUnread struct {
 }
 
 // nestedManifestOrder is the order judge reads a nested root's manifests
-// in: the final ones, sealed first, then the partial ones.
+// in, by the name each is read as (manifest.ListedFormat): the final ones,
+// sealed first, then the partial ones; any other name after them.
 var nestedManifestOrder = []string{manifest.EncryptedManifestFileNameGZ, manifest.EncryptedManifestFileName,
 	manifest.ManifestFileNameGZ, manifest.ManifestFileName, manifest.PartialEncryptedManifestFileNameGZ,
 	manifest.PartialManifestFileNameGZ}
 
 // judge reads the manifests in t's roots, in t's order, now: a command
 // calls it at each look. A root's manifests are the objects listed directly
-// in it by a manifest's name (manifest.ListedManifestName), each read at
-// the key listed, in nestedManifestOrder. One a later release wrote makes
-// the root one of later; otherwise the first whose read fails for a reason
-// other than the format floor (nestedUnjudged) makes it one of unreadable.
-// One a release before v0.58.0 wrote, or one gone since the listing, is
-// judged: the flag deletes it.
+// in it named as a manifest is (nestedUploadMarker), whatever the name, each
+// read at the key listed (manifest.ReadListedManifest), in
+// nestedManifestOrder. One a later release wrote makes the root one of
+// later; otherwise the first it doesn't judge (nestedUnjudged), one of
+// unreadable. One a release before v0.58.0 wrote, or one gone since the
+// listing, is judged: the flag deletes it.
 func (f *nestedFloor) judge(ctx context.Context, t nestedTouched) nestedJudged {
 	var j nestedJudged
 	if f == nil {
@@ -103,7 +109,7 @@ func (f *nestedFloor) judge(ctx context.Context, t nestedTouched) nestedJudged {
 		keys := nestedManifestKeys(r)
 		_, id := nestedRootUpload(r.root)
 		sealedBeside := slices.ContainsFunc(keys, func(k string) bool {
-			name := path.Base(k)
+			name := manifest.ListedFormat(path.Base(k))
 			return name == manifest.EncryptedManifestFileNameGZ || name == manifest.EncryptedManifestFileName
 		})
 		var later error
@@ -112,9 +118,9 @@ func (f *nestedFloor) judge(ctx context.Context, t nestedTouched) nestedJudged {
 			err := f.read(ctx, k, id, sealedBeside)
 			switch {
 			case errors.Is(err, floor.ErrNewer):
-				later = nestedItem(id, k, "s3://"+f.bucket+"/"+k, err)
+				later = nestedItem(id, k, f.bucket, err)
 			case unread == nil && nestedUnjudged(err):
-				unread = &nestedUnread{root: r.root, key: k, err: nestedItem(id, k, "s3://"+f.bucket+"/"+k, err)}
+				unread = &nestedUnread{root: r.root, key: k, err: nestedItem(id, k, f.bucket, err)}
 			}
 			if later != nil {
 				break
@@ -130,15 +136,30 @@ func (f *nestedFloor) judge(ctx context.Context, t nestedTouched) nestedJudged {
 	return j
 }
 
-// nestedManifestKeys returns the keys of the manifests r holds directly,
-// as listed, in nestedManifestOrder.
+// nestedManifestKeys returns the keys of the objects r holds directly that
+// are named as a manifest is (nestedUploadMarker), as listed, in
+// nestedManifestOrder by the name each is read as, and by key. #3166 review
+// round 14: only six names were read, so a later release's manifest of
+// another name was read by nothing, and judged.
 func nestedManifestKeys(r nestedTouch) []string {
+	rank := func(k string) int {
+		if i := slices.Index(nestedManifestOrder, manifest.ListedFormat(path.Base(k))); i >= 0 {
+			return i
+		}
+		return len(nestedManifestOrder)
+	}
 	var keys []string
-	for _, name := range nestedManifestOrder {
-		if slices.Contains(r.objects, r.root+name) {
-			keys = append(keys, r.root+name)
+	for _, k := range r.objects {
+		if rel := strings.TrimPrefix(k, r.root); rel != k && !strings.Contains(rel, "/") && nestedUploadMarker(rel) {
+			keys = append(keys, k)
 		}
 	}
+	slices.SortFunc(keys, func(a, b string) int {
+		if d := rank(a) - rank(b); d != 0 {
+			return d
+		}
+		return strings.Compare(a, b)
+	})
 	return keys
 }
 
@@ -154,18 +175,29 @@ func nestedUnjudged(err error) bool {
 	return err != nil && !floor.Refused(err) && (!errors.As(err, &read) || read.Fault != manifest.ListedGone)
 }
 
-// nestedItem is the item of a list that names upload id's manifest at key,
-// at url, by err, its read's error: the read's own text when it names the
-// object, or with url before it.
-func nestedItem(id, key, url string, err error) error {
+// nestedItem is the item of a list that names upload id's manifest at key
+// in bucket by err, its read's error: the read's own text when it names the
+// object, or with its URL before it. The key and the ID are shown on one
+// line (termsafe.Line), and a key that can't be shown as it is (lineSafe)
+// says so (escapedKey): #3166 review round 14, a key with a newline wrote a
+// line of its own into the refusal.
+func nestedItem(id, key, bucket string, err error) error {
+	url := manifest.ShownURL(bucket, key)
+	safe := lineSafe(key)
 	if strings.Contains(err.Error(), url) {
-		return fmt.Errorf("upload %s: %w", id, err)
+		if !safe {
+			return fmt.Errorf("upload %s, whose key is shown escaped (%s): %w", termsafe.Line(id), unsafeKeyWhy, err)
+		}
+		return fmt.Errorf("upload %s: %w", termsafe.Line(id), err)
 	}
 	what := "manifest"
 	if isPartialManifestName(path.Base(key)) {
 		what = "partial manifest"
 	}
-	return fmt.Errorf("upload %s, its %s %s: %w", id, what, url, err)
+	if !safe {
+		url += " (" + strings.TrimPrefix(escapedKey, ", ") + ")"
+	}
+	return fmt.Errorf("upload %s, its %s %s: %w", termsafe.Line(id), what, url, err)
 }
 
 // nestedLaterRefusal is the refusal of a command, refusing saying what it
@@ -213,7 +245,11 @@ func nestedWays(prune bool, bucket string, unreadable []nestedUnread) string {
 		if gives[ways[i]] == nil {
 			order = append(order, ways[i])
 		}
-		gives[ways[i]] = append(gives[ways[i]], "s3://"+bucket+"/"+u.root)
+		root := manifest.ShownURL(bucket, u.root)
+		if !lineSafe(u.root) {
+			root += escapedKey
+		}
+		gives[ways[i]] = append(gives[ways[i]], root)
 	}
 	var lines []string
 	for i, u := range unreadable {
@@ -225,7 +261,7 @@ func nestedWays(prune bool, bucket string, unreadable []nestedUnread) string {
 	}
 	for _, w := range order {
 		if roots := gives[w]; len(roots) > 1 {
-			lines = append(lines, "For each of "+strings.Join(roots, ", ")+": "+w)
+			lines = append(lines, "For each of "+strings.Join(roots, "; ")+": "+w)
 		}
 	}
 	return strings.Join(lines, "\n")
@@ -235,56 +271,68 @@ func nestedWays(prune bool, bucket string, unreadable []nestedUnread) string {
 // delete or, prune, a dataset prune in bucket, by its kind (#3166 review
 // round 13: "retry" and "fix the access" were given whatever stopped it,
 // where neither is a way on from S3 refusing a policy's listing, or from an
-// object read whole that isn't a manifest). A listing S3 refuses names the
-// grant on the root it lists (nestedListError); a manifest whose GET S3
-// refuses, the grant on its key, and a sealed one whose data key KMS
-// doesn't unwrap for the caller, kms:Decrypt on its key
-// (manifest.ListedManifestError). One read whole that isn't a manifest
-// this release parses is delete's to delete unjudged with
-// --allow-unreadable, and, as prune has no such flag, prune's to have
-// deleted first (nestedDamagedWay). Anything else may pass: retry.
+// object that isn't a manifest). A listing S3 refuses names the grant on
+// the root it lists (nestedListError); a manifest whose GET S3 refuses, the
+// grant on its key, and a sealed one whose data key KMS doesn't unwrap for
+// the caller, kms:Decrypt on its key (manifest.ListedManifestError). One it
+// doesn't judge may be a later release's, so upgrade first, then what gets
+// past it (nestedNotJudgedWay). Anything else may pass: retry. No grant or
+// command names a key that can't be shown as it is (lineSafe, #3079).
 func nestedWayOn(prune bool, bucket string, err error) string {
 	var list *nestedListError
 	if errors.As(err, &list) {
+		grant := "s3:ListBucket"
+		if list.multiparts {
+			grant = "s3:ListBucketMultipartUploads"
+		}
 		switch {
 		case !isAccessDenied(list.err):
 			return "retry once S3 lists it"
-		case list.multiparts:
-			return fmt.Sprintf("allow s3:ListBucketMultipartUploads on bucket %q for the prefix %q, then run it again",
-				bucket, list.root)
+		case !lineSafe(list.root):
+			return fmt.Sprintf("allow %s on bucket %q for that prefix (%s), then run it again", grant, bucket,
+				unsafeKeyWhy)
 		}
-		return fmt.Sprintf("allow s3:ListBucket on bucket %q for the prefix %q, then run it again", bucket, list.root)
+		return fmt.Sprintf("allow %s on bucket %q for the prefix %q, then run it again", grant, bucket, list.root)
 	}
 	var read *manifest.ListedManifestError
 	if !errors.As(err, &read) {
 		return "retry once S3 serves it"
 	}
-	url := "s3://" + read.Bucket + "/" + termsafe.Line(read.Key)
+	on := "s3://" + read.Bucket + "/" + read.Key
+	if !lineSafe(read.Key) {
+		on = "that object (" + unsafeKeyWhy + ")"
+	}
 	switch read.Fault {
 	case manifest.ListedGetDenied:
-		return "allow s3:GetObject on " + url + ", then run it again"
+		return "allow s3:GetObject on " + on + ", then run it again"
 	case manifest.ListedKMSDenied:
-		return "allow kms:Decrypt on the KMS key that sealed " + url + ", then run it again"
-	case manifest.ListedDamaged:
-		return nestedDamagedWay(prune, read.Bucket, read.Key)
+		return "allow kms:Decrypt on the KMS key that sealed " + on + ", then run it again"
+	case manifest.ListedNotJudged:
+		return nestedNotJudgedWay(prune, read.Bucket, read.Key)
 	}
 	return "retry once S3 and KMS serve it"
 }
 
-// nestedDamagedWay is the way on from the object at key in bucket, a
-// manifest in a nested root read whole that isn't a manifest this release
-// parses, for a reason other than the format floor: no grant and no retry
-// reads it. A delete deletes it unjudged with --allow-unreadable. A prune,
+// nestedNotJudgedUpgrade is how the way on from a manifest in a nested
+// root this release doesn't judge begins: it may be a later release's.
+const nestedNotJudgedUpgrade = "it may be a later release's, so upgrade cargoship first; if the upgraded release " +
+	"can't read it either, "
+
+// nestedNotJudgedWay is the way on from the object at key in bucket, a
+// manifest in a nested root this release doesn't judge (rule I): it may be
+// a later release's, so upgrade first (nestedNotJudgedUpgrade), and then
+// what deletes it unjudged. A delete does with --allow-unreadable. A prune,
 // which has no such flag, has the upload there deleted first: a partial
 // manifest's by `cargoship delete --allow-unreadable`, which deletes an
 // interrupted upload whose partial manifest it can't read; a final
-// manifest's by hand, as no cargoship command deletes an upload whose final
-// manifest it can't read.
-func nestedDamagedWay(prune bool, bucket, key string) string {
+// manifest's, and any other, by hand, as no cargoship command deletes an
+// upload whose final manifest it can't read (#3226).
+func nestedNotJudgedWay(prune bool, bucket, key string) string {
+	name := manifest.ListedFormat(path.Base(key))
 	switch {
 	case !prune:
-		return "pass --allow-unreadable as well, which deletes it unjudged"
-	case isPartialManifestName(path.Base(key)):
+		return nestedNotJudgedUpgrade + "pass --allow-unreadable as well, which deletes it unjudged"
+	case isPartialManifestName(name):
 		prefix, id := nestedRootUpload(key[:strings.LastIndex(key, "/")+1])
 		url := "s3://" + bucket + "/" + prefix + uploadsSegment + id
 		if prefix != "" {
@@ -294,10 +342,15 @@ func nestedDamagedWay(prune bool, bucket, key string) string {
 		if !lineSafe(url) {
 			run = "a `cargoship delete --allow-unreadable` of " + termsafe.Line(url) + escapedKey
 		}
-		return "delete the upload stored there first, unjudged, with " + run + ", then prune again"
+		return nestedNotJudgedUpgrade + "delete the upload stored there first, unjudged, with " + run +
+			", then prune again"
+	case name == "":
+		return nestedNotJudgedUpgrade + "remove that object first, unjudged, with " +
+			keyCommand("delete-object", "--key", bucket, key) + ", then prune again"
 	}
-	return "no cargoship command deletes an upload whose final manifest it can't read, so remove that object first, " +
-		"unjudged, with " + keyCommand("delete-object", "--key", bucket, key) + ", then prune again"
+	return nestedNotJudgedUpgrade + "remove that object first, unjudged, as no cargoship command deletes an upload " +
+		"whose final manifest it can't read, with " + keyCommand("delete-object", "--key", bucket, key) +
+		", then prune again"
 }
 
 // nestedLookFact is what a command whose look for an upload root nested in
