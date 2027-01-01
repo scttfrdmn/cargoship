@@ -209,11 +209,7 @@ func TestDelete_AModernUploadUnderARoleScopedToItsPrefixDeletesAsBefore(t *testi
 				if !r.wantNote {
 					assert.NotContains(t, out, "Rooted roots:", "the listing there shows nothing of it")
 				} else {
-					assert.Contains(t, out, "   Rooted roots:     s3://"+e.bucket+"//x/uploads/"+id+"/, where a release "+
-						"before v0.52.0 stored an upload to s3://"+e.bucket+"//x")
-					assert.Contains(t, out, "its ID has the shape each release since v0.51.0 makes (16 hex digits after its "+
-						"date), and none stores anything of an upload there; nor does a manifest under s3://"+e.bucket+"/x "+
-						"record the prefix \"/x\" or a format a release before v0.51.0 wrote")
+					assertRootedNote2988(t, out, e.bucket, id, tc.partial)
 				}
 
 				out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
@@ -221,8 +217,43 @@ func TestDelete_AModernUploadUnderARoleScopedToItsPrefixDeletesAsBefore(t *testi
 				require.NoError(t, err, out)
 				assert.Contains(t, out, "Deletion complete!")
 				assert.Empty(t, e.keys(t, "x/uploads/"+id))
+				if r.wantNote {
+					assertRootedNote2988(t, out, e.bucket, id, tc.partial)
+					if !tc.partial {
+						result := out[strings.Index(out, "Deletion complete!"):]
+						assert.Contains(t, result, "   Rooted roots:     s3://"+e.bucket+"//x/uploads/"+id+"/ isn't listed, as "+
+							"S3 refused it; so any objects a release before v0.52.0 stored of the upload there weren't looked "+
+							"at, and weren't deleted", "beside the result")
+					}
+				}
 			})
 		}
+	}
+}
+
+// assertRootedNote2988 checks the note a delete of upload id, in bucket,
+// with its rooted listing refused, printed in out: where it couldn't look,
+// and, #3166 review round 2, only what was checked. With MayPredateV051UploadID
+// gone, it said "Nothing of upload X is there", for the ID's shape, which
+// nothing checked any more. partial is an interrupted upload's, whose note is
+// of the read of a final manifest there.
+func assertRootedNote2988(t *testing.T, out, bucket, id string, partial bool) {
+	t.Helper()
+	at := "   Rooted roots:     s3://" + bucket + "//x/uploads/" + id + "/, where a release before v0.52.0 stored an upload " +
+		"to s3://" + bucket + "//x"
+	assert.Contains(t, out, at)
+	if partial {
+		assert.Contains(t, out, at+": S3 refused delete's read of a final manifest of upload "+id+" there, and the "+
+			"listing there (")
+		assert.Contains(t, out, "). So whether a final manifest of it is there isn't known, and nothing there was deleted")
+	} else {
+		assert.Contains(t, out, at+", isn't listed: S3 refused it (")
+		assert.Contains(t, out, "). So any objects a release before v0.52.0 stored of upload "+id+" there weren't "+
+			"looked at, and weren't deleted")
+	}
+	for _, claim := range []string{"Nothing of upload", "None is there", "nothing of the upload is there", "has the shape",
+		"given by hand", "none stores anything"} {
+		assert.NotContains(t, out, claim, "the note says only what was checked")
 	}
 }
 

@@ -97,13 +97,13 @@ func TestRootedOrphanProbe(t *testing.T) {
 	require.NoError(t, probe.judge(&w, "b", "p", modern, []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
 	assert.Contains(t, w.String(), "Rooted roots:     s3://b//p/uploads/u/, where a release before v0.52.0 stored an "+
 		"upload to s3://b//p, isn't listed: S3 refused it (")
-	assert.Contains(t, w.String(), "nor does a manifest under s3://b/p record the prefix \"/p\"")
-	assert.NotContains(t, w.String(), "⚠️", "nothing of the upload is there: a note, no warning")
+	assert.Contains(t, w.String(), "). So any objects a release before v0.52.0 stored of upload "+modern+" there "+
+		"weren't looked at, and weren't deleted")
+	assert.NotContains(t, w.String(), "⚠️", "nothing says anything of the upload is there: a note, no warning")
 	// #2472 r2, nit 1: the versions it means are under p/, however p is spelled.
 	for _, p := range []string{"/p", "p/"} {
 		w.Reset()
 		require.NoError(t, probe.judge(&w, "b", p, modern, []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
-		assert.Contains(t, w.String(), "nor does a manifest under s3://b/p record the prefix \"/p\"", p)
 		assert.Contains(t, w.String(), "stored an upload to s3://b//p, isn't listed", p)
 	}
 	err = probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion, Prefix: "/p"}})
@@ -125,7 +125,10 @@ func TestRootedOrphanProbe(t *testing.T) {
 	require.NoError(t, probe.judge(&w, "b", "p", modern, []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
 	assert.Contains(t, w.String(), "the multipart uploads open under s3://b//p/uploads/u/, where a release before v0.52.0 "+
 		"stored an upload to s3://b//p, aren't listed: S3 refused it")
-	assert.Contains(t, w.String(), "None of upload "+modern+" is open there")
+	// #3166 review round 2: the note says only what was checked.
+	assert.Contains(t, w.String(), "aren't listed: S3 refused it (api error AccessDenied: Access Denied). So any multipart uploads a release "+
+		"before v0.52.0 left open of upload "+modern+" there weren't looked at, and weren't aborted")
+	assert.NotContains(t, w.String(), "None of upload")
 	assert.NotContains(t, w.String(), "isn't listed: S3", "the objects there were listed")
 	err = probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion, Prefix: "/p"}})
 	require.Error(t, err)
@@ -140,9 +143,14 @@ func TestRootedOrphanProbe(t *testing.T) {
 	w.Reset()
 	require.NoError(t, probe.judge(&w, "b", "p", modern, nil))
 	assert.Contains(t, w.String(), "Rooted roots:     s3://b//p/uploads/u/, where a release before v0.52.0 stored an "+
-		"upload to s3://b//p, isn't listed: S3 refused it")
+		"upload to s3://b//p, isn't listed: S3 refused it (list s3://b//p/uploads/u/: api error AccessDenied: Access "+
+		"Denied). So any objects a release before v0.52.0 stored of upload "+modern+" there weren't looked at, and "+
+		"weren't deleted")
 	assert.Contains(t, w.String(), "the multipart uploads open under s3://b//p/uploads/u/, where a release before v0.52.0 "+
 		"stored an upload to s3://b//p, aren't listed: S3 refused it")
+	for _, claim := range []string{"Nothing of upload", "None of upload", "has the shape", "given by hand"} {
+		assert.NotContains(t, w.String(), claim, "#3166 review round 2: the note says only what was checked")
+	}
 	require.NoError(t, probe.judge(&w, "b", "p", "u", nil), "#3166: u isn't judged by its shape")
 }
 

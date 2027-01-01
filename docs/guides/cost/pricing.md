@@ -105,6 +105,7 @@ upload through, because the volume quota is the exact control. To refuse
 instead, set:
 
 ```yaml
+format_floor: v0.58
 cost_control:
   require_live_pricing: true
 ```
@@ -140,6 +141,7 @@ CargoShip estimates, records or enforces then has three figures:
 - **savings**: list less net.
 
 ```yaml
+format_floor: v0.58
 cost_control:
   pricing:
     discounts:
@@ -208,6 +210,7 @@ internet for qualifying research and education institutions. If your account is
 covered, say so:
 
 ```yaml
+format_floor: v0.58
 cost_control:
   pricing:
     egress_waiver:

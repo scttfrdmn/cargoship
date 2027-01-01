@@ -167,3 +167,38 @@ func TestStore_RefusesWhatAReleaseBeforeTheFloorWrote(t *testing.T) {
 		assert.Empty(t, rec.Pruned, "what the refused entry recorded isn't taken for this one's")
 	})
 }
+
+// TestStore_UpdateLastScanLeavesARefusedRecord pins #3166 review round 2:
+// UpdateLastScan took a last scan the format floor refuses for none, and
+// wrote over it. It returns the refusal, makes nothing of the record, and
+// writes nothing.
+func TestStore_UpdateLastScanLeavesARefusedRecord(t *testing.T) {
+	for name, mark := range map[string]string{"below the floor": "", "a later floor": "v0.59"} {
+		t.Run(name, func(t *testing.T) {
+			s, k := newTestStore(t), testKey()
+			at := time.Now().UTC().Add(-time.Minute)
+			require.NoError(t, s.SaveLastScan(LastScan{Key: k, Files: 2, At: at, Anchor: 3, AnchorAt: at}))
+			path := s.LastScanPath(k)
+			if mark == "" {
+				asV057(t, path)
+			} else {
+				withFloor(t, path, mark)
+			}
+			before, err := os.ReadFile(path) // #nosec G304 -- a test's own temp file
+			require.NoError(t, err)
+			called := false
+			err = s.UpdateLastScan(k, func(LastScan, bool) (LastScan, bool) {
+				called = true
+				return LastScan{Files: 9, At: at, Anchor: 9, AnchorAt: at}, true
+			})
+			require.Error(t, err, "a refused record was written over")
+			assert.True(t, errors.Is(err, floor.ErrBelow) || errors.Is(err, floor.ErrNewer), "%v", err)
+			assert.Contains(t, err.Error(), path)
+			assert.False(t, called, "nothing is made of a refused record")
+			after, err := os.ReadFile(path) // #nosec G304 -- a test's own temp file
+			require.NoError(t, err)
+			assert.Equal(t, string(before), string(after), "the refused record is left as it was")
+			assert.False(t, s.LastScanWritten(k), "nor is it marked written")
+		})
+	}
+}

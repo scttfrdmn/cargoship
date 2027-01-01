@@ -283,7 +283,7 @@ Examples:
 			if baseline != "" {
 				baseRaw, base, _, err := readGhostshipConfig(baseline) // the deployed config's unknown keys don't matter here
 				if err != nil {
-					return fmt.Errorf("baseline: %w", err)
+					return baselineReadError(baseline, args[0], err)
 				}
 				widenings = launch.WatchScopeWidenings(base, cfg)
 				for _, wd := range widenings {
@@ -402,6 +402,20 @@ func readSignatureSidecar(path string) (sig fleet.ConfigSignature, signed bool, 
 		return fleet.ConfigSignature{}, false, fmt.Errorf("%s: %w", path, err)
 	}
 	return sig, true, nil
+}
+
+// baselineReadError is validate-config's refusal of --baseline FILE,
+// baseline, which it couldn't read as a fleet config, err, to compare
+// config with. #3166 review round 2: a FILE without the format floor is a
+// local copy of a config a release before v0.58.0 deployed, which the floor
+// refuses as every fleet config: the refusal says to add the floor line to
+// that copy before comparing.
+func baselineReadError(baseline, config string, err error) error {
+	if errors.Is(err, floor.ErrBelow) {
+		return fmt.Errorf("baseline: %w. To compare %s with it, add the top-level line `%s: %s` to that local copy, %s, first",
+			err, config, floor.Key, floor.Mark, baseline)
+	}
+	return fmt.Errorf("baseline: %w", err)
 }
 
 // baselineRefusals returns why an agent that adopted the baseline ref would

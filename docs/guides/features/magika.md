@@ -19,6 +19,7 @@ magika --version
 Turn it on in your CargoShip configuration file:
 
 ```yaml
+format_floor: v0.58
 magika:
   enabled: true          # default: false (opt-in)
   batch_size: 100        # files per Magika invocation
@@ -30,6 +31,7 @@ CargoShip discovers the `magika` binary on your PATH automatically. Point at a
 specific binary with `binary_path` if it lives outside PATH:
 
 ```yaml
+format_floor: v0.58
 magika:
   enabled: true
   binary_path: /opt/magika/bin/magika

@@ -232,6 +232,7 @@ and the GDEW egress waiver are on
 configuration:
 
 ```yaml
+format_floor: v0.58
 cost_control:
   pricing:
     discounts:

@@ -401,14 +401,13 @@ func TestDelete_SaysBesideTheResultWhatItCouldntLookAt(t *testing.T) {
 		want func(root string) string
 	}{
 		{"the objects' listing refused", deny2511{objects: true}, func(root string) string {
-			return "Rooted roots:     " + root + " isn't listed, as S3 refused it; nothing of the upload is there, as " +
-				"its ID has the shape each release since v0.51.0 makes, unless it was put there by hand, or the ID was given " +
-				"by hand to a release before v0.51.0"
+			return "Rooted roots:     " + root + " isn't listed, as S3 refused it; so any objects a release before " +
+				"v0.52.0 stored of the upload there weren't looked at, and weren't deleted"
 		}},
 		{"the multipart uploads' listing refused", deny2511{uploads: true}, func(root string) string {
 			return "Rooted roots:     the multipart uploads open under " + root + " aren't listed, as S3 refused it; " +
-				"none of the upload is open there, as its ID has the shape each release since v0.51.0 makes, unless one " +
-				"was opened by hand, or the ID was given by hand to a release before v0.51.0"
+				"so any multipart uploads a release before v0.52.0 left open of the upload there weren't looked at, and " +
+				"weren't aborted"
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

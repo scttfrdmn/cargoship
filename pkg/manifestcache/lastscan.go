@@ -199,7 +199,9 @@ func (s *Store) LoadLastScan(k Key) (LastScan, bool, error) {
 // when there is none or it can't be used (the cycle reported that when it
 // loaded it), and returns the record to write and whether to write it. Once
 // the record is saved, it marks the lock file, which marks that a record was
-// written (LastScanWritten); the lock alone doesn't.
+// written (LastScanWritten); the lock alone doesn't. A record the format
+// floor refuses (#3166) is the error, and update isn't called: #3166 review
+// round 2, it was taken for none, and written over.
 func (s *Store) UpdateLastScan(k Key, update func(cur LastScan, ok bool) (LastScan, bool)) (err error) {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return fmt.Errorf("manifestcache: create cache dir: %w", err)
@@ -214,7 +216,10 @@ func (s *Store) UpdateLastScan(k Key, update func(cur LastScan, ok bool) (LastSc
 		}
 	}()
 	cur, ok, lerr := s.LoadLastScan(k)
-	if lerr != nil {
+	switch {
+	case errors.Is(lerr, floor.ErrBelow) || errors.Is(lerr, floor.ErrNewer):
+		return lerr
+	case lerr != nil:
 		cur, ok = LastScan{}, false
 	}
 	next, write := update(cur, ok)

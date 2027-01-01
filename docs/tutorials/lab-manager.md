@@ -41,6 +41,7 @@ uploads, and the one you run `budget` and `cost` on, must use the same store. Se
 it in each machine's `~/.cargoship.yaml`, on a prefix they can all read and write:
 
 ```yaml
+format_floor: v0.58
 cost_control:
   budget_store_location: s3://chen-lab-admin/budgets
 ```
@@ -59,6 +60,7 @@ the terms and add them under `cost_control.pricing` on every machine, so budgets
 count what the lab actually pays:
 
 ```yaml
+format_floor: v0.58
 cost_control:
   budget_store_location: s3://chen-lab-admin/budgets
   pricing:

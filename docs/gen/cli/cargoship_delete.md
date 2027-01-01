@@ -305,17 +305,12 @@ a grant on BUCKET/PREFIX/* doesn't cover; a refusal of either refuses the
 delete, and deletes nothing. If S3 refuses the listing of the objects, or of
 the multipart uploads, under /PREFIX/uploads/&lt;id&gt;/ of an upload with no
 manifest, the delete is refused when a version under PREFIX/uploads/ records
-such a prefix or format, or when the upload's ID may be one a release before
-v0.51.0 made (8 hex digits after its date, where each release since makes
-16), as only such a release began an upload that stored anything there.
-Otherwise the plan notes where it couldn't look (Rooted roots:), and the
-delete goes on, as before. The ID can't tell an upload a release before
-v0.51.0 began under an ID given by hand in the shape since (create upload
---resume --upload-id with no saved progress started a fresh one under it):
-such an upload is deleted as before, unless a version or its partial
-manifest says otherwise. Any other failure of that listing refuses it. An
-interrupted upload, or one with no manifest, is refused on the same terms
-when S3 refuses delete's read of a final manifest of it under
+such a prefix. Otherwise the plan notes where it couldn't look (Rooted
+roots:), and that what a release before v0.52.0 stored of the upload there
+wasn't looked at, or deleted, and the delete goes on, as before. The
+upload's ID isn't judged by its shape. Any other failure of that listing
+refuses it. An interrupted upload, or one with no manifest, is refused on
+the same terms when S3 refuses delete's read of a final manifest of it under
 /PREFIX/uploads/&lt;id&gt;/ and the listing there, as S3 refuses a role whose
 s3:GetObject covers only PREFIX/* and whose s3:ListBucket covers only the
 prefix PREFIX/; an interrupted upload's own partial manifest counts among

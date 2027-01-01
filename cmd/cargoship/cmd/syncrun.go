@@ -1016,7 +1016,9 @@ type writerScan struct {
 
 // loadWriterScan reads p's LastScan record. One that can't be used is no
 // count, with a note for the heartbeat, never a count of 0; a full version
-// is checked against the dataset while it is there (#1923).
+// is checked against the dataset while it is there (#1923). One the format
+// floor refuses doesn't get here: the cycle refused it first
+// (refusedCacheRecords, #3166), and UpdateLastScan never writes over one.
 func loadWriterScan(p syncRunParams) writerScan {
 	if p.manifestCache == nil {
 		return writerScan{}
@@ -1686,10 +1688,7 @@ func checkRewrites(ctx context.Context, p syncRunParams, cached *manifest.Manife
 	k := cacheKeyFor(p)
 	rewrites, err := p.manifestCache.LoadRewrites(k)
 	if err != nil {
-		cause := fmt.Sprintf("the record of the versions this writer found rewritten since it cached them, and "+
-			"built on, can't be used (%v), so this cycle can't check that their data is still stored", err)
-		return cachedParentCheck{gone: true, cause: cause, warning: cause + ", and uploads every file again as a " +
-			"full version of the dataset instead of chaining to them"}, nil
+		return unusableRewrites(p, err)
 	}
 	// listed is each version this cycle found rewritten, as it listed it:
 	// the parent, when it is one, and those re-validation found. The parent
@@ -3483,6 +3482,8 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 // them again after (checkRewrites), keeping these manifests. One the record
 // lists already is left to that check, which holds it to what that record
 // lists. A record that can't be read is left alone: that check refuses it.
+// One the format floor refuses doesn't get here: the cycle refused it first
+// (refusedCacheRecords, #3166).
 //
 // #2005 review round 3: except compacted, the version whose compaction the
 // expiry judged (expiredListing.throughCompaction), when its manifest isn't
@@ -4124,10 +4125,28 @@ func ownChunks(v *syncParent, entry *manifest.Manifest, recorded map[string][]st
 	return v.supersededChunk(recorded[v.uploadID])
 }
 
+// unusableRewrites is checkRewrites' answer when the record of the versions
+// the writer found rewritten can't be used, err: the cycle can't check that
+// their data is still stored, so it uploads every file again as a full
+// version. #3166 review round 2: not for a record the format floor refuses,
+// which fails the cycle, as refusedCacheRecords fails it first.
+func unusableRewrites(p syncRunParams, err error) (cachedParentCheck, error) {
+	if floorRefused(err) {
+		return cachedParentCheck{}, fmt.Errorf("can't use the manifest cache's records for s3://%s/%s: %w", p.bucket,
+			p.prefix, err)
+	}
+	cause := fmt.Sprintf("the record of the versions this writer found rewritten since it cached them, and "+
+		"built on, can't be used (%v), so this cycle can't check that their data is still stored", err)
+	return cachedParentCheck{gone: true, cause: cause, warning: cause + ", and uploads every file again as a " +
+		"full version of the dataset instead of chaining to them"}, nil
+}
+
 // rewriteRecords returns, by upload ID, what checkRewrites recorded of
 // each version the writer found rewritten (#1843 review round 3, #1859).
 // None when nothing is recorded, or the record can't be used: checkRewrites
-// says so, and the cycle uploads a full version.
+// says so, and the cycle uploads a full version. A record the format floor
+// refuses doesn't get here: the cycle refused it first (refusedCacheRecords,
+// #3166).
 func rewriteRecords(p syncRunParams) map[string]manifestcache.Rewrite {
 	if p.manifestCache == nil {
 		return nil
@@ -4589,7 +4608,13 @@ func (r previousManifestResolution) fullCause() string {
 //   - a rejected entry yields no manifest and a note. Failing closed means a needless
 //     full re-upload, which costs bandwidth; trusting a bad entry skips files, which
 //     loses data.
+//
+// First, a record beside the entry that the format floor refuses fails the
+// cycle, --force too (refusedCacheRecords, #3166 review round 2).
 func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest, error)) previousManifestResolution {
+	if err := refusedCacheRecords(p); err != nil {
+		return previousManifestResolution{source: deltaSourceNone, err: err}
+	}
 	if p.force {
 		return previousManifestResolution{source: deltaSourceNone}
 	}
@@ -4678,6 +4703,38 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		}
 		return res
 	}
+}
+
+// refusedCacheRecords is the refusal of the records p's manifest cache keeps
+// of its watch path beside the entry, a pending version, the last scan and
+// the versions found rewritten, that the format floor refuses (#3166), or
+// nil. #3166 review round 2: the cycle read each where it needed it, and
+// took one refused for none. A pending version refused was a warning, and
+// no version was looked for; a rewrites record refused was data gone, and
+// every file was uploaded again as a full version; a last scan refused was
+// no count, and written over. So every cycle reads them first, and refuses
+// the cycle, exit 1, naming each refused, as refusedCacheEntry refuses it for
+// the entry, before it uploads or writes anything. --force too, which reads
+// the last scan, and writes over the other two.
+func refusedCacheRecords(p syncRunParams) error {
+	if p.manifestCache == nil {
+		return nil
+	}
+	k := cacheKeyFor(p)
+	_, _, _, pending := p.manifestCache.LoadPending(k)
+	_, _, scan := p.manifestCache.LoadLastScan(k)
+	_, rewrites := p.manifestCache.LoadRewrites(k)
+	var refused []error
+	for _, err := range []error{pending, scan, rewrites} {
+		if floorRefused(err) {
+			refused = append(refused, err)
+		}
+	}
+	if len(refused) == 0 {
+		return nil
+	}
+	return fmt.Errorf("can't use the manifest cache's records for s3://%s/%s: %w", p.bucket, p.prefix,
+		errors.Join(refused...))
 }
 
 // refusedCacheEntry is the refusal of p's manifest cache entry that one of

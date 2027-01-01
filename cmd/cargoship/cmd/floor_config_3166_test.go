@@ -207,3 +207,56 @@ func TestGhostshipInit_ConfigCarriesTheFloor(t *testing.T) {
 	require.NoError(t, err, text)
 	assert.FileExists(t, cfg+".sig")
 }
+
+// TestConfigPuller_AV057BaselineIsRefusedByTheFloor pins #3166 review round
+// 2: after an upgrade, the config a writer last adopted, saved in its
+// baseline, is v0.57.0's, with no format floor. The baseline is local state,
+// which the floor refuses as the rest: refused, so the agent exits 1,
+// naming the baseline file and saying what to do, remove it, after which
+// the next pull adopts the signed config as a first adoption does, with no
+// check for a rollback against the removed one. It was refused as a
+// baseline that records nothing trustworthy, saying every pulled config
+// "can't be checked".
+func TestConfigPuller_AV057BaselineIsRefusedByTheFloor(t *testing.T) {
+	f := newBaselineFixture(t)
+	f.save(t, 5, strings.TrimSuffix(baselineV5, config.FloorLine+"\n"), f.priv, "w1")
+	ref, fallback, _, err := f.p.baseline()
+	require.Error(t, err, "a baseline v0.57.0 saved was taken")
+	assert.Nil(t, ref)
+	assert.Nil(t, fallback)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+	assert.ErrorIs(t, err, floor.ErrBelow)
+	assert.Contains(t, err.Error(), "the last config this writer adopted (version 5, saved in "+f.path()+"): fleet config: "+
+		floor.Message, "the floor's refusal, naming the baseline file")
+	assert.Contains(t, err.Error(), "remove "+f.path()+": the next pull then adopts the signed config as a first adoption "+
+		"does, with no check for a rollback against the removed one")
+	assert.NotContains(t, err.Error(), "can't be checked for a rollback", "not the refusal of a damaged baseline")
+	assert.NotContains(t, strings.ToLower(err.Error()), "untrusted")
+	assert.NotContains(t, err.Error(), "trustworthy")
+}
+
+// TestValidateConfig_AV057BaselineSaysToAddTheFloorLine pins #3166 review
+// round 2: `validate-config --baseline FILE` of a FILE v0.57.0 wrote, a
+// local copy of the deployed config, refuses it, exit 1, as every fleet
+// config without the floor, naming the file and saying to add the floor
+// line to that copy before comparing; with the line, it compares.
+func TestValidateConfig_AV057BaselineSaysToAddTheFloorLine(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "deployed.yaml")
+	next := filepath.Join(dir, "next.yaml")
+	require.NoError(t, os.WriteFile(base, []byte(v057Box), 0o600))
+	require.NoError(t, os.WriteFile(next, []byte(floored(strings.Replace(v057Box, "version: 7", "version: 8", 1))), 0o600))
+
+	out, err := runGhostship(t, "validate-config", next, "--baseline", base)
+	require.Error(t, err, "validate-config compared with a baseline v0.57.0 wrote:\n%s", out)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+	assert.ErrorIs(t, err, floor.ErrBelow)
+	assert.Contains(t, err.Error(), "baseline: fleet config: "+floor.Message+" ("+base+")")
+	assert.Contains(t, err.Error(), "To compare "+next+" with it, add the top-level line `format_floor: v0.58` to that "+
+		"local copy, "+base+", first")
+
+	require.NoError(t, os.WriteFile(base, []byte(floored(v057Box)), 0o600))
+	out, err = runGhostship(t, "validate-config", next, "--baseline", base)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "OK: config is valid")
+}

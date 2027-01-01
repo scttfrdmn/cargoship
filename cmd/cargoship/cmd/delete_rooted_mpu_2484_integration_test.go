@@ -191,13 +191,13 @@ func TestDelete_AbortsAMultipartUploadOpenUnderTheRootedRoot(t *testing.T) {
 // objects there, and goes on. A refused listing of the objects there still
 // has the multipart uploads listed, and aborted.
 //
-// #2988 review, round 4: what it says is a note, not a warning, as no
-// release that made an ID like this one (16 hex digits) stores or opens
-// anything of an upload there; the one this test opens there is one opened
-// by hand, which the note names, and which stays open. (The refusal of one
-// a version before format 2.3, or an ID a release before v0.51.0 made, said
-// a release may have opened there is gone: neither is read below the format
-// floor, #3166.)
+// #2988 review, round 4: what it says is a note, not a warning, as nothing
+// says a release that stored anything there stored the upload; the one this
+// test opens there is one opened by hand, which stays open. (The refusal of
+// one a version before format 2.3, or an ID a release before v0.51.0 made,
+// said a release may have opened there is gone: neither is read below the
+// format floor, #3166.) #3166 review round 2: the note says only what was
+// checked, the listing S3 refused, and so what wasn't looked at.
 func TestDelete_AnUploadWithNoManifestWhoseRootedMultipartListingFails(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -249,7 +249,7 @@ func TestDelete_AnUploadWithNoManifestWhoseRootedMultipartListingFails(t *testin
 				assert.Contains(t, out, "Deletion complete!")
 				assert.Empty(t, e.keys(t, "x/uploads/"+id))
 				assert.Contains(t, out, tc.wantNote+e.bucket+"//x/uploads/"+id+"/", "it says what it couldn't look at")
-				assert.Contains(t, out, "its ID has the shape each release since v0.51.0 makes")
+				assert.NotContains(t, out, "has the shape", "#3166 review round 2: nothing checks the ID's shape")
 				for _, line := range strings.Split(out, "\n") {
 					if strings.Contains(line, "⚠️") {
 						assert.Contains(t, line, "Will delete", "a note, not a warning, so the budget release advice "+
@@ -257,8 +257,8 @@ func TestDelete_AnUploadWithNoManifestWhoseRootedMultipartListingFails(t *testin
 					}
 				}
 				if tc.denyUploads {
-					assert.Contains(t, out, "None of upload "+id+" is open there, unless one was opened by hand, or the "+
-						"upload's ID was given by hand to a release before v0.51.0")
+					assert.Contains(t, out, "So any multipart uploads a release before v0.52.0 left open of upload "+id+
+						" there weren't looked at, and weren't aborted")
 					assert.Len(t, e.openMultipartKeys(t, "/x/uploads/"+id), 1, "the one opened there by hand stays open")
 				} else {
 					assert.Empty(t, e.openMultipartKeys(t, "/x/uploads/"+id), "the multipart uploads there were listed, "+
