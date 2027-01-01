@@ -1340,8 +1340,8 @@ func deleteLockRefusal(warn io.Writer, s lockScope, id string, err error) error 
 	case errors.As(err, &held):
 		return &lockedDeleteError{scope: s, held: held}
 	case errors.Is(err, resume.ErrInvalidUploadID):
-		_, _ = fmt.Fprintf(warn, "⚠️  The %s goes on without the lock of the runs of %s on this "+
-			"machine: no run takes a lock of that ID, as a run refuses it (%v)\n", s.subject, of, err)
+		_, _ = fmt.Fprintf(warn, "⚠️  The %s goes on without the lock of the runs of %s %s: no run takes a lock "+
+			"of that ID, as a run refuses it (%v)\n", s.subject, of, resume.UnderThisStateDir(), err)
 		return nil
 	case errors.As(err, &unopenable):
 		return fmt.Errorf("%s: %w", s.refusing, err)
@@ -1390,13 +1390,12 @@ func nestedLocks(allowed bool, touched nestedTouched) []string {
 	return ids
 }
 
-// lockedDeleteError is a delete of upload deleting refused as a run on this
-// machine of an upload whose objects it removes, its own or a nested one,
-// holds the lock of its runs (#3155 review, rounds 3 and 4), or a dataset
-// prune refused as one of a version whose manifest it removes or stores
-// again, or of a nested upload, does (#3186): its scope says which. It
-// unwraps to the lock's
-// *resume.UploadLockedError.
+// lockedDeleteError is a delete of upload deleting refused as a run under
+// this state directory of an upload whose objects it removes, its own or a
+// nested one, holds the lock of its runs (#3155 review, rounds 3 and 4), or
+// a dataset prune refused as one of a version whose manifest it removes or
+// stores again, or of a nested upload, does (#3186): its scope says which.
+// It unwraps to the lock's *resume.UploadLockedError.
 type lockedDeleteError struct {
 	scope lockScope
 	held  *resume.UploadLockedError

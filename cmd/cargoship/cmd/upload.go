@@ -1719,8 +1719,8 @@ Examples:
 				}
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
-			// #3155 review, round 3: the lock of the upload's runs on this
-			// machine (#3137) is held until the command returns, past the
+			// #3155 review, round 3: the lock of the upload's runs under this
+			// state directory (#3137) is held until the command returns, past the
 			// deletes a refused version makes once the run returns
 			// (refusedRun), which so run under it, as the run's own cleanup does.
 			defer func() { _ = pipe.Close() }()

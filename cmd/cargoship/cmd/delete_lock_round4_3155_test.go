@@ -18,7 +18,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
-// lockFileOf is the lock file of upload id's runs on this machine, in the
+// lockFileOf is the lock file of upload id's runs under this state directory, in the
 // state directory of this test's HOME.
 func lockFileOf(t *testing.T, id string) string {
 	t.Helper()
@@ -111,7 +111,7 @@ func TestLockDelete_AnUnopenableLockFileNamesTheWayOn(t *testing.T) {
 
 // TestLockDelete_GoesOnForAnIDNoRunTakes pins #3155 review, round 4, item 2:
 // a delete of an upload whose ID resume.ValidateUploadID rejects was refused
-// for the lock. No run of it on this machine holds one, as a run checks its
+// for the lock. No run of it under this state directory holds one, as a run checks its
 // ID too, so the delete goes on without it, and says so, in a dry run too.
 func TestLockDelete_GoesOnForAnIDNoRunTakes(t *testing.T) {
 	home := emptyHome(t)

@@ -21,7 +21,7 @@ func lockFileOf(t *testing.T, id string) string {
 }
 
 // TestLockUpload_RefusesASecondRun pins #3137's local lock: nothing stopped a
-// second run of an upload on this machine while one ran, and the two stored
+// second run of an upload under this state directory while one ran, and the two stored
 // at the same keys. The second is refused, naming the process that holds the
 // lock, and what to do. Another upload has a lock of its own, and once the
 // lock is released its file is gone and the next run takes it.

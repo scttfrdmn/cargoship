@@ -19,8 +19,8 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
-// holdLock3186 takes the lock of upload id's runs, as a run of it on this
-// machine holds it, until the test releases it or ends, and returns it.
+// holdLock3186 takes the lock of upload id's runs, as a run of it under this
+// state directory holds it, until the test releases it or ends, and returns it.
 func holdLock3186(t *testing.T, id string) *resume.UploadLock {
 	t.Helper()
 	l, err := resume.LockUpload(id)
@@ -91,8 +91,8 @@ func (e *uploadEmulator) refusedPruneKeeping3186(t *testing.T, prefix, ds string
 // TestPrune_IsRefusedWhileARunOfAVersionItRewritesHoldsItsLock pins #3186,
 // review round 2. Prune stores again the manifest of a version it keeps
 // that it compacts (compactVersion) or stamps (stampVersion, #3005), and
-// took no lock of that version's runs. A resume of kept version K on this
-// machine, holding K's lock, could write its final manifest, naming the
+// took no lock of that version's runs. A resume of kept version K under this
+// state directory, holding K's lock, could write its final manifest, naming the
 // pruned version's objects, after the prune compacted K and passed its
 // re-checks, and the prune then deleted those objects, so K couldn't be
 // restored. It takes the lock of every upload whose manifest it rewrites,
@@ -133,7 +133,7 @@ func TestPrune_IsRefusedWhileARunOfAVersionItRewritesHoldsItsLock(t *testing.T) 
 // `cargoship dataset prune` deleted the objects of each version it prunes
 // under its uploads/<id>/ without the lock of that upload's runs, which
 // every other delete there takes (#3137), so it deleted what a run of the
-// version on this machine stores, as a resume that a final manifest landed
+// version under this state directory stores, as a resume that a final manifest landed
 // under late. It takes each one's lock now, as delete does, and is refused
 // while a run holds one, naming the version and the run's process, before
 // it changes anything. Its dry run takes the same locks, and is refused the

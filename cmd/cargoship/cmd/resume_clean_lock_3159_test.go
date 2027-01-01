@@ -74,7 +74,7 @@ func TestResumeClean_RemovesTheLockFileOfAnUploadItCleans(t *testing.T) {
 // TestResumeClean_KeepsTheStateAndLockFileOfAnUploadARunHolds pins #3159:
 // removing the lock file of upload runs that a run holds would let a
 // second run of the upload in, which the lock keeps out (#3137), so the
-// clean takes each lock first. One a run on this machine holds keeps the
+// clean takes each lock first. One a run under this state directory holds keeps the
 // upload's state and its lock file, and the clean says so, naming the run's
 // process. Named by its ID, the clean fails, exit 1, as for a state a
 // budget reservation of a running upload keeps (#3046).
@@ -83,7 +83,7 @@ func TestResumeClean_KeepsTheStateAndLockFileOfAnUploadARunHolds(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			id := fmt.Sprintf("20261231-3159a1d0000000%d", i)
 			saveState3159(t, id, tc.done, time.Now().Add(-tc.started))
-			run, err := resume.LockUpload(id) // as a run of the upload on this machine holds it
+			run, err := resume.LockUpload(id) // as a run of the upload under this state directory holds it
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = run.Release() })
 
