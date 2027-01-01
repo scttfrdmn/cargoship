@@ -138,7 +138,7 @@ func markedOf(t *testing.T, store, id string) bool {
 // cleanOld is `resume clean --older-than maxAge`'s clean, with hostname.
 func cleanOld(hostname func() (string, error), maxAge time.Duration) (string, int, error) {
 	var warn bytes.Buffer
-	n, err := cleanOldStates(context.Background(), &warn, hostname, maxAge)
+	n, err := cleanOldStates(context.Background(), &warn, hostname, cleanLock, maxAge)
 	return warn.String(), n, err
 }
 
@@ -171,7 +171,7 @@ func TestResumeClean_KeepsTheStateOfAReservationItsRunHolds(t *testing.T) {
 					var out, warn bytes.Buffer
 					var err error
 					if form == "resume clean ID" {
-						err = cleanUploadState(context.Background(), &out, &warn, os.Hostname, id, false)
+						err = cleanUploadState(context.Background(), &out, &warn, os.Hostname, cleanLock, id, false)
 						require.Error(t, err, "the state it was asked to remove is kept")
 					} else {
 						var w string
@@ -211,7 +211,7 @@ func TestResumeClean_FailsWithoutAHostName(t *testing.T) {
 			leftRun(t, store, one, "")
 			leftRun(t, store, two, "")
 
-			err := cleanUploadState(context.Background(), io.Discard, io.Discard, hostname, one, false)
+			err := cleanUploadState(context.Background(), io.Discard, io.Discard, hostname, cleanLock, one, false)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "host name")
 			assert.True(t, resume.StateExists(one), "kept, as its reservation still says to resume it")
@@ -235,7 +235,7 @@ func TestResumeClean_MarksAReservationOfAStateThatRecordsNoProject(t *testing.T)
 	id := cleanID()
 	savedState(t, id, "", time.Now().Add(-48*time.Hour))
 	leftRun(t, store, id, "x")
-	require.NoError(t, cleanUploadState(context.Background(), io.Discard, io.Discard, os.Hostname, id, false))
+	require.NoError(t, cleanUploadState(context.Background(), io.Discard, io.Discard, os.Hostname, cleanLock, id, false))
 	assert.False(t, resume.StateExists(id))
 	assert.True(t, markedOf(t, store, id), "its reservation in project x, of the state's upload, on this host")
 }
