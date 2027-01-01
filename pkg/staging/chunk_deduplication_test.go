@@ -397,25 +397,30 @@ func TestDeduplicationWithLargeData(t *testing.T) {
 		largeData[i] = byte(i % 256)
 	}
 
-	// Test deduplication performance with large data
-	start := time.Now()
 	result1 := deduplicator.AnalyzeChunk(largeData, "application/octet-stream")
-	duration1 := time.Since(start)
-
-	start = time.Now()
+	before := deduplicator.GetStats()
 	result2 := deduplicator.AnalyzeChunk(largeData, "application/octet-stream")
-	duration2 := time.Since(start)
 
 	// First should be unique, second should be duplicate
 	assert.Equal(t, ActionStore, result1.RecommendedAction)
 	assert.True(t, result2.IsDuplicate)
 	assert.Equal(t, ActionDuplicate, result2.RecommendedAction)
 
-	// Duplicate detection should be faster than initial processing
-	assert.True(t, duration2 < duration1)
-
 	// Should save the full size
 	assert.Equal(t, int64(len(largeData)), result2.BytesSaved)
+
+	// The duplicate path does less work than the first call: it stops at the
+	// exact-hash lookup. It compares the chunk with no stored chunk, though
+	// the first call's, of its size and weak hash, is a candidate for the
+	// similarity path, and it stores nothing. #3213: this counted that work
+	// by wall-clock time, which a loaded runner, or Windows' coarse timer,
+	// can put in either order.
+	after := deduplicator.GetStats()
+	assert.Equal(t, before.SimilarityComputations, after.SimilarityComputations, "the duplicate compares with no stored chunk")
+	assert.Len(t, deduplicator.chunkHashes, 1, "the duplicate stores no chunk")
+	assert.Equal(t, int64(2), after.TotalChunksProcessed)
+	assert.Equal(t, int64(1), after.DuplicateChunksFound)
+	assert.Equal(t, int64(len(largeData)), after.BytesSaved)
 }
 
 func BenchmarkAnalyzeChunk_Unique(b *testing.B) {
