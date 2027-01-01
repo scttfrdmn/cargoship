@@ -195,6 +195,19 @@ func TestReadListedManifest_ReadsTheKeyListedAndSaysWhyItCouldnt(t *testing.T) {
 		s.gets["q/uploads/S/"+ManifestFileNameGZ] = &smithy.GenericAPIError{Code: code, Message: "cargoship-test 3166 r15"}
 		assert.Equal(t, want, fault(t, read("q/uploads/S/"+ManifestFileNameGZ, false, nil)), "S3 answers %s", code)
 	}
+	// #3166 review round 16: S3 passes KMS's answer on with a 4xx status, and
+	// its code, with "KMS." before it, decides before the status does.
+	for code, want := range map[string]ListedFault{"KMS.ThrottlingException": ListedPassing,
+		"KMS.KMSInternalException": ListedPassing, "KMS.DependencyTimeoutException": ListedPassing,
+		"KMS.AccessDeniedException": ListedKMSDenied, "KMS.DisabledException": ListedKeyDisabled} {
+		for _, status := range []int{400, 403} {
+			get := sdkHeadError(status, code, "cargoship-test 3166 r16")
+			get.(*smithy.OperationError).OperationName = "GetObject"
+			s.gets["q/uploads/S/"+ManifestFileNameGZ] = get
+			assert.Equal(t, want, fault(t, read("q/uploads/S/"+ManifestFileNameGZ, false, nil)), "S3 answers %d %s",
+				status, code)
+		}
+	}
 	_, err = ReadListedManifest(ctx, s, nil, "b", "q/uploads/B/shard-0/c", "B", false)
 	assert.Equal(t, ListedNotJudged, fault(t, err), "no manifest by its name")
 	assert.True(t, errors.As(err, new(*ListedManifestError)))

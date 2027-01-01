@@ -333,7 +333,7 @@ func newDatasetPruneCmd() *cobra.Command {
 			// --allow-nested-uploads: another upload may be stored there,
 			// which a release before v0.56.0 deleted with them (#2877).
 			nested, err := lookForPrunedNested(ctx, cmd.ErrOrStderr(), s3Client, newNestedFloor(s3Client, kmsClient, bucket),
-				bucket, prefix, datasetID, plan, deletionKeys, allowNested, dryRun)
+				bucket, prefix, datasetID, plan, all, deletionKeys, allowNested, dryRun)
 			if err != nil {
 				return err
 			}
@@ -529,7 +529,8 @@ func newDatasetPruneCmd() *cobra.Command {
 				"them", "its version's")
 			//    #2935: and nothing stored its first manifest or chunk
 			//    meanwhile in a nested root what it deletes is in.
-			if err := nested.lookAgain(ctx, cmd.ErrOrStderr(), s3Client, deletionKeys); err != nil {
+			if err := nested.lookAgain(ctx, cmd.ErrOrStderr(), s3Client, deletionKeys, after,
+				slices.Concat(keptPriors, keptNow)); err != nil {
 				return err
 			}
 			if err := nested.lock(out, "nothing was deleted (the compacted versions are valid)"); err != nil {

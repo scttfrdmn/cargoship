@@ -177,19 +177,39 @@ func ReadListedManifest(ctx context.Context, s3Client S3ObjectReader, kmsClient 
 	}
 	e := &ListedManifestError{Bucket: bucket, Key: key, Fault: ListedNotJudged,
 		Err: fmt.Errorf("manifest %s exists but could not be read: %w", url, err)}
-	switch state := keyStateFault(err); {
+	switch f := kmsCodeFault(err); {
 	case errors.Is(err, floor.ErrNewer):
 		e.Fault, e.Err = ListedLater, fmt.Errorf("manifest %s: %w", url, err)
 	case errors.Is(err, floor.ErrBelow):
 		e.Fault, e.Err = ListedPreFloor, fmt.Errorf("manifest %s: %s", url, floor.Fact(err))
-	case isKMSAccessDenied(err):
-		e.Fault = ListedKMSDenied
-	case state != 0:
-		e.Fault = state
-	case strings.Contains(name, ".encrypted.") && kmsPassingFailure(err):
+	case f != 0:
+		e.Fault = f
+	case strings.Contains(name, ".encrypted.") && passingFailure(err):
 		e.Fault = ListedPassing
 	}
 	return nil, e
+}
+
+// kmsCodeFault is the fault err's error code names when it is KMS's, as KMS
+// answers or as S3 passes it on for an object under a KMS key, with "KMS."
+// before it, whatever the HTTP status: a denial (ListedKMSDenied), a throttle
+// or a failure KMS may not repeat (kmsPassingCode, ListedPassing), or a key in
+// a state it can't be used in (keyStateFault); 0 for any other. #3166 review
+// round 16: S3 answers a GET it couldn't decrypt for KMS's throttle with a
+// 4xx status and KMS.ThrottlingException, which a retry may read, and which
+// its status alone (passingFailure) left unjudged.
+func kmsCodeFault(err error) ListedFault {
+	var apiErr smithy.APIError
+	if !errors.As(err, &apiErr) {
+		return 0
+	}
+	switch code := strings.TrimPrefix(apiErr.ErrorCode(), "KMS."); {
+	case code == "AccessDeniedException":
+		return ListedKMSDenied
+	case kmsPassingCode(code):
+		return ListedPassing
+	}
+	return keyStateFault(err)
 }
 
 // keyStateFault is the fault of err when it is KMS's answer, or S3's for an
@@ -375,19 +395,19 @@ func getListed(ctx context.Context, s3Client S3ObjectReader, bucket, key string)
 
 // requestFault is why err, S3's answer to a GET or a HEAD of a manifest
 // object other than that there is none, is a failure: an archived object
-// (ListedArchived), a denial (ListedGetDenied), a KMS key the object is
-// encrypted under that S3 can't use (keyStateFault), one that may pass
-// (ListedPassing), or another answer, which leaves the object unjudged
-// (ListedNotJudged).
+// (ListedArchived); KMS's answer for the key the object is encrypted under,
+// by its code before its status (kmsCodeFault, #3166 review round 16); a
+// denial (ListedGetDenied); one that may pass (ListedPassing); or another
+// answer, which leaves the object unjudged (ListedNotJudged).
 func requestFault(err error) ListedFault {
 	if _, _, archived := archivedObject(err); archived {
 		return ListedArchived
 	}
-	switch f := keyStateFault(err); {
-	case isAccessDenied(err):
-		return ListedGetDenied
+	switch f := kmsCodeFault(err); {
 	case f != 0:
 		return f
+	case isAccessDenied(err):
+		return ListedGetDenied
 	case passingFailure(err):
 		return ListedPassing
 	}

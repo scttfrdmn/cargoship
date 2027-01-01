@@ -360,9 +360,10 @@ it, and then the delete of that upload, with cargoship delete
 --allow-unreadable for a partial manifest, or with the cargoship delete of
 the release before v0.58.0 that wrote it, or, as no cargoship command of
 this release deletes an upload whose final manifest it can't read, the
-removal of that object by hand, unless a version the prune keeps reads
-it, as a tree that holds a web app's uploads/&lt;name&gt;/manifest.json may, when
-the refusal says to keep it, as no flag prunes past it. The budget entries
+removal of that object by hand, unless the prune keeps it, as a version
+it keeps, or another upload, may read it, as one in a tree that holds a web
+app's uploads/&lt;name&gt;/manifest.json may, when the refusal says to keep it,
+as no flag prunes past it. The budget entries
 of an upload stored there close with what was deleted only in a budget store
 here that records them at that location; one in another store, such as
 another machine's, stays open until budget reconcile runs with that store.

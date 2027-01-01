@@ -227,7 +227,7 @@ func nestedLaterRefusal(refusing string, later []error) error {
 // --allow-nested-uploads doesn't get past it: any of them may be a later
 // release's. Each item gives the way on from what stopped its read
 // (nestedWayOn), and each way on is stated once (nestedWays). kept, a
-// prune's, says whether a version it keeps reads a key.
+// prune's, says whether it keeps a key a manifest it read names.
 func nestedUnreadableRefusal(refusing string, prune bool, bucket string, unreadable []nestedUnread,
 	kept func(string) bool) error {
 	if len(unreadable) == 0 {
@@ -242,10 +242,10 @@ func nestedUnreadableRefusal(refusing string, prune bool, bucket string, unreada
 // nestedWays is unreadable listed, one to a line, each with the way on from
 // it (nestedWayOn) when no other gives that way, then each way on that more
 // than one gives, once, naming their roots: #3166 review round 8, rule F,
-// each way on stated once. For a prune, a manifest it doesn't judge that a
-// version it keeps reads (kept) gives nestedKeptWay: its removal by hand
-// would lose a file of the dataset's own from that version (#3166 review
-// round 15). One only the versions it prunes name is deleted with them.
+// each way on stated once. For a prune, a manifest it doesn't judge that it
+// keeps (kept) gives nestedKeptWay: its removal by hand would lose what a
+// version it keeps, or another upload, may read (#3166 review rounds 15
+// and 16). One only the versions it prunes name is deleted with them.
 func nestedWays(prune bool, bucket string, unreadable []nestedUnread, kept func(string) bool) string {
 	ways := make([]string, len(unreadable))
 	gives := map[string][]string{}
@@ -325,7 +325,7 @@ func nestedWayOn(prune bool, bucket string, err error) string {
 	case manifest.ListedGetDenied:
 		return "allow s3:GetObject on " + on + ", then run it again"
 	case manifest.ListedKMSDenied:
-		return "allow kms:Decrypt on the KMS key that sealed " + on + ", then run it again"
+		return "allow kms:Decrypt on the KMS key that encrypts " + on + ", then run it again"
 	case manifest.ListedKeyDisabled:
 		return "enable the KMS key that encrypts " + on + ", then run it again"
 	case manifest.ListedKeyPendingDeletion:
@@ -348,14 +348,15 @@ const nestedNotJudgedUpgrade = "it may be a later release's, so upgrade cargoshi
 	"can't read it either, "
 
 // nestedKeptWay is the way on from a manifest in a nested root a prune
-// doesn't judge that a version it keeps reads, as a direct upload's of a
-// tree that holds a web app's uploads/<name>/manifest.json does: it may be a
-// later release's, so upgrade first; but it may be a file of the dataset's
-// own too, which its removal by hand would lose from that version, and no
-// flag of this release prunes past it.
-const nestedKeptWay = nestedNotJudgedUpgrade + "keep it: a version this prune keeps reads it, so it may be a " +
-	"file of the dataset's own, which removing it would lose from that version, and no flag of this release's " +
-	"prunes past it"
+// doesn't judge that it keeps, as a manifest it read names it
+// (prunedNested.keepKeys), as a direct version's of a tree that holds a web
+// app's uploads/<name>/manifest.json is: it may be a later release's, so
+// upgrade first; but a version it keeps, or another upload, may read it,
+// which its removal by hand would lose it from, and no flag of this release
+// prunes past it.
+const nestedKeptWay = nestedNotJudgedUpgrade + "keep it: the prune keeps it, as a version it keeps, or another " +
+	"upload, may read it, a file of the dataset's own, say, which removing it would lose, and no flag of this " +
+	"release's prunes past it"
 
 // nestedBelowDelete is how the way on from a manifest in a nested root
 // that reads as one a release before v0.58.0 wrote (ListedPreFloor) names
