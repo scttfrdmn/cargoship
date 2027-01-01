@@ -271,3 +271,19 @@ func TestDelete_ADeniedListingAtTheFirstLookDeletesNothing(t *testing.T) {
 		})
 	}
 }
+
+// unjudgedNested3166 runs delete of url with --yes and --allow-nested-uploads
+// alone, and fails unless it is refused, exit 1, over the manifest at key in
+// a nested root, which it can't read, naming it, and deletes nothing under
+// top: that needs --allow-unreadable as well.
+func (e *uploadEmulator) unjudgedNested3166(t *testing.T, url, top, key string) {
+	t.Helper()
+	before := e.keys(t, top)
+	out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes", "--"+allowNestedUploadsFlag)
+	require.Error(t, err, "the flag alone doesn't delete a nested manifest it can't read:\n%s", out)
+	assert.Equal(t, ExitError, ExitCode(err), out)
+	assert.Contains(t, err.Error(), "--"+allowNestedUploadsFlag+" alone doesn't delete one it can't judge")
+	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+key, "it names the manifest")
+	assert.Contains(t, err.Error(), "pass --allow-unreadable as well")
+	assert.Equal(t, before, e.keys(t, top), "nothing is deleted:\n%s", out)
+}

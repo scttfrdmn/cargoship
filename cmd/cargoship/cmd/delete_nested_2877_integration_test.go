@@ -210,7 +210,14 @@ func TestDelete_RefusesOverWhatAnUploadWritesInARootInsideItsOwn(t *testing.T) {
 					" --prefix "+shellarg.Quote(root), refusal)
 				assert.Contains(t, refusal, "but no multipart upload that hasn't completed", refusal)
 			}
-			deletedWithFlag2877(t, url, e.bucket, root)
+			var also []string
+			if tc.key == manifest.PartialManifestFileNameGZ {
+				// #3166 review round 12: a partial manifest there it can't
+				// read needs --allow-unreadable as well.
+				e.unjudgedNested3166(t, url, prefix, root+tc.key)
+				also = append(also, "--allow-unreadable")
+			}
+			deletedWithFlag2877(t, url, e.bucket, root, also...)
 			assert.Empty(t, keysUnder2877(e.keys(t, prefix), aRoot))
 			assert.Empty(t, e.openMultipartKeys(t, prefix), "with the flag the stale multipart upload is aborted")
 		})
@@ -335,7 +342,10 @@ func TestDelete_CountsOnlyWhatIsInAnUploadRootRightInItsOwn(t *testing.T) {
 	refusal := e.refusedOver2877(t, url, prefix, root)
 	assert.Contains(t, refusal, ": 2 object(s) or multipart upload(s) it would delete or abort are in, or beside, 1 "+
 		"upload root(s)", "only C's two objects count, not A's own beside them:\n%s", refusal)
-	deletedWithFlag2877(t, url, e.bucket, root)
+	// #3166 review round 12: C's manifest, which it can't read, needs
+	// --allow-unreadable as well.
+	e.unjudgedNested3166(t, url, prefix, root+manifest.ManifestFileNameGZ)
+	deletedWithFlag2877(t, url, e.bucket, root, "--allow-unreadable")
 	assert.Empty(t, e.keys(t, prefix))
 }
 
