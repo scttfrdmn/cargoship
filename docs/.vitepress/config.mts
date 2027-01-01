@@ -335,7 +335,7 @@ export default defineConfig({
 
     footer: {
       message: 'Released under the <a href="https://github.com/scttfrdmn/cargoship/blob/main/LICENSE">Apache 2.0 License</a>. Built on the foundation of <a href="https://gitlab.oit.duke.edu/devil-ops/suitcasectl">SuitcaseCTL</a> by Duke University.',
-      copyright: '© 2025–2026 Scott Friedman',
+      copyright: '© 2025–2027 Scott Friedman',
     },
   },
 
