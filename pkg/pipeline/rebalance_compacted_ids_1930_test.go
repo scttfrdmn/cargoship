@@ -32,9 +32,6 @@ type chunkStore struct {
 	mu      sync.Mutex
 	objects map[string][]byte
 	put     map[string][]byte
-	// marks holds each PUT's cargoship-rebalance metadata (#1940), when
-	// not nil.
-	marks map[string]string
 }
 
 // client returns an S3 client of s, on a server t closes.
@@ -51,9 +48,6 @@ func (s *chunkStore) client(t *testing.T) *s3.Client {
 				return
 			}
 			s.put[key] = body
-			if s.marks != nil {
-				s.marks[key] = r.Header.Get("X-Amz-Meta-" + manifest.RebalanceChunkMetaKey)
-			}
 			w.WriteHeader(http.StatusOK)
 			return
 		}
@@ -187,7 +181,9 @@ func TestExecuteRebalancing_ReadsEachFileFromTheChunkItsKeyNames(t *testing.T) {
 // check #1930 adds: balance writes a file it moves only with the bytes its
 // recorded checksum vouches for, as restore restores one (#270), so no
 // misread chunk becomes the stored copy of a file. It is refused before
-// anything is written.
+// anything is written. #3169: the refusal states the mismatch and a way on,
+// and names no cause: under the format floor no balance before v0.52.0
+// wrote the version, and no repair exists.
 func TestExecuteRebalancing_RefusesAFileThatDoesntMatchItsChecksum(t *testing.T) {
 	m, store, _ := compactedPair(t)
 	store.objects["p/uploads/v2/shard-0/chunk-0.tar"] = tarOf(t, map[string]string{"a.txt": "cargoship-test 1930 a as v9 stored it\n"})
@@ -199,7 +195,13 @@ func TestExecuteRebalancing_RefusesAFileThatDoesntMatchItsChecksum(t *testing.T)
 	assert.Contains(t, err.Error(), "p/uploads/v2/shard-0/chunk-0.tar")
 	assert.Contains(t, err.Error(), "checksum")
 	assert.Contains(t, err.Error(), "run `verify --deep` on the version", "the refusal names a next step")
-	assert.Contains(t, err.Error(), "cargoship/issues/1940")
+	assert.Contains(t, err.Error(), "doesn't match the SHA-256 checksum its manifest records")
+	assert.Contains(t, err.Error(), "which may hold the good copy, until you know why")
+	assert.Contains(t, err.Error(), "restore the file from a version `verify --deep` passes, or upload it again "+
+		"from its source")
+	for _, stale := range []string{"repaired", "v0.31.0", "v0.51.1", "issues/1930", "issues/1940"} {
+		assert.NotContains(t, err.Error(), stale)
+	}
 	assert.Empty(t, store.put, "nothing is written")
 }
 

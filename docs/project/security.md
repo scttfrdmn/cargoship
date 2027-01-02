@@ -1082,22 +1082,19 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   overwritten, before the tagging pass. So the objects only the flag tags
   are named each run, with the tag they carry, which tag-existing never
   removes, and fail nothing once they carry it.
-- **What `balance` does with one.** Since v0.55.0 `balance --execute`, its dry
-  run and `--repair` judge the upload's version chain as `sync` judges the chain
+- **What `balance` does with one.** Since v0.55.0 `balance --execute` and its dry
+  run judge the upload's version chain as `sync` judges the chain
   it builds on, before they plan or write anything
   ([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)). `--execute`
-  and `--repair --execute` refuse a chain a read refuses: exit `1`, nothing
+  refuses a chain a read refuses: exit `1`, nothing
   changed. A dry run shows its plan or report, says the run would be refused,
   and exits `1`. Before, balance refused an upload under a KMS key only by what
   its manifest's content records (#903). So a manifest stored again with
   `s3:PutObject` alone, its encryption left out, had balance rewrite the files
-  it names into new chunks outside KMS and delete the chunks under the key. One
-  stored outside KMS that kept its encryption had `--repair --execute` store it
-  again under the key it records, with the operator's credentials, and readers
-  then trusted it. `--trust-plaintext-manifest` and `--trust-manifest-key`
+  it names into new chunks outside KMS and delete the chunks under the key. `--trust-plaintext-manifest` and `--trust-manifest-key`
   take such a chain as readers take it. Pass either only once you know the
   manifest is genuine. A flag's effect is per run, and never launders: a run
-  either flag let a manifest through stores the rebalanced or repaired
+  either flag let a manifest through stores the rebalanced
   manifest as that manifest was stored, not under its data's key, so a read
   without the flag refuses it after as before. And balance doesn't write on
   data stored under a KMS key on a manifest a read refuses: `--execute`
@@ -1850,8 +1847,9 @@ unattended agents:
   last-good config; widening what a writer reads or deletes requires an explicit signed
   `allow_scope_expansion`. The signature binds the writer id and control prefix, so one
   writer's config doesn't verify for another. The last-good config is saved locally, so a
-  restart or a `--once` run still refuses a widening, a lower `version` (a replayed older
-  config), or an unbound old-format signature once a bound one was adopted.
+  restart or a `--once` run still refuses a widening or a lower `version` (a replayed older
+  config). A format-1 signature, which binds nothing but the bytes, is refused outright
+  (#3171).
 - **A signature proves who wrote a config, not that it's current.** Signed configs carry
   no time, so anyone who can write a writer's control prefix can withhold a newer config,
   or hold the agent on an older signed version it hasn't passed yet. The agent reports no

@@ -175,7 +175,7 @@ func TestGhostshipSignConfig_BindsWriterAndControl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !sig.Bound() || sig.WriterID != "box-1" || sig.Control != "s3://b/nas/fleet/box-1" {
+	if sig.Format != fleet.ConfigSigFormatBound || sig.WriterID != "box-1" || sig.Control != "s3://b/nas/fleet/box-1" {
 		t.Errorf("signature = %+v, want bound to box-1 at s3://b/nas/fleet/box-1", sig)
 	}
 	out, err := runGhostship(t, "validate-config", cfgPath, "--public-key", pub)

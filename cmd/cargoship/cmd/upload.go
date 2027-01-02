@@ -255,20 +255,10 @@ Examples:
 				return fmt.Errorf("%w: --shard-count must be 0 (automatic) or 1-32, got %d", ErrUsage, shardCount)
 			}
 
-			// #1044: --bucket is deprecated, since DESTINATION names the bucket; one
-			// that disagrees with it was silently ignored.
-			if flagBucket, _ := cmd.Flags().GetString("bucket"); flagBucket != "" && flagBucket != bucket {
-				return fmt.Errorf("%w: --bucket %q disagrees with the destination's bucket %q; give the bucket in DESTINATION only",
-					ErrUsage, flagBucket, bucket)
-			}
-
 			// #1044: staging and adaptive never staged anything: their transporters
-			// uploaded through the embedded basic one. They are deprecated aliases.
+			// uploaded through the embedded basic one. #3171: no longer aliases of
+			// basic, they are refused as any other name.
 			switch transporterType {
-			case string(pipeline.TransporterStaging), string(pipeline.TransporterAdaptive):
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  --transporter %s is deprecated: it uploads exactly like basic, which is used instead\n",
-					transporterType)
-				transporterType = string(pipeline.TransporterBasic)
 			case "", "none", string(pipeline.TransporterBasic), string(pipeline.TransporterOptimized):
 			default:
 				// #1463: refused after the bucket was reached, and exited 1.
@@ -1958,11 +1948,6 @@ Examples:
 		return runWithJSONResult(cmd, &jsonRes, func() error { return runUpload(cmd, args) })
 	}
 
-	// #1044: DESTINATION (s3://bucket/prefix) always named the bucket, and the
-	// --bucket variable was shadowed by it, so the flag did nothing. Deprecated;
-	// one that disagrees with DESTINATION is a usage error.
-	cmd.Flags().StringP("bucket", "b", "", "Deprecated: give the bucket in DESTINATION (s3://bucket/prefix)")
-	_ = cmd.Flags().MarkDeprecated("bucket", "give the bucket in DESTINATION (s3://bucket/prefix)")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD", "S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER, etc.)")
 	cmd.Flags().Bool("tag-chunks", false, tagChunksFlagHelp) // #1077: opt-in
@@ -1994,24 +1979,11 @@ Examples:
 		"Cut compressed chunks into random-access zstd frames every N bytes (e.g. 16MiB, 64MB; at least 64KiB); 0 disables framing")
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "Disable progress display")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, uploadJSONFlagHelp) // #1279
-	// #316: --interactive has never had an implementation on the live upload
-	// path — the TUI it refers to (pkg/pipeline/progress.go) is only reachable
-	// from the ShardCoordinator subsystem, which has no production caller (#325).
-	// It stays accepted so existing scripts don't break. #1044: deprecated rather
-	// than hidden, so passing it says it does nothing instead of silently
-	// ignoring it. Undeprecate when real per-shard progress lands.
-	cmd.Flags().Bool("interactive", false, "Enable interactive TUI mode with per-shard progress (Issue #112)")
-	_ = cmd.Flags().MarkDeprecated("interactive", "it has no effect: per-shard interactive progress isn't implemented (#112)")
-
-	// v0.6.2: Advanced transporter flags. #1044: staging and adaptive uploaded
-	// through the embedded basic transporter while starting stager goroutines, so
-	// they were basic under another name; they are now deprecated aliases of it.
+	// v0.6.2: Advanced transporter flags.
 	cmd.Flags().StringVar(&transporterType, "transporter", string(pipeline.TransporterBasic),
-		"S3 transporter type: basic, optimized, none (staging and adaptive are deprecated aliases of basic)")
+		"S3 transporter type: basic, optimized, none")
 	cmd.Flags().BoolVar(&enableOptimization, "optimization", true, "Pace each chunk upload with a BBR-fed congestion pacer that backs off on S3 503 SlowDown (--congestion-control picks the algorithm)")
 	cmd.Flags().StringVar(&congestionControl, "congestion-control", "auto", "TCP congestion control for S3 sockets (Linux): bbr, cubic, or auto (bbr when the kernel allows it, else the kernel default)")
-	cmd.Flags().Bool("disable-staging", false, "Deprecated: has no effect")
-	_ = cmd.Flags().MarkDeprecated("disable-staging", "it has no effect: no transporter stages uploads (#1044); use --memory-limit to bound memory")
 
 	// Issue #155: Observability flags
 	cmd.Flags().BoolVar(&enableTracing, "tracing", false, "Enable distributed tracing")
@@ -2069,8 +2041,6 @@ Examples:
 
 	// Issue #180: DVC .dvc file generation
 	cmd.Flags().BoolVar(&generateDVCFiles, "generate-dvc-files", false, "Generate DVC sidecar .dvc files after upload; if that fails, the upload is kept and it exits 1")
-	cmd.Flags().String("dvc-cache-dir", "", "Has no effect (deprecated)")
-	_ = cmd.Flags().MarkDeprecated("dvc-cache-dir", dvcCacheDirDeprecation)
 	cmd.Flags().StringVar(&dvcOutputDir, "dvc-output-dir", "", "Directory to write .dvc files (default: source directory); only with --generate-dvc-files")
 
 	// Issue #183: DVC budget integration

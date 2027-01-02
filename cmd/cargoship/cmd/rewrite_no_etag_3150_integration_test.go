@@ -44,29 +44,6 @@ func TestRewrites_RefusedWhenTheReadGaveNoETag(t *testing.T) {
 		assert.Equal(t, before, e.manifestBody(t, prefix, id), "the manifest is as it was")
 		assert.Equal(t, keys, e.keys(t, prefix), "nothing was written")
 	})
-	t.Run("balance --repair --execute", func(t *testing.T) {
-		e := newUploadEmulator(t)
-		const prefix = "no-etag-repair"
-		_, kept, _ := misbalancedVersion(t, e, prefix, false, func() (map[string]string, []string, string) {
-			return compactionRaceChain(t, e, prefix, 2, "--no-file-checksums")
-		})
-		url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + kept
-		before := e.manifestBody(t, prefix, kept)
-		etagStrippingProxy(t)
-
-		out, err := runOut(t, NewBalanceCmd(), url, "--repair", "--region", testRegion)
-		require.Error(t, err, out)
-		assert.Equal(t, 1, ExitCode(err))
-		assert.Contains(t, out, "This balance --repair --execute would be REFUSED")
-		assert.Contains(t, out, noETag3150)
-
-		out, err = runOut(t, NewBalanceCmd(), url, "--repair", "--execute", "--region", testRegion)
-		require.Error(t, err, out)
-		assert.Equal(t, 1, ExitCode(err))
-		assert.Contains(t, err.Error(), "refusing to balance "+kept+", so nothing was changed")
-		assert.Contains(t, err.Error(), noETag3150)
-		assert.Equal(t, before, e.manifestBody(t, prefix, kept), "the repair isn't stored")
-	})
 	t.Run("dataset prune, compacting", func(t *testing.T) {
 		e := newUploadEmulator(t)
 		const prefix = "no-etag-prune"

@@ -30,7 +30,7 @@ for upload or dataset.
 [signed config](#signed-config) it adopted, with its signature, under
 `~/.cargoship/fleet-baseline/` (`--config-baseline-dir`). Every pulled config is
 checked against it: no lower `version`, no different config under the same
-`version`, no return to the old signature format, and no
+`version`, and no
 [scope expansion](#scope-expansion) unless the new config allows it. It also
 keeps the writer's [pins](#pin). `ghostship validate-config --baseline` runs the
 same checks before you deploy. See
@@ -310,17 +310,6 @@ bills an object of some storage classes for, however soon it is deleted: 30 for
 STANDARD_IA and ONEZONE_IA, 90 for GLACIER_IR and GLACIER, 180 for
 DEEP_ARCHIVE. See [early deletion](#early-deletion) and [committed](#committed).
 
-<a id="misbalanced"></a>**MISBALANCED** — A `verify --deep` result for a file that
-a `balance --execute` of v0.31.0 to v0.51.1 moved after `dataset prune` had
-compacted its version: its bytes differ from its checksum, or from its copy in
-its original chunk
-([#1940](https://github.com/scttfrdmn/cargoship/issues/1940)). Restoring it
-restores those bytes. `cargoship balance <version> --repair`, then the same with
-`--execute`, points it back at its original chunk when that chunk still holds
-its own bytes. Since v0.54.0 `dataset prune`, `delete` and `balance --execute`
-refuse a version with one until it is repaired
-([#1940](https://github.com/scttfrdmn/cargoship/issues/1940), [#2450](https://github.com/scttfrdmn/cargoship/issues/2450)). See [verifying](/guides/verifying#files-an-old-balance-moved).
-
 <a id="mixed-roots"></a>**Mixed roots** — A version chain whose versions record
 different [source roots](#source-root), as an `upload --incremental` of a parent
 uploaded from another directory makes. Since v0.52.0 `restore` refuses it, and
@@ -357,13 +346,6 @@ scan ran. `--json` counts the links and special files under `skipped`. On its
 own, an entry not scanned doesn't change the exit code. Not the same as
 [left out](#left-out). See
 [What an upload records](/intro/data-safety#what-an-upload-records).
-
-<a id="order-unknown"></a>**ORDER UNKNOWN** — A `verify --deep` warning, exit `0`,
-for a file a balance of v0.31.0 to v0.51.1 moved whose balance can't be ordered
-against its version's compaction, and that nothing vouches for. Since v0.54.0
-`dataset prune`, `delete` and `balance --execute` refuse its version until given
-`--accept-unresolved` ([#2432](https://github.com/scttfrdmn/cargoship/issues/2432), [#2450](https://github.com/scttfrdmn/cargoship/issues/2450)). See
-[MISBALANCED](#misbalanced).
 
 <a id="orphaned-objects"></a>**Orphaned objects** — Objects under an upload's
 `uploads/<id>/` that no manifest describes, left by an upload that failed and
@@ -596,15 +578,6 @@ A writer that S3 refuses those `HEAD`s (403), as it refuses a write-only fleet
 writer, can't tell whether the data is there: it builds on the version, judged
 by the key its manifest records, and notes that it couldn't check the data
 ([#2569](https://github.com/scttfrdmn/cargoship/issues/2569)). After a failure S3 may not repeat, run the command again.
-
-<a id="unresolved"></a>**UNRESOLVED** — A `verify --deep` result for a file a
-balance of v0.31.0 to v0.51.1 moved that nothing vouches for: it has no
-checksum, and no stored chunk holds it with its size and mtime, or two hold it
-with different bytes, or a chunk it needs is archived and not restored. It fails
-`--deep`, exit `1`, as [MISBALANCED](#misbalanced) does. Since v0.54.0
-`dataset prune`, `delete` and `balance --execute` refuse its version until
-`balance <version> --repair --execute --accept-unresolved` marks it checked
-([#2450](https://github.com/scttfrdmn/cargoship/issues/2450)).
 
 **Upload** — A single run of `cargoship upload` (or one `sync` run). One upload
 produces one set of objects and one manifest, grouped under a unique upload ID.

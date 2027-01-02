@@ -251,6 +251,12 @@ func (e *uploadEmulator) object(t *testing.T, key string) []byte {
 	return b
 }
 
+// manifestBody is the stored body of upload id's manifest under prefix.
+func (e *uploadEmulator) manifestBody(t *testing.T, prefix, id string) []byte {
+	t.Helper()
+	return e.object(t, manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ))
+}
+
 // TestBalanceExecute_FailureDeletesTheNewChunks pins #1781: a balance that
 // failed after writing new chunks left them, billed, with nothing naming
 // them: a later new chunk's write failing, or the updated manifest's. They

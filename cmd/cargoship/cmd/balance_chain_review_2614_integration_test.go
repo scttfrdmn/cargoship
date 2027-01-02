@@ -20,8 +20,8 @@ import (
 // didn't take: "unknown flag". Here a plaintext version under k1 builds on
 // one whose data is under k1 and whose envelope is sealed under k2, a change
 // of key from the envelope's (#2415). Balance takes the flag now, as readers
-// and sync do, and refuses it without --repair, --execute or --dry-run,
-// which judge the chain, exit 2.
+// and sync do, and refuses it without --execute or --dry-run, which judge
+// the chain, exit 2.
 func TestBalance_TrustsAChangeOfKeyItIsToldTo(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
@@ -48,7 +48,7 @@ func TestBalance_TrustsAChangeOfKeyItIsToldTo(t *testing.T) {
 	before := objectsUnder2090(t, e.s3, e.bucket, prefix)
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + child
 
-	out, err := runOut(t, NewBalanceCmd(), url, "--region", testRegion, "--repair", "--execute")
+	out, err := runOut(t, NewBalanceCmd(), url, "--region", testRegion, "--execute", "--yes")
 	t.Log(out)
 	require.Error(t, err, "a change of key no flag trusts:\n%s", out)
 	assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
@@ -56,7 +56,7 @@ func TestBalance_TrustsAChangeOfKeyItIsToldTo(t *testing.T) {
 	assert.ErrorContains(t, err, "--trust-manifest-key")
 	assert.Equal(t, before, objectsUnder2090(t, e.s3, e.bucket, prefix), "nothing written or deleted")
 
-	out, err = runOut(t, NewBalanceCmd(), url, "--region", testRegion, "--repair",
+	out, err = runOut(t, NewBalanceCmd(), url, "--region", testRegion, "--dry-run",
 		"--trust-manifest-key", k1, "--trust-manifest-key", k2)
 	t.Log(out)
 	require.NoError(t, err, "both keys trusted:\n%s", out)
@@ -65,7 +65,7 @@ func TestBalance_TrustsAChangeOfKeyItIsToldTo(t *testing.T) {
 	out, err = runOut(t, NewBalanceCmd(), url, "--region", testRegion, "--trust-manifest-key", k1)
 	require.Error(t, err, "the analysis judges nothing:\n%s", out)
 	assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
-	assert.ErrorContains(t, err, "--trust-manifest-key goes with --repair, --execute or --dry-run")
+	assert.ErrorContains(t, err, "--trust-manifest-key goes with --execute or --dry-run")
 }
 
 // TestBalance_RefusesAParentReadSealedThatSaysItIsnt pins the review's
@@ -101,7 +101,7 @@ func TestBalance_RefusesAParentReadSealedThatSaysItIsnt(t *testing.T) {
 
 	sealText := "upload " + parent + ", of the chain of the upload this balance reads, was read from its encrypted " +
 		"manifest s3://" + e.bucket + "/"
-	out, err := runOut(t, NewBalanceCmd(), url, "--region", testRegion, "--repair", "--execute")
+	out, err := runOut(t, NewBalanceCmd(), url, "--region", testRegion, "--execute", "--yes")
 	t.Log(out)
 	require.Error(t, err, "the parent's seal records no manifest encryption:\n%s", out)
 	assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
@@ -110,7 +110,7 @@ func TestBalance_RefusesAParentReadSealedThatSaysItIsnt(t *testing.T) {
 	assert.ErrorContains(t, err, "records no manifest encryption")
 	assert.Equal(t, before, objectsUnder2090(t, e.s3, e.bucket, prefix), "nothing written or deleted")
 
-	for _, args := range [][]string{{"--repair"}, {"--dry-run"}} {
+	for _, args := range [][]string{{"--dry-run"}} {
 		out, err := runOut(t, NewBalanceCmd(), slices.Concat([]string{url, "--region", testRegion}, args)...)
 		t.Log(out)
 		require.Error(t, err, "%v:\n%s", args, out)

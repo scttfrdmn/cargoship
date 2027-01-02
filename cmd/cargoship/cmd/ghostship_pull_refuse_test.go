@@ -16,7 +16,6 @@ import (
 // and #1337's: a different config under a version already adopted is refused.
 func TestRefusePulledConfig(t *testing.T) {
 	bound := fleet.ConfigSignature{Format: fleet.ConfigSigFormatBound}
-	unbound := fleet.ConfigSignature{}
 	// mk's raw stands in for the signed bytes: the version and paths, so two
 	// configs differ in content exactly when they differ in those.
 	mk := func(version int, sig fleet.ConfigSignature, allow bool, paths ...string) *adoptedConfig {
@@ -36,20 +35,15 @@ func TestRefusePulledConfig(t *testing.T) {
 		prev, next *adoptedConfig
 		want       string // "" = adopt
 	}{
-		{"first start", nil, mk(1, unbound, false, "/a"), ""},
+		{"first start", nil, mk(1, bound, false, "/a"), ""},
 		{"same version", mk(3, bound, false, "/a"), mk(3, bound, false, "/a"), ""},
-		{"same bytes re-signed bound", mk(3, unbound, false, "/a"), mk(3, bound, false, "/a"), ""},
 		{"same version, other content", mk(3, bound, false, "/a"), edited(mk(3, bound, false, "/a")), "different config at version 3"},
 		{"same version, narrowed", mk(3, bound, false, "/a", "/b"), mk(3, bound, false, "/a"), "sha256 "},
 		{"unversioned, edited", mk(0, bound, false, "/a"), edited(mk(0, bound, false, "/a")), "version above 0"},
 		{"newer version", mk(3, bound, false, "/a"), mk(4, bound, false, "/a"), ""},
 		{"narrowing", mk(3, bound, false, "/a", "/b"), mk(4, bound, false, "/a"), ""},
-		{"unbound to bound", mk(3, unbound, false, "/a"), mk(4, bound, false, "/a"), ""},
-		{"unbound to unbound", mk(3, unbound, false, "/a"), mk(4, unbound, false, "/a"), ""},
 		{"rollback", mk(5, bound, false, "/a"), mk(4, bound, false, "/a"), "version 4"},
 		{"unversioned after versioned", mk(5, bound, false, "/a"), mk(0, bound, false, "/a"), "rollback"},
-		{"bound to unbound", mk(3, bound, false, "/a"), mk(4, unbound, false, "/a"), "isn't bound"},
-		{"unknown format to unbound", mk(3, fleet.ConfigSignature{Format: 9}, false, "/a"), mk(4, unbound, false, "/a"), "isn't bound"},
 		{"widening", mk(3, bound, false, "/a"), mk(4, bound, false, "/a", "/b"), "widens scope"},
 		{"allowed widening", mk(3, bound, false, "/a"), mk(4, bound, true, "/a", "/b"), ""},
 		{"allowed widening, rolled back", mk(5, bound, false, "/a"), mk(4, bound, true, "/a", "/b"), "version 4"},

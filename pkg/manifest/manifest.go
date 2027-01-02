@@ -2226,8 +2226,7 @@ func ParseS3URL(s3URL string) (bucket, prefix string, err error) {
 // (EntryOwners): its files (not counting duplicates, whose bytes are another
 // file's) and their sizes, by FileEntry.ShardID, and its chunks, their keys
 // and their compressed sizes, by ChunkEntry.ShardID. A balance moves entries
-// between shards (pipeline.RebalanceShards), and a repair of what an old one
-// moved moves them back (RepairRebalancedFiles, #1940).
+// between shards (pipeline.RebalanceShards).
 //
 // #2659: the entries of another upload, which a manifest dataset prune
 // compacted lists for each version it merged, are in that upload's shards,
@@ -2246,15 +2245,9 @@ func ParseS3URL(s3URL string) (bucket, prefix string, err error) {
 // recount doesn't either; one by a release before v0.55.0 counted it in the
 // shard its entry records. A balance refuses a manifest with an entry whose
 // upload can't be told (UnattributedEntries), whose object this counts in no
-// shard, and a repair of one keeps the statistics it records instead.
+// shard.
 func (m *Manifest) RecomputeShardStats() {
-	m.recomputeShardStats(NewEntryOwners(m))
-}
-
-// recomputeShardStats is RecomputeShardStats, each entry's owner told by
-// owners: a repair judges whose each entry is as the manifest was read,
-// before it points any at another chunk (RepairRebalancedFiles).
-func (m *Manifest) recomputeShardStats(owners *EntryOwners) {
+	owners := NewEntryOwners(m)
 	ownFile := make([]bool, len(m.Files))
 	for i := range m.Files {
 		ownFile[i] = owners.Own(m.Files[i].S3Key)

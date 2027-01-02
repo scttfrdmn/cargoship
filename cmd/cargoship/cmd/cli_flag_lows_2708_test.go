@@ -37,12 +37,6 @@ func TestFalseBooleans_2708AskForNothing(t *testing.T) {
 		{"balance --yes=false", []string{"balance", upload, "--yes=false"}, "--yes applies only with --execute"},
 		{"balance --tag-chunks=false", []string{"balance", upload, "--tag-chunks=false"},
 			"--tag-chunks applies only with --execute"},
-		{"balance --accept-unresolved=false", []string{"balance", upload, "--accept-unresolved=false"},
-			"--accept-unresolved goes with --repair, --execute or --dry-run"},
-		{"balance --repair --yes=false", []string{"balance", upload, "--repair", "--yes=false"},
-			"so --yes doesn't apply to it"},
-		{"balance --repair --tag-chunks=false", []string{"balance", upload, "--repair", "--tag-chunks=false"},
-			"so --tag-chunks doesn't apply to it"},
 		{"ghostship run --config F --allow-empty-source=false", []string{"ghostship", "run", "--config", missing,
 			"--allow-empty-source=false"}, "applies only with SOURCE_DIR S3_URL"},
 	} {
@@ -56,7 +50,7 @@ func TestFalseBooleans_2708AskForNothing(t *testing.T) {
 	}
 }
 
-// TestProfile_2708StoppedWhenTheCommandFails pins #2708, 2: --profile's CPU
+// TestProfile_2708StoppedWhenTheCommandFails pins #2708, 2: --cpu-profile's CPU
 // profile is stopped, and its file written, when the command fails. The root's
 // PersistentPostRun stopped it, which cobra runs only after a RunE that
 // succeeded, so the file of a failed command was left empty, and the profile
@@ -68,10 +62,9 @@ func TestProfile_2708StoppedWhenTheCommandFails(t *testing.T) {
 		t.Setenv(v, dir)
 	}
 	t.Cleanup(func() {
-		pprof.StopCPUProfile() // one left running fails every later --profile
-		profileAlias = false
+		pprof.StopCPUProfile() // one left running fails every later --cpu-profile
 	})
-	out, err := runRootAll(t, "--profile", "info", "not-a-url")
+	out, err := runRootAll(t, "--cpu-profile", "info", "not-a-url")
 	require.Error(t, err, out)
 	files, gerr := filepath.Glob(filepath.Join(dir, "cpuprofile*"))
 	require.NoError(t, gerr)

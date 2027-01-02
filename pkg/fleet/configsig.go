@@ -18,19 +18,14 @@ import (
 // supports (#614): detached ed25519.
 const ConfigSigAlgorithm = "ed25519"
 
-// Config signature formats (ConfigSignature.Format).
-const (
-	// ConfigSigFormatBytes signs the config bytes alone (#614). Such a signature
-	// isn't tied to a writer or a control prefix, so with one key per fleet it
-	// verifies for any writer it is copied to (#1027). Absent (0) means this.
-	ConfigSigFormatBytes = 1
-	// ConfigSigFormatBound signs the writer id, the control location the agent
-	// pulls the config from, and the config bytes (#1027).
-	ConfigSigFormatBound = 2
-)
+// ConfigSigFormatBound is the only config signature format (ConfigSignature.Format)
+// an agent accepts (#1027, #3171): it signs the writer id, the control location the
+// agent pulls the config from, and the config bytes. Format 1, or no format, signed
+// the config bytes alone, so it verified for any writer it was copied to; it is
+// refused.
+const ConfigSigFormatBound = 2
 
-// boundDomain separates format-2 messages from any other use of the key; a
-// format-1 signature is over the config bytes, which never start with it.
+// boundDomain separates format-2 messages from any other use of the key.
 const boundDomain = "cargoship fleet config signature v2\n"
 
 // ConfigSignature is the detached signature sidecar for a fleet config object. It is
@@ -38,22 +33,18 @@ const boundDomain = "cargoship fleet config signature v2\n"
 // S3) and carries the algorithm and the signing key's id so a mismatched key is caught
 // before the (still cryptographically sound) verify.
 //
-// A format-2 signature also records the writer id and control location it is
-// bound to. Those fields only explain a mismatch: an agent verifies against its
-// own writer id and control location, never against these.
+// It also records the writer id and control location it is bound to. Those fields
+// only explain a mismatch: an agent verifies against its own writer id and control
+// location, never against these.
 type ConfigSignature struct {
 	Algorithm string `json:"algorithm"`
 	KeyID     string `json:"key_id"`
 	Signature string `json:"signature"` // base64 (std) of the raw ed25519 signature
 
-	Format   int    `json:"format,omitempty"`    // ConfigSigFormat*; 0 = ConfigSigFormatBytes
-	WriterID string `json:"writer_id,omitempty"` // format 2: the writer it was signed for
-	Control  string `json:"control,omitempty"`   // format 2: s3://bucket/<base>/fleet/<id>
+	Format   int    `json:"format,omitempty"`    // ConfigSigFormatBound; any other is refused
+	WriterID string `json:"writer_id,omitempty"` // the writer it was signed for
+	Control  string `json:"control,omitempty"`   // s3://bucket/<base>/fleet/<id>
 }
-
-// Bound reports whether s is a format-2 signature, bound to a writer and a
-// control location.
-func (s ConfigSignature) Bound() bool { return s.Format == ConfigSigFormatBound }
 
 // ControlLocation is the s3:// URL of a writer's control prefix, as a format-2
 // signature binds it.
@@ -123,17 +114,6 @@ func ConfigKeyID(pub ed25519.PublicKey) string {
 	return "sha256:" + hex.EncodeToString(sum[:8])
 }
 
-// SignConfigBytes produces a format-1 signature over the exact config bytes. It
-// binds nothing else; operators sign with SignBoundConfig (#1027).
-func SignConfigBytes(priv ed25519.PrivateKey, data []byte) ConfigSignature {
-	sig := ed25519.Sign(priv, data)
-	return ConfigSignature{
-		Algorithm: ConfigSigAlgorithm,
-		KeyID:     ConfigKeyID(priv.Public().(ed25519.PublicKey)),
-		Signature: base64.StdEncoding.EncodeToString(sig),
-	}
-}
-
 // SignBoundConfig produces a format-2 signature over the config bytes, bound to
 // writerID and control (ControlLocation of the prefix the agent pulls from), so
 // the config verifies only for that writer at that location (#1027).
@@ -164,46 +144,51 @@ func boundMessage(writerID, control string, data []byte) []byte {
 	return b.Bytes()
 }
 
-// VerifyConfig is how an agent checks the config it pulled (#1027): s must
-// verify against pub and, if it is format 2, be bound to this agent's writerID
-// and control location. It reports whether s was bound. A format-1 signature
-// verifies over the bytes alone, so the caller decides whether to accept one.
-// It fails closed: an unsupported algorithm or format, a key-id mismatch, a
-// signature bound elsewhere, or a bad signature all return an error.
-func VerifyConfig(pub ed25519.PublicKey, data []byte, s ConfigSignature, writerID, control string) (bound bool, err error) {
+// VerifyConfig is how an agent checks the config it pulled (#1027): s must be a
+// format-2 signature that verifies against pub, bound to this agent's writerID and
+// control location. It fails closed: an unsupported algorithm or format, a format-1
+// signature (#3171), a key-id mismatch, a signature bound elsewhere, or a bad
+// signature all return an error.
+func VerifyConfig(pub ed25519.PublicKey, data []byte, s ConfigSignature, writerID, control string) error {
+	if err := s.CheckFormat(); err != nil {
+		return err
+	}
 	sig, err := decodeSignature(pub, s)
 	if err != nil {
-		return false, err
+		return err
 	}
+	if s.WriterID != writerID || s.Control != control {
+		return fmt.Errorf("config was signed for writer %q at %s, not writer %q at %s; "+
+			"a config signed for another writer or location is refused", s.WriterID, s.Control, writerID, control)
+	}
+	if !ed25519.Verify(pub, boundMessage(writerID, control, data), sig) {
+		return errors.New("signature verification failed")
+	}
+	return nil
+}
+
+// CheckFormat refuses s unless it is in the format an agent accepts,
+// ConfigSigFormatBound. A format-1 signature, or one with no format, is refused
+// with the way on: re-sign the config bound to its writer (#3171).
+func (s ConfigSignature) CheckFormat() error {
 	switch s.Format {
-	case 0, ConfigSigFormatBytes:
-		if !ed25519.Verify(pub, data, sig) {
-			return false, errors.New("signature verification failed")
-		}
-		return false, nil
 	case ConfigSigFormatBound:
-		if s.WriterID != writerID || s.Control != control {
-			return false, fmt.Errorf("config was signed for writer %q at %s, not writer %q at %s; "+
-				"a config signed for another writer or location is refused", s.WriterID, s.Control, writerID, control)
-		}
-		if !ed25519.Verify(pub, boundMessage(writerID, control, data), sig) {
-			return false, errors.New("signature verification failed")
-		}
-		return true, nil
-	default:
-		return false, fmt.Errorf("unsupported config signature format %d (this cargoship reads formats %d and %d); upgrade it",
-			s.Format, ConfigSigFormatBytes, ConfigSigFormatBound)
+		return nil
+	case 0, 1:
+		return errors.New("config signature is format 1, the old format, bound to no writer or control prefix, " +
+			"so it would verify for any writer it was copied to; it is refused (#3171). Re-sign the config with " +
+			"`cargoship ghostship sign-config --config-url s3://BUCKET/BASE`")
 	}
+	return fmt.Errorf("unsupported config signature format %d (this cargoship reads format %d); upgrade it",
+		s.Format, ConfigSigFormatBound)
 }
 
 // VerifyConfigBytes checks a detached signature over data against pub, for a
-// local inspection such as `ghostship validate-config`. A format-2 signature is
-// checked against the writer and location it names, which this does not
-// judge; an agent uses VerifyConfig. It fails closed: an unsupported algorithm
-// or format, a key-id mismatch, or a bad signature all return an error.
+// local inspection such as `ghostship validate-config`. The signature is checked
+// against the writer and location it names, which this does not judge; an agent
+// uses VerifyConfig. It fails closed as VerifyConfig does.
 func VerifyConfigBytes(pub ed25519.PublicKey, data []byte, s ConfigSignature) error {
-	_, err := VerifyConfig(pub, data, s, s.WriterID, s.Control)
-	return err
+	return VerifyConfig(pub, data, s, s.WriterID, s.Control)
 }
 
 // decodeSignature checks s's algorithm and key id against pub and returns the

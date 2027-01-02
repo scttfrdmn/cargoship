@@ -51,45 +51,6 @@ the two keys a self-contained kept version's manifest may have, and its GET
 only when it records no check. A version another prune compacted meanwhile
 isn't compacted again.
 
-The compaction also checks, in each version it merges, as stored, the files a
-balance of a release from v0.31.0 to v0.51.1 moved (#1940), by when each was
-balanced against its version's compaction and by its chunk's mark, reading no
-chunk's data. When each such file the rewrite keeps is cleared, or is in a
-version already marked checked, the rewrite is marked checked
-(rebalance_check), so verify --deep doesn't check those files again. For a
-version with such files, this costs two HEADs, and a GET of each one stored,
-of the backup beside each upload their chunks are under (none for an
-incremental version that names only its own chunks), and a HEAD of each such
-chunk the order doesn't clear. A check that can't run warns on stderr, and the
-rewrite isn't marked.
-
-Before that, in a dry run too, prune checks each version it removes or
-compacts as verify --deep does, and refuses (exit 1, nothing changed) when one
-holds such a file that verify --deep fails, as MISBALANCED or UNRESOLVED
-(#1940): merging it, or removing its version, deletes the chunks a repair or
-a check of it reads. Restore any archived chunk the check names first. Then
-repair the version with balance --repair, or accept its files with balance
---repair --execute --accept-unresolved, and prune again. It also refuses a
-version holding a file whose order can't be told (ORDER UNKNOWN), unless
---accept-unresolved: the compaction that merges it then records it as
-unresolved, and verify --deep keeps reporting it (#2432). A version the prune
-keeps is checked too, of the files a balance of a version it removes moved,
-whose original chunks it deletes. A copy, a version read from a bucket or a
-prefix other than the one it records, which balance --repair refuses, is
-checked, and refused for any such file, unless --accept-unresolved, which
-accepts them, MISBALANCED and UNRESOLVED ones too: merging one deletes its
-original chunk in the copy's bucket, which holds its own bytes, the only
-copy of them once the dataset was moved there. A compaction that can't
-record the files accepted as unresolved isn't done, and the prune deletes
-nothing. A check that can't run refuses the prune. A check
-costs requests only for a version with such files, as in verify --deep: the
-HEADs and GETs of the backups above, a HEAD of each such file's chunk for its
-mark, and GETs of chunk data only for the files the order and the mark don't
-clear, which in a dry run too can cost retrieval fees (STANDARD_IA,
-GLACIER_IR). A prune that keeps being refused, on a schedule, pays them each
-run. The compaction's own check reuses these reads. A release before v0.54.0
-doesn't check.
-
 Before it plans anything, in a dry run too, prune judges each version it
 keeps, and the versions each builds on, as a read of it does and as sync
 judges the chain it builds on, by how their manifests and data are stored
@@ -441,7 +402,6 @@ cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
 ### Options
 
 ```
-      --accept-unresolved                       Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, and verify --deep keeps reporting them. It accepts MISBALANCED and UNRESOLVED files only in a copy, which balance --repair refuses; balance --repair repairs or accepts them in any other version
       --allow-dropping-files                    Prune a dataset whose kept versions don't track deletes even though files that only the pruned versions hold leave the backup
       --allow-mixed-roots                       Compact a kept version whose chain's versions were uploaded from different source directories into one manifest (restore then refuses it, and readers warn, without the same flag)
       --allow-nested-uploads                    Delete the versions though some of what it deletes is in, or beside, an upload root nested in its own, uploads/<id>/ below it, that holds what CargoShip writes in an upload's root (a manifest, a chunk or a file under files/ (unless a manifest it read names it, in its own files/)), which it otherwise refuses: another upload may be stored there. It deletes them as releases before v0.56.0 did and names each such root once it is done. It reads each manifest there first: one a later release wrote is refused whatever the flags (#3166), and one it can't read is refused too. A root it can't list is refused whatever the flags. The budget entries of an upload stored there close only in a budget store here that records them at that location; budget reconcile closes the others

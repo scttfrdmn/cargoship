@@ -33,9 +33,6 @@ any version gives back the whole dataset as it was at that version. A single
 - A version's **source root** is the directory it records as its source. A
   chain whose versions record two is **mixed roots**, which `restore` refuses
   unless `--allow-mixed-roots`.
-- **MISBALANCED** is what `verify --deep` reports for a file an older
-  `balance --execute` stored with another version's bytes; `balance --repair`
-  fixes it.
 
 The [glossary](/reference/glossary) defines each, with the commands that
 check them.

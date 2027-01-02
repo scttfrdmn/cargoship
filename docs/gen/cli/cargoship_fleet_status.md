@@ -50,8 +50,8 @@ billed until 'cargoship delete s3://BUCKET/PREFIX/uploads/&lt;id&gt;' removes th
 In --json, "failed_cycle_states" is HELD, "unfinished_upload_count" counts the
 UNFINISHED, and "unfinished_uploads" names the newest 100. The agent stops
 reporting an upload once nothing is left under it, or it has a final manifest,
-checking 25 at its first cycle and daily after (#1907). An agent before
-v0.52.0 reports neither, shown as "-".
+checking 25 at its first cycle and daily after (#1907). A writer with no
+usable heartbeat reports neither: "-", with neither field in --json.
 
 S3_URL is the prefix the agents' writers/&lt;id&gt;/ prefixes are under, not a
 writers/&lt;id&gt;/ sub-prefix itself. For agents run as 'ghostship run SOURCE_DIR

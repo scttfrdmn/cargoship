@@ -39,15 +39,12 @@ func NewDeleteCmd() *cobra.Command {
 		uploadID string
 		region   string
 		yes      bool
-		force    bool // deprecated alias for yes (#1026)
 		dryRun   bool
 
 		allowDependents bool
 		allowUnreadable bool
 		allowRelocated  bool
-		// acceptUnresolved is --accept-unresolved (#2432).
-		acceptUnresolved bool
-		allowDropping    bool // #1891
+		allowDropping   bool // #1891
 		// trustPlaintext and trustKeys are --trust-plaintext-manifest and
 		// --trust-manifest-key, which the judgment of the manifest delete
 		// reads takes, as a read's does (#2653).
@@ -72,11 +69,6 @@ func NewDeleteCmd() *cobra.Command {
 			// #994: the URL form upload prints, or the flags.
 			if err := resolveUploadTarget(args, &bucket, &prefix, &uploadID); err != nil {
 				return err
-			}
-			// #1026: --force used to skip the prompt AND every guard. It now
-			// means --yes only; overriding a guard takes its own flag.
-			if force {
-				yes = true
 			}
 			overrides := guardOverrides{dependents: allowDependents, unreadable: allowUnreadable}
 
@@ -286,35 +278,6 @@ func NewDeleteCmd() *cobra.Command {
 			if w := liveWriterWarning(ctx, termsafe.Stdout(), s3Client, bucket, prefix, uploadID, time.Now()); w != "" {
 				termsafe.Print(w)
 			}
-			// #1940 design, PR 5: nor does the version hold a file a balance
-			// before v0.52.0 moved that verify --deep fails: the delete
-			// removes the chunk that holds its own bytes, which balance
-			// --repair points it back at. #2432: nor, without
-			// --accept-unresolved, one whose order can't be told; nor does a
-			// version that depends on it hold such a file a balance of it
-			// moved, as --allow-dependents leaves one. A copy is checked, and
-			// warns only (misbalancedTarget).
-			var misbalanced *misbalancedGuard
-			if check, copied := misbalancedTarget(m, src, interrupted != nil, orphan != nil, bucket, prefix); check {
-				versions := []guardVersion{{m: m, copied: copied}}
-				if copied == "" {
-					deps := guard.dependents()
-					for _, d := range guard.finals {
-						if d.UploadID != uploadID && slices.Contains(deps, d.UploadID) {
-							versions = append(versions, guardVersion{m: d, by: []string{uploadID},
-								copied: copiedUpload(d, "", bucket, prefix)})
-						}
-					}
-				}
-				if misbalanced, err = checkMisbalanced(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, versions,
-					acceptUnresolved, true); err != nil {
-					return err
-				}
-				misbalanced.report(termsafe.Stdout(), cmd.ErrOrStderr(), "delete")
-			}
-			const misbalancedWhy = "Deleting the version deletes the chunks a repair or a check of such a file reads " +
-				"(#1940)"
-
 			// #1310: count, list and delete the objects that exist. Most of the
 			// keys above are names the upload may have used (the manifest's
 			// other forms), and counting them all
@@ -689,11 +652,10 @@ func NewDeleteCmd() *cobra.Command {
 					termsafe.Println("\n⛔ This delete would be REFUSED without --allow-relocated (a copied or moved upload).")
 					refused = true
 				}
-				// #1563, #1616, #1891, #1940, #2877, #3053, and #3155 review,
+				// #1563, #1616, #1891, #2877, #3053, and #3155 review,
 				// round 3: a run of the upload under this state directory holds its lock.
 				if printRefusals(interrupted.refusal(uploadID), orphan.refusal(uploadID), open.refusal(bucket, uploadID),
-					drops.refusal(prefixURL(bucket, prefix), allowDropping), misbalanced.refusal("delete", misbalancedWhy),
-					nestedRefusal(), stampsRefusal, deleteLocked(uploadID, nestedLocks(allowNested, touched)...)) || refused {
+					drops.refusal(prefixURL(bucket, prefix), allowDropping), nestedRefusal(), stampsRefusal, deleteLocked(uploadID, nestedLocks(allowNested, touched)...)) || refused {
 					return ErrSilent
 				}
 				return nil
@@ -706,10 +668,10 @@ func NewDeleteCmd() *cobra.Command {
 			}
 
 			// #592: refuse a chain-stranding delete before touching S3, and
-			// #1534, #1563, #1616, #1891, #1940, #2877, #3053.
+			// #1534, #1563, #1616, #1891, #2877, #3053.
 			if err := firstRefusal(guard.refusal(uploadID, overrides), interrupted.refusal(uploadID), orphan.refusal(uploadID),
 				open.refusal(bucket, uploadID), drops.refusal(prefixURL(bucket, prefix), allowDropping),
-				misbalanced.refusal("delete", misbalancedWhy), nestedRefusal(), stampsRefusal); err != nil {
+				nestedRefusal(), stampsRefusal); err != nil {
 				return err
 			}
 			// #3155 review, round 3: held until the delete is done, as every
@@ -1036,7 +998,6 @@ func NewDeleteCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&uploadID, "upload-id", "u", "", "Upload ID to delete (or provide S3 URL as argument)")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip the confirmation prompt (for automation); overrides none of the safety checks")
-	cmd.Flags().BoolVar(&force, "force", false, "Deprecated alias for --yes")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be deleted without actually deleting")
 	cmd.Flags().BoolVar(&allowDependents, "allow-dependents", false,
 		"Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable, "+
@@ -1063,14 +1024,6 @@ func NewDeleteCmd() *cobra.Command {
 		"Delete the last version of its dataset that holds some files though the dataset's syncs don't track deletes, "+
 			"so the files leave the backup with it")
 	cmd.Flags().BoolVar(&allowUndated, allowUndatedReplacementFlag, false, allowUndatedReplacementUsage) // #3053
-	cmd.Flags().BoolVar(&acceptUnresolved, "accept-unresolved", false,
-		"Delete though the version holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), "+
-			"accepting them as they are. It doesn't accept MISBALANCED or UNRESOLVED files; balance --repair does")
-
-	if err := cmd.Flags().MarkDeprecated("force", "use --yes. --force now only skips the confirmation prompt; "+
-		"--allow-dependents and --allow-unreadable override the safety checks it used to skip"); err != nil {
-		panic(fmt.Sprintf("failed to deprecate the force flag: %v", err))
-	}
 
 	return cmd
 }
@@ -4731,18 +4684,4 @@ func dropDataFilesAtManifestKeys(bucket, prefix string, manifests []*manifest.Ma
 		kept = append(kept, u)
 	}
 	return kept
-}
-
-// misbalancedTarget says whether delete's guard of the files a balance before
-// v0.52.0 moved checks m, the manifest of the upload it deletes, read from
-// bucket and prefix as src, and, when it is a copy, how (copiedUpload): a
-// copy's check warns only, as balance --repair refuses a copy, and no flag
-// would get a refusal past (#2432). An interrupted upload, and one that saved
-// no manifest, were balanced by no release, so neither is checked.
-func misbalancedTarget(m *manifest.Manifest, src manifest.ManifestSource, interrupted, orphan bool,
-	bucket, prefix string) (check bool, copied string) {
-	if interrupted || orphan {
-		return false, ""
-	}
-	return true, copiedUpload(m, src.RelocatedFrom, bucket, prefix)
 }

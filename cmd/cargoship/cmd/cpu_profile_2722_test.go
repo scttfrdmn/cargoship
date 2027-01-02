@@ -11,11 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// deprecatedProfileNotice is the notice the root's --profile prints, on
-// stderr, since #2722.
-const deprecatedProfileNotice = "Flag --profile has been deprecated, use --cpu-profile; for an AWS profile, set " +
-	"AWS_PROFILE or use the command's own --profile"
-
 // cpuProfileDir points the temp directory, where the CPU profile is
 // written, at a directory of the test's own, and stops a profile a failed
 // test left running, which would fail every later one.
@@ -42,22 +37,16 @@ func cpuProfiles(t *testing.T, dir string) []string {
 
 // TestCPUProfile_2722 pins #2722: CPU profiling is the root's --cpu-profile.
 // The root's --profile was the only way to it, and nine commands have an AWS
-// --profile of their own, so one flag meant two things. The root's
-// --profile still turns it on, for one release, hidden, and says on stderr
-// that it is deprecated and what to use instead.
+// --profile of their own, so one flag meant two things. The root's --profile
+// was kept for a release as a deprecated alias, and is gone (#3171,
+// TestRemovedFlags_3171).
 func TestCPUProfile_2722(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		args       []string
-		deprecated bool
+		name string
+		args []string
 	}{
 		{name: "--cpu-profile before the command", args: []string{"--cpu-profile", "info", "not-a-url"}},
 		{name: "--cpu-profile after the command", args: []string{"info", "--cpu-profile", "not-a-url"}},
-		{name: "the deprecated --profile", args: []string{"--profile", "info", "not-a-url"}, deprecated: true},
-		// #3023: last, as a word after it, on a command with no AWS
-		// --profile, is refused (TestProfileAlias_WordAfterItRefused_3023).
-		{name: "the deprecated --profile, after the command", args: []string{"info", "not-a-url", "--profile"},
-			deprecated: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ignoredFlagsEnv(t)
@@ -71,21 +60,18 @@ func TestCPUProfile_2722(t *testing.T) {
 			fi, serr := os.Stat(files[0])
 			require.NoError(t, serr)
 			assert.NotZero(t, fi.Size(), "the profile was never written")
-			assert.NotContains(t, stdout, "deprecated", "the notice is on stderr, not stdout")
-			if tc.deprecated {
-				assert.Contains(t, stderr, deprecatedProfileNotice)
-			} else {
-				assert.NotContains(t, stderr, "deprecated")
-			}
+			assert.NotContains(t, stdout, "deprecated")
+			assert.NotContains(t, stderr, "deprecated")
 		})
 	}
 }
 
 // TestCPUProfile_2722AWSProfileIsTheCommandsOwn pins #2722's edge: on a
 // command with an AWS --profile of its own, --profile is that, wherever it
-// is given, and it never turns on CPU profiling or prints the root's notice.
-// Given before the command, it still takes the next word as the AWS profile,
-// as it did, and the command fails for its missing argument, exit 2.
+// is given, and it never turns on CPU profiling or prints a notice. Given
+// before the command, it takes the next word as its value, as cobra takes a
+// flag the root doesn't have (#3171: the root's --profile is gone), so the
+// command is the word after that, unknown, exit 2.
 func TestCPUProfile_2722AWSProfileIsTheCommandsOwn(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -94,10 +80,10 @@ func TestCPUProfile_2722AWSProfileIsTheCommandsOwn(t *testing.T) {
 	}{
 		{name: "dashboard --profile lab, with no S3 target", args: []string{"dashboard", "--profile", "lab"},
 			want: "--profile applies only to an S3 target's views"},
-		{name: "--profile before balance takes its URL", args: []string{"--profile", "balance", "s3://b/p"},
-			want: "accepts 1 arg(s), received 0"},
-		{name: "--profile before fleet status takes its URL", args: []string{"--profile", "fleet", "status", "s3://b/p"},
-			want: "accepts 1 arg(s), received 0"},
+		{name: "--profile before balance takes it", args: []string{"--profile", "balance", "s3://b/p"},
+			want: `unknown command "s3://b/p" for "cargoship"`},
+		{name: "--profile before fleet status takes fleet", args: []string{"--profile", "fleet", "status", "s3://b/p"},
+			want: `unknown command "status" for "cargoship"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ignoredFlagsEnv(t)

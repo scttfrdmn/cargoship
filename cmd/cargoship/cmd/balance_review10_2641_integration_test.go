@@ -15,8 +15,7 @@ import (
 
 // TestBalance_AParentThatIsntStoredIsRefused pins the #2641 review, round
 // 10, 1: a version whose parent's manifest isn't stored is refused, exit 1,
-// with "No flag gets past this ... sync --force", in a dry run and a repair
-// alike. Until #3167 the parent was looked for where a release before
+// with "No flag gets past this ... sync --force", in a dry run. Until #3167 the parent was looked for where a release before
 // v0.44.0 stored it too (/PREFIX/uploads/, #2486), and a read S3 failed
 // there was the run's error; since #3167 its own key is the only place.
 func TestBalance_AParentThatIsntStoredIsRefused(t *testing.T) {
@@ -35,7 +34,7 @@ func TestBalance_AParentThatIsntStoredIsRefused(t *testing.T) {
 	require.Equal(t, parent.UploadID, child.PreviousManifestID)
 	e.deleteKeys(t, manifest.UploadKey(prefix, parent.UploadID, manifest.ManifestFileNameGZ))
 
-	for _, args := range [][]string{{"--dry-run"}, {"--repair"}} {
+	for _, args := range [][]string{{"--dry-run"}} {
 		out, err := e.balance(t, prefix, child.UploadID, nil, args...)
 		t.Logf("%v:\n%s\nerr: %v", args, out, err)
 		require.Error(t, err, "%v:\n%s", args, out)

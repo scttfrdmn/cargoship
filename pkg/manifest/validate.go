@@ -531,8 +531,7 @@ func (o *EntryOwners) Unattributed(key string) bool {
 // any (the review of #2665):
 // it recounts the shards from the manifest's own entries
 // (RecomputeShardStats), which counts none of those, and deletes the chunks
-// it vacates. A repair of one keeps the statistics the manifest records
-// (RepairRebalancedFiles).
+// it vacates.
 func UnattributedEntries(m *Manifest) (n int, keys []string) {
 	return NewEntryOwners(m).unattributedEntries()
 }

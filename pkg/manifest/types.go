@@ -111,14 +111,6 @@ type Manifest struct {
 	// writer that doesn't know it drops it when it rewrites the manifest.
 	NotBefore time.Time `json:"not_before,omitzero"`
 
-	// RebalanceCheck records that a release that checks balanced files
-	// checked this manifest's (#1940): see RebalanceCheck. nil on a manifest
-	// no such check has marked, and on every manifest written before v0.52.0.
-	// Omitempty; a reader that doesn't know it ignores it, and a writer that
-	// doesn't know it drops it when it rewrites the manifest, which leaves the
-	// manifest unmarked, as a manifest it may have changed must be.
-	RebalanceCheck *RebalanceCheck `json:"rebalance_check,omitempty"`
-
 	// Compaction records that dataset prune compacted this version: merged
 	// the versions it built on into it, so it lists their entries, each with
 	// the key its own upload wrote (EntryOwners). See CompactionRecord. nil
@@ -481,8 +473,7 @@ type FileEntry struct {
 	// moved file of a compacted version from another version's chunk (#1930),
 	// so an entry that names a rebalance chunk (IsRebalanceChunkKey) and
 	// records none is one such a balance moved. A balance records none for a
-	// file it moves out of such a chunk, so it stays one; a check of it
-	// (RebalanceCheck) records the original it matched. Omitempty; a reader
+	// file it moves out of such a chunk, so it stays one. Omitempty; a reader
 	// that doesn't know it ignores it, and a writer that doesn't know it drops
 	// it, which leaves the entry unrecorded.
 	RebalancedFrom string `json:"rebalanced_from,omitempty"`
@@ -556,36 +547,6 @@ type FileEntry struct {
 	// orders (#1982). placeFiles sets it on the entry it keeps at the place.
 	// Not serialized.
 	unordered bool
-}
-
-// RebalanceCheck is the mark a check of a manifest's balanced files leaves
-// on it (#1940): every entry that names a rebalance chunk and records no
-// RebalancedFrom, as a balance of a release before v0.52.0 left it, was
-// vouched for by release CargoshipVersion at CheckedAt, or is in Unresolved.
-// A check of the manifest itself checked each against its original chunk:
-// each was repaired, or found to hold its original's bytes (and then records
-// RebalancedFrom), or is in Unresolved. A compaction marks the merged
-// manifest it stores (CompactionRebalanceCheck, #1940 design §6): each such
-// entry it keeps was cleared, in its version as stored, by the order of its
-// balance and that version's compaction or by its chunk's mark, or came from
-// a version marked checked, whose Unresolved paths the merge keeps are
-// listed again. MergeChain itself drops a version's mark, which vouches only
-// for the manifest it is in.
-//
-// The mark vouches for those entries as they are: a writer that adds an
-// entry that names a rebalance chunk and records no RebalancedFrom, or
-// changes the bytes such an entry names, must drop it. A balance that moves
-// one by key into a chunk of its own copies the same bytes, and keeps it
-// (#2432 re-review).
-type RebalanceCheck struct {
-	// CheckedAt is when the check ran.
-	CheckedAt time.Time `json:"checked_at"`
-	// CargoshipVersion is the release that ran the check, such as "0.52.0".
-	CargoshipVersion string `json:"cargoship_version"`
-	// Unresolved lists the paths of the moved files the check could neither
-	// vouch for nor repair, as no stored chunk holds the file as its entry
-	// records it, or two do, and that the operator accepted as they are.
-	Unresolved []string `json:"unresolved,omitempty"`
 }
 
 // CompactionRecord is what a compaction records of itself in the manifest

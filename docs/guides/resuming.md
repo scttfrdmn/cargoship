@@ -294,8 +294,9 @@ checks: `cargoship resume`, `upload --resume` and `create upload --resume`
 ([#2201](https://github.com/scttfrdmn/cargoship/issues/2201)). Before v0.53.0
 only `create upload --resume --skip-existing` did, so a resume after a
 `cargoship delete` that removed some of the upload's objects and then stopped
-completed with a manifest naming objects that were gone. `--skip-existing` is
-deprecated, and has no effect.
+completed with a manifest naming objects that were gone. `--skip-existing`,
+deprecated since then, is gone since v0.58.0: passing it is an unknown flag,
+exit `2`.
 
 In direct mode the object must also be the one the interrupted run stored:
 since v0.55.0 the partial manifest records the ETag S3 returned for each
@@ -940,15 +941,15 @@ manifest of the upload is stored, or when S3 won't say whether one is (see
   v0.53.0; before, remove the file under `~/.cargoship/state/`), or run
   without `--resume`. An `--upload-id` that can't name an upload (`..` or a `/` in
   it) exits `2` before any request. Since v0.52.0, `create upload` with
-  `--upload-id` or `--skip-existing` and no `--resume` exits `2` as well,
-  before any request: they apply only to a resume, and the run was a new
-  upload under a new ID
-  ([#1648](https://github.com/scttfrdmn/cargoship/issues/1648)). A
-  `--skip-existing=false` or an empty `--upload-id` asks for nothing, so it
-  is accepted ([#1834](https://github.com/scttfrdmn/cargoship/issues/1834)).
-  Since v0.53.0 `--skip-existing` is deprecated: every resume checks the
-  objects it skips
-  ([#2201](https://github.com/scttfrdmn/cargoship/issues/2201)).
+  `--upload-id` and no `--resume` exits `2` as well, before any request: it
+  applies only to a resume, and the run was a new upload under a new ID
+  ([#1648](https://github.com/scttfrdmn/cargoship/issues/1648)). An empty
+  `--upload-id` asks for nothing, so it is accepted
+  ([#1834](https://github.com/scttfrdmn/cargoship/issues/1834)).
+  `--skip-existing`, deprecated since v0.53.0 when every resume began to check
+  the objects it skips
+  ([#2201](https://github.com/scttfrdmn/cargoship/issues/2201)), is gone since
+  v0.58.0: an unknown flag, exit `2`.
 - **Storage class** (since v0.52.0). `upload --resume` stores the rest of the
   upload in the storage class it started with, as `cargoship resume` does,
   whatever `--storage-class` or the config file defaults to now. An

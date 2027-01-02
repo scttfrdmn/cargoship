@@ -49,8 +49,8 @@ func hideSSE2641(t *testing.T, key string) {
 // bucket stores objects by default, under the bucket's KMS key here: a
 // manifest a read took as genuine only on request, stored as CargoShip
 // stores a genuine one, which every read after trusted with no flag.
-// --execute refuses it, exit 1, with nothing changed, and a dry run and
-// --repair without --execute say it would.
+// --execute refuses it, exit 1, with nothing changed, and a dry run says
+// it would.
 func TestBalance_RefusesToStoreAsAManifestStoredUnknown(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
@@ -84,7 +84,7 @@ func TestBalance_RefusesToStoreAsAManifestStoredUnknown(t *testing.T) {
 	hideSSE2641(t, manifest.UploadKey(prefix, child, manifest.ManifestFileNameGZ))
 	before := e.keys(t, prefix)
 
-	for _, args := range [][]string{{"--dry-run", "--threshold", "1.01"}, {"--repair"}} {
+	for _, args := range [][]string{{"--dry-run", "--threshold", "1.01"}} {
 		out, err := e.balance(t, prefix, child, nil, append(args, "--trust-plaintext-manifest")...)
 		t.Log(out)
 		require.Error(t, err, "%v: the run would be refused:\n%s", args, out)
@@ -92,7 +92,7 @@ func TestBalance_RefusesToStoreAsAManifestStoredUnknown(t *testing.T) {
 		assert.Contains(t, out, "would be REFUSED", "%v", args)
 		assert.Contains(t, out, "S3 reports no encryption for", "%v", args)
 	}
-	for _, args := range [][]string{{"--execute", "--yes", "--threshold", "1.01"}, {"--repair", "--execute"}} {
+	for _, args := range [][]string{{"--execute", "--yes", "--threshold", "1.01"}} {
 		out, err := e.balance(t, prefix, child, nil, append(args, "--trust-plaintext-manifest")...)
 		t.Log(out)
 		require.Error(t, err, "%v: balance must not store it as the bucket stores objects:\n%s", args, out)

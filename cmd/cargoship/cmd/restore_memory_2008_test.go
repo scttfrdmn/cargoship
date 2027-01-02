@@ -65,21 +65,11 @@ func TestShellExtractor_KeepsItsCache(t *testing.T) {
 	}
 }
 
-// TestCacheGB_DeprecatedWhereARestoreIsOneCall: --cache-gb still sizes
-// shell's cache, whose later commands read what an earlier one kept. Where a
-// restore is one call it has no effect now (#2008), so it is deprecated
-// there and says so on stderr, rather than being taken and ignored.
-func TestCacheGB_DeprecatedWhereARestoreIsOneCall(t *testing.T) {
-	for _, path := range [][]string{{"restore"}, {"browse"}, {"restore", "jobs", "download"}} {
-		t.Run(path[len(path)-1], func(t *testing.T) {
-			// The missing arguments fail the command after its flags are parsed,
-			// so nothing else runs.
-			stdout, stderr, err := runRootSplit(t, append(append([]string(nil), path...), "--cache-gb", "5")...)
-			require.Error(t, err)
-			assert.Contains(t, stderr, "Flag --cache-gb has been deprecated, it has no effect: a restore reads each object it needs once")
-			assert.NotContains(t, stdout, "deprecated")
-		})
-	}
+// TestCacheGB_OnlyShellHasIt: --cache-gb sizes shell's cache, whose later
+// commands read what an earlier one kept. Where a restore is one call it had
+// no effect (#2008), was deprecated there, and is gone (#3171,
+// TestRemovedFlags_3171).
+func TestCacheGB_OnlyShellHasIt(t *testing.T) {
 	root := NewRootCmd(io.Discard)
 	sh, _, err := root.Find([]string{"shell"})
 	require.NoError(t, err)

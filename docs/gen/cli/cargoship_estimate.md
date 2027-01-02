@@ -36,7 +36,7 @@ for a run without AWS credentials or network. A price the API doesn't give
 monitoring fee) is priced from the table either way. Each price from the table
 is named on stderr, once per storage class and component (storage, requests,
 ...), with the reason and the date the table was last checked; --format json gives each price's source in
-price_sources. --real-time-pricing is deprecated: it is the default.
+price_sources.
 
 Costs are net of the config file's contract pricing (cost_control.pricing:
 discounts and price_overrides), as the budget gate prices them, with the list

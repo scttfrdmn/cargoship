@@ -139,13 +139,13 @@ backslash is written with two, `"C:\my dir\\"`.
 
 Flags: `-r`/`--region` (default: `AWS_REGION` or the profile, else the bucket's region) and `--cache-gb` to size the LRU
 chunk cache (default 10 GB, which `0` also means). Below 0, or above 8589934591 (the
-most GB whose size in bytes fits in 64 bits), is a usage error, exit `2`, on `shell`
-(with or without an S3 URL), `browse`, `restore` and `restore jobs download`; before
-v0.52.0 it became the default. Only the shell keeps a cache: its later commands
-read the chunks an earlier one downloaded. On `browse`, `restore` and `restore jobs
-download` the flag is deprecated and has no effect. Each restores in one pass, which
-reads each chunk once, and keeps no chunk in memory once its files are written;
-before v0.52.0 they kept every chunk they read, up to `--cache-gb`. Called without
+most GB whose size in bytes fits in 64 bits), is a usage error, exit `2`, with or
+without an S3 URL; before v0.52.0 it became the default. Only the shell keeps a
+cache: its later commands read the chunks an earlier one downloaded. `browse`,
+`restore` and `restore jobs download` restore in one pass, which reads each chunk
+once, and keep no chunk in memory once its files are written; before v0.52.0 they
+kept every chunk they read, up to `--cache-gb`. Their `--cache-gb`, deprecated since
+then, is gone since v0.58.0: passing it is an unknown flag, exit `2`. Called without
 an S3 URL, `cargoship shell` starts the generic CargoShip REPL instead of an
 archive shell.
 
@@ -217,8 +217,8 @@ cargoship browse s3://my-bucket/.../20260721-a1b2c3d4e5f60718 --tier standard --
   [contract pricing](/guides/cost/pricing#contract-pricing). The summary after the
   restore also estimates the
   [data transfer out](/guides/restoring#glacier) of what it downloaded.
-- `-r`/`--region` — as for `shell`. `--cache-gb` is deprecated here and has no
-  effect: a restore keeps no chunk in memory once its files are written.
+- `-r`/`--region` — as for `shell`. `browse` has no `--cache-gb` (since v0.58.0):
+  a restore keeps no chunk in memory once its files are written.
 
 ## Which one to use
 

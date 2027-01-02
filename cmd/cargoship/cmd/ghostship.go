@@ -206,16 +206,18 @@ max_concurrent_jobs, worker_pool_size, reporting_enabled and report_interval.
 --strict fails on any of them, and sign-config refuses to sign a config that
 has one.
 
+When CONFIG_FILE.sig (or --signature, which must exist) does, it fails on a
+signature in format 1, the old, unbound format, or one this release doesn't
+read, which every agent refuses: re-sign it with sign-config --config-url.
+
 With --baseline, also checks CONFIG_FILE against the currently-deployed config
 as an agent running it checks a pulled config. It reports how CONFIG_FILE widens
 what a writer reads (new/broadened watch paths, recursive flips, added
 includes, removed excludes), which needs
 allow_scope_expansion. It fails on what the agent refuses outright: a version
 below the baseline's, a different config under the baseline's version, and a
-signature in the old, unbound format after a bound one. The signature formats
-are compared when both sidecars exist: CONFIG_FILE.sig (or --signature) and
-BASELINE.sig. It warns of a move of s3_config.kms_key_id, with
-encrypt_manifest, that trust_manifest_keys doesn't cover: every cycle would
+signature it refuses, as above. It warns of a move of s3_config.kms_key_id,
+with encrypt_manifest, that trust_manifest_keys doesn't cover: every cycle would
 refuse the chain sealed under the baseline's key (--strict fails on it).
 A weaker encryption is a widening too: s3_config.kms_key_id removed, or moved
 from a customer managed key to the AWS managed key alias/aws/s3 (or its alias
@@ -243,7 +245,7 @@ Examples:
 			// detached signature must verify against the trusted key, or this errors.
 			var (
 				sig    fleet.ConfigSignature
-				signed bool // sig was read: verified, or (with --baseline) parsed
+				signed bool // sig was read: verified, or parsed
 			)
 			if publicKey != "" {
 				sig, err = verifyConfigSignature(raw, args[0], publicKey, sigPath)
@@ -253,11 +255,9 @@ Examples:
 				signed = true
 				// #1027: say what the signature is bound to, since that decides which
 				// agent accepts it.
-				if sig.Bound() {
-					_, _ = fmt.Fprintf(out, "SIGNATURE: ok (bound to writer %q at %s)\n", sig.WriterID, sig.Control)
-				} else {
-					_, _ = fmt.Fprintln(out, "SIGNATURE: ok (old format: bound to no writer or control prefix; re-sign with sign-config --config-url)")
-				}
+				_, _ = fmt.Fprintf(out, "SIGNATURE: ok (bound to writer %q at %s)\n", sig.WriterID, sig.Control)
+			} else if sig, signed, err = readConfigSidecar(args[0], sigPath); err != nil {
+				return err
 			}
 
 			// #1306: a key no config field reads is ignored by the agent. #710: so
@@ -280,6 +280,7 @@ Examples:
 			}
 
 			var widenings, refusals []string
+			sigRefused := "" // without --baseline; with it, among refusals
 			if baseline != "" {
 				baseRaw, base, _, err := readGhostshipConfig(baseline) // the deployed config's unknown keys don't matter here
 				if err != nil {
@@ -299,29 +300,16 @@ Examples:
 					_, _ = fmt.Fprintf(out, "NOTE: %s\n", n)
 				}
 				// #1354: what an agent running the baseline refuses outright.
-				baseSig, baseSigned, err := readSignatureSidecar(baseline + ".sig")
-				if err != nil {
-					return fmt.Errorf("baseline signature: %w", err)
-				}
-				if !signed {
-					named := sigPath != ""
-					if !named {
-						sigPath = args[0] + ".sig"
-					}
-					if sig, signed, err = readSignatureSidecar(sigPath); err != nil {
-						return fmt.Errorf("signature: %w", err)
-					}
-					if named && !signed {
-						return fmt.Errorf("signature: %s does not exist", sigPath)
-					}
-				}
-				refusals = baselineRefusals(newConfigReference(base, baseRaw, baseSig), cfg, raw, sig, baseSigned && signed)
+				refusals = baselineRefusals(newConfigReference(base, baseRaw), cfg, raw, sig, signed)
 				for _, r := range refusals {
 					_, _ = fmt.Fprintf(out, "ERROR: %s\n", r)
 				}
+			} else if err := sig.CheckFormat(); signed && err != nil {
+				sigRefused = "signature: " + err.Error()
+				_, _ = fmt.Fprintf(out, "ERROR: %s\n", sigRefused)
 			}
 
-			if errCount == 0 && warnCount == 0 && len(widenings) == 0 && len(unknown) == 0 && len(inert) == 0 && len(refusals) == 0 {
+			if errCount+warnCount+len(widenings)+len(unknown)+len(inert)+len(refusals) == 0 && sigRefused == "" {
 				_, _ = fmt.Fprintln(out, "OK: config is valid")
 			}
 			if len(unknown) > 0 && !strict {
@@ -338,6 +326,9 @@ Examples:
 			if len(refusals) > 0 {
 				failures = append(failures, fmt.Sprintf("%d error(s) against the baseline", len(refusals)))
 			}
+			if sigRefused != "" {
+				failures = append(failures, sigRefused)
+			}
 			if len(failures) > 0 {
 				return errors.New(strings.Join(failures, " and "))
 			}
@@ -352,10 +343,10 @@ Examples:
 		},
 	}
 	cmd.Flags().StringVar(&baseline, "baseline", "",
-		"Path to the currently-deployed config; report how CONFIG_FILE widens watch scope vs it, fail on a rollback, a reused version or an unbound signature, and warn of a KMS key move trust_manifest_keys doesn't cover")
+		"Path to the currently-deployed config; report how CONFIG_FILE widens watch scope vs it, fail on a rollback or a reused version, and warn of a KMS key move trust_manifest_keys doesn't cover")
 	cmd.Flags().BoolVar(&strict, "strict", false, "Treat unknown keys, warnings and scope-widenings as failures (non-zero exit)")
 	cmd.Flags().StringVar(&publicKey, "public-key", "", "Verify the config's detached signature against this PEM ed25519 public key (fails if invalid)")
-	cmd.Flags().StringVar(&sigPath, "signature", "", "Path to the signature sidecar (default CONFIG_FILE.sig)")
+	cmd.Flags().StringVar(&sigPath, "signature", "", "Path to the signature sidecar, which must exist (default CONFIG_FILE.sig, when it exists); its format is checked with or without --public-key")
 	return cmd
 }
 
@@ -384,6 +375,25 @@ func verifyConfigSignature(raw []byte, configPath, publicKeyPath, sigPath string
 		return fleet.ConfigSignature{}, err
 	}
 	return sig, fleet.VerifyConfigBytes(pub, raw, sig)
+}
+
+// readConfigSidecar parses, for its format, the signature sidecar of the
+// fleet config at configPath: sigPath, which must exist, or, when it is "",
+// configPath's .sig, which need not. #3171 review: validate-config reads it
+// whatever its flags, since every agent refuses one in format 1; only
+// --baseline read it, so a plain validate-config said OK of such a config.
+func readConfigSidecar(configPath, sigPath string) (sig fleet.ConfigSignature, signed bool, err error) {
+	named := sigPath != ""
+	if !named {
+		sigPath = configPath + ".sig"
+	}
+	if sig, signed, err = readSignatureSidecar(sigPath); err != nil {
+		return sig, false, fmt.Errorf("signature: %w", err)
+	}
+	if named && !signed {
+		return sig, false, fmt.Errorf("signature: %s does not exist", sigPath)
+	}
+	return sig, signed, nil
 }
 
 // readSignatureSidecar parses the signature sidecar at path, without
@@ -421,13 +431,12 @@ func baselineReadError(baseline, config string, err error) error {
 // baselineRefusals returns why an agent that adopted the baseline ref would
 // refuse next, as the exact bytes raw signed with sig, apart from a scope
 // widening, which is reported on its own (#1354). These are the checks of
-// refusePulledConfig. The signature formats are compared only when sigsKnown:
-// both configs have a sidecar.
-func baselineRefusals(ref *configReference, next *launch.GhostShipConfig, raw []byte, sig fleet.ConfigSignature, sigsKnown bool) []string {
+// refusePulledConfig, and the agent's refusal of a signature in a format it
+// doesn't accept (#3171), made only when signed: the config has a sidecar.
+func baselineRefusals(ref *configReference, next *launch.GhostShipConfig, raw []byte, sig fleet.ConfigSignature, signed bool) []string {
 	var out []string
-	if sigsKnown && ref.downgradesSignature(sig) {
-		out = append(out, "signature: the config is signed in the old, unbound format, and the baseline's signature is bound: "+
-			"an agent that adopted the baseline refuses it (#1027); re-sign it with `cargoship ghostship sign-config --config-url`")
+	if err := sig.CheckFormat(); signed && err != nil {
+		out = append(out, "signature: "+err.Error())
 	}
 	if ref.rollsBack(next) {
 		out = append(out, fmt.Sprintf("version: version %d is below the baseline's version %d: an agent that adopted the "+

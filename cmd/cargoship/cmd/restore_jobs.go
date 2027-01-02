@@ -1119,7 +1119,6 @@ func requestAgain(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, j
 
 // newRestoreJobsDownloadCmd downloads files from a ready restore job.
 func newRestoreJobsDownloadCmd() *cobra.Command {
-	var cacheGB int64
 	var outputOverride string
 	var existing existingFileFlags // #915
 	var trustPlaintext bool        // #1560
@@ -1184,10 +1183,6 @@ again once the destination can be written, or to another destination with
 					err = fmt.Errorf("%w (and the job couldn't be set back to ready: %v)", err, serr)
 				}
 			}()
-			if err := checkCacheGB(cmd, cacheGB); err != nil { // #1651: before the job is looked up
-				return err
-			}
-
 			if store, err = restore.NewDefaultStore(); err != nil {
 				return err
 			}
@@ -1415,8 +1410,6 @@ again once the destination can be written, or to another destination with
 		},
 	}
 
-	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, cacheGBUsage)
-	deprecateCacheGB(cmd)
 	cmd.Flags().StringVar(&outputOverride, "output", "", "Restore into this directory instead of the one saved with the job")
 	existing.add(cmd)
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)  // #1560

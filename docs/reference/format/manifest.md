@@ -131,11 +131,6 @@ type Manifest struct {
 	// zero; see below.
 	NotBefore time.Time `json:"not_before,omitzero"`
 
-	// RebalanceCheck records that a check of this manifest's balanced files
-	// ran (#1940). Nil on a manifest no check marked, and on every manifest
-	// written before v0.52.0. Omitempty; see below.
-	RebalanceCheck *RebalanceCheck `json:"rebalance_check,omitempty"`
-
 	// Compaction records that dataset prune stored this manifest as the
 	// compaction of its version (since v0.55.0). Nil on any other manifest,
 	// and on a compaction stored before v0.55.0. Omitempty; see below.
@@ -461,7 +456,7 @@ ignores the key. It is not an integrity check of the bytes: `checksum` is.
   an integrity guarantee — do not use it for verification.
 :::
 
-### `rebalanced_from` and `rebalance_check` (since v0.52.0)
+### `rebalanced_from` (since v0.52.0)
 
 `balance --execute` moves files out of the chunks the upload wrote into chunks
 it names `uploads/<id>/shard-<n>/chunk-rebalance-<m>.tar.zst` (`.tar` when
@@ -472,77 +467,22 @@ in a version `dataset prune` compacted, the merged version's chunk the
 compaction named. A later balance keeps it. A copy of an upload read under
 another upload ID re-roots it as it re-roots `s3_key`.
 
-A balance before v0.52.0 recorded nothing. In a compacted version, it could
-read a moved file from another version's chunk and store those bytes as the
-file ([#1930](https://github.com/scttfrdmn/cargoship/issues/1930),
-[#1940](https://github.com/scttfrdmn/cargoship/issues/1940)). So an entry that
-names a `chunk-rebalance-` chunk and records no `rebalanced_from` is one such a
-balance moved, or moved again from where one put it, and only a check against
-its original chunk can vouch for it. A balance since v0.52.0 doesn't record an
-origin for a file it moves out of such a chunk, so the entry stays unrecorded.
+A balance before v0.52.0 recorded nothing. No manifest such a release wrote
+is read since v0.58.0 ([format floor](/reference/format/#format-floor-since-v0-58-0)),
+so the checks and the repair of what such a balance moved are gone
+([#3169](https://github.com/scttfrdmn/cargoship/issues/3169)).
 
-`rebalance_check` marks a manifest whose unrecorded entries were checked:
+The field is additive and omitted when not recorded, so it is not a required
+feature. A release before v0.52.0 that rewrites the manifest (its `balance
+--execute`, or a compaction by its `dataset prune`) drops it.
 
-```go
-type RebalanceCheck struct {
-	CheckedAt        time.Time `json:"checked_at"`        // when the check ran
-	CargoshipVersion string    `json:"cargoship_version"` // the release that ran it
-	Unresolved       []string  `json:"unresolved,omitempty"`
-}
-```
-
-On a manifest a check of its own marked, each such entry was repaired, or found
-to hold its original chunk's bytes (and then records `rebalanced_from`), or is
-listed by path in `unresolved`: no stored chunk holds the file as its entry
-records it, or two do, and the operator accepted it as it is. A version's mark
-vouches only for the manifest it is in, so merging versions drops it. Since
-v0.52.0 a compaction, which stores a merged manifest with the entries of every
-version it merges, checks each version as stored before it merges them: each
-unrecorded entry by the order of its balance and its version's compaction, then
-by its chunk's mark, reading no chunk's data. It marks the merged manifest when
-it keeps at least one unrecorded entry and each one is an entry its version's
-check cleared, or is in a version marked checked. So on a compaction's mark,
-each unrecorded entry was cleared by its version's order or its chunk's mark,
-or came from a version already marked checked. The paths that version's mark
-lists in `unresolved`, of the entries the merge keeps, are listed again.
-Otherwise the merged manifest isn't marked, and `verify --deep` checks its
-unrecorded entries. A check that can't run warns, and the merge isn't marked.
-
-The mark vouches for the unrecorded entries as they are. Any writer that adds
-or changes an unrecorded entry must drop `rebalance_check`.
-
-Both fields are additive and omitted when not recorded, so the format version
-stays `2.3` and neither is a required feature: every release reads the manifest.
-A release before v0.52.0 that rewrites the manifest (its `balance --execute`, or
-a compaction by its `dataset prune`) drops both. That leaves the entries it
-wrote unrecorded and the manifest unmarked, which is what it must be: that
-release may have changed them.
-
-Since v0.52.0 a chunk a balance stores also carries the S3 user metadata
-`cargoship-rebalance: by-key` (the header `x-amz-meta-cargoship-rebalance`)
-when every file the balance moved into it records where its bytes came from:
-its entry records `rebalanced_from` already, or it was moved out of a chunk
-that isn't a balance's. The mark says that the balance read each of those
-files from the chunk the file's entry named
-([#1938](https://github.com/scttfrdmn/cargoship/issues/1938)) and recorded its
-origin. It is on the chunk object, which no compaction rewrites, so it stays
-where a compaction by an earlier release drops `rebalanced_from`. A chunk that
-holds a file moved out of an earlier balance's chunk with no recorded origin
-is stored without it: that file may hold another version's bytes
-([#1930](https://github.com/scttfrdmn/cargoship/issues/1930)), which only the
-content checks can vouch for. The mark is sent with the chunk's PutObject, so
-it needs no permission beyond `s3:PutObject` and no request of its own. An
-upload's own chunks never carry it.
-
-The mark survives a copy in place that is a single CopyObject under the
-default `COPY` metadata directive, such as a change of storage class, and a
-lifecycle transition. A multipart copy keeps it only if the tool copies the
-metadata: AWS CLI v2 does by default, unless `--metadata-directive` is set;
-v1 doesn't. A copy that drops it is safe: the chunk's files then go to the
-content checks, as an older balance's do. On an S3-compatible store, one that
-rejects the header fails the balance before its manifest is written, and the
-new chunks are removed; one that drops it leaves the chunk to the content
-checks.
+From v0.52.0 to v0.57.0 a chunk a balance stored also carried the S3 user
+metadata `cargoship-rebalance: by-key` (the header
+`x-amz-meta-cargoship-rebalance`) when every file the balance moved into it
+recorded its origin, for the check of the files an older balance moved. That
+check is gone, so since v0.58.0 a balance stores no mark, and nothing reads
+one an earlier release stored
+([#3169](https://github.com/scttfrdmn/cargoship/issues/3169)).
 
 ### `compaction` (since v0.55.0)
 
@@ -833,10 +773,7 @@ newest version's statistics, which count its own entries, and since v0.55.0 a
 ([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)). A balance before v0.55.0 counted a merged entry in the shard
 with its shard ID, and none past the shard count. In a compacted version, an
 entry whose key names no upload under the manifest's prefix counts in none
-either: `balance` refuses such a version, and `balance --repair` keeps the
-statistics it records rather than recount them, moving only each file it
-repairs, out of its rebalance chunk's shard and into the shard a recount
-counts it in, if any. So it does in an incremental
+either: `balance` refuses such a version. So it does in an incremental
 version, which can list a file in its ancestor's chunk. Only those list
 another upload's entries, so in an upload, or a full version a sync stored,
 every entry with a key is its own. An entry that has no key (never

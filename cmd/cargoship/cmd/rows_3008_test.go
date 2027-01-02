@@ -51,8 +51,8 @@ func (o objects3008) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...fu
 // started a row of its own: restore's copies left out and its older names
 // kept out (the two the issue's scratch test saw), the paths a backslash
 // was read in, download's --verbose list and dry-run plan, restore jobs
-// list's sources and files, and verify --deep's rows of chunks, files, and
-// files a balance moved. Each is now on one line, escaped, where the output
+// list's sources and files, and verify --deep's rows of chunks and files.
+// Each is now on one line, escaped, where the output
 // is terminal-safe, and as it is to piped stdout, which is data (#2815).
 func TestPrinters_ANewlineInANameStaysInItsRow(t *testing.T) {
 	name := "/src/" + fakeRow2879
@@ -69,14 +69,6 @@ func TestPrinters_ANewlineInANameStaysInItsRow(t *testing.T) {
 		{"a path a backslash was read in", func(w io.Writer) { printSlashed(w, "Restored", []string{name}) }},
 		{"download --verbose's list", func(w io.Writer) {
 			printDownloadList(w, "   ", []manifest.FileEntry{{Path: name, Size: 4}})
-		}},
-		{"verify --deep's files a balance moved", func(w io.Writer) {
-			printMovedRows(w, &manifest.RebalanceCheckResult{
-				Misbalanced:     []manifest.MovedFile{{Path: name, Key: "k", Why: "w"}},
-				Unresolved:      []manifest.MovedFile{{Path: "/a", Key: name, Why: "w"}},
-				OrderUnknown:    []manifest.MovedFile{{Path: name, Key: "k", Why: "w"}},
-				ArchivedBackups: []string{name},
-			}, true)
 		}},
 	}
 	for _, tc := range toWriter {
