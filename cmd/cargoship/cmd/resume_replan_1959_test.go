@@ -194,7 +194,8 @@ func TestNothingToResume_SaysWhatTheSourceHas(t *testing.T) {
 		{3, "records no deletion of the 3 files the source no longer has", ""},
 	} {
 		id := fmt.Sprintf("20261207-gone%d", tc.gone)
-		require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Bucket: "b", Prefix: "p"}))
+		require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Bucket: "b", Prefix: "p",
+			Settings: &resume.UploadSettings{}}))
 		err := nothingToResume("b", "p", id, "20261207-prev", tc.gone)
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "upload "+id+", the upload this run resumes, has nothing left to upload: nothing "+

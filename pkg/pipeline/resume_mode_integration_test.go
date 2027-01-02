@@ -5,7 +5,6 @@ package pipeline
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -135,7 +134,7 @@ func resumeConfig(t *testing.T, base PipelineConfig, uploadID string) *PipelineC
 	require.NoError(t, err, "the interrupted run must have saved its state")
 	cfg := base
 	cfg.ResumeMode, cfg.ResumeUploadID = true, uploadID
-	ApplyUploadSettings(&cfg, st.Settings, io.Discard)
+	ApplyUploadSettings(&cfg, st.Settings)
 	return &cfg
 }
 

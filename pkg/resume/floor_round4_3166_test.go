@@ -70,7 +70,7 @@ func read4(t *testing.T, path string) string {
 func saved4(t *testing.T, dir, id string) (state, snap string) {
 	t.Helper()
 	require.NoError(t, SaveState(&UploadState{UploadID: id, StartTime: time.Now(), TotalFiles: 2, Bucket: "b",
-		Prefix: "p"}))
+		Prefix: "p", Settings: &UploadSettings{}}))
 	require.NoError(t, SaveParentSnapshot(id, &ParentSnapshot{UploadID: "parent", Objects: map[string]string{"k": "e"}}))
 	return filepath.Join(dir, id+StateFileExtension), filepath.Join(dir, id+ParentSnapshotExtension)
 }

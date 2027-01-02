@@ -177,7 +177,7 @@ func TestCreateUpload_ResumeChunkedWithChunkFlags(t *testing.T) {
 				// 2, as for an upload started with adaptive sizes.
 				st, err := resume.LoadState(id)
 				require.NoError(t, err)
-				st.ChunkSizeMB, st.ChunkSizeFixed = 5, true
+				st.ChunkSizeMB = 5
 				require.NoError(t, resume.SaveState(st))
 			}
 			out, err := e.createUploadLoud(t, append([]string{src, "--prefix", prefix, "--resume", "--upload-id", id}, args...)...)

@@ -115,11 +115,6 @@ type syncRunParams struct {
 	// cycle re-uploads the whole source. nil disables the cache entirely.
 	manifestCache       *manifestcache.Store
 	manifestCacheMaxAge time.Duration // 0 = manifestcache.DefaultMaxAge
-	// cacheKeyAsWritten is the source path an agent before v0.52.0 keyed the
-	// watch path's manifest cache entry by, when it isn't sourcePath: the
-	// path as written, for one given relative (#1939). The cycle moves that
-	// entry to its own key (adoptCacheEntryAsWritten). "" otherwise.
-	cacheKeyAsWritten string
 
 	// rootCheck checks that sourcePath is still the directory the ghostship
 	// cycle's check of its watch path found (#2206, rootPin.check), just
@@ -255,7 +250,6 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// (#1978).
 	var chain, listed []*manifest.Manifest
 	var read manifest.ManifestSource
-	adoptErr := adoptCacheEntryAsWritten(p) // #1939
 	prev := resolvePreviousManifest(p, func() (*manifest.Manifest, error) {
 		// #691: the newest manifest lists only ITS OWN increment, so diffing against it
 		// marks everything stored by earlier versions as New and re-uploads the dataset.
@@ -267,16 +261,6 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	})
 	if prev.err != nil {
 		return nil, prev.err
-	}
-	// #1939: an entry that couldn't be moved is the dataset the cycle would
-	// otherwise not continue; one that isn't an entry is only named.
-	if adoptErr != nil && prev.newDataset != "" && !errors.Is(adoptErr, manifestcache.ErrNotAnEntry) {
-		return nil, fmt.Errorf("%w. Without it this cycle would start a new dataset, as this writer can't read its "+
-			"manifests, so it is refused until the entry can be moved. Make %s writable by the agent's user",
-			adoptErr, p.manifestCache.Dir())
-	}
-	if adoptErr != nil {
-		prev.note = joinWarnings(prev.note, adoptErr.Error())
 	}
 	// #1952: the version the last cycle couldn't confirm it stored, when it
 	// recorded one, is looked for before the cycle builds on the cache.
@@ -4716,31 +4700,22 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 // refused, before it uploads or writes anything. --force too, which reads
 // the last scan, and writes over the other two.
 //
-// Round 3: the entry too, and the entry an agent before v0.52.0 kept under
-// the watch path as written (p.cacheKeyAsWritten), which the cycle would
-// move (adoptCacheEntryAsWritten). The entry was refused only where S3
-// denied the cycle its manifests, and the cache stood in for them
-// (refusedCacheEntry); on any other cycle, --force too, the cycle stored a
-// version and wrote its entry over the refused one, and exited 0. The
-// entry it would move it moved first, rewritten, and then refused it, under
-// the key it had moved it to.
+// Round 3: the entry too. It was refused only where S3 denied the cycle its
+// manifests, and the cache stood in for them (refusedCacheEntry); on any
+// other cycle, --force too, the cycle stored a version and wrote its entry
+// over the refused one, and exited 0. #3170: an entry of a newer schema is
+// a later release's too, refused here, and never written over.
 func refusedCacheRecords(p syncRunParams) error {
 	if p.manifestCache == nil {
 		return nil
 	}
 	k := cacheKeyFor(p)
 	_, entry := p.manifestCache.LoadIdentity(k)
-	var asWritten error
-	if p.cacheKeyAsWritten != "" {
-		from := k
-		from.SourcePath = p.cacheKeyAsWritten
-		_, asWritten = p.manifestCache.LoadIdentity(from)
-	}
 	_, _, _, pending := p.manifestCache.LoadPending(k)
 	_, _, scan := p.manifestCache.LoadLastScan(k)
 	_, rewrites := p.manifestCache.LoadRewrites(k)
 	var refused []error
-	for _, err := range []error{entry, asWritten, pending, scan, rewrites} {
+	for _, err := range []error{entry, pending, scan, rewrites} {
 		if floor.Refused(err) {
 			refused = append(refused, err)
 		}
@@ -4816,17 +4791,14 @@ func belowUploadsStep(p syncRunParams) string {
 // expired entry too new. #3166: one the format floor refuses, as a release
 // before v0.58.0 wrote it, or a later release, is cacheFloorRefusal's,
 // whose way on from a later release's is to upgrade (#3166 review round 3:
-// it was #1582's, which says to remove it). refusedCacheRecords refuses
-// such an entry first. nil when none does, and the full sync goes on.
+// it was #1582's, which says to remove it). #3170: so is one of a newer
+// schema, the last that was #1582's alone (manifestcache's newerSchema).
+// refusedCacheRecords refuses such an entry first. nil when none does, and
+// the full sync goes on.
 func refusedCacheEntry(p syncRunParams, errs ...error) error {
 	for _, e := range errs {
 		if floor.Refused(e) {
 			return cacheFloorRefusal(p, e)
-		}
-	}
-	for _, e := range errs {
-		if errors.Is(e, manifestcache.ErrWrittenByNewerCargoship) {
-			return newerCacheEntryError(p, e)
 		}
 	}
 	return nil
@@ -5459,17 +5431,6 @@ func noManifestThere(err error) bool {
 	return err != nil && errors.Unwrap(err) == nil
 }
 
-// newerCacheEntryError is the refusal of a sync whose only record of its
-// dataset, its manifest cache entry, a newer cargoship wrote (#1582). #1784:
-// the way to start a new dataset on purpose is to remove the entry; a
-// `cargoship sync --force` left the cycles on it.
-func newerCacheEntryError(p syncRunParams, err error) error {
-	return fmt.Errorf("can't use the manifest cache entry for s3://%s/%s: %w. This writer can't read S3, so "+
-		"the entry is its only record of the dataset; a full sync would start a new dataset beside it, so "+
-		"this sync is refused. Run the cargoship that wrote the entry, or, to start that new dataset on purpose, %s",
-		p.bucket, p.prefix, err, removeCacheEntry(p))
-}
-
 // isAccessDenied reports whether err is S3 refusing the request: what a
 // write-only identity gets for a List or a Get. A KMS denial on an SSE-KMS object
 // also comes back from S3 as AccessDenied.
@@ -5533,32 +5494,6 @@ func cacheKeyFor(p syncRunParams) manifestcache.Key {
 		SourcePath: p.sourcePath,
 		WriterID:   p.writerID,
 	}
-}
-
-// adoptCacheEntryAsWritten moves the manifest cache entry an agent before
-// v0.52.0 kept of the watch path, keyed by the path as written
-// (p.cacheKeyAsWritten), to the key of the absolute path the cycle backs up
-// (#1939). That agent, run from this working directory, would have found it,
-// as a writer that reads its manifests finds the dataset in S3 by the root
-// they record made absolute from here. A file there that isn't an entry is
-// left, and the error wraps manifestcache.ErrNotAnEntry.
-//
-// #3166 review round 3: not while a record of the cache is one the format
-// floor refuses, that entry included, which resolvePreviousManifest then
-// refuses the cycle for (refusedCacheRecords); and Adopt refuses an entry
-// the floor refuses, and leaves it as it is.
-func adoptCacheEntryAsWritten(p syncRunParams) error {
-	if p.manifestCache == nil || p.cacheKeyAsWritten == "" || refusedCacheRecords(p) != nil {
-		return nil
-	}
-	from := cacheKeyFor(p)
-	from.SourcePath = p.cacheKeyAsWritten
-	if _, err := p.manifestCache.Adopt(from, cacheKeyFor(p)); err != nil {
-		return fmt.Errorf("could not move the manifest cache entry of watch path %s, which an agent before v0.52.0 "+
-			"keyed by the path as written, to the key of %s, the path it backs up now (#1939): %w",
-			p.cacheKeyAsWritten, p.sourcePath, err)
-	}
-	return nil
 }
 
 // newDatasetWarning says, for the heartbeat, that a cycle of a writer that

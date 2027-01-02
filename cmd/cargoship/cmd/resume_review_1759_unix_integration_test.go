@@ -108,10 +108,11 @@ func syncCycleState(t *testing.T, e *uploadEmulator, v twoVersions, set func(*pi
 // cycleKinds1759 are the cycles a resume tells apart (#1759 review rounds 2
 // and 3), as each command's pipeline records them: `cargoship sync`'s and a
 // ghostship agent's, both with no deletions, so the record alone tells them
-// from an upload's; and one saved before the cycle was recorded, which only
-// its deletions tell from an upload's, and not from each other. started is
-// what the warning that there is no snapshot says, remedy what a refusal
-// says to do, and not what it mustn't say.
+// from an upload's. #3170: a state saved before the cycle was recorded, which
+// only its deletions told from an upload's, and not from each other, is
+// refused (resume.LoadState). started is what the warning that there is no
+// snapshot says, remedy what a refusal says to do, and not what it mustn't
+// say.
 var cycleKinds1759 = []struct {
 	name                 string
 	set                  func(*pipeline.PipelineConfig)
@@ -126,9 +127,6 @@ var cycleKinds1759 = []struct {
 		cfg.SyncCycle, cfg.DeletedPaths = g.SyncCycle, nil
 	}, "started by a `cargoship ghostship run` cycle, records no snapshot of the version it builds on",
 		"`cargoship ghostship run`", "Run the same `cargoship sync` again"},
-	{"saved before the cycle was recorded", nil,
-		"started by `cargoship sync` or a `cargoship ghostship run` cycle, records no snapshot of the version it builds on",
-		"`cargoship ghostship run`", ""},
 }
 
 // TestResume_ASyncCycle pins #1759's review, item 4: `cargoship resume` of an
@@ -138,8 +136,7 @@ var cycleKinds1759 = []struct {
 // --incremental`, which records none of the files the sync found deleted, so
 // a restore would bring them back. It names the sync now, and the way on:
 // the same sync, run again. Round 3, item 4: a ghostship agent's cycle was
-// told to run `cargoship sync`; it names the agent now, and a state that
-// can't tell the two apart names both.
+// told to run `cargoship sync`; it names the agent now.
 func TestResume_ASyncCycle(t *testing.T) {
 	for i, k := range cycleKinds1759 {
 		t.Run(k.name+"/a parent that is there", func(t *testing.T) {

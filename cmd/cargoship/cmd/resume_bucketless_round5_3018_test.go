@@ -36,7 +36,7 @@ func TestResume_AStateThatNamesNoBucketIsRefusedBeforeItsGate(t *testing.T) {
 	ranBudgetHold(io.Discard, left, storedRun, "s3://bucket/p")
 	endBudgetHold(io.Discard, left)
 	require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: "upload-9", StartTime: time.Now(), LastSave: time.Now(),
-		SourceDir: t.TempDir(), Region: "us-east-1", StorageClass: "STANDARD"}))
+		SourceDir: t.TempDir(), Region: "us-east-1", StorageClass: "STANDARD", Settings: &resume.UploadSettings{}}))
 
 	out, err := runRootAll(t, "resume", "upload-9")
 	require.Error(t, err)

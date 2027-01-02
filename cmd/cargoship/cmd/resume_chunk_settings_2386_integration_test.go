@@ -5,7 +5,6 @@ package cmd
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -104,26 +103,5 @@ func TestUploadResume_KeepsTheUploadsChunkSettings(t *testing.T) {
 		for _, c := range m.Chunks {
 			assert.LessOrEqual(t, len(c.Frames), 1, "an upload started at 16 MiB frames stays at them: %s", c.S3Key)
 		}
-	})
-
-	t.Run("a recorded frame size below the minimum", func(t *testing.T) {
-		// #2100: a resume frames such an upload at the default, so
-		// --frame-size 16MiB asks for what it does, and another size is
-		// refused before #2100's warning is said.
-		e := newUploadEmulator(t)
-		src, _ := tinySource2100(t)
-		prefix, id, _ := interruptedAt16Bytes2100(t, e, src)
-
-		out, err := e.upload(t, src, prefix, "--resume", "--frame-size", "1MiB")
-		require.ErrorIs(t, err, ErrUsage, out)
-		assert.Contains(t, err.Error(), "upload "+id+" was started with a frame size of 16 bytes, below the 64 KiB "+
-			"minimum, so a resume frames at 16 MiB, and --frame-size 1048576 (1.0 MiB) would frame the rest of its "+
-			"chunks unlike those it stored; resume it without --frame-size, or with --frame-size 16777216 (16 MiB),")
-		assert.NotContains(t, out, frameWarning2100, "a refused resume frames nothing")
-
-		out, err = e.upload(t, src, prefix, "--resume", "--frame-size", "16MiB")
-		require.NoError(t, err, out)
-		assert.Equal(t, 1, strings.Count(out, "upload "+id+"'s state "+frameWarning2100),
-			"one warning names the upload and both sizes:\n%s", out)
 	})
 }

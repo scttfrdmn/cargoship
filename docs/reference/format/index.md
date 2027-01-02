@@ -162,7 +162,7 @@ kind's way on is in the table below.
 | An encrypted manifest's envelope | `binding_version` 1 or later (identity binding, [#1426](https://github.com/scttfrdmn/cargoship/issues/1426)) | Before it is decrypted. The way on is a manifest's |
 | Resume state, the parent snapshot beside it | `"format_floor": "v0.58"` | `resume`, an upload that resumes, and `resume list` and `resume clean` (but `clean <id>`, which removes it), which list or clean the rest first, and a `resume clean` that reads it again under the upload's lock. Each names the state file. `upload` and `create`, which pass over it, warn of it. The way on: `cargoship resume clean <id>` removes it |
 | A restore job | `"format_floor": "v0.58"` | `restore jobs`, and a restore that continues a job. The way on: finish its restore with that release's signed binary, or remove the file |
-| The manifest cache: an entry, a pending version, a last scan, a rewrites record | `"format_floor": "v0.58"` | Every sync cycle, `--force` too, before it uploads or writes anything, the entry an agent before v0.52.0 kept under the watch path as written included, which the cycle no longer moves. For one a later release wrote, upgrade cargoship: until then it refuses every cycle, `--force` too. Then move each file the refusal names as written by a release before v0.58.0 out of the cache directory. If the prefix still holds uploads a release before v0.58.0 stored, remove each with that release's `cargoship delete` too, after restoring what you need from it with that release: a cycle that may list the manifests there is refused while one can't be read, and a `--force` while the floor refuses one. Then run the `cargoship sync --force` the refusal gives |
+| The manifest cache: an entry, a pending version, a last scan, a rewrites record | `"format_floor": "v0.58"` | Every sync cycle, `--force` too, before it uploads or writes anything. For one a later release wrote, upgrade cargoship: until then it refuses every cycle, `--force` too. Then move each file the refusal names as written by a release before v0.58.0 out of the cache directory. If the prefix still holds uploads a release before v0.58.0 stored, remove each with that release's `cargoship delete` too, after restoring what you need from it with that release: a cycle that may list the manifests there is refused while one can't be read, and a `--force` while the floor refuses one. Then run the `cargoship sync --force` the refusal gives |
 | A fleet heartbeat (`writers/<id>/status.json`) | `"format_floor": "v0.58"` | `fleet status`, `fleet monitor` and its alert, and the dashboard's Fleet view. `delete`'s live-writer check, which only warns, warns of it. Each names the heartbeat, with the way on: upgrade the writer's agent, or, for a later release's, cargoship. The Fleet view names five, by writer ID, and counts the rest, which `fleet status` names |
 | A config file (`.cargoship.yaml`) and a fleet config | the top-level line `format_floor: v0.58` | Every command that reads it. A config file that sets no key, as an empty one, needs none. The way on: add the line to it, a fleet config file given to `ghostship validate-config`, `sign-config` or `run --config` included. The signed config an agent pulls needs the line added, then to be signed again with `ghostship sign-config`, and published |
 | The fleet config an agent last adopted, saved in its baseline (`~/.cargoship/fleet-baseline/`) | the config's `format_floor: v0.58` | `ghostship run`, which names the baseline file: remove it, and the next pull adopts the signed config as a first adoption, with no rollback check against the removed one. `ghostship validate-config --baseline FILE` too: add the line to that local copy |
@@ -209,6 +209,29 @@ as a feature it doesn't know, so the refusal is loud both ways. A minor bump to
 2.4 would be read by those releases as compatible. A release before v0.51.0
 knows neither `required_features` nor a reason to refuse a later 2.x minor, so
 no marker would stop it: don't read data of v0.58.0 or later with one.
+
+### Local state: one schema (since v0.58.0)
+
+Local state has one schema, the one v0.58.0 writes
+([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)). A field every
+release since then writes is required, and a missing one isn't read as an
+older release's default. Each refusal exits 1, names the file and the
+field, deletes and writes over nothing, and gives the way on once.
+
+| What | Required | The way on |
+|------|----------|------------|
+| Resume state | `settings`. In it, `cycle`, when there, is `sync` or `ghostship`; a state that records `deleted_paths` records `cycle`; one that records `previous_upload_id` records `cycle` or `allow_mixed_roots`; `frame_size` is `0` or at least 64 KiB. `chunk_size_mb` is the fixed chunk size, `0` for adaptive | `cargoship resume clean <id>` removes it |
+| Parent snapshot | A final manifest it holds with no ETag is in `unlisted` | `cargoship resume clean <id>` removes it with its state |
+| Restore job | `upload_id`, with `prefix`, the upload's location; and an absolute `output_dir` | Run the restore again, which saves a new job, then remove the file |
+
+The manifest cache is a cache. An entry of an older `schema_version`, as
+a later release that raises it finds one v0.58.0 wrote, is a miss: the
+cycle reads its dataset from S3 again, and the next save writes over it. A
+writer that can't read its manifests then starts a new dataset of the
+watch path. The pending version recorded beside the entry is kept. An
+entry of a newer `schema_version` is a later release's, refused as a later
+release's floor is, and no writer of the cache writes over it: upgrade
+cargoship to read it.
 
 ### Optional blocks
 

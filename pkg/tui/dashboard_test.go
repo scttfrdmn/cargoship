@@ -89,7 +89,8 @@ func TestDashboard_CountsTheStatesItCantRead(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	if err := resume.SaveState(&resume.UploadState{UploadID: "dash-1906-good", Bucket: "b", StartTime: time.Now()}); err != nil {
+	if err := resume.SaveState(&resume.UploadState{UploadID: "dash-1906-good", Bucket: "b", StartTime: time.Now(),
+		Settings: &resume.UploadSettings{}}); err != nil {
 		t.Fatal(err)
 	}
 	dir, err := resume.GetStateDir()
@@ -126,7 +127,8 @@ func TestDashboard_LabelsTheStatesTheFloorRefusedByTheFloor(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	if err := resume.SaveState(&resume.UploadState{UploadID: "dash-3166-good", Bucket: "b", StartTime: time.Now()}); err != nil {
+	if err := resume.SaveState(&resume.UploadState{UploadID: "dash-3166-good", Bucket: "b", StartTime: time.Now(),
+		Settings: &resume.UploadSettings{}}); err != nil {
 		t.Fatal(err)
 	}
 	dir, err := resume.GetStateDir()

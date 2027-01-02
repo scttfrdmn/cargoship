@@ -102,11 +102,12 @@ func TestResumes_TheDeletionsWorkedOutAgainAreRecorded(t *testing.T) {
 
 // TestResumes_AStateFromBeforeKeepsItsDeletions pins tracksDeletes' rule
 // (#1959 review rounds 2 and 3). A state saved before v0.52.0 records no
-// TrackDeletes, and no cycle. One that records deletions is a sync's that
-// tracks them, and a resume works them out again as for one that says so.
-// Taken as a sync's that doesn't, it worked out none, and since the
-// deletions worked out again replace the partial manifest's, a restore
-// brought the deleted file back.
+// TrackDeletes. One that records deletions is a sync's that tracks them, and
+// a resume works them out again as for one that says so. Taken as a sync's
+// that doesn't, it worked out none, and since the deletions worked out again
+// replace the partial manifest's, a restore brought the deleted file back.
+// #3170: such a state recorded no cycle either, which resume.LoadState now
+// refuses, so this one records its cycle and no TrackDeletes.
 func TestResumes_AStateFromBeforeKeepsItsDeletions(t *testing.T) {
 	const name = "f2500.dat" // unchanged since the first version
 	for _, rc := range replanResumes {
@@ -114,7 +115,7 @@ func TestResumes_AStateFromBeforeKeepsItsDeletions(t *testing.T) {
 			e := newUploadEmulator(t)
 			prefix := fmt.Sprintf("resume-legacy-1959-%d", time.Now().UnixNano())
 			src, id, _ := interruptedTrackedSync(t, e, prefix, name, func(cfg *pipeline.PipelineConfig) {
-				cfg.TrackDeletes, cfg.SyncCycle = nil, ""
+				cfg.TrackDeletes = nil
 			})
 			st, err := resume.LoadState(id)
 			require.NoError(t, err)
@@ -205,6 +206,8 @@ func loseOverTheCap(t *testing.T, src string) {
 //
 // Approval nit: a state saved before v0.52.0 records no cap, so the default
 // applies, and the refusal says so: the sync may have run with another cap.
+// #3170: such a state recorded no cycle either, which resume.LoadState now
+// refuses, so this one records its cycle and no TrackDeletes.
 func TestResumes_DeletionsOverTheCapAreRefused(t *testing.T) {
 	againBy := map[string]func(id string) string{
 		"cargoship resume":       func(id string) string { return "`cargoship resume " + id + "`" },
@@ -219,9 +222,9 @@ func TestResumes_DeletionsOverTheCapAreRefused(t *testing.T) {
 		}{
 			{"the default cap", "", nil, "(54%, over the 50% cap the sync ran with)", "over the default", "`cargoship sync`"},
 			{"a state saved before v0.52.0", "f2500.dat", func(cfg *pipeline.PipelineConfig) {
-				cfg.TrackDeletes, cfg.SyncCycle = nil, ""
+				cfg.TrackDeletes = nil
 			}, "(54%, over the default 50% cap; a resume state saved before v0.52.0 doesn't record the cap the sync " +
-				"ran with)", "over the 50% cap the sync ran with", "`cargoship sync` or a `cargoship ghostship run` cycle"},
+				"ran with)", "over the 50% cap the sync ran with", "`cargoship sync`"},
 		} {
 			t.Run(rc.name+", "+sc.name, func(t *testing.T) {
 				require.Contains(t, againBy, rc.name)

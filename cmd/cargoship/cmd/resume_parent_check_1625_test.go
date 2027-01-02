@@ -123,9 +123,12 @@ func TestCleanCompletedStates_RemovesOrphanedSnapshots(t *testing.T) {
 
 // TestCycleOf pins #1625's review: a cycle's state is told from an upload's,
 // by the command the cycle records (round 3: a ghostship agent's from
-// `cargoship sync`'s), or, saved before that, by the deletions only a cycle
-// records, which can't tell the two commands apart. A resume of one is told
-// to run that command's next cycle, not to upload with --incremental.
+// `cargoship sync`'s). A resume of one is told to run that command's next
+// cycle, not to upload with --incremental. #3170: by that alone. A state
+// that records deletions and no cycle is refused (resume.LoadState), and a
+// full version of a dataset that records no cycle is an upload's, as
+// `upload --incremental` writes one past a HEAD it can't build on; it was
+// taken for a cycle's saved before v0.52.0.
 func TestCycleOf(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -135,16 +138,12 @@ func TestCycleOf(t *testing.T) {
 		{"no settings", nil, ""},
 		{"an upload --incremental", &resume.UploadSettings{PreviousUploadID: "p", AllowMixedRoots: new(bool)}, ""},
 		{"an upload that builds on no version", &resume.UploadSettings{}, ""},
-		// #1848 item 1: an upload's or a cycle's, which a state of then doesn't say.
-		{"a state saved before v0.52.0 with no deletions", &resume.UploadSettings{PreviousUploadID: "p"}, cycleUnrecorded},
 		{"a sync cycle", &resume.UploadSettings{PreviousUploadID: "p", Cycle: resume.CycleSync}, resume.CycleSync},
 		{"a ghostship cycle", &resume.UploadSettings{PreviousUploadID: "p", Cycle: resume.CycleGhostship}, resume.CycleGhostship},
-		{"a cycle saved before the cycle was recorded", &resume.UploadSettings{DeletedPaths: []string{"d"}}, cycleUnknown},
-		// #1910 review round 2: a full version of a dataset, which only a
-		// cycle saved before v0.52.0 (`sync --force`, or a ghostship full
-		// re-upload): an upload numbers a version only on a parent.
-		{"a full version of a dataset saved before v0.52.0",
-			&resume.UploadSettings{DatasetID: "d", VersionOrdinal: 3}, cycleUnknown},
+		{"a full version of a dataset, an upload's",
+			&resume.UploadSettings{DatasetID: "d", VersionOrdinal: 3}, ""},
+		{"a cycle's full version of a dataset",
+			&resume.UploadSettings{DatasetID: "d", VersionOrdinal: 3, Cycle: resume.CycleSync}, resume.CycleSync},
 		{"the first version of a dataset", &resume.UploadSettings{DatasetID: "d", VersionOrdinal: 1}, ""},
 		{"a full version with no dataset", &resume.UploadSettings{VersionOrdinal: 3}, ""},
 	} {
@@ -156,7 +155,6 @@ func TestCycleOf(t *testing.T) {
 	for _, tc := range []struct{ cycle, want, not string }{
 		{resume.CycleSync, "Run the same `cargoship sync` again", "ghostship"},
 		{resume.CycleGhostship, "Let the `cargoship ghostship run` agent run its next cycle", "Run the same `cargoship sync`"},
-		{cycleUnknown, "Run the same `cargoship sync` again, or, for a `cargoship ghostship run` agent's cycle", ""},
 		{"", "`cargoship upload --incremental`", "cycle"},
 	} {
 		msg := (&versionTakenError{uploadID: "u", ordinal: 3, taken: taken, cycle: tc.cycle}).Error()

@@ -17,7 +17,8 @@ import (
 // snapshot's removal is now a warning.
 func TestDeleteState_ASnapshotThatCantBeRemoved(t *testing.T) {
 	const id = "20261205-snapshot-stuck"
-	require.NoError(t, SaveState(&UploadState{UploadID: id, SourceDir: "/src", Bucket: "b", StartTime: time.Now()}))
+	require.NoError(t, SaveState(&UploadState{UploadID: id, SourceDir: "/src", Bucket: "b", StartTime: time.Now(),
+		Settings: &UploadSettings{}}))
 	dir, err := GetStateDir()
 	require.NoError(t, err)
 	path, err := parentSnapshotPath(dir, id)
@@ -47,7 +48,8 @@ func TestCleanupOldStates_RemovesOrphanedSnapshots(t *testing.T) {
 		require.NoError(t, SaveParentSnapshot(id, snap))
 		t.Cleanup(func() { _ = DeleteState(id) })
 	}
-	require.NoError(t, SaveState(&UploadState{UploadID: owned, SourceDir: "/src", Bucket: "b", StartTime: time.Now()}))
+	require.NoError(t, SaveState(&UploadState{UploadID: owned, SourceDir: "/src", Bucket: "b", StartTime: time.Now(),
+		Settings: &UploadSettings{}}))
 	for _, id := range []string{orphan, owned} {
 		path, err := parentSnapshotPath(dir, id)
 		require.NoError(t, err)

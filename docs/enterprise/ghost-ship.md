@@ -2194,8 +2194,9 @@ docker compose run --rm --entrypoint vi ghostship /home/cargoship/.cargoship/gho
 docker compose start ghostship
 ```
 
-A cycle state saved before v0.52.0 records no cycle, so the agent leaves it alone;
-`cargoship resume clean <upload-id>` removes it. Before v0.52.0 the states piled up until
+A state the agent can't read or use, such as one that records a version it builds on and
+no cycle, is logged at WARN once a cycle, naming its file and the field, and left alone;
+`cargoship resume clean <upload-id>` removes it ([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)). Before v0.52.0 the states piled up until
 someone ran `cargoship resume clean`, and `fleet status` didn't show what the failed cycles
 had left.
 

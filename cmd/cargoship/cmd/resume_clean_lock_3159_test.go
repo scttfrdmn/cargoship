@@ -27,7 +27,8 @@ func lockFile3159(t *testing.T, id string) string {
 // first run started at started.
 func saveState3159(t *testing.T, id string, done bool, started time.Time) {
 	t.Helper()
-	s := &resume.UploadState{UploadID: id, Bucket: "b", Prefix: "p", StartTime: started, TotalFiles: 1}
+	s := &resume.UploadState{UploadID: id, Bucket: "b", Prefix: "p", StartTime: started, TotalFiles: 1,
+		Settings: &resume.UploadSettings{}}
 	if done {
 		s.CompletedFiles, s.Completed = 1, true
 	}

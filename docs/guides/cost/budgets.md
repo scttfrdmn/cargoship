@@ -991,9 +991,8 @@ Where the projection errs:
   that need one), its padding to 512 bytes and a chunk's end blocks: 2.6 to
   3.1 KiB a file with a source path of up to 256 bytes, more for a longer
   one; and zstd's headers, about 0.04% of the size at the smallest
-  `--frame-size`, 64 KiB, which a resume cuts too: a state that records a
-  smaller one frames at the default
-  ([#2100](https://github.com/scttfrdmn/cargoship/issues/2100)). That errs high: for data
+  `--frame-size`, 64 KiB, which a resume holds to too: a state that records a
+  smaller one is refused ([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)). That errs high: for data
   that compresses, and for many tiny files, whose headers zstd mostly
   compresses away. A resume counts each file left, by its state or, if its
   source has grown since, by a scan of what the resumed run uploads, with the

@@ -51,7 +51,7 @@ func TestMarkRefused(t *testing.T) {
 // Enter. It isn't offered, as recent and as far along as it is.
 func TestShouldPromptForResume_NotForARefusedState(t *testing.T) {
 	st := &UploadState{UploadID: "prompt-2060", StartTime: time.Now().Add(-time.Hour), TotalFiles: 100,
-		CompletedFiles: 50, TotalBytes: 1 << 20, CompletedBytes: 1 << 19}
+		CompletedFiles: 50, TotalBytes: 1 << 20, CompletedBytes: 1 << 19, Settings: &UploadSettings{}}
 	if !ShouldPromptForResume(st) {
 		t.Fatal("the unmarked state isn't offered; the pin would prove nothing")
 	}

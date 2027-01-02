@@ -59,7 +59,8 @@ func TestRefuseCompletedResume_MarksOnlyAStoredManifest(t *testing.T) {
 		{"not found, then stored", []error{notFound, nil}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			state := &resume.UploadState{UploadID: "20261206-head1756", Bucket: "b", Prefix: "p", SourceDir: t.TempDir()}
+			state := &resume.UploadState{UploadID: "20261206-head1756", Bucket: "b", Prefix: "p",
+				SourceDir: t.TempDir(), Settings: &resume.UploadSettings{}}
 			require.NoError(t, resume.SaveState(state))
 			t.Cleanup(func() { _ = resume.DeleteState(state.UploadID) })
 

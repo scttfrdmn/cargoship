@@ -162,9 +162,7 @@ func resumeShardCount(st *resume.UploadState, flag int, name, restart string) (i
 // (#1492), as `cargoship resume` applies it. A resume finds the chunks the
 // upload stored by packing its files as the upload did, so `create upload
 // --resume` and `upload --resume`, which sized them adaptively, matched none,
-// and stored every file again. A state saved before v0.51.0 records create
-// upload's --chunk-size-mb, which nothing applied (ChunkSizeFixed), so its
-// upload was adaptive.
+// and stored every file again.
 //
 // flag is create upload's --chunk-size-mb, 0 for adaptive, and flagSet
 // whether it was passed (upload has none): one that names another size exits
@@ -177,14 +175,10 @@ func resumeChunkSize(st *resume.UploadState, flag int, flagSet, recorded bool, r
 		return flag, nil
 	}
 	started, was, keep := 0, "adaptive chunk sizes", ""
-	switch {
-	case st.ChunkSizeFixed:
+	if st.ChunkSizeMB > 0 {
 		started = st.ChunkSizeMB
 		was = fmt.Sprintf("--chunk-size-mb %d", started)
 		keep = ", or with " + was
-	case st.ChunkSizeMB > 0:
-		// #1975 review: one it was started with, which wasn't applied.
-		was += " (before v0.51.0, --chunk-size-mb wasn't applied)"
 	}
 	if flagSet && flag != started {
 		return 0, fmt.Errorf("%w: upload %s was started with %s, and --chunk-size-mb is %d; resume it without "+

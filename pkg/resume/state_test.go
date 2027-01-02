@@ -26,6 +26,7 @@ func TestSaveAndLoadState(t *testing.T) {
 		CompletedBytes: 500000,
 		ShardCount:     8,
 		Shards:         make([]ShardState, 8),
+		Settings:       &UploadSettings{},
 	}
 
 	// Initialize shard states
@@ -85,11 +86,13 @@ func TestListStates(t *testing.T) {
 			UploadID:  "test-1",
 			StartTime: time.Now().Add(-2 * time.Hour),
 			Bucket:    "bucket-1",
+			Settings:  &UploadSettings{},
 		},
 		{
 			UploadID:  "test-2",
 			StartTime: time.Now().Add(-1 * time.Hour),
 			Bucket:    "bucket-2",
+			Settings:  &UploadSettings{},
 		},
 	}
 
@@ -129,6 +132,7 @@ func TestStateProgress(t *testing.T) {
 	state := &UploadState{
 		TotalBytes:     1000,
 		CompletedBytes: 450,
+		Settings:       &UploadSettings{},
 	}
 
 	progress := state.Progress()
@@ -170,6 +174,7 @@ func TestStateIsComplete(t *testing.T) {
 				TotalFiles:     tt.totalFiles,
 				CompletedFiles: tt.completedFiles,
 				Completed:      tt.completed,
+				Settings:       &UploadSettings{},
 			}
 			if got := state.IsComplete(); got != tt.want {
 				t.Errorf("IsComplete() = %v, want %v", got, tt.want)
@@ -186,7 +191,8 @@ func TestStateIsComplete(t *testing.T) {
 func TestMarkCompleted(t *testing.T) {
 	now := time.Now()
 	for _, id := range []string{"mark-done", "mark-open"} {
-		if err := SaveState(&UploadState{UploadID: id, StartTime: now, TotalFiles: 2, CompletedFiles: 2}); err != nil {
+		if err := SaveState(&UploadState{UploadID: id, StartTime: now, TotalFiles: 2, CompletedFiles: 2,
+			Settings: &UploadSettings{}}); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = DeleteState(id) })
@@ -219,6 +225,7 @@ func TestCleanupOldStates(t *testing.T) {
 		StartTime: time.Now().Add(-2 * time.Hour),
 		LastSave:  time.Now(),
 		Bucket:    "test-bucket",
+		Settings:  &UploadSettings{},
 	}
 
 	// Create a recent state
@@ -227,6 +234,7 @@ func TestCleanupOldStates(t *testing.T) {
 		StartTime: time.Now().Add(-30 * time.Minute),
 		LastSave:  time.Now(),
 		Bucket:    "test-bucket",
+		Settings:  &UploadSettings{},
 	}
 
 	// Save both states
@@ -273,6 +281,7 @@ func TestFindStateBySource(t *testing.T) {
 		SourceDir: "/test/source/data",
 		Bucket:    "test-bucket",
 		Prefix:    "test/prefix",
+		Settings:  &UploadSettings{},
 	}
 
 	// Save state
@@ -314,6 +323,7 @@ func TestStateFileAtomicWrite(t *testing.T) {
 		StartTime: time.Now(),
 		LastSave:  time.Now(),
 		Bucket:    "test-bucket",
+		Settings:  &UploadSettings{},
 	}
 
 	// Save state
@@ -342,7 +352,7 @@ func TestStateFileAtomicWrite(t *testing.T) {
 func TestUploadState_Age(t *testing.T) {
 	now := time.Now()
 	state := &UploadState{
-		StartTime: now.Add(-1 * time.Hour), // Started 1 hour ago
+		StartTime: now.Add(-1 * time.Hour), // Started 1 hour ago, Settings: &UploadSettings{}
 	}
 
 	age := state.Age()
@@ -360,7 +370,7 @@ func TestUploadState_Age(t *testing.T) {
 func TestUploadState_TimeSinceLastSave(t *testing.T) {
 	now := time.Now()
 	state := &UploadState{
-		LastSave: now.Add(-30 * time.Minute), // Saved 30 minutes ago
+		LastSave: now.Add(-30 * time.Minute), // Saved 30 minutes ago, Settings: &UploadSettings{}
 	}
 
 	timeSince := state.TimeSinceLastSave()
@@ -389,6 +399,7 @@ func TestStateExists(t *testing.T) {
 		SourceDir: "/test",
 		Bucket:    "test-bucket",
 		Prefix:    "test-prefix",
+		Settings:  &UploadSettings{},
 	}
 
 	// Save the state

@@ -2,49 +2,39 @@ package cmd
 
 import (
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/scttfrdmn/cargoship/pkg/restore"
 )
 
 // TestJobOutputDir pins #917: the download never resolves a relative directory
-// against the current one.
+// against the current one. #3170: a job's own is absolute (the store refuses
+// one that isn't), and --output is made so.
 func TestJobOutputDir(t *testing.T) {
 	abs := filepath.Join(t.TempDir(), "out")
 	if got, err := jobOutputDir(&restore.Job{ID: "j", OutputDir: abs}, ""); err != nil || got != abs {
 		t.Errorf("saved absolute dir: got %q, %v", got, err)
 	}
-	_, err := jobOutputDir(&restore.Job{ID: "j", OutputDir: "out"}, "")
-	if err == nil || !strings.Contains(err.Error(), "--output") {
-		t.Errorf("a legacy relative dir must be refused with a --output hint: %v", err)
-	}
-	got, err := jobOutputDir(&restore.Job{ID: "j", OutputDir: "out"}, "here")
+	got, err := jobOutputDir(&restore.Job{ID: "j", OutputDir: abs}, "here")
 	if err != nil || !filepath.IsAbs(got) || filepath.Base(got) != "here" {
 		t.Errorf("--output must be made absolute: %q, %v", got, err)
 	}
 }
 
+// TestJobUploadLocation pins #917: a job's download reads the upload its
+// restore resolved (a --dataset-id restore's version), in the bucket its
+// S3 URL names. #3170: every job records it; a job saved before #917
+// recorded none, and its S3 URL was parsed (#1238).
 func TestJobUploadLocation(t *testing.T) {
-	// Saved since #917: the resolved location wins (a --dataset-id restore).
 	b, p, u, err := jobUploadLocation(&restore.Job{S3URL: "s3://bkt/team/data", Bucket: "bkt", Prefix: "team/data", UploadID: "v3"})
 	if err != nil || b != "bkt" || p != "team/data" || u != "v3" {
 		t.Errorf("resolved: %q %q %q %v", b, p, u, err)
 	}
-	// Legacy job: parsed from the URL, by the rule restore uses (#1238).
-	for _, tc := range []struct{ url, bucket, prefix, uploadID string }{
-		{"s3://bkt/team/data/uploads/abc", "bkt", "team/data", "abc"},
-		{"s3://bkt/uploads/abc", "bkt", "", "abc"}, // a bucket root: was the ID "uploads/abc"
-	} {
-		b, p, u, err = jobUploadLocation(&restore.Job{S3URL: tc.url})
-		if err != nil || b != tc.bucket || p != tc.prefix || u != tc.uploadID {
-			t.Errorf("legacy %s: %q %q %q %v", tc.url, b, p, u, err)
-		}
+	b, p, u, err = jobUploadLocation(&restore.Job{S3URL: "s3://bkt/uploads/abc", UploadID: "abc"})
+	if err != nil || b != "bkt" || p != "" || u != "abc" {
+		t.Errorf("a bucket root: %q %q %q %v", b, p, u, err)
 	}
-	// A URL with no uploads/<id> names no upload. It was read as a bare ID.
-	for _, url := range []string{"s3://bkt/abc", "not-a-url"} {
-		if _, _, _, err := jobUploadLocation(&restore.Job{S3URL: url}); err == nil {
-			t.Errorf("%s: must fail, it names no upload", url)
-		}
+	if _, _, _, err := jobUploadLocation(&restore.Job{S3URL: "not-a-url", UploadID: "abc"}); err == nil {
+		t.Errorf("a URL that isn't an S3 URL must fail")
 	}
 }

@@ -42,7 +42,8 @@ func TestParentSnapshot(t *testing.T) {
 		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 	}
 
-	require.NoError(t, SaveState(&UploadState{UploadID: id, StartTime: time.Now(), SourceDir: t.TempDir(), Bucket: "b", Prefix: "p"}))
+	require.NoError(t, SaveState(&UploadState{UploadID: id, StartTime: time.Now(), SourceDir: t.TempDir(),
+		Bucket: "b", Prefix: "p", Settings: &UploadSettings{}}))
 	states, _, err := ListStates()
 	require.NoError(t, err)
 	seen := 0

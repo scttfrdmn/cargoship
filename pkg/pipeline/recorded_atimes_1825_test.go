@@ -3,7 +3,6 @@ package pipeline
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -309,7 +308,7 @@ func TestSaveLocalState_RecordsAccessTimes(t *testing.T) {
 			assert.Equal(t, tc.want, st.Settings.Tier.AccessRecords)
 
 			got := &PipelineConfig{}
-			ApplyUploadSettings(got, st.Settings, io.Discard)
+			ApplyUploadSettings(got, st.Settings)
 			require.NotNil(t, got.TierSelector)
 			KeepRecordedAccesses(got.TierSelector, st)
 			assert.Equal(t, RecordedAccessesFrom(tc.want), got.TierSelector.RecordedAccessTimes,
@@ -364,7 +363,7 @@ func TestKeepRecordedAccesses(t *testing.T) {
 	// ApplyUploadSettings restores the thresholds, not the records: a resume
 	// that called it alone tiers no file by a record.
 	cfg := &PipelineConfig{}
-	ApplyUploadSettings(cfg, &resume.UploadSettings{Tier: &resume.TierSettings{HotDays: 30, AccessRecords: records}}, io.Discard)
+	ApplyUploadSettings(cfg, &resume.UploadSettings{Tier: &resume.TierSettings{HotDays: 30, AccessRecords: records}})
 	require.NotNil(t, cfg.TierSelector)
 	assert.Nil(t, cfg.TierSelector.RecordedAccessTimes)
 }

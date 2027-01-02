@@ -31,7 +31,8 @@ func TestMarkFoundCompleted(t *testing.T) {
 			name: "a kept state",
 			id:   "mark-found-0",
 			setup: func(t *testing.T, id string) {
-				require.NoError(t, SaveState(&UploadState{UploadID: id, StartTime: time.Now(), TotalFiles: 2}))
+				require.NoError(t, SaveState(&UploadState{UploadID: id, StartTime: time.Now(), TotalFiles: 2,
+					Settings: &UploadSettings{}}))
 			},
 			want:   []string{"marked completed now", "`cargoship resume clean --completed` removes it"},
 			marked: true,

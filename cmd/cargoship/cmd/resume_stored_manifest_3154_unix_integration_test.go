@@ -424,7 +424,7 @@ func TestCreateUploadResume_AFinalManifestStoredWhileItRanWithNoLocalState(t *te
 			planted := plantAtKey3154(t, e, key, func() {
 				tc.before(t, id, func() {
 					assert.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Bucket: e.bucket, Prefix: prefix,
-						SourceDir: src}))
+						SourceDir: src, Settings: &resume.UploadSettings{}}))
 				})
 			}, func([]byte) []byte { return earlier })
 			all, err := allOutput3154(t, func() (string, error) {

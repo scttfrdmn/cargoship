@@ -52,9 +52,12 @@ import (
 // re-uploaded everything (#691). A v1 entry is rejected by Load, which costs one full
 // sync and then self-corrects.
 //
-// An entry at an older schema still names its dataset: LoadIdentity reads the dataset
-// ID and version ordinal from it, so that full sync continues the dataset (#1586). A
-// bump must keep those two readable from an entry of the schema before it.
+// The cache is a cache (#3170): an entry at an older schema is refused by every read,
+// LoadIdentity's included, as no reason to refuse the cycle, and the next Save writes
+// over it, with what the cycle read again. It kept its dataset identity for
+// LoadIdentity (#1586), which the alpha reset dropped: a write-only writer whose entry
+// is older starts a new dataset. An entry at a newer schema is a later release's, and
+// is refused, and never written over (newerSchema, refuseOverLater).
 const SchemaVersion = 2
 
 // DefaultMaxAge bounds how long a cached manifest is trusted. The cache cannot detect
@@ -549,6 +552,11 @@ func (s *Store) install(k Key, data []byte) error {
 		return fmt.Errorf("manifestcache: create cache dir: %w", err)
 	}
 	final := filepath.Join(s.dir, k.filename())
+	// #3170: never over an entry a later release wrote, whichever writer
+	// this is: Save, Refresh, RecordChain, RecordPruned, RecordChainUnread.
+	if err := refuseOverLater("write of the entry", "the entry", final, true); err != nil {
+		return err
+	}
 	tmp := final + ".tmp"
 	// 0600: a manifest enumerates every path and size under the source tree, which is
 	// more than other local users need to know about the data being archived.
@@ -809,20 +817,23 @@ func (s *Store) lockEntry(k Key) (func() error, error) {
 // alone is checked: its view is that cargoship's, and load refuses the entry
 // as one it wrote (newerEntry, the #2704 review, round 2, 2).
 func (s *Store) entry(k Key) (Entry, error) {
-	data, err := os.ReadFile(filepath.Join(s.dir, k.filename())) // #nosec G304 -- dir + a digest-derived name
+	path := filepath.Join(s.dir, k.filename())
+	data, err := os.ReadFile(path) // #nosec G304 -- dir + a digest-derived name
 	if err != nil {
 		if os.IsNotExist(err) {
 			return Entry{}, ErrNotFound
 		}
 		return Entry{}, fmt.Errorf("manifestcache: read entry: %w", err)
 	}
-	if err := entryFloor(filepath.Join(s.dir, k.filename()), data); err != nil {
+	if err := entryFloor(path, data); err != nil {
 		return Entry{}, err
 	}
 	var e Entry
 	switch err := json.Unmarshal(data, &e); {
 	case err != nil:
 		return Entry{}, fmt.Errorf("manifestcache: entry is not valid JSON: %w", err)
+	case e.SchemaVersion > SchemaVersion: // #3170: a later release's, as load refuses it
+		return Entry{}, newerEntry(e, path, newerSchema(e.SchemaVersion))
 	case e.SchemaVersion != SchemaVersion:
 		return Entry{}, fmt.Errorf("manifestcache: entry schema %d, want %d", e.SchemaVersion, SchemaVersion)
 	case e.Key != k:
@@ -855,11 +866,8 @@ func (s *Store) entry(k Key) (Entry, error) {
 // what the age limit exists to prevent. The deletion guard checks that full
 // version against the writer's LastScan, not this list (#1639).
 //
-// An entry at an older schema, which Load refuses, is read for those two
-// fields alone, when they can be read, after the destination and digest
-// checks (#1586): the manifest it returns has nothing else set. After a
-// SchemaVersion bump, every entry on disk is older, and a write-only writer
-// would otherwise start a new dataset.
+// An entry at an older schema is refused, as Load refuses it (#3170: the
+// cache is a cache). It was read for those two fields (#1586).
 func (s *Store) LoadIdentity(k Key) (*manifest.Manifest, error) {
 	m, _, err := s.load(k, 0, loadIdentity)
 	return m, err
@@ -871,7 +879,7 @@ type loadMode int
 const (
 	loadFresh    loadMode = iota // Load: every check, the age against maxAge
 	loadAnyAge                   // LoadExpired: every check but the age
-	loadIdentity                 // LoadIdentity: every check but the age, and an older entry's identity
+	loadIdentity                 // LoadIdentity: every check but the age and the view's
 )
 
 // load reads and validates the entry for k, as mode says, and returns its
@@ -893,15 +901,15 @@ func (s *Store) load(k Key, maxAge time.Duration, mode loadMode) (*manifest.Mani
 	if err := json.Unmarshal(data, &e); err != nil {
 		return nil, Entry{}, fmt.Errorf("manifestcache: entry is not valid JSON (ignoring): %w", err)
 	}
+	// #3170: an entry at a newer schema is a later release's, and refused as
+	// that; one at an older schema is a stale record of the cache, refused
+	// as no reason to refuse the cycle, and written over by the next Save.
 	if e.SchemaVersion > SchemaVersion {
-		return nil, Entry{}, newerEntry(e, fmt.Errorf("its schema %d is newer than this cargoship's %d", e.SchemaVersion, SchemaVersion))
+		return nil, Entry{}, newerEntry(e, path, newerSchema(e.SchemaVersion))
 	}
-	var older error // an older schema: its identity, at most, is read
 	if e.SchemaVersion != SchemaVersion {
-		older = fmt.Errorf("manifestcache: entry schema %d, want %d (ignoring)", e.SchemaVersion, SchemaVersion)
-		if mode != loadIdentity {
-			return nil, Entry{}, older
-		}
+		return nil, Entry{}, fmt.Errorf("manifestcache: entry schema %d, want %d (ignoring)", e.SchemaVersion,
+			SchemaVersion)
 	}
 	if e.Key != k {
 		// Only reachable via a digest collision or a hand-edited file, but the whole
@@ -918,19 +926,12 @@ func (s *Store) load(k Key, maxAge time.Duration, mode loadMode) (*manifest.Mani
 		return nil, Entry{}, fmt.Errorf("manifestcache: entry is %s old, limit %s (ignoring it until what it names "+
 			"is listed as stored, or uploading a full version): %w", age.Truncate(time.Hour), maxAge, ErrExpired)
 	}
-	if older != nil {
-		if id, ok := olderIdentity(e.Manifest); ok {
-			return id, e, nil
-		}
-		return nil, Entry{}, older
-	}
-
 	// #1504: through FromJSON, so a manifest from a newer format version, or
 	// one requiring a feature this build doesn't know, is refused here as it
 	// is when read from S3.
 	m, err := manifest.FromJSON(e.Manifest)
 	if errors.Is(err, manifest.ErrNeedsNewerCargoship) {
-		return nil, Entry{}, newerEntry(e, err)
+		return nil, Entry{}, newerEntry(e, path, err)
 	}
 	if err != nil {
 		return nil, Entry{}, fmt.Errorf("manifestcache: cached manifest can't be read (ignoring): %w", err)
@@ -1004,21 +1005,29 @@ var ErrWrittenByNewerCargoship = errors.New("manifestcache: the entry was writte
 
 // newerEntryError is an ErrWrittenByNewerCargoship for one entry.
 type newerEntryError struct {
+	path  string // the entry's file, "" when cause names it
 	by    string // who wrote the entry
 	cause error  // what this build can't read in it
 }
 
-// newerEntry returns the ErrWrittenByNewerCargoship for e, which this build
-// can't read because of cause.
-func newerEntry(e Entry, cause error) error {
+// newerEntry returns the ErrWrittenByNewerCargoship for e, the entry at path,
+// which this build can't read because of cause; path is "" when cause names
+// it. #3170: every cause is a later release's refusal (floor.ErrNewer), with
+// the way on from it, to upgrade: a newer schema (newerSchema), a manifest
+// format feature or major version this build doesn't know (floor.Later), or
+// a later format floor (entryFloor).
+func newerEntry(e Entry, path string, cause error) error {
 	by := "a newer cargoship"
 	if e.CargoshipVersion != "" {
 		by += " (" + e.CargoshipVersion + ")"
 	}
-	return &newerEntryError{by: by, cause: cause}
+	return &newerEntryError{path: path, by: by, cause: cause}
 }
 
 func (e *newerEntryError) Error() string {
+	if e.path != "" {
+		return fmt.Sprintf("manifestcache: the entry %s was written by %s: %v", e.path, e.by, e.cause)
+	}
 	return fmt.Sprintf("manifestcache: the entry was written by %s: %v", e.by, e.cause)
 }
 
@@ -1034,24 +1043,47 @@ func entryFloor(path string, data []byte) error {
 	if errors.Is(err, floor.ErrNewer) {
 		var e Entry
 		_ = json.Unmarshal(data, &e) // who wrote it, when that decodes
-		return newerEntry(e, err)
+		return newerEntry(e, "", err)
 	}
 	return err
 }
 
-// olderIdentity reads the dataset identity, and nothing else, from raw, the
-// manifest of an entry at an older schema (#1586). ok is false unless
-// dataset_id is a non-empty string and version_ordinal a positive integer: a
-// version numbered from a guess could repeat a number the dataset holds.
-func olderIdentity(raw json.RawMessage) (*manifest.Manifest, bool) {
-	var id struct {
-		DatasetID      string `json:"dataset_id"`
-		VersionOrdinal int    `json:"version_ordinal"`
+// newerSchema is the refusal of an entry whose schema, v, is newer than
+// SchemaVersion (#1582): a later release wrote it, so it is that release's
+// refusal (floor.Later, #3170), whose way on is to upgrade. It was refused
+// with the #1582 way on, to run the cargoship that wrote it or remove it,
+// which rule G of the #3166 review (round 10) gave every other entry a
+// later release wrote, and written over by a Save of a cycle that read S3.
+func newerSchema(v int) error {
+	return floor.Later(fmt.Errorf("its schema %d is newer than this cargoship's %d", v, SchemaVersion))
+}
+
+// refuseOverLater returns the refusal of op, a write or removal of the
+// record at path, what names it, when a later release wrote that record
+// (#3170): one with a later release's format floor (floor.ErrNewer), or, for
+// an entry, a newer schema (newerSchema). Nothing is written over it or
+// removed, and the way on is to upgrade (floor.NewerWayOn). It returns nil
+// when there is no record at path, it can't be read, or no later release
+// wrote it: a read of it refuses it as before, and an older one, of the
+// cache's, is written over.
+func refuseOverLater(op, what, path string, entry bool) error {
+	data, err := os.ReadFile(path) // #nosec G304 -- the store's own record
+	if err != nil {
+		return nil
 	}
-	if err := json.Unmarshal(raw, &id); err != nil || id.DatasetID == "" || id.VersionOrdinal < 1 {
-		return nil, false
+	err = floor.CheckJSON(what+" "+path, data)
+	if !errors.Is(err, floor.ErrNewer) && entry {
+		var h struct {
+			SchemaVersion int `json:"schema_version"`
+		}
+		if json.Unmarshal(data, &h) == nil && h.SchemaVersion > SchemaVersion {
+			err = fmt.Errorf("%s %s: %w", what, path, newerSchema(h.SchemaVersion))
+		}
 	}
-	return &manifest.Manifest{DatasetID: id.DatasetID, VersionOrdinal: id.VersionOrdinal}, true
+	if !errors.Is(err, floor.ErrNewer) {
+		return nil
+	}
+	return fmt.Errorf("manifestcache: %s refused, and nothing written: %w", op, err)
 }
 
 // Delete removes everything the store keeps for k: its entry and that

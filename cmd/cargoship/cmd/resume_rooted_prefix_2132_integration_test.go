@@ -49,9 +49,11 @@ type stateV0431 struct {
 	CompletedBytes  int64             `json:"completed_bytes"`
 	Shards          []shardStateV0431 `json:"shards,omitempty"`
 	FileHashes      map[string]string `json:"file_hashes,omitempty"`
-	// Floor is the format floor (#3166), which v0.43.1 never wrote:
-	// stoppedV0431 sets it, so what is refused is the prefix.
-	Floor string `json:"format_floor,omitempty"`
+	// Floor is the format floor (#3166), and Settings the settings every
+	// state records (#3170), which v0.43.1 never wrote: stoppedV0431 sets
+	// them, so what is refused is the prefix.
+	Floor    string    `json:"format_floor,omitempty"`
+	Settings *struct{} `json:"settings,omitempty"`
 }
 
 // shardStateV0431 is v0.43.1's ShardState.
@@ -80,13 +82,13 @@ func saveStateV0431(t *testing.T, st stateV0431) string {
 
 // stoppedV0431 saves the state v0.43.1 left of upload id of src, stopped
 // after its first chunk under prefix, as typed, with the format floor
-// (#3166) added, so the prefix is what a resume of it is refused for, and
-// returns the state file's path. v0.43.1's own, which carries no floor, is
-// refused by the floor first (stateV0431Of).
+// (#3166) and the settings (#3170) added, so the prefix is what a resume of
+// it is refused for, and returns the state file's path. v0.43.1's own,
+// which carries no floor, is refused by the floor first (stateV0431Of).
 func (e *uploadEmulator) stoppedV0431(t *testing.T, src, prefix, id string) string {
 	t.Helper()
 	st := e.stateV0431Of(src, prefix, id)
-	st.Floor = floor.Mark
+	st.Floor, st.Settings = floor.Mark, &struct{}{}
 	return saveStateV0431(t, st)
 }
 

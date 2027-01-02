@@ -21,7 +21,8 @@ import (
 // hold, as the budget store does (#1031), and saves the job.
 func TestSave_AJobFileHeldOpenIsSavedOnceItIsClosed(t *testing.T) {
 	s := newTestStore(t)
-	job := &Job{ID: "0123456789abcdef", Status: JobStatusPendingGlacier, S3URL: "s3://b/p/uploads/u", CreatedAt: time.Now()}
+	job := &Job{ID: "0123456789abcdef", Status: JobStatusPendingGlacier, S3URL: "s3://b/p/uploads/u", UploadID: "u",
+		OutputDir: t.TempDir(), CreatedAt: time.Now()}
 	require.NoError(t, s.Save(job))
 
 	held, err := os.Open(s.jobPath(job.ID))

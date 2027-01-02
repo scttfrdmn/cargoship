@@ -313,12 +313,14 @@ func refuseConfig(config *PipelineConfig) error {
 // this run saved over it, as a fresh start under the upload's ID or
 // localUploadState saves over one it can't read, would lose what that
 // release resumes the upload from. The run keeps a local state whenever it
-// stores to S3.
+// stores to S3. #3170: and of one that lacks a field every state records
+// (resume.ErrIncomplete), which `cargoship resume clean <id>` removes: a new
+// state saved over it is written over a file the refusal names.
 func refusedLocalState(config *PipelineConfig) error {
 	if !config.UseRealS3 || !config.ResumeMode || config.ResumeUploadID == "" {
 		return nil
 	}
-	if _, err := resume.LoadState(config.ResumeUploadID); floor.Refused(err) {
+	if _, err := resume.LoadState(config.ResumeUploadID); floor.Refused(err) || errors.Is(err, resume.ErrIncomplete) {
 		return fmt.Errorf("refusing to resume upload %s: %w", config.ResumeUploadID, err)
 	}
 	return nil
@@ -370,8 +372,7 @@ func localUploadState(config *PipelineConfig) (*resume.UploadState, string) {
 // a resumed run continues, when st records none (#1957 review round 3). A
 // resume of such a state gates and records the upload under the run's
 // --project (the CLI's resumeProject), but the state it saved still recorded
-// none, so the next resume took its own --project, or none. A state with no
-// settings, one saved before #1011, records none.
+// none, so the next resume took its own --project, or none.
 func keepRunProject(st *resume.UploadState, config *PipelineConfig) {
 	if st.Settings == nil || st.Settings.ProjectID != "" || config.ProjectID == "" {
 		return
@@ -2085,14 +2086,10 @@ func (p *Pipeline) keepResumeState(ctx context.Context, allStored bool) {
 
 // recordTransferMode notes in the local resume state whether this upload stores
 // its files directly or in chunks (#1282). The first save happens once the
-// first chunk or file is stored, after this.
-//
-// A state with no settings is one saved before #1011 recorded them, which a
-// resumed run continues (#1722). It records none: settings holding only the
-// mode read as settings recorded with their zero values, so a resume of the
-// upload took it as started without --auto-tier, and refused one with it. A
-// resume of such a state takes the mode from what its partial manifest stored
-// (keepStoredTransferMode, #1338).
+// first chunk or file is stored, after this. #3170: every state records
+// its settings (NewUploadState), a continued one included (resume.LoadState
+// refuses one without them); one saved before #1011 recorded none, and got
+// no mode.
 func (p *Pipeline) recordTransferMode(direct bool) {
 	if p.uploadState == nil {
 		return

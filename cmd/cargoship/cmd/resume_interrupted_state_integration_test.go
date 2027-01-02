@@ -123,6 +123,14 @@ func (e *uploadEmulator) interruptedUploadWith(t *testing.T, src, prefix, id str
 	cfg.EnablePartialManifest = true
 	pipeline.RequireChunkedUpload(cfg)
 	set(cfg)
+	if cfg.PreviousUploadID != "" && cfg.SyncCycle == "" && cfg.AllowMixedRoots == nil {
+		// #3170: a version that builds on another records a cycle or
+		// --allow-mixed-roots, and resume.LoadState refuses one that records
+		// neither. upload --incremental records the flag (upload.go), so a set
+		// that gives a parent alone is its run without the flag.
+		allow := false
+		cfg.AllowMixedRoots = &allow
+	}
 	p, err := pipeline.NewPipeline(cfg)
 	require.NoError(t, err)
 	defer func() { _ = p.Close() }() // #3155 review, round 3: the lock of its upload's runs

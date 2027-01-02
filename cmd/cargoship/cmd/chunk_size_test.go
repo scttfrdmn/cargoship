@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"io"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,33 +11,29 @@ import (
 )
 
 // TestNewResumePipelineConfig_ChunkSize pins #1492 for resume: a resume groups
-// files the way the interrupted run did (#904). Before v0.51.0, create upload
-// recorded --chunk-size-mb (200 by default) in the state, but nothing applied
-// it, so that run was sized adaptively. Only a state that says the size was
-// applied gets it back.
+// files the way the interrupted run did (#904), at the fixed size its state
+// records, or adaptively.
 func TestNewResumePipelineConfig_ChunkSize(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		state  resume.UploadState
 		wantMB int
 	}{
-		{"fixed size, as saved since v0.51.0", resume.UploadState{ChunkSizeMB: 64, ChunkSizeFixed: true}, 64},
-		{"a pre-v0.51.0 create upload state, adaptive", resume.UploadState{ChunkSizeMB: 200}, 0},
+		{"fixed size", resume.UploadState{ChunkSizeMB: 64}, 64},
 		{"adaptive", resume.UploadState{}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.wantMB, newResumePipelineConfig(&tc.state, nil, nil, io.Discard).ForceChunkSizeMB)
+			assert.Equal(t, tc.wantMB, newResumePipelineConfig(&tc.state, nil, nil).ForceChunkSizeMB)
 		})
 	}
 }
 
 // TestNewUploadState_RecordsAFixedChunkSize: the state a fixed-size upload
-// saves says the size was applied, and an adaptive one's doesn't (#1492).
+// saves records the size, and an adaptive one's records none (#1492).
 func TestNewUploadState_RecordsAFixedChunkSize(t *testing.T) {
 	st := pipeline.NewUploadState(&pipeline.PipelineConfig{UploadID: "u", ForceChunkSizeMB: 32})
 	assert.Equal(t, 32, st.ChunkSizeMB)
-	assert.True(t, st.ChunkSizeFixed)
-	assert.False(t, pipeline.NewUploadState(&pipeline.PipelineConfig{UploadID: "u"}).ChunkSizeFixed)
+	assert.Zero(t, pipeline.NewUploadState(&pipeline.PipelineConfig{UploadID: "u"}).ChunkSizeMB)
 }
 
 // TestCreateUpload_ChunkSizeFlag: --chunk-size-mb defaults to 0 (adaptive,

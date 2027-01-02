@@ -1637,7 +1637,6 @@ Examples:
 			// #119: resume the detected interrupted upload — reuse its UploadID so
 			// the pipeline loads that upload's S3 partial manifest and skips the
 			// chunks already uploaded, transferring only the remainder.
-			var frameWarn bytes.Buffer
 			if resumeUploadID != "" {
 				pipelineConfig.UploadID = resumeUploadID
 				pipelineConfig.ResumeMode = true
@@ -1646,11 +1645,9 @@ Examples:
 				// run extracted its own. #3154 review, round 4: and the trust
 				// flags this run was given (keepResumedRun).
 				keepResumedRun(pipelineConfig, resumed, prevFile{trust: trustPlaintext, trustKeys: trustKeys})
-				// #2386: the frame size resumeChunkSettings kept is the
-				// state's, or the default for one below the minimum, which
-				// is warned of once the pipeline is set up (#2100 review).
+				// #2386: the frame size resumeChunkSettings kept, the state's.
 				if resumed != nil && resumed.Settings != nil {
-					pipelineConfig.FrameSize = pipeline.ResumeFrameSize(resumeUploadID, resumed.Settings.FrameSize, &frameWarn)
+					pipelineConfig.FrameSize = resumed.Settings.FrameSize
 				}
 			}
 
@@ -1730,7 +1727,6 @@ Examples:
 			// deletes a refused version makes once the run returns
 			// (refusedRun), which so run under it, as the run's own cleanup does.
 			defer func() { _ = pipe.Close() }()
-			_, _ = frameWarn.WriteTo(cmd.ErrOrStderr())
 			jsonRes.UploadID = pipelineConfig.UploadID // #1279: a failure can name it
 			// #1625: the version this upload builds on, as it is stored now,
 			// so a resume compares it with that. A resumed run keeps the one
@@ -2191,10 +2187,9 @@ Examples:
 // whether --storage-class was passed, and autoTier --auto-tier. A
 // --storage-class that names another class exits 2, and so does a resume
 // that turns --auto-tier on or off: each would store the rest of the upload
-// in classes the chunks already stored aren't in. A state saved before the
-// settings were recorded (#1011) says nothing of --auto-tier, but an
-// --auto-tier upload recorded STANDARD, the flag's default, so one in another
-// class wasn't tiered, and --auto-tier on it exits 2 too (#1628 review).
+// in classes the chunks already stored aren't in. #3170: every state records
+// its settings (resume.LoadState), so whether the upload was tiered is read
+// from them, and not inferred from its class.
 func resumeStorageClass(state *resume.UploadState, storageClass string, classSet, autoTier bool) (string, error) {
 	return resumeStorageClassOr(state, storageClass, classSet, autoTier, "or use --force-restart to start a new upload")
 }
@@ -2208,13 +2203,6 @@ func resumeStorageClass(state *resume.UploadState, storageClass string, classSet
 // with --storage-class before it gets here; create upload takes no
 // --auto-tier, and resumes a tiered upload tiered.
 func resumeStorageClassOr(state *resume.UploadState, storageClass string, classSet, autoTier bool, restart string) (string, error) {
-	if state.Settings == nil && autoTier && state.StorageClass != "" &&
-		!strings.EqualFold(state.StorageClass, string(cargoconfig.StorageClassStandard)) {
-		// #1786 review round 6: in words that fit an upload that completed,
-		// which completedKept checks too, and one with chunks left to store.
-		return "", fmt.Errorf("%w: upload %s was started in %s, so not with --auto-tier, which picks other classes "+
-			"for its chunks; resume it without --auto-tier, %s", ErrUsage, state.UploadID, state.StorageClass, restart)
-	}
 	if state.Settings != nil {
 		switch tiered := state.Settings.Tier != nil; {
 		case tiered && !autoTier:
@@ -2259,8 +2247,7 @@ type tierSettings struct {
 // passed flag with another value exits 2: the rest of the upload would be
 // tiered, or chunked, unlike the chunks already stored. A state that records
 // no tier selector keeps tiers: an upload started without --auto-tier, which
-// resumeStorageClass refuses, or one saved before the settings were recorded
-// (#1011), which says nothing of them.
+// resumeStorageClass refuses.
 func resumeTierSettings(state *resume.UploadState, tiers tierSettings, changed func(flag string) bool) (tierSettings, error) {
 	return resumeTierSettingsOr(state, tiers, changed, "or use --force-restart to start a new upload")
 }
@@ -2514,10 +2501,9 @@ func resumeStoreSettings(state *resume.UploadState, asked storeSettings, changed
 // content-aware at 16 MiB frames, and the upload's recorded settings no longer
 // described all of its chunks. asked are the flags' values, and changed
 // reports whether a flag was passed. A passed flag that asks for another
-// value exits 2, as resumeStoreSettings refuses one. A recorded frame size
-// below the minimum is the default's (pipeline.ResumeFrameSize, #2100), so
-// --frame-size 16MiB asks for no other. A state saved before the settings
-// were recorded (#1011) says nothing of them, so the flags' are taken.
+// value exits 2, as resumeStoreSettings refuses one. A state that records no
+// settings, as one create upload finds by its partial manifest alone, says
+// nothing of them, so the flags' are taken.
 func resumeChunkSettings(state *resume.UploadState, asked chunkSettings, changed func(flag string) bool,
 	restart string) (chunkSettings, error) {
 	s := state.Settings
@@ -2525,7 +2511,7 @@ func resumeChunkSettings(state *resume.UploadState, asked chunkSettings, changed
 		return asked, nil
 	}
 	started := chunkSettings{compressionLevel: s.CompressionLevel, shardStrategy: s.ShardStrategy,
-		frameSize: pipeline.ResumeFrameSize(state.UploadID, s.FrameSize, nil)}
+		frameSize: s.FrameSize}
 	if started.shardStrategy == "" {
 		started.shardStrategy = pipeline.ShardStrategyRoundRobin
 	}
@@ -2541,11 +2527,6 @@ func resumeChunkSettings(state *resume.UploadState, asked chunkSettings, changed
 		}
 		return fmt.Sprintf("--frame-size %d (%s)", n, humanize.IBytes(uint64(n)))
 	}
-	wasFrames := frames(started.frameSize)
-	if started.frameSize != s.FrameSize { // #2100
-		wasFrames = fmt.Sprintf("a frame size of %d bytes, below the %d KiB minimum, so a resume frames at %s",
-			s.FrameSize, pipeline.MinFrameSize>>10, humanize.IBytes(uint64(started.frameSize)))
-	}
 	for _, f := range []struct {
 		flag    string
 		differs bool
@@ -2559,7 +2540,7 @@ func resumeChunkSettings(state *resume.UploadState, asked chunkSettings, changed
 		{"shard-strategy", asked.shardStrategy != started.shardStrategy, "--shard-strategy " + started.shardStrategy,
 			"--shard-strategy " + started.shardStrategy, "--shard-strategy " + asked.shardStrategy,
 			"assign the rest of its chunks to its shards"},
-		{"frame-size", asked.frameSize != started.frameSize, wasFrames,
+		{"frame-size", asked.frameSize != started.frameSize, frames(started.frameSize),
 			frames(started.frameSize), frames(asked.frameSize), "frame the rest of its chunks"},
 	} {
 		if !changed(f.flag) || !f.differs {
@@ -3258,8 +3239,7 @@ func datasetVersions(ctx context.Context, all []*manifest.Manifest, prev *manife
 type parentRole struct {
 	resumed string
 	// cycle is the command whose cycle the upload resumed is (cycleOf, #1625
-	// review): resume.CycleSync, resume.CycleGhostship, cycleUnknown,
-	// cycleUnrecorded (#1848), or "" for an upload.
+	// review): resume.CycleSync, resume.CycleGhostship, or "" for an upload.
 	cycle string
 	// again is what to run to resume the upload again, once a check that
 	// couldn't run can (#1625 review); a resume's only.
@@ -3306,20 +3286,10 @@ func (r parentRole) remedy() string {
 	const redo = "it builds on the dataset's current version, and records the files the source no longer has, which an " +
 		"upload doesn't"
 	switch r.cycle {
-	case "":
-	case cycleUnrecorded: // #1848 item 1
-		return "Redo it with the command that started it, as a state saved before v0.52.0 doesn't record which command " +
-			"that was: run the same `cargoship sync` again, or let the `cargoship ghostship run` agent run its next cycle, " +
-			"either of which builds on the dataset's current version and records the files the source no longer has; or, " +
-			"for an upload, upload the source again with `cargoship upload --incremental` and the manifest of the " +
-			"dataset's current version as --prev-manifest"
 	case resume.CycleSync:
 		return "Run the same `cargoship sync` again: " + redo
 	case resume.CycleGhostship:
 		return "Let the `cargoship ghostship run` agent run its next cycle: " + redo
-	default:
-		return "Run the same `cargoship sync` again, or, for a `cargoship ghostship run` agent's cycle, let it run its " +
-			"next one: " + redo
 	}
 	return "Upload the source again with `cargoship upload --incremental` and the manifest of the dataset's current " +
 		"version as --prev-manifest"
@@ -5025,8 +4995,7 @@ func resumeEncryptionNamed(state *resume.UploadState, f encryptionFlags, restart
 // --incremental was recorded with no parent and only some of its files, and an
 // incremental one resumed on another --prev-manifest chained to the version it
 // started on while the check watched the other. A disagreement is a usage
-// error. A state saved before the settings were recorded (#1011) isn't
-// checked.
+// error.
 //
 // #1623 review: an upload started incremental is one whose state records a
 // parent or the incremental sync type; one that records the type and no

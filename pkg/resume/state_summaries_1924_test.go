@@ -27,7 +27,7 @@ func TestListStateSummaries(t *testing.T) {
 	older := &UploadState{UploadID: "summary-old-" + tag, StartTime: start, SourceDir: "/data", Bucket: "b",
 		Prefix: "base/writers/w1", Settings: &UploadSettings{Cycle: CycleGhostship, WriterID: "w1"}}
 	newer := &UploadState{UploadID: "summary-new-" + tag, StartTime: start.Add(time.Hour), SourceDir: "/other",
-		Bucket: "b2", Prefix: "p", Completed: true}
+		Bucket: "b2", Prefix: "p", Completed: true, Settings: &UploadSettings{}}
 	for _, s := range []*UploadState{older, newer} {
 		require.NoError(t, SaveState(s))
 		id := s.UploadID
@@ -35,7 +35,8 @@ func TestListStateSummaries(t *testing.T) {
 	}
 	dir, err := GetStateDir()
 	require.NoError(t, err)
-	other, err := json.Marshal(&UploadState{Floor: floor.Mark, UploadID: "summary-elsewhere-" + tag, StartTime: start})
+	other, err := json.Marshal(&UploadState{Floor: floor.Mark, UploadID: "summary-elsewhere-" + tag, StartTime: start,
+		Settings: &UploadSettings{}})
 	require.NoError(t, err)
 	for name, data := range map[string][]byte{
 		"summary-broken-" + tag + StateFileExtension:  []byte("{cargoship-test 1924"),
@@ -81,7 +82,7 @@ func TestListStateSummaries(t *testing.T) {
 // file list built from them.
 func TestListStateSummaries_DecodesOnlyTheSummary(t *testing.T) {
 	big := &UploadState{UploadID: fmt.Sprintf("summary-big-%x", time.Now().UnixNano()), StartTime: time.Now(),
-		SourceDir: "/elsewhere", Bucket: "b", Prefix: "p", FileHashes: map[string]string{}}
+		SourceDir: "/elsewhere", Bucket: "b", Prefix: "p", FileHashes: map[string]string{}, Settings: &UploadSettings{}}
 	for i := range 200000 {
 		big.FileHashes[fmt.Sprintf("/elsewhere/dir/file-%07d.dat", i)] = fmt.Sprintf("%064x", i)
 	}

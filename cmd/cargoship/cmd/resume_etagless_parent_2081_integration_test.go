@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/floor/floortest"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
@@ -381,25 +384,38 @@ func TestResumedParent_OnAStoreWhoseListingsGiveNoETags(t *testing.T) {
 			assert.ErrorContains(t, err, "was rewritten")
 		})
 	}
-	t.Run("a snapshot an earlier build saved", func(t *testing.T) {
+	t.Run("a snapshot that records nothing of a final manifest it holds with no ETag", func(t *testing.T) {
+		// #3170: every snapshot records each of them (parentSnapshot). A
+		// resume took one that doesn't, as an earlier v0.52.0 build saved
+		// it, as holding nothing of it, and warned that a rewrite can't be
+		// told. It is refused, naming its file and the manifest, with the
+		// way on once, and kept as it is.
 		e := newUploadEmulator(t)
 		prefix, id, key, client := etaglessParent2081(t, e, true, false)
 		state := startOn2081(t, e, client, prefix, id)
 		snap, err := resume.LoadParentSnapshot(resumed2081)
 		require.NoError(t, err)
-		snap.Unlisted = nil // as a build before #2081 saved it
+		require.NotEmpty(t, snap.Unlisted, "this build's snapshot records it")
+		snap.Unlisted = nil
 		require.NoError(t, resume.SaveParentSnapshot(resumed2081, snap))
+		dir, err := resume.GetStateDir()
+		require.NoError(t, err)
+		path := filepath.Join(dir, resumed2081+resume.ParentSnapshotExtension)
+		before, err := os.ReadFile(path) // #nosec G304 -- the test's own snapshot
+		require.NoError(t, err)
+
 		var warn bytes.Buffer
 		p, err := resumedParent(context.Background(), &warn, client, nil, state, nil)
-		require.NoError(t, err)
-		require.NotNil(t, p)
-		assert.Contains(t, warn.String(), key)
-		assert.Contains(t, warn.String(), snapshotRecordsNone)
-		assert.Contains(t, warn.String(), "a manifest written over it since then "+untold2081,
-			"no size was recorded, and the sentence reads without one (#2101 review)")
-		assert.NotContains(t, warn.String(), "taken, can't")
-		assert.NotContains(t, warn.String(), "of the size it had then", "no size was recorded")
-		assert.NotContains(t, warn.String(), "time it was last modified", "the reason says no time was recorded")
+		require.ErrorIs(t, err, resume.ErrIncomplete, warn.String())
+		assert.Nil(t, p)
+		assert.Contains(t, err.Error(), "the parent snapshot of upload "+resumed2081+" can't be used: its file, "+path+
+			", holds the final manifest "+key+" with no ETag, and records nothing else of it (unlisted)")
+		floortest.AssertEachWayOnOnce(t, err.Error(),
+			"`cargoship resume clean "+resumed2081+"` removes it, with the upload's state")
+		assert.Empty(t, warn.String(), "refused, not warned of")
+		after, err := os.ReadFile(path) // #nosec G304 -- the test's own snapshot
+		require.NoError(t, err, "nothing removes it")
+		assert.Equal(t, before, after, "nothing writes over it")
 	})
 }
 

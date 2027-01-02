@@ -282,6 +282,7 @@ func TestResume_NoSavedProgressRemovesTheState(t *testing.T) {
 	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
 	require.NoError(t, resume.SaveState(&resume.UploadState{
 		UploadID: uploadID, StartTime: time.Now(), SourceDir: src, Bucket: e.bucket, Prefix: prefix,
+		Settings: &resume.UploadSettings{},
 	}))
 
 	cfg := e.pipelineConfig(e.plain, src, prefix, uploadID, 4)

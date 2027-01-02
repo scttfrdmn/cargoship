@@ -78,7 +78,7 @@ func TestCompletedResumes_KeepTheProject(t *testing.T) {
 func TestResumeProject(t *testing.T) {
 	started := &resume.UploadState{UploadID: "u", Settings: &resume.UploadSettings{ProjectID: "p1"}}
 	none := &resume.UploadState{UploadID: "u", Settings: &resume.UploadSettings{}}
-	old := &resume.UploadState{UploadID: "u"} // saved before #1011's settings
+	old := &resume.UploadState{UploadID: "u"} // no settings, as create upload records one it finds by its partial manifest alone
 	const restart = "or use --force-restart to start a new upload"
 	for _, tc := range []struct {
 		name    string

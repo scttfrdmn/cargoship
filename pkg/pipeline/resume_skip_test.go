@@ -193,7 +193,8 @@ func TestRefuseCompletedResume_MarksTheKeptState(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := "refuse-1756-" + strings.ReplaceAll(tc.name, " ", "-")
-			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: time.Now()}))
+			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: time.Now(),
+				Settings: &resume.UploadSettings{}}))
 			t.Cleanup(func() { _ = resume.DeleteState(id) })
 
 			err := refuseCompletedResume(ctx, tc.head, "b", "p", id)

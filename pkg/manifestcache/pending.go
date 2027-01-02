@@ -81,6 +81,9 @@ func (s *Store) SavePending(k Key, p Pending, m *manifest.Manifest) error {
 		return fmt.Errorf("manifestcache: create cache dir: %w", err)
 	}
 	path := s.PendingPath(k)
+	if err := refuseOverLater("save of the pending version", "pending", path, false); err != nil { // #3170
+		return err
+	}
 	tmp, err := os.CreateTemp(s.dir, ".pending-*.tmp")
 	if err != nil {
 		return fmt.Errorf("manifestcache: create pending: %w", err)
@@ -155,9 +158,13 @@ func (s *Store) LoadPending(k Key) (p Pending, m *manifest.Manifest, ok bool, er
 	return f.Pending, m, true, nil
 }
 
-// RemovePending removes k's pending version. None is no error.
+// RemovePending removes k's pending version. None is no error. One a later
+// release wrote is refused, and left (#3170).
 func (s *Store) RemovePending(k Key) error {
 	path := s.PendingPath(k)
+	if err := refuseOverLater("removal of the pending version", "pending", path, false); err != nil {
+		return err
+	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("manifestcache: remove pending %s: %w", path, err)
 	}

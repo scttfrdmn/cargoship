@@ -36,7 +36,8 @@ func TestSaveState_IsPrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	state := &UploadState{UploadID: "20261204-perms1440", StartTime: time.Now(), KMSKeyID: "alias/cargoship-test", EncryptManifest: true}
+	state := &UploadState{UploadID: "20261204-perms1440", StartTime: time.Now(), KMSKeyID: "alias/cargoship-test",
+		EncryptManifest: true, Settings: &UploadSettings{}}
 	if err := SaveState(state); err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +90,8 @@ func TestSaveState_TightensAnOlderStateFile(t *testing.T) {
 		require.NoError(t, os.Chmod(old, 0o644)) //nolint:gosec // the old mode, under test
 	}
 
-	require.NoError(t, SaveState(&UploadState{UploadID: id, StartTime: time.Now(), KMSKeyID: "alias/cargoship-test"}))
+	require.NoError(t, SaveState(&UploadState{UploadID: id, StartTime: time.Now(), KMSKeyID: "alias/cargoship-test",
+		Settings: &UploadSettings{}}))
 	require.NoError(t, SaveParentSnapshot(id, &ParentSnapshot{UploadID: id, Objects: map[string]string{"k": "e"}}))
 
 	info, err := os.Stat(dir)
@@ -126,7 +128,8 @@ func TestSaveState_SavesWhatItCantMakePrivate(t *testing.T) {
 	id := "20261215-perms1440-nochmod"
 	t.Cleanup(func() { _ = DeleteState(id) })
 
-	state := &UploadState{UploadID: id, StartTime: time.Now(), Bucket: "b", KMSKeyID: "alias/cargoship-test"}
+	state := &UploadState{UploadID: id, StartTime: time.Now(), Bucket: "b", KMSKeyID: "alias/cargoship-test",
+		Settings: &UploadSettings{}}
 	require.NoError(t, saveState(state, modes))
 	require.NoError(t, saveState(state, modes), "a second save of the run")
 	loaded, err := LoadState(id)
@@ -174,7 +177,7 @@ func TestSaveState_WarnsOnlyOfASavedState(t *testing.T) {
 		t.Cleanup(func() { _ = os.RemoveAll(final) })
 	}
 
-	require.Error(t, saveState(&UploadState{UploadID: id, StartTime: time.Now()}, modes))
+	require.Error(t, saveState(&UploadState{UploadID: id, StartTime: time.Now(), Settings: &UploadSettings{}}, modes))
 	assert.Empty(t, warn.String(), "a state save that failed warned of a saved state")
 	require.Error(t, saveParentSnapshot(id, &ParentSnapshot{UploadID: id}, modes))
 	assert.Empty(t, warn.String(), "a snapshot save that failed warned of a saved state")

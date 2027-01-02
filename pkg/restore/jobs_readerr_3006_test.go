@@ -23,7 +23,8 @@ func TestList_AJobItMayNotReadIsntCalledTorn(t *testing.T) {
 		t.Skip("root reads any file")
 	}
 	s := newTestStore(t)
-	job, err := s.NewJob("s3://b/p/uploads/u", "/out", "us-east-1", "Standard", 7, "b", nil, SelectionCriteria{}, 0)
+	job, err := s.NewJob("s3://b/p/uploads/u", "/out", "us-east-1", "Standard", 7, "b", nil, SelectionCriteria{}, 0,
+		func(j *Job) { j.UploadID = "u" })
 	require.NoError(t, err)
 	path := s.jobPath(job.ID)
 	require.NoError(t, os.Chmod(path, 0o200))

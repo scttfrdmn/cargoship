@@ -135,10 +135,7 @@ copies of one file recorded under two spellings of its source root. Give it
 to the check of that job, as in 'cargoship restore jobs check <job-id>
 --overwrite'. The check records it with the job, as the restore records its
 own, makes the checks with it, and requests the retrieval again, and the
-job's download then applies it. These flags need the ID of a pending job. A
-job saved before v0.43.0 with a relative output directory can't be checked
-with them: its download names a directory with --output, and applies only
-its own --overwrite or --skip-existing there.
+job's download then applies it. These flags need the ID of a pending job.
 
 No flag lifts two of the job's files restoring to one path at its destination
 (with --flatten, or on a filesystem that ignores case), or a selection that
@@ -342,11 +339,6 @@ func (f *existingFileFlags) recordInto(job *restore.Job) {
 // download doesn't run, and `restore jobs clean` removes only finished jobs,
 // so the job was stuck. Only a pending job's check asks: another job is a
 // usage error here, before anything is recorded (notPending).
-//
-// A job saved before v0.43.0 with a relative output directory can't be
-// checked with them (jobOutputDir), and its download, which names a
-// directory with --output, applies only its own --overwrite or
-// --skip-existing there (jobOwnOutput), so it says so (#2128 review, nit).
 func recordCheckFlags(w io.Writer, store *restore.Store, job *restore.Job, run existingFileFlags, names []string) error {
 	flags := strings.Join(names, ", ")
 	if job.Status != restore.JobStatusPendingGlacier {
@@ -356,21 +348,7 @@ func recordCheckFlags(w io.Writer, store *restore.Store, job *restore.Job, run e
 	if err := store.Save(job); err != nil {
 		return fmt.Errorf("record %s with job %s: %w", flags, job.ID, err)
 	}
-	if filepath.IsAbs(job.OutputDir) {
-		_, _ = fmt.Fprintf(w, "Recorded %s with job %s, for its check and its download.\n", flags, job.ID)
-		return nil
-	}
-	s := fmt.Sprintf("Recorded %s with job %s. It was saved with the relative output directory %q (before v0.43.0), "+
-		"so its check can't make its download's checks, and its download must name a directory with --output",
-		flags, job.ID, job.OutputDir)
-	if run.overwrite || run.skip {
-		own := "--overwrite"
-		if run.skip {
-			own = "--skip-existing"
-		}
-		s += ", where it applies only its own --overwrite or --skip-existing: give it " + own + " too"
-	}
-	_, _ = fmt.Fprintln(w, s+".")
+	_, _ = fmt.Fprintf(w, "Recorded %s with job %s, for its check and its download.\n", flags, job.ID)
 	return nil
 }
 
@@ -485,7 +463,7 @@ func jobExisting(job *restore.Job, run existingFileFlags, own bool) (policy mani
 // that ignores case, isn't: the job's policy isn't applied there, and the
 // download refuses a file there unless it passes a flag of its own.
 func jobOwnOutput(job *restore.Job, dest string) bool {
-	return filepath.IsAbs(job.OutputDir) && filepath.Clean(job.OutputDir) == filepath.Clean(dest)
+	return filepath.Clean(job.OutputDir) == filepath.Clean(dest)
 }
 
 // savedPolicyLine is what a job's download says when it applies policy, the
@@ -972,12 +950,10 @@ func jobTrustHint(err error, job *restore.Job) string {
 // pre-flight does, it makes the destination if it isn't there, writes and
 // removes probe files, and removes what it made.
 //
-// unchecked is why it couldn't ask: the job's manifest can't be read now, or
-// its destination is unknown (a job saved before v0.43.0, whose download
-// names it with --output), or its file records both policies, which its
-// download's flag settles. Then the retrieval is requested again as before,
-// and the download reads the manifest again, and says why it can't, or
-// makes the checks.
+// unchecked is why it couldn't ask: the job's manifest can't be read now,
+// or its file records both policies, which its download's flag settles.
+// Then the retrieval is requested again as before, and the download reads
+// the manifest again, and says why it can't, or makes the checks.
 //
 // #2128 review: a selection that names no file of the manifest it read
 // (jobTargets) is a refusal, a *jobSelectionError: the download fails the
@@ -1473,20 +1449,15 @@ func newRestoreJobsCleanCmd() *cobra.Command {
 }
 
 // jobUploadLocation returns where a job's upload lives: the location the
-// restore resolved (#917), or, for a job saved before that, the one parsed from
-// its S3 URL by the rule restore uses (#1238).
+// restore resolved (#917), which every job records (restore.Store's read
+// refuses one that doesn't, #3170). A job saved before #917 recorded none,
+// and the location was parsed from its S3 URL.
 func jobUploadLocation(job *restore.Job) (bucket, prefix, uploadID string, err error) {
-	if job.UploadID != "" {
-		// The URL may be a --dataset-id restore's s3://bucket/prefix.
-		if bucket, _, err = parseS3URL(job.S3URL); err != nil {
-			return "", "", "", fmt.Errorf("invalid S3 URL in job: %w", err)
-		}
-		prefix, uploadID = job.Prefix, job.UploadID
-	} else if bucket, prefix, uploadID, err = parseUploadURL(job.S3URL); err != nil {
-		// %v: a bad URL in a saved job is not a usage error of this command.
-		return "", "", "", fmt.Errorf("job %s: its S3 URL %q names no upload (%v); re-run the restore with the "+
-			"upload's s3://bucket/prefix/uploads/<id> URL", job.ID, job.S3URL, err)
+	// The URL may be a --dataset-id restore's s3://bucket/prefix.
+	if bucket, _, err = parseS3URL(job.S3URL); err != nil {
+		return "", "", "", fmt.Errorf("invalid S3 URL in job: %w", err)
 	}
+	prefix, uploadID = job.Prefix, job.UploadID
 	if job.Bucket != "" {
 		bucket = job.Bucket
 	}
@@ -1525,8 +1496,9 @@ func downloadFailed(store *restore.Store, job *restore.Job, err error) error {
 }
 
 // jobOutputDir is where a job's download writes: override if given, else the
-// saved directory. It never resolves a relative directory against the current
-// one (#917); a relative path saved by an earlier version is refused.
+// saved directory, which is absolute (#917; restore.Store's read refuses a
+// job that records a relative one, #3170). It never resolves a relative
+// directory against the current one.
 func jobOutputDir(job *restore.Job, override string) (string, error) {
 	if override != "" {
 		abs, err := filepath.Abs(override)
@@ -1534,10 +1506,6 @@ func jobOutputDir(job *restore.Job, override string) (string, error) {
 			return "", fmt.Errorf("resolve --output: %w", err)
 		}
 		return abs, nil
-	}
-	if !filepath.IsAbs(job.OutputDir) {
-		return "", fmt.Errorf("job %s was saved with the relative output directory %q (before v0.43.0), so where it "+
-			"meant is unknown; re-run with --output <dir>", job.ID, job.OutputDir)
 	}
 	return job.OutputDir, nil
 }

@@ -255,6 +255,10 @@ func (s *Store) SaveLastScan(ls LastScan) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return fmt.Errorf("manifestcache: create cache dir: %w", err)
 	}
+	// #3170: never over one a later release wrote.
+	if err := refuseOverLater("save of the last scan", "last scan", s.LastScanPath(ls.Key), false); err != nil {
+		return err
+	}
 	tmp, err := os.CreateTemp(s.dir, ".lastscan-*.tmp")
 	if err != nil {
 		return fmt.Errorf("manifestcache: create last scan: %w", err)

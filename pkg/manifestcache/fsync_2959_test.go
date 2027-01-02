@@ -109,26 +109,6 @@ func TestStore_AFailedFsyncFailsTheWrite(t *testing.T) {
 	}
 }
 
-// TestAdopt_ADirectorySyncFailureAfterTheRenameStillMoves pins #2960 review
-// round 2, item 3: once the entry was installed under the new key, a
-// directory sync that failed made install return an error, so Adopt returned
-// (false, err) and left the entry under the old key too: two entries for one
-// dataset. The move completes now.
-func TestAdopt_ADirectorySyncFailureAfterTheRenameStillMoves(t *testing.T) {
-	s := newTestStore(t)
-	from, to := keysAsWrittenAndAbsolute()
-	writeRawEntry(t, s, from, func(e *Entry) { e.Chain = []string{e.UploadID} })
-	s.fsync = fsync.Ops{Dir: func(string) error { return errors.New("injected fsync failure") }}
-
-	moved, err := s.Adopt(from, to)
-	assert.NoError(t, err)
-	assert.True(t, moved)
-	_, err = os.Stat(filepath.Join(s.Dir(), from.filename()))
-	assert.ErrorIs(t, err, os.ErrNotExist, "the entry is moved, not left under the old key too")
-	_, err = s.Load(to, 0)
-	assert.NoError(t, err)
-}
-
 // TestStore_AnUnsupportedFileSyncIsNoFailure pins #2960 review round 2 for
 // the store: on a filesystem that can't fsync a file at all, each write
 // failed, where v0.55.0's, with no sync, went ahead. Such an answer is

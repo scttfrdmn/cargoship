@@ -29,12 +29,12 @@ func mixedRootsRuleOf(allow bool) mixedRootsRule {
 
 // resumedMixedRootsRule is the rule a resume of state's upload applies
 // (#1827): this run's --allow-mixed-roots, allow, or the one the upload was
-// run with, which its state records. A state that records none builds on the
-// chain with a warning that says why it records none (#1863 review round 2):
-// a cycle of `cargoship sync` or a ghostship agent, which takes no
-// --allow-mixed-roots, whichever version saved it, or an upload whose state
-// was saved before v0.52.0, which couldn't have been run with a flag that
-// didn't exist yet. `upload --incremental` records it since.
+// run with, which its state records. A cycle of `cargoship sync` or a
+// ghostship agent takes no --allow-mixed-roots, and records none, so it
+// builds on the chain with a warning that says so (#1863 review round 2).
+// #3170: every other state that builds on a version records it (LoadState
+// refuses one that doesn't); a state saved before v0.52.0 recorded none,
+// and got a warning that said so.
 func resumedMixedRootsRule(state *resume.UploadState, allow bool) mixedRootsRule {
 	s := state.Settings
 	switch {
@@ -43,14 +43,11 @@ func resumedMixedRootsRule(state *resume.UploadState, allow bool) mixedRootsRule
 	case s != nil && s.AllowMixedRoots != nil:
 		return mixedRootsRule{allowed: *s.AllowMixedRoots}
 	}
-	// #1848 item 1: a state saved before v0.52.0 that may be an upload's
-	// gets the wording below.
-	if c := cycleOf(state); c != "" && c != cycleUnrecorded {
+	if c := cycleOf(state); c != "" {
 		return mixedRootsRule{allowed: true,
 			unrecorded: fmt.Sprintf("this upload was run by %s, which takes no --allow-mixed-roots", cycleName(c))}
 	}
-	return mixedRootsRule{allowed: true, unrecorded: "this upload's resume state, saved before v0.52.0, doesn't record " +
-		"whether it was run with --allow-mixed-roots"}
+	return mixedRootsRule{}
 }
 
 // chainMixedRoots is how the files of the dataset prev's version chain holds

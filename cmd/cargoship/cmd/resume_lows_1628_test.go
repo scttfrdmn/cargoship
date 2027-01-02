@@ -26,7 +26,8 @@ import (
 func TestResumeStorageClass(t *testing.T) {
 	plain := &resume.UploadState{UploadID: "u", StorageClass: "STANDARD_IA", Settings: &resume.UploadSettings{}}
 	tiered := &resume.UploadState{UploadID: "u", StorageClass: "STANDARD", Settings: &resume.UploadSettings{Tier: &resume.TierSettings{}}}
-	old := &resume.UploadState{UploadID: "u", StorageClass: "GLACIER"} // saved before #1011's settings
+	old := &resume.UploadState{UploadID: "u",
+		StorageClass: "GLACIER"} // no settings, as create upload records one it finds by its partial manifest alone
 	tests := []struct {
 		name      string
 		state     *resume.UploadState
@@ -235,25 +236,6 @@ func TestSettleResume_AnsweredYes(t *testing.T) {
 	kept, err := settleResume(&config.FileSettings{}, plain, asked, true)
 	require.NoError(t, err)
 	assert.Equal(t, resume.TransferModeChunked, kept.mode, "what the resume keeps")
-}
-
-// TestResumeStorageClass_AutoTierOnAnOldState pins #1628's review: a state
-// saved before #1011 says nothing of --auto-tier, but one in a class other
-// than STANDARD wasn't started with it (--auto-tier refuses --storage-class,
-// and doesn't read the config file's class), so --auto-tier on it exits 2.
-func TestResumeStorageClass_AutoTierOnAnOldState(t *testing.T) {
-	glacier := &resume.UploadState{UploadID: "u", StorageClass: "GLACIER"}
-	_, err := resumeStorageClass(glacier, "STANDARD", false, true)
-	require.Error(t, err)
-	assert.Equal(t, ExitUsage, ExitCode(err))
-	assert.ErrorContains(t, err, "upload u was started in GLACIER")
-	assert.ErrorContains(t, err, "resume it without --auto-tier")
-
-	for _, class := range []string{"STANDARD", "standard", ""} {
-		got, err := resumeStorageClass(&resume.UploadState{UploadID: "u", StorageClass: class}, "STANDARD", false, true)
-		require.NoError(t, err, "a STANDARD state may have been tiered: %q", class)
-		assert.Equal(t, "STANDARD", got)
-	}
 }
 
 // TestNothingToResume_SaysDeleteWaits pins #1628's review of #1623:

@@ -19,7 +19,8 @@ import (
 // refused as that.
 func TestJob_RefusesWhatAReleaseBeforeTheFloorSaved(t *testing.T) {
 	s := newTestStore(t)
-	job, err := s.NewJob("s3://b/p", "/out", "us-west-2", "bulk", 3, "b", []string{"k"}, SelectionCriteria{}, 0)
+	job, err := s.NewJob("s3://b/p", "/out", "us-west-2", "bulk", 3, "b", []string{"k"}, SelectionCriteria{}, 0,
+		func(j *Job) { j.UploadID = "u" })
 	require.NoError(t, err)
 	loaded, err := s.Load(job.ID)
 	require.NoError(t, err, "this build's job reads back")

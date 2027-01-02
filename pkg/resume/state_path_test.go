@@ -36,10 +36,10 @@ func TestStatePath_RefusesEscapingIDs(t *testing.T) {
 		t.Fatalf("a file outside the state directory was touched: %v", err)
 	}
 
-	if err := SaveState(&UploadState{UploadID: "../escape"}); err == nil {
+	if err := SaveState(&UploadState{UploadID: "../escape", Settings: &UploadSettings{}}); err == nil {
 		t.Error("SaveState with an escaping ID must be refused")
 	}
-	ok := &UploadState{UploadID: "20261125-abcd1234"}
+	ok := &UploadState{UploadID: "20261125-abcd1234", Settings: &UploadSettings{}}
 	if err := SaveState(ok); err != nil {
 		t.Fatalf("a normal ID: %v", err)
 	}

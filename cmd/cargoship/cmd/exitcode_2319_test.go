@@ -163,6 +163,7 @@ func TestResumeClean_AFailedDeleteExitsOne(t *testing.T) {
 			st := &resume.UploadState{
 				UploadID: "20261214-0123456789abcdef", Bucket: "b", Prefix: "p", Region: "us-east-1",
 				StartTime: time.Now().Add(-48 * time.Hour), Completed: true, TotalFiles: 1, CompletedFiles: 1, TotalBytes: 1, CompletedBytes: 1,
+				Settings: &resume.UploadSettings{},
 			}
 			require.NoError(t, resume.SaveState(st))
 			dir, err := resume.GetStateDir()

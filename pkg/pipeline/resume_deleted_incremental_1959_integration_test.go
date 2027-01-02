@@ -20,6 +20,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // TestResume_AStoredFileDeletedFromAnIncrementalVersion pins #1959 for a
@@ -84,11 +85,18 @@ func TestResume_AStoredFileDeletedFromAnIncrementalVersion(t *testing.T) {
 				require.NoError(t, os.Chtimes(filepath.Join(src, name), later, later))
 				changed = append(changed, name)
 			}
-			version := func(client *s3.Client, resume bool) *PipelineConfig {
+			version := func(client *s3.Client, resumed bool) *PipelineConfig {
 				c := cfg(client, id)
 				c.SyncType, c.PreviousUploadID, c.IncludeOnlyFiles = manifest.SyncTypeIncremental, parentID, changed
 				c.DatasetID, c.VersionOrdinal, c.TrackDeletes = parentID, 2, tc.track
-				if resume {
+				// #3170: as each records it: a sync its cycle, an upload
+				// --incremental its --allow-mixed-roots.
+				if tc.track != nil {
+					c.SyncCycle = resume.CycleSync
+				} else {
+					c.AllowMixedRoots = new(false)
+				}
+				if resumed {
 					c.ResumeMode, c.ResumeUploadID = true, id
 				}
 				return c

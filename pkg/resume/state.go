@@ -363,6 +363,10 @@ func LoadState(uploadID string) (*UploadState, error) {
 	if state.UploadID != uploadID {
 		return nil, fmt.Errorf("upload ID mismatch: file says %s, expected %s", state.UploadID, uploadID)
 	}
+	// #3170: and the fields every state this release saves records.
+	if err := refuseIncomplete(uploadID, stateFile, requiredOf(&state)); err != nil {
+		return nil, err
+	}
 
 	return &state, nil
 }
@@ -459,7 +463,10 @@ func (s SkippedState) String() string {
 	if refused := FloorRefusal(s.UploadID, s.Err); refused != nil {
 		return fmt.Sprintf("the format floor refused a local resume state, so it is skipped: %v", refused)
 	}
-	way := fmt.Sprintf("`cargoship resume clean %s` removes it", shellarg.Quote(s.UploadID))
+	if errors.Is(s.Err, ErrIncomplete) { // #3170: which gives its way on
+		return fmt.Sprintf("a local resume state can't be used, so it is skipped: %v", s.Err)
+	}
+	way := CleanWayOn(s.UploadID)
 	if ValidateUploadID(s.UploadID) != nil {
 		way = fmt.Sprintf("remove %s%s from the state directory", s.UploadID, StateFileExtension)
 	}
@@ -614,6 +621,11 @@ func loadStateSummary(stateDir, uploadID string) (StateSummary, error) {
 		Settings *struct {
 			Cycle    string `json:"cycle,omitempty"`
 			WriterID string `json:"writer_id,omitempty"`
+			// #3170: and what the required-field check reads (refuseIncomplete).
+			FrameSize        int64        `json:"frame_size"`
+			PreviousUploadID string       `json:"previous_upload_id,omitempty"`
+			DeletedPaths     nonEmptyList `json:"deleted_paths,omitempty"`
+			AllowMixedRoots  *bool        `json:"allow_mixed_roots,omitempty"`
 		} `json:"settings,omitempty"`
 	}
 	what := stateWhat(uploadID)
@@ -629,8 +641,14 @@ func loadStateSummary(stateDir, uploadID string) (StateSummary, error) {
 	if s.UploadID != uploadID {
 		return StateSummary{}, fmt.Errorf("upload ID mismatch: file says %s, expected %s", s.UploadID, uploadID)
 	}
-	if s.Settings != nil {
-		s.Cycle, s.WriterID = s.Settings.Cycle, s.Settings.WriterID
+	var f requiredFields
+	if c := s.Settings; c != nil {
+		s.Cycle, s.WriterID = c.Cycle, c.WriterID
+		f = requiredFields{settings: true, frameSize: c.FrameSize, previous: c.PreviousUploadID, cycle: c.Cycle,
+			deletions: bool(c.DeletedPaths), mixedRoots: c.AllowMixedRoots != nil}
+	}
+	if err := refuseIncomplete(uploadID, path, f); err != nil {
+		return StateSummary{}, err
 	}
 	return s.StateSummary, nil
 }

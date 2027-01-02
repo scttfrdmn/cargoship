@@ -40,7 +40,7 @@ func TestState_RefusesWhatAReleaseBeforeTheFloorSaved(t *testing.T) {
 	id := fmt.Sprintf("floor-3166-%x", time.Now().UnixNano())
 	t.Cleanup(func() { _ = DeleteState(id) })
 	require.NoError(t, SaveState(&UploadState{UploadID: id, StartTime: time.Now(), SourceDir: "/data", Bucket: "b",
-		Prefix: "p"}))
+		Prefix: "p", Settings: &UploadSettings{}}))
 	require.NoError(t, SaveParentSnapshot(id, &ParentSnapshot{UploadID: "parent", Objects: map[string]string{"k": "e"}}))
 	dir, err := GetStateDir()
 	require.NoError(t, err)

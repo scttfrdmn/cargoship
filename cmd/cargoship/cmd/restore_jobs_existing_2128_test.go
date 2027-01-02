@@ -91,6 +91,7 @@ func TestRestoreJobsDownload_BothPoliciesRecorded(t *testing.T) {
 	store, err := restore.NewDefaultStore()
 	require.NoError(t, err)
 	job := &restore.Job{ID: "0123456789abcdef", Status: restore.JobStatusReady, S3URL: "s3://b/p/uploads/u1",
+		UploadID: "u1", Prefix: "p",
 		OutputDir: t.TempDir(), Overwrite: true, SkipExisting: true}
 	require.NoError(t, store.Save(job))
 

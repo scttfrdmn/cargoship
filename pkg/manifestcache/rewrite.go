@@ -152,6 +152,10 @@ func (s *Store) LoadRewrites(k Key) ([]Rewrite, error) {
 // it. A record larger than LoadRewrites reads isn't written.
 func (s *Store) SaveRewrites(k Key, rs []Rewrite) error {
 	path := s.RewritesPath(k)
+	// #3170: one a later release wrote is neither written over nor removed.
+	if err := refuseOverLater("save of the rewrites", "rewrites", path, false); err != nil {
+		return err
+	}
 	if len(rs) == 0 {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("manifestcache: remove rewrites %s: %w", path, err)

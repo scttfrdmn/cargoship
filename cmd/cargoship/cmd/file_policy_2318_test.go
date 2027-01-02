@@ -267,6 +267,7 @@ func TestOldSetupDefaultStorageClasses_RefuseGlacierIR(t *testing.T) {
 		st := &resume.UploadState{
 			UploadID: "20261214-" + strings.ToLower(strings.ReplaceAll(class, "_", "-")), SourceDir: src, Bucket: "b",
 			Prefix: "p", Region: "us-east-1", StorageClass: class, StartTime: time.Now(), TotalFiles: 1, TotalBytes: 26,
+			Settings: &resume.UploadSettings{},
 		}
 		require.NoError(t, resume.SaveState(st))
 		return st.UploadID

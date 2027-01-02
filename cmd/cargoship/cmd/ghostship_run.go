@@ -925,7 +925,6 @@ Examples:
 						}
 					}
 				}
-				asWritten := cacheKeyPathAsWritten(p.sourcePath, dir) // #1939
 				if dir != p.sourcePath {
 					// Followed: the manifest records the watch path as source_link
 					// and the directory as source_path, as sync does.
@@ -956,9 +955,6 @@ Examples:
 				}
 				watch := p.sourcePath
 				p.sourcePath = dir
-				if asWritten != dir {
-					p.cacheKeyAsWritten = asWritten // the cycle moves that entry to dir's key
-				}
 				// #2206: the cycle checks again, before and after its scan and
 				// before its upload, that it reads the directory checked here.
 				// #2273: it reads through one handle on it, opened here, to

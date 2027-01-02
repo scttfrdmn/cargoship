@@ -134,7 +134,6 @@ func TestResumes_KeepTheFixedChunkSize(t *testing.T) {
 			id, stored := e.stoppedCreateUpload(t, src, prefix, "--chunk-size-mb", fmt.Sprint(fixedChunkMB))
 			st, err := resume.LoadState(id)
 			require.NoError(t, err)
-			require.True(t, st.ChunkSizeFixed)
 			require.Equal(t, fixedChunkMB, st.ChunkSizeMB)
 
 			written := chunkWrites(t)
@@ -235,7 +234,7 @@ func TestResumes_KeepTheFixedChunkSize(t *testing.T) {
 		id, _ := e.stoppedCreateUpload(t, src, prefix, "--shards", "2")
 		st, err := resume.LoadState(id)
 		require.NoError(t, err)
-		require.False(t, st.ChunkSizeFixed)
+		require.Zero(t, st.ChunkSizeMB)
 		before := e.keys(t, prefix)
 		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id,
 			"--chunk-size-mb", fmt.Sprint(fixedChunkMB))
