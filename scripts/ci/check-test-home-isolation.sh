@@ -24,14 +24,20 @@
 # Isolate's network block is a set of proxy variables, so it holds for code
 # that honours them, and for children whose environment test code builds the
 # ways the source guard below (TestChildEnvsComeFromTheEnvironment) allows.
+# The block has NO exemption (#3249 round 3): no child of a test gets the
+# proxy variables the test binary was started with. go runs in it
+# (testenv.RunGo, GOPROXY=off), and what needs the network is fetched before
+# the tests, outside the test binary: the module cache (go mod download) and
+# the compat lane's releases (scripts/ci/compat-fetch.sh).
+#
 # The OS-level backstop is CI's: the Linux unit and integration lanes, and
 # their race-detector twins, run in a network namespace with loopback alone
 # (scripts/ci/without-network.sh), which first proves itself with
-# TestNoNetworkButLoopback; the compat lane, which downloads releases with
-# gh, and the real-AWS workflow don't. Local runs have the block and the
-# guard only.
+# TestNoNetworkButLoopback; the compat lane and the real-AWS workflow don't.
+# Local runs have the block and the guard only.
 #
-# Two packages are exempt, each for its reason:
+# The isolation has two exempt packages, each for its reason; neither is an
+# exemption from the network block:
 #   internal/testenv: its tests check Isolate itself, each in a fresh child
 #     process that a test starts before Isolate has run.
 #   examples/library-usage/03-manifest: a standalone example that must not
@@ -164,11 +170,13 @@ fi
 # and NO_PROXY at loopback alone, so no request the test binary, or a process
 # it starts, sends to a host outside loopback leaves the machine. A test that
 # set, unset or cleared one, for itself or in a child's environment, would let
-# its requests reach real AWS. Only internal/testenv names them:
-# UseFetchToolEnv, the one exemption, gives go build, go list, go mod
-# download, go version, go env and gh release download the variables the
-# test binary was started with, and SealedEnv points them at a loopback trap
-# of the test's own.
+# its requests reach real AWS. Only internal/testenv names them, and there
+# is NO exemption (#3249 round 3): no child of a test gets the variables the
+# test binary was started with. The go a test runs gets the block too
+# (testenv.RunGo, with GOPROXY=off), what needs the network (the module
+# cache, the compat lane's released binaries) is fetched before the tests,
+# outside the test binary, and SealedEnv points the variables at a loopback
+# trap of the test's own.
 #
 # Flagged: a line of a _test.go file outside internal/testenv that names one,
 # in any case, other than a comment. Naming it is enough: a name held in a
@@ -181,21 +189,28 @@ proxy_names=$(
 if [ -n "$proxy_names" ]; then
   echo "check-test-home-isolation: test code names a proxy variable, which can lift the network block (#3235):" >&2
   sed 's/^/  /' <<<"$proxy_names" >&2
-  echo "Leave HTTPS_PROXY, HTTP_PROXY and NO_PROXY, in either case, to testenv.Isolate. Run go or gh" >&2
-  echo "with testenv.UseFetchToolEnv, point a child at a proxy trap of the test's own with" >&2
-  echo "testenv.SealedEnv, and let a test that needs a real host run only under a real-AWS opt-in." >&2
+  echo "Leave HTTPS_PROXY, HTTP_PROXY and NO_PROXY, in either case, to testenv.Isolate: no test gets" >&2
+  echo "them back. Run go with testenv.RunGo, fetch what needs the network before the tests, point a" >&2
+  echo "child at a proxy trap of the test's own with testenv.SealedEnv, and let a test that needs a" >&2
+  echo "real host run only under a real-AWS opt-in." >&2
   exit 1
 fi
 
 # Every child process that test code starts, in a _test.go file or a
 # test-helper package, gets an environment that comes from os.Environ() or a
 # testenv helper (#3235): one built from nothing, or filtered by hand, can run
-# outside the block. No test calls os.Clearenv, and UseFetchToolEnv's
-# environment goes to go build, go list, go mod download, go version, go env
-# and gh release download alone, with no -exec or -toolexec. The Go guard
-# type-checks every module's test code (go/types, on go list's export data),
-# which a grep can't read closely enough; its table test pins each form it
-# flags. It runs here, without -short: the -short lanes skip it.
+# outside the block, and so can one changed in place. No test calls
+# os.Clearenv, runs go but through testenv.RunGo, or runs gh: there is no
+# exemption. The Go guard type-checks every module's test code (go/types, on
+# go list's export data), which a grep can't read closely enough; its table
+# test pins each form it flags. It runs here, without -short: the -short
+# lanes skip it.
+#
+# The guard runs go list as the tests run go (testenv.RunGo, GOPROXY=off), so
+# each module's module cache is filled first, here, outside the test binary.
+while IFS= read -r mod; do
+  go -C "$(dirname "$mod")" mod download
+done < <(find . -path './.*' -prune -o -name vendor -prune -o -name go.mod -print | sort)
 if ! out=$(go test -count=1 -run '^(TestChildEnvsComeFromTheEnvironment|TestEnvBypasses|TestNeedsTypesSeesAliases)$' ./internal/testenv/ 2>&1); then
   echo "check-test-home-isolation: a child process's environment can run outside the network block (#3235):" >&2
   sed 's/^/  /' <<<"$out" >&2

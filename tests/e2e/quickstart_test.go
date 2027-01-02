@@ -197,16 +197,11 @@ func buildCargoship() (string, error) {
 	bin := filepath.Join(dir, "cargoship")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", bin, "../../cmd/cargoship")
-	// Outside the network block, so a cold module cache can download (#3235).
-	if err := testenv.UseFetchToolEnv(cmd); err != nil {
+	// In the network block, fetching nothing: a cold module cache fails the
+	// build with what to run first (#3235).
+	if _, err := testenv.RunGo(ctx, ".", nil, "build", "-o", bin, "../../cmd/cargoship"); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", err
-	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		_ = os.RemoveAll(dir)
-		return "", fmt.Errorf("%v\n%s", err, out)
 	}
 	return bin, nil
 }

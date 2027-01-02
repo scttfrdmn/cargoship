@@ -100,14 +100,15 @@ var (
 // case-insensitive, they are the same variables. Every HTTP(S) request the
 // test binary, or a process it starts, sends to a host outside loopback is
 // then refused at once, whatever endpoint a test sets, clears or forgets; the
-// emulator and httptest servers, on loopback, are unaffected. It records each
-// one's value first, or that it was unset, for the one exemption,
-// UseFetchToolEnv, which the go and gh commands that fetch and run nothing
-// of the test's (go build, go list, go mod download, go version, go env and
-// gh release download) get. It leaves
-// AWS_ENDPOINT_URL alone. With an opt-in, it sets none of them. Isolate runs
-// from init, before any transport reads the proxy variables, which net/http
-// reads once per process.
+// emulator and httptest servers, on loopback, are unaffected. There is no
+// exemption: nothing records the values it replaced, and no child of a test
+// gets them back (#3249 round 3). The go command a test runs gets the block
+// too (RunGo, with GOPROXY=off, so it fetches nothing), and what needs the
+// network, a cold module cache or a released binary, is fetched before the
+// tests, outside the test binary. It leaves AWS_ENDPOINT_URL alone. With an
+// opt-in, it sets none of them. Isolate runs from init, before any
+// transport reads the proxy variables, which net/http reads once per
+// process.
 //
 // The block holds for code that takes its proxy from those variables, and
 // for children whose environment test code builds the ways

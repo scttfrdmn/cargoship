@@ -4,10 +4,10 @@ name: Released-Binary Compatibility
 # and this build share one budget store, as a fleet's agents do while it
 # upgrades one at a time, and neither may lose or change what the other
 # recorded. Only a released binary can show what it does with a store this
-# build wrote, so the lane downloads the releases tests/compat/releases_test.go
-# names (gh release download, checked against each release's checksums.txt),
-# and runs them against the in-process Substrate emulator and a local file
-# store. No real AWS.
+# build wrote, so the lane fetches the releases tests/compat names
+# (scripts/ci/compat-fetch.sh: gh release download, checked against each
+# release's checksums.txt), and runs them against the in-process Substrate
+# emulator and a local file store. No real AWS.
 #
 # #3166: since the format floor (v0.58.0, the alpha reset) the lane also
 # checks that this build and the releases before the floor REFUSE each
@@ -31,8 +31,11 @@ name: Released-Binary Compatibility
 # cross-platform-smoke.yml), so making this required means dropping the
 # filter first.
 #
-# A release that can't be downloaded is skipped with a warning annotation, not
-# silently; set CARGOSHIP_COMPAT_REQUIRE to fail instead.
+# #3235: the tests fetch nothing. They run in testenv's network block, which
+# has no exemption, so the releases are fetched before them, by the script,
+# and the build of this tree that the tests make finds the module cache
+# filled. CARGOSHIP_COMPAT_REQUIRE is set, so a release the fetch didn't
+# leave in the cache FAILS the lane, where a local run skips it loudly.
 on:
   pull_request:
     branches: [main]
@@ -43,6 +46,7 @@ on:
       - 'go.mod'
       - 'go.sum'
       - 'tests/compat/**'
+      - 'scripts/ci/compat-fetch.sh'
       - '.github/workflows/compat.yml'
   push:
     branches: [main]
@@ -53,6 +57,7 @@ on:
       - 'go.mod'
       - 'go.sum'
       - 'tests/compat/**'
+      - 'scripts/ci/compat-fetch.sh'
       - '.github/workflows/compat.yml'
   workflow_dispatch:
 
@@ -71,9 +76,6 @@ jobs:
     name: Released-binary compatibility (budget store, format floor)
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      # The tests run under an isolated HOME, so gh authenticates by token.
-      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -84,16 +86,32 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: true
 
+      # The tests build this tree's cargoship with GOPROXY=off
+      # (testenv.RunGo), so the module cache is filled here, outside them.
+      - name: Fill the module and build caches for the build in the tests
+        run: |
+          go mod download
+          go build -tags compat ./...
+
       # Releases don't change once published: cache the verified archives by
-      # the list of versions (releases_test.go). Each run still checks every
-      # archive against its checksums file.
+      # the versions tests/compat names. The fetch checks each cached archive
+      # against its checksums file, and the tests check it again.
       - name: Cache released binaries
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/cargoship-compat-releases
-          key: compat-releases-${{ runner.os }}-${{ hashFiles('tests/compat/releases_test.go') }}
+          key: compat-releases-${{ runner.os }}-${{ hashFiles('tests/compat/*.go', 'scripts/ci/compat-fetch.sh') }}
+
+      # CARGOSHIP_COMPAT_CACHE is where the fetch puts the releases and the
+      # tests read them.
+      - name: Fetch the released binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CARGOSHIP_COMPAT_CACHE: ${{ runner.temp }}/cargoship-compat-releases
+        run: bash scripts/ci/compat-fetch.sh
 
       - name: Run the compatibility lane
         env:
           CARGOSHIP_COMPAT_CACHE: ${{ runner.temp }}/cargoship-compat-releases
+          CARGOSHIP_COMPAT_REQUIRE: '1'
         run: go test -tags compat -v -count=1 ./tests/compat/ -timeout 15m

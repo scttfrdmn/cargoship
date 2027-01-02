@@ -1,6 +1,8 @@
 package testenv
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -51,26 +53,17 @@ func isNetworkVar(name string) bool {
 	return slices.ContainsFunc(networkVars(), func(v string) bool { return strings.EqualFold(v, name) })
 }
 
-// envValue is a variable's value, or that it was unset.
-type envValue struct {
-	value string
-	set   bool
-}
+// networkBlocked reports whether Isolate blocked the network: false before
+// Isolate, and under a real-AWS opt-in. Isolate writes it once, inside its
+// sync.Once, before any test reads it. Nothing records the values the block
+// replaced: no child of a test gets them back (#3249 round 3).
+var networkBlocked bool
 
-// networkOriginals holds each of the block's variables as the test binary was
-// started with it, before Isolate blocked it. It is nil while the block is
-// off: before Isolate, and under a real-AWS opt-in. Isolate writes it once,
-// inside its sync.Once, before any test reads it.
-var networkOriginals map[string]envValue
-
-// blockNetwork records the block's variables as they are and adds their
-// blocked values to set, the environment isolate sets without a real-AWS
-// opt-in.
+// blockNetwork adds the block's variables, at their blocked values, to set,
+// the environment isolate sets without a real-AWS opt-in.
 func blockNetwork(set map[string]string) {
-	networkOriginals = map[string]envValue{}
+	networkBlocked = true
 	for _, name := range networkVars() {
-		v, ok := os.LookupEnv(name)
-		networkOriginals[name] = envValue{v, ok}
 		set[name] = blockedValue(name)
 	}
 }
@@ -92,7 +85,7 @@ func Environ(drop func(name string) bool, add ...string) []string {
 		})
 	}
 	env = append(env, add...)
-	if networkOriginals != nil {
+	if networkBlocked {
 		for _, name := range networkVars() {
 			env = append(env, name+"="+blockedValue(name))
 		}
@@ -100,117 +93,46 @@ func Environ(drop func(name string) bool, add ...string) []string {
 	return env
 }
 
-// fetchCommands are what UseFetchToolEnv serves: each tool's subcommands
-// that fetch what a cold cache lacks and run no code of the test's. go run,
-// go test and go generate run code of the test's, with the exemption's
-// proxies; go build, go list and go mod download run only the toolchain.
-var fetchCommands = map[string][][]string{
-	"go": {{"build"}, {"list"}, {"mod", "download"}, {"version"}, {"env"}},
-	"gh": {{"release", "download"}},
-}
+// ErrColdModuleCache is RunGo's error when the go command needs a module
+// the module cache lacks. RunGo runs go with GOPROXY=off, so it fetches
+// nothing: the cache is filled before the tests, outside the test binary.
+var ErrColdModuleCache = errors.New("the module cache is cold: run `go mod download` (and `go build ./...` with this lane's tags) before the tests")
 
-// fetchExtras are the variables UseFetchToolEnv lets a test add. Others,
-// such as CC, name a program go build runs.
-var fetchExtras = []string{"CGO_ENABLED", "GOOS", "GOARCH", "GOFLAGS"}
+// coldCacheMark is what go writes when it needs a module the cache lacks
+// and GOPROXY=off keeps it from fetching one: to standard error as it fails,
+// or, for go list -e, in a package's Error, exiting 0.
+const coldCacheMark = "module lookup disabled by GOPROXY=off"
 
-// runsAProgram reports whether arg, a command-line argument or a GOFLAGS
-// field, is go's -exec or -toolexec, in either spelling, with or without a
-// value: each has go run a program of the caller's.
-func runsAProgram(arg string) bool {
-	flag := strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-")
-	return flag != arg && (strings.HasPrefix(flag, "exec") || strings.HasPrefix(flag, "toolexec"))
-}
-
-// checkFetchCommand returns an error unless cmd is one of fetchCommands,
-// with no argument that has go run a program, and extra adds only
-// fetchExtras, with no GOFLAGS that does.
-func checkFetchCommand(cmd *exec.Cmd, extra []string) error {
-	if cmd == nil || len(cmd.Args) == 0 {
-		return errors.New("testenv: UseFetchToolEnv needs a command")
-	}
-	tool := ""
-	for _, name := range []string{cmd.Path, cmd.Args[0]} {
-		base := strings.TrimSuffix(filepath.Base(name), ".exe")
-		if _, ok := fetchCommands[base]; !ok || (tool != "" && base != tool) {
-			return fmt.Errorf("testenv: the fetch-tool environment is for go and gh alone, not %q (#3235)", name)
-		}
-		tool = base
-	}
-	args := cmd.Args[1:]
-	if !slices.ContainsFunc(fetchCommands[tool], func(sub []string) bool {
-		return len(args) >= len(sub) && slices.Equal(args[:len(sub)], sub)
-	}) {
-		return fmt.Errorf("testenv: the fetch-tool environment is for %s, not %q (#3235)", fetchCommandNames(), cmd.Args)
-	}
-	if i := slices.IndexFunc(args, runsAProgram); i >= 0 {
-		return fmt.Errorf("testenv: the fetch-tool environment runs no program of the test's, as %q would (#3235)", args[i])
-	}
-	for _, kv := range extra {
-		name, value, _ := strings.Cut(kv, "=")
-		if !slices.Contains(fetchExtras, name) {
-			return fmt.Errorf("testenv: the fetch-tool environment adds only %v, not %q (#3235)", fetchExtras, name)
-		}
-		if name == "GOFLAGS" && slices.ContainsFunc(strings.Fields(value), runsAProgram) {
-			return fmt.Errorf("testenv: the fetch-tool environment runs no program of the test's, as GOFLAGS %q would (#3235)", value)
+// RunGo runs the go command with args in dir, as a test that builds a
+// binary or lists packages does, and returns what it writes to standard
+// output. The go command has no exemption from the network block (#3235):
+// its environment is Environ's, with add, then GOPROXY=off and
+// GOFLAGS=-mod=readonly over any inherited, so it fetches nothing and
+// changes no go.mod. A module the cache lacks fails it with
+// ErrColdModuleCache, whose message says what to run first; any other
+// failure is an error that holds what go wrote to standard error. Test code
+// runs go through it alone (TestChildEnvsComeFromTheEnvironment fails on
+// another way).
+func RunGo(ctx context.Context, dir string, add []string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "go", args...)
+	cmd.Dir = dir
+	cmd.Env = Environ(nil, slices.Concat(add, []string{"GOPROXY=off", "GOFLAGS=-mod=readonly"})...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	for _, b := range [][]byte{stderr.Bytes(), out} {
+		if i := bytes.Index(b, []byte(coldCacheMark)); i >= 0 {
+			line := b[bytes.LastIndexByte(b[:i], '\n')+1:]
+			if j := bytes.IndexByte(line, '\n'); j >= 0 {
+				line = line[:j]
+			}
+			return out, fmt.Errorf("%w (#3235); go %s in %s: %s", ErrColdModuleCache, strings.Join(args, " "), dir, strings.TrimSpace(string(line)))
 		}
 	}
-	return nil
-}
-
-// fetchCommandNames lists fetchCommands, as "go build, …".
-func fetchCommandNames() string {
-	var names []string
-	for _, tool := range []string{"go", "gh"} {
-		for _, sub := range fetchCommands[tool] {
-			names = append(names, tool+" "+strings.Join(sub, " "))
-		}
+	if err != nil {
+		return out, fmt.Errorf("go %s in %s: %w\n%s", strings.Join(args, " "), dir, err, stderr.Bytes())
 	}
-	return strings.Join(names, ", ")
-}
-
-// UseFetchToolEnv gives cmd, a go or gh command a test runs, the network
-// block's one exemption (#3235): the environment with each of the block's
-// variables as the test binary was started with it, a developer's proxy
-// restored and an unset one left unset, then extra. Under a real-AWS opt-in,
-// or before Isolate, the block is off, and it is os.Environ() as it is, then
-// extra. It refuses any command but go build, go list, go mod download,
-// go version, go env and gh release download; an argument -exec or
-// -toolexec, or a GOFLAGS that has one; and an extra variable other than
-// CGO_ENABLED, GOOS, GOARCH and GOFLAGS. Each of those would run a program
-// of the test's with the real proxies. Give its environment to nothing
-// else, as a copy of cmd.Env or otherwise (TestChildEnvsComeFromTheEnvironment
-// fails on that).
-func UseFetchToolEnv(cmd *exec.Cmd, extra ...string) error {
-	if err := checkFetchCommand(cmd, extra); err != nil {
-		return err
-	}
-	env := append(fetchToolEnv(), extra...)
-	for _, kv := range env {
-		if value, ok := strings.CutPrefix(kv, "GOFLAGS="); ok && slices.ContainsFunc(strings.Fields(value), runsAProgram) {
-			return fmt.Errorf("testenv: the fetch-tool environment runs no program of the test's, as GOFLAGS %q would (#3235)", value)
-		}
-	}
-	cmd.Env = env
-	return nil
-}
-
-// fetchToolEnv is os.Environ() with the block's variables as the test binary
-// was started with them.
-func fetchToolEnv() []string {
-	env := os.Environ()
-	if networkOriginals == nil {
-		return env
-	}
-	env = slices.DeleteFunc(env, func(kv string) bool {
-		name, _, _ := strings.Cut(kv, "=")
-		return isNetworkVar(name)
-	})
-	for _, name := range networkVars() {
-		if o := networkOriginals[name]; o.set {
-			env = append(env, name+"="+o.value)
-		}
-	}
-	return env
+	return out, nil
 }
 
 // SealedEnv returns the whole environment for a program a test can't trust

@@ -212,6 +212,11 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
+      # The test builds cargoship with GOPROXY=off (testenv.RunGo, #3235),
+      # so the caches are filled here, outside it.
+      - name: Fill the build cache for the build in the test
+        run: go build -tags e2e ./...
+
       # Drives the real cargoship binary through the documented Quick Start
       # (upload → info → verify → restore) against an in-process Substrate S3
       # emulator. No AWS credentials required. Guards docs/start/quickstart.md.

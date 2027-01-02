@@ -162,85 +162,115 @@ func TestIsolateNetworkVars(t *testing.T) {
 	}
 }
 
-// TestFetchToolEnv pins the network block's one exemption (#3235): the go
-// and gh a test runs get the proxy variables the test binary was started
-// with, in place of the dead ones, a developer's proxy restored and an unset
-// variable left unset, so a cold module cache or gh release download can
-// reach what it needs. With a real-AWS opt-in, the block is off and they get
-// the environment as it is. Isolate runs once per process, so each case runs
-// in a fresh one. No case runs the command.
-func TestFetchToolEnv(t *testing.T) {
+// TestRunGoKeepsTheBlock pins that the go command a test runs has no
+// exemption from the network block (#3249 round 3, on #3235): RunGo gives it
+// the block's proxy variables, not the ones the test binary was started with
+// (a developer's among them), then GOPROXY=off and GOFLAGS=-mod=readonly
+// over the inherited ones, so it fetches nothing. With a real-AWS opt-in the
+// block is off, and the proxy variables are as the test binary was started
+// with them. Isolate runs once per process, so each case runs in a fresh
+// one, with a stand-in go first on PATH that records its environment and
+// runs nothing.
+func TestRunGoKeepsTheBlock(t *testing.T) {
 	given := onThisOS(map[string]string{
 		"HTTPS_PROXY": "http://proxy.example.com:3128", "https_proxy": "http://lower.example.com:3128",
 		"NO_PROXY": ".corp.example.com",
 	}) // HTTP_PROXY, http_proxy and no_proxy unset
-	if c := os.Getenv("TESTENV_FETCH_CHILD"); c != "" {
+	if c := os.Getenv("TESTENV_RUNGO_CHILD"); c != "" {
 		Isolate()
-		env := fetchEnv(t)
-		got := map[string]string{}
-		for _, kv := range env {
-			k, v, _ := strings.Cut(kv, "=")
-			got[k] = v
+		if _, err := RunGo(context.Background(), t.TempDir(), []string{"CGO_ENABLED=0"}, "build", "."); err != nil {
+			t.Fatal(err)
 		}
-		if got["TESTENV_FETCH_MARK"] != "kept" {
-			t.Error("the fetch-tool environment lost TESTENV_FETCH_MARK")
+		data, err := os.ReadFile(os.Getenv("TESTENV_STAND_IN_GO_ENV"))
+		if err != nil {
+			t.Fatalf("the stand-in go didn't run: %v", err)
+		}
+		got := map[string]string{}
+		for _, line := range strings.Split(string(data), "\n") {
+			if k, v, ok := strings.Cut(line, "="); ok {
+				got[k] = v
+			}
+		}
+		for name, want := range map[string]string{"GOPROXY": "off", "GOFLAGS": "-mod=readonly", "CGO_ENABLED": "0"} {
+			if got[name] != want {
+				t.Errorf("%s = %q in go's environment; want %q", name, got[name], want)
+			}
+		}
+		want := blockedVars()
+		if c == "opt-in" {
+			want = given
 		}
 		for _, name := range proxyNames() {
 			v, set := got[name]
-			want, wantSet := given[name]
-			switch {
-			case wantSet && (!set || v != want):
-				t.Errorf("%s = %q (set %v) in the fetch-tool environment, want the developer's %q", name, v, set, want)
-			case !wantSet && set:
-				t.Errorf("%s = %q in the fetch-tool environment, want it unset, as the test binary was started", name, v)
-			}
-		}
-		if c == "opt-in" {
-			// Names only: the environment's values may hold secrets.
-			have, want := map[string]bool{}, map[string]bool{}
-			for _, kv := range env {
-				have[kv] = true
-			}
-			for _, kv := range os.Environ() {
-				want[kv] = true
-			}
-			for kv := range maps.Keys(want) {
-				if !have[kv] {
-					name, _, _ := strings.Cut(kv, "=")
-					t.Errorf("with a real-AWS opt-in, the fetch-tool environment lacks os.Environ()'s %s", name)
-				}
-			}
-			for kv := range maps.Keys(have) {
-				if !want[kv] {
-					name, _, _ := strings.Cut(kv, "=")
-					t.Errorf("with a real-AWS opt-in, the fetch-tool environment has a %s os.Environ() lacks", name)
-				}
+			w, wantSet := want[name]
+			if set != wantSet || v != w {
+				t.Errorf("%s = %q (set %v) in go's environment; want %q (set %v)", name, v, set, w, wantSet)
 			}
 		}
 		return
 	}
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in go is a shell script")
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte("#!/bin/sh\nenv > \"$TESTENV_STAND_IN_GO_ENV\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, mode := range []string{"no opt-in", "opt-in"} {
 		t.Run(mode, func(t *testing.T) {
-			env := append(childEnv(), "TESTENV_FETCH_CHILD="+mode, "TESTENV_FETCH_MARK=kept")
+			env := append(childEnv(), "TESTENV_RUNGO_CHILD="+mode,
+				"TESTENV_STAND_IN_GO_ENV="+filepath.Join(t.TempDir(), "go-env"),
+				"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"GOPROXY=https://proxy.example.com", "GOFLAGS=-mod=mod")
 			for k, v := range given {
 				env = append(env, k+"="+v)
 			}
 			if mode == "opt-in" {
 				env = append(env, "CARGOSHIP_ENABLE_MULTIREGION_TESTS=1")
 			}
-			runChild(t, "^TestFetchToolEnv$", env)
+			runChild(t, "^TestRunGoKeepsTheBlock$", env)
 		})
 	}
 }
 
-// fetchEnv is the environment the fetch-tool exemption gives a go command.
-func fetchEnv(t *testing.T) []string {
-	t.Helper()
-	cmd := exec.Command("go", "version")
-	if err := UseFetchToolEnv(cmd); err != nil {
-		t.Fatal(err)
+// TestRunGoNamesAColdModuleCache pins that a go command that needs a module
+// the cache lacks fails with ErrColdModuleCache, which says what to run
+// before the tests, not with go's words alone (#3249 round 3). The module is
+// example.com/cold, which no cache holds, and with GOPROXY=off go looks
+// nowhere else, so nothing is fetched. go list -e reports it in its output
+// and exits 0; RunGo names that the same. Any other failure is go's own.
+func TestRunGoNamesAColdModuleCache(t *testing.T) {
+	Isolate()
+	write := func(dir string, files map[string]string) {
+		t.Helper()
+		for name, src := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	return cmd.Env
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cold := t.TempDir()
+	write(cold, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.21\n\nrequire example.com/cold v1.0.0\n",
+		"go.sum": "example.com/cold v1.0.0 h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n" +
+			"example.com/cold v1.0.0/go.mod h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n",
+		"m.go": "package m\n\nimport _ \"example.com/cold\"\n",
+	})
+	for _, args := range [][]string{{"build", "./..."}, {"list", "-e", "-json", "./..."}} {
+		if _, err := RunGo(ctx, cold, nil, args...); !errors.Is(err, ErrColdModuleCache) {
+			t.Errorf("RunGo(go %s) on a module the cache lacks = %v; want ErrColdModuleCache", strings.Join(args, " "), err)
+		}
+	}
+	bad := t.TempDir()
+	write(bad, map[string]string{
+		"go.mod": "module example.com/bad\n\ngo 1.21\n",
+		"bad.go": "package bad\n\nfunc {\n",
+	})
+	if _, err := RunGo(ctx, bad, nil, "build", "./..."); err == nil || errors.Is(err, ErrColdModuleCache) || !strings.Contains(err.Error(), "bad.go") {
+		t.Errorf("RunGo(go build) on a syntax error = %v; want go's own error, naming bad.go", err)
+	}
 }
 
 // TestIsolateBlocksTheNetwork pins #3235: without a real-AWS opt-in, a
@@ -459,75 +489,6 @@ func TestSealedEnv(t *testing.T) {
 	}
 }
 
-// TestUseFetchToolEnvRefusesOtherCommands pins that the network block's
-// exemption goes to the go and gh subcommands that fetch and run nothing
-// else (#3235): go build, go list, go mod download, go version, go env and
-// gh release download. Any other subcommand, such as go run, go test or
-// go generate, runs code of the test's with the real proxies, and so does
-// -exec or -toolexec, in an argument or GOFLAGS, or CC and the like, which
-// go build runs.
-func TestUseFetchToolEnvRefusesOtherCommands(t *testing.T) {
-	for _, tc := range []struct {
-		cmd   *exec.Cmd
-		extra string
-		ok    bool
-	}{
-		{exec.Command("go", "build"), "", true},
-		{exec.Command("go", "build", "-trimpath", "-o", "bin", "../../cmd/cargoship"), "CGO_ENABLED=0", true},
-		{exec.Command("go", "list", "-m", "all"), "", true},
-		{exec.Command("go", "mod", "download"), "", true},
-		{exec.Command("go", "version"), "", true},
-		{exec.Command("go", "env", "GOMODCACHE"), "", true},
-		{exec.Command("gh", "release", "download"), "", true},
-		{exec.Command("gh", "release", "download", "v0.57.0", "--pattern", "x"), "", true},
-		{exec.Command("go", "build"), "GOFLAGS=-trimpath", true},
-
-		{exec.Command("go", "run", "./cmd/cargoship", "upload"), "", false},
-		{exec.Command("go", "test", "-exec", "x", "./..."), "", false},
-		{exec.Command("go", "test", "./..."), "", false},
-		{exec.Command("go", "generate", "./..."), "", false},
-		{exec.Command("go", "vet", "./..."), "", false},
-		{exec.Command("go", "mod", "tidy"), "", false},
-		{exec.Command("go", "tool", "x"), "", false},
-		{exec.Command("go"), "", false},
-		{exec.Command("go", "-C", "dir", "build"), "", false},
-		{exec.Command("go", "build", "-toolexec", "x", "."), "", false},
-		{exec.Command("go", "build", "-toolexec=x", "."), "", false},
-		{exec.Command("go", "build", "--toolexec=x", "."), "", false},
-		{exec.Command("go", "list", "-exec=x", "."), "", false},
-		{exec.Command("go", "list", "--exec", "x", "."), "", false},
-		{exec.Command("go", "build"), "GOFLAGS=-toolexec=x", false},
-		{exec.Command("go", "build"), "GOFLAGS=-trimpath --exec=x", false},
-		{exec.Command("go", "build"), "CC=/tmp/x", false},
-		{exec.Command("gh", "api", "repos/o/r"), "", false},
-		{exec.Command("gh", "release", "list"), "", false},
-		{exec.Command("gh"), "", false},
-		{exec.Command("sh", "-c", "go build"), "", false},
-		{exec.Command("bash", "scripts/ci/complexity-ratchet.sh"), "", false},
-		{exec.Command("git", "status"), "", false},
-		{exec.Command("gopls"), "", false},
-		{&exec.Cmd{Path: "/bin/sh", Args: []string{"go", "build"}}, "", false}, // a name that isn't what runs
-		{&exec.Cmd{}, "", false},
-	} {
-		t.Run(strings.Join(tc.cmd.Args, " ")+" "+tc.extra, func(t *testing.T) {
-			var extra []string
-			if tc.extra != "" {
-				extra = append(extra, tc.extra)
-			}
-			err := UseFetchToolEnv(tc.cmd, extra...)
-			if (err == nil) != tc.ok {
-				t.Fatalf("UseFetchToolEnv(%q, path %q, extra %q) = %v, want ok %v", tc.cmd.Args, tc.cmd.Path, tc.extra, err, tc.ok)
-			}
-			if tc.ok && tc.extra != "" && !slices.Contains(tc.cmd.Env, tc.extra) {
-				t.Errorf("UseFetchToolEnv left out the extra entry: %q", tc.cmd.Env)
-			}
-			if !tc.ok && tc.cmd.Env != nil {
-				t.Errorf("UseFetchToolEnv refused the command but set its Env to %q", tc.cmd.Env)
-			}
-		})
-	}
-}
-
 // TestEnviron pins that a child's environment with variables dropped keeps
 // the network block: Environ drops none of its variables, and sets them
 // again after the entries a test adds.
@@ -553,16 +514,6 @@ func TestEnviron(t *testing.T) {
 		if got := last[name]; got != want {
 			t.Errorf("%s = %q, the last of it in Environ's result; want the block's %q", name, got, want)
 		}
-	}
-}
-
-// TestUseFetchToolEnvRefusesAnInheritedToolexec pins that a GOFLAGS with
-// -toolexec that the test's own environment carries is refused too.
-func TestUseFetchToolEnvRefusesAnInheritedToolexec(t *testing.T) {
-	t.Setenv("GOFLAGS", "-toolexec=/tmp/x")
-	cmd := exec.Command("go", "build")
-	if err := UseFetchToolEnv(cmd); err == nil || cmd.Env != nil {
-		t.Fatalf("UseFetchToolEnv with GOFLAGS=-toolexec=/tmp/x in the environment = %v, Env %d entries; want an error and no Env", err, len(cmd.Env))
 	}
 }
 
