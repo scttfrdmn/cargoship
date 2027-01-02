@@ -82,8 +82,8 @@ func cutShort2641(w http.ResponseWriter) {
 // TestBalance_AFailedReadOfTheChainIsNoRefusal pins the #2641 review, round
 // 8, 2: every failure to resolve the version chain was a refusal with no
 // way past it, "No flag gets past this: store that version's manifest
-// again ... or write a full version (sync --force)", and a dry run, or
-// --repair, said the run would be REFUSED, exit 1. That is the advice for a
+// again ... or write a full version (sync --force)", and a dry run said
+// the run would be REFUSED, exit 1. That is the advice for a
 // manifest that is gone or isn't one, which costs a full version: a read S3
 // denied or throttled says nothing of the manifest. Such a failure is the
 // run's error now, as it is: no refusal, no advice. A manifest that isn't one
@@ -128,7 +128,7 @@ func TestBalance_AFailedReadOfTheChainIsNoRefusal(t *testing.T) {
 					serve: func(w http.ResponseWriter, _ *http.Request, _ http.Handler) { tc.fail(w) }})
 			}
 
-			for _, args := range [][]string{{"--dry-run"}, {"--repair"}} {
+			for _, args := range [][]string{{"--dry-run"}} {
 				out, err := e.balance(t, prefix, child.UploadID, nil, args...)
 				t.Log(out)
 				require.Error(t, err, "%v:\n%s", args, out)

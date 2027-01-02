@@ -5,14 +5,11 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -94,48 +91,6 @@ func TestPrune_ADryRunRefusesAKeptVersionListedWithNoETag(t *testing.T) {
 	}
 	assert.Equal(t, refusals[0], refusals[1], "the dry run's refusal is --execute's")
 	assert.Equal(t, keys, e.keys(t, prefix), "nothing was written or deleted")
-}
-
-// TestBalanceRepair_ARerunThatCantRemoveThePre1012CopyKeepsIt pins the
-// #3184 review, round 2, 3. A rerun of balance --repair of a version a
-// repair marked has nothing to repair, and removes the pre-#1012 copy that
-// repair couldn't (legacyCopyLeft). On a store that gives no ETag for the
-// manifest, the removal can't be undone should it take the manifest too, so
-// the copy is kept, which round 1 made a failure, exit 1, before the
-// findings or the --format json report: the rerun stores nothing. It is kept now
-// with a warning, in a dry run too, that says an earlier repair moved the
-// files, and the run exits 0, with its findings and report.
-func TestBalanceRepair_ARerunThatCantRemoveThePre1012CopyKeepsIt(t *testing.T) {
-	e := newUploadEmulator(t)
-	url, kept, legacy := legacyCopyLeft(t, e, "balance-repair-rerun-no-etag-3184")
-	etagStrippingProxy(t)
-	warning := "Kept the pre-#1012 manifest s3://" + e.bucket + "/" + legacy + ", which names the chunks an earlier " +
-		"balance --repair moved this version's files out of"
-	for _, args := range [][]string{nil, {"--execute"}, {"--format", "json"}, {"--execute", "--format", "json"}} {
-		var stdout, stderr bytes.Buffer
-		c := NewBalanceCmd()
-		c.SetArgs(append([]string{url, "--repair", "--region", testRegion}, args...))
-		c.SetOut(&stdout)
-		c.SetErr(&stderr)
-		c.SilenceUsage, c.SilenceErrors = true, true
-		err := c.Execute()
-		require.NoError(t, err, "%v\n%s\n%s", args, stdout.String(), stderr.String())
-		text := stdout.String()
-		if len(args) > 0 && args[len(args)-1] == "json" {
-			text = stderr.String()
-			var report balanceRepairReport
-			require.NoError(t, json.Unmarshal(stdout.Bytes(), &report), "%v: stdout is the report: %s", args,
-				stdout.String())
-			assert.False(t, report.Stored, args)
-		}
-		assert.Contains(t, text, kept+" was checked for the files a balance before v0.52.0 moved", args)
-		assert.Contains(t, text, warning, args)
-		assert.NotContains(t, text, "Removed the pre-#1012 manifest", args)
-		e.requireStored(t, legacy, "the pre-#1012 copy is kept")
-	}
-	_, err := e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket),
-		Key: aws.String(manifest.UploadKey("balance-repair-rerun-no-etag-3184", kept, manifest.ManifestFileNameGZ))})
-	assert.NoError(t, err, "the version has its manifest")
 }
 
 // TestStampVersion_AVersionListedWithNoETagIsntStamped pins the #3184

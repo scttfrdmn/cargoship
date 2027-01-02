@@ -26,8 +26,7 @@ import (
 // "... reading how ... is stored failed", ErrSilent, exit 1. Each is the
 // run's error now, exit 1, and no refusal.
 //
-// DataKey isn't read by --repair, which writes no data. A HEAD of the data S3
-// denies is judged by the key the manifest records (CheckChain, #2573), so
+// A HEAD of the data S3 denies is judged by the key the manifest records (CheckChain, #2573), so
 // the guard's read of the data is the throttled one; DataKey's is the one S3
 // denies, which a manifest that records its key, let through by the flag,
 // reaches. The guard HEADs no manifest balance read: it takes how each is
@@ -60,11 +59,11 @@ func TestBalance_AFailedReadOfHowItIsStoredIsNoRefusal(t *testing.T) {
 		args   [][]string
 	}{
 		{name: "the guard's HEAD of the data", upload: plain, data: true, from: 1, faults: []fault{throttled},
-			args: [][]string{{"--dry-run"}, {"--repair"}}},
+			args: [][]string{{"--dry-run"}}},
 		{name: "the guard's HEAD of the data a trusted manifest decides", upload: claimed, trust: true, data: true,
 			from: 1, faults: []fault{denied}, args: [][]string{{"--dry-run"}}},
 		{name: "balance's HEAD of how a trusted manifest is stored", upload: planted, trust: true, from: 2,
-			faults: both, args: [][]string{{"--dry-run"}, {"--repair"}}},
+			faults: both, args: [][]string{{"--dry-run"}}},
 	} {
 		for j, f := range tc.faults {
 			t.Run(tc.name+", "+f.name, func(t *testing.T) {

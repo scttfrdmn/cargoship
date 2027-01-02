@@ -2,8 +2,10 @@ package manifest
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -42,4 +44,45 @@ func TestRecomputeShardStats_CountsOnlyTheManifestsOwnEntries(t *testing.T) {
 		assert.Equal(t, int64(5), s.CompressedSize, "shard %d's compressed size", s.ID)
 		assert.Equal(t, []string{key}, s.ChunkKeys, "shard %d's chunk keys", s.ID)
 	}
+}
+
+// TestRecomputeShardStats_CountsAFileAsItsUploadRecordedIt pins what a
+// shard's statistics mean, on each path that stores them (the review of
+// #2665, round 2): the files, not counting duplicates, and the chunks the
+// manifest's own upload stored in the shard. An upload records them as it
+// stores each chunk (Builder.UpdateShardStats), and a balance recounts them
+// the same way. A file a failed run of a release before
+// v0.42.0 listed with no key (#902) was never stored: the upload counted it
+// in no shard, so a recount doesn't either. A recount by a release before
+// v0.55.0 counted it in the shard its entry records, 0 when it has none.
+func TestRecomputeShardStats_CountsAFileAsItsUploadRecordedIt(t *testing.T) {
+	b, err := NewBuilder("u1", "/s", "b", "p", "us-west-2")
+	require.NoError(t, err)
+	b.SetShardCount(2)
+	at := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	for _, f := range []FileEntry{
+		{Path: "a", Size: 100, ModTime: at, ChunkID: 0},
+		{Path: "b", Size: 200, ModTime: at, ChunkID: 1},
+		{Path: "never-stored", Size: 5000, ModTime: at, ChunkID: 2}, // its chunk failed
+	} {
+		b.AddFile(f)
+	}
+	for _, c := range []struct {
+		id, shard int
+		path      string
+		size      int64
+	}{{0, 0, "a", 100}, {1, 1, "b", 200}} {
+		key := UploadKey("p", "u1", fmt.Sprintf("shard-%d/chunk-%d.tar.zst", c.shard, c.id))
+		b.BindChunkFiles(c.id, c.shard, key, []ChunkFile{{Path: c.path, Size: c.size, ModTime: at}})
+		b.AddChunk(ChunkEntry{ID: c.id, ShardID: c.shard, S3Key: key, FileCount: 1, FilePaths: []string{c.path},
+			UncompressedSize: c.size, CompressedSize: c.size / 2})
+		b.UpdateShardStats(c.shard, key, 1, c.size, c.size/2)
+	}
+	m := b.Build()
+	require.Equal(t, "", m.Files[2].S3Key, "the test needs a file never stored")
+	recorded := slices.Clone(m.Shards)
+
+	m.RecomputeShardStats()
+
+	assert.Equal(t, recorded, m.Shards, "the shards as the upload recorded them")
 }

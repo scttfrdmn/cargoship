@@ -42,7 +42,6 @@
     "track_deletes": { "type": "boolean", "description": "Whether the sync that wrote this version records deletions (#1757); dataset prune reads it. Omitted on uploads that are not syncs and before v0.52.0." },
     "replaces_manifest_id": { "type": "string", "description": "The version a full version written in place of an incremental one continues (#1890): for a sync, the HEAD it replaced, only when that is the dataset's only head; for a fleet cycle, the writer's own last version, as its manifest cache names it, or, when the cycle read its versions from S3, the version it replaced, only when that is the dataset's only head. dataset prune reads it. Omitted on any other version, when the version isn't known, and before v0.52.0." },
     "not_before": { "type": "string", "format": "date-time", "description": "The earliest time a read by date (--as-of, dataset diff with a date) counts this version as made, when that is later than its created_at (#3005, since v0.57.0). dataset prune records it on a kept version it doesn't compact when it removes the version that one continues (its previous_manifest_id or replaces_manifest_id), and delete on a full version when it deletes the version that one records it replaced (#3053): the time that version counted from. A writer records it on a full version it stores (sync --force, a fleet cycle's, and upload --incremental's in place of a chain with a version held rooted): the time the version it replaced counts from (#3053). Never earlier than created_at, and never lowered. Omitted on every other manifest." },
-    "rebalance_check": { "$ref": "#/definitions/rebalanceCheck" },
     "compaction": { "$ref": "#/definitions/compactionRecord" },
     "source_folds_case": { "type": "boolean", "description": "Whether the filesystem the files were read from opens a name under another case as the same file (#2297): true on a source that ignores case, false on one that keeps it. A merge of the chain compares the places a version's files are at by their ASCII letters without case when it is true, so a path that changed between a file and a directory, its name only in case, hides the older entries. Omitted when the upload couldn't tell, and before v0.54.0." },
     "bucket": { "type": "string" },
@@ -97,16 +96,6 @@
         "original_s3_key": { "type": "string" },
         "deduplication_refs": { "type": "integer" },
         "rebalanced_from": { "type": "string", "description": "The key, as manifests record keys, of the chunk this file was in before balance --execute moved it into a chunk-rebalance-* chunk (#1940); kept through later balances. Omitted on a file no balance moved, on one a balance before v0.52.0 moved, and on one a balance moved out of such a chunk." }
-      }
-    },
-    "rebalanceCheck": {
-      "type": "object",
-      "description": "The mark a check of a manifest's balanced files leaves on it (#1940): each entry that names a chunk-rebalance-* chunk and records no rebalanced_from was checked against its original chunk. It vouches only for the manifest it is in. Omitted on a manifest no check marked, and before v0.52.0.",
-      "required": ["checked_at", "cargoship_version"],
-      "properties": {
-        "checked_at": { "type": "string", "format": "date-time" },
-        "cargoship_version": { "type": "string" },
-        "unresolved": { "type": "array", "items": { "type": "string" }, "description": "Paths of the moved files the check could neither vouch for nor repair, which the operator accepted as they are." }
       }
     },
     "compactionRecord": {
