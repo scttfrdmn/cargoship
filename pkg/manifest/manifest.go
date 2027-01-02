@@ -1395,8 +1395,8 @@ func (e *ViewStateError) Unwrap() error { return e.Err }
 
 // rawManifest is Manifest without its methods, UnmarshalJSON among them:
 // what decodeManifest decodes a manifest's JSON into, and parseListedJSON
-// the JSON FromJSON refused. A guard keeps it to those two
-// (TestManifestsAreDecodedOnlyThroughTheEntryPoints).
+// the JSON FromJSON refused. A guard keeps it to the one decode of each of
+// those two (TestManifestsAreDecodedOnlyThroughTheEntryPoints).
 type rawManifest Manifest
 
 // UnmarshalJSON decodes data, a manifest's JSON, as FromJSON reads it, with
