@@ -8,6 +8,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/jsonkeys"
+	"github.com/scttfrdmn/cargoship/internal/keep"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 )
 
@@ -39,8 +40,12 @@ type incompleteError struct{ text string }
 
 func (e *incompleteError) Error() string { return e.text }
 
-// Is reports whether target is ErrIncomplete.
-func (e *incompleteError) Is(target error) bool { return target == ErrIncomplete }
+// Is reports whether target is ErrIncomplete, or keep.ErrOlder: a state or
+// a snapshot the format floor let through, so this release's, that lacks a
+// field is its own older form (#3170 review, round 4, rule A).
+func (e *incompleteError) Is(target error) bool {
+	return target == ErrIncomplete || target == keep.ErrOlder
+}
 
 // requiredFields is what the required-field check reads of a state: the
 // keys it lacks that every state records (missing, jsonkeys.Missing of

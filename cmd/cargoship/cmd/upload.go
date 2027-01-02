@@ -3269,11 +3269,11 @@ func incrementalParent(ctx context.Context, warn io.Writer, client *s3.Client, b
 		modified: modified, sizes: sizes, warn: warn, version: role.version(uploadID)}, nil
 }
 
-// saveSnapshot is resume.SaveParentSnapshot, which a test swaps for one that
-// breaks the state directory first, as it breaks once a run holds its
+// saveSnapshot is resume.ReplaceParentSnapshot, which a test swaps for one
+// that breaks the state directory first, as it breaks once a run holds its
 // upload's lock: a run that can't take the lock is refused before it saves
 // anything (#3155 review, round 8).
-var saveSnapshot = resume.SaveParentSnapshot
+var saveSnapshot = resume.ReplaceParentSnapshot
 
 // saveParentSnapshot saves p, the version upload uploadID builds on as it is
 // stored now, beside the upload's resume state (#1625), so `cargoship
@@ -3283,11 +3283,20 @@ var saveSnapshot = resume.SaveParentSnapshot
 // it). A nil p saves nothing. cycle is the command whose cycle the upload
 // is, resume.CycleSync or resume.CycleGhostship, or "" for an upload: a
 // warning names the version and the resume by it (#1848).
+//
+// #3170 review, round 4, rule C: the snapshot is a fresh one, the sound
+// replacement of a snapshot this release saved that can't be used, which it
+// writes over, and says so on warn, the heartbeat's in a cycle.
 func saveParentSnapshot(warn io.Writer, uploadID string, p *syncParent, cycle string) (drop func()) {
 	if p == nil {
 		return func() {}
 	}
-	if err := saveSnapshot(uploadID, p.parentSnapshot()); err != nil {
+	replaced, err := saveSnapshot(uploadID, p.parentSnapshot())
+	if replaced != "" {
+		_, _ = fmt.Fprintf(warn, "⚠️  %s, with a fresh snapshot of the version it builds on (upload %s)\n", replaced,
+			p.uploadID)
+	}
+	if err != nil {
 		version, run := parentRole{}.version(p.uploadID), "this upload"
 		switch cycle {
 		case resume.CycleSync:

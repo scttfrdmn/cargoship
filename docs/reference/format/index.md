@@ -244,9 +244,10 @@ retrieval.
 | What | Required, beyond every key its type always writes | The way on |
 |------|----------|------------|
 | Resume state | `settings`. In it, `cycle`, when there, is `sync` or `ghostship`; a state that records `deleted_paths` records `cycle`; one that records `cycle` records `track_deletes`; one that records `previous_upload_id` records `cycle` or `allow_mixed_roots`; `frame_size` is `0` or at least 64 KiB. `chunk_size_mb` is the fixed chunk size, `0` for adaptive | `cargoship resume clean <id>` removes it |
-| Parent snapshot | A final manifest it holds with no ETag is in `unlisted` | A resume warns, and takes the snapshot anew, as one it can't read; it keeps the file, so remove it |
+| Parent snapshot | A final manifest it holds with no ETag is in `unlisted` | A resume warns, and takes the snapshot anew, as one it can't read, which replaces the file |
 | Restore job | `upload_id`, with `prefix`, the upload's location; and an absolute `output_dir` | Run the restore again, which saves a new job, then remove the file |
-| Manifest cache entry, pending version, last scan, versions found rewritten | Nothing more | Each is read as a record it can't use, as a corrupt one is, which the cycle says; it keeps the file, so remove it. An entry is written over by the next save that S3's stamp of its manifest vouches for (below) |
+| Manifest cache entry, last scan, versions found rewritten | Nothing more | Each is read as a record it can't use, as a corrupt one is, and the cycle replaces it with a sound one, and says so (below) |
+| Pending version | Nothing more | It is kept, and the cycle says so; remove it, and until then a version a cycle couldn't confirm it stored isn't looked for |
 
 A form a release before v0.58.0 wrote keeps its detection, though it is no
 longer read ([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)):
@@ -267,7 +268,7 @@ longer read ([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)):
 The manifest cache is a cache. An entry of an older `schema_version`, as
 a later release that raises it finds one v0.58.0 wrote, is a miss: the
 cycle reads its dataset from S3 again, and the next save that S3's stamp
-of its manifest vouches for writes over it. A writer that can't read its
+of the manifest it caches vouches for writes over it. A writer that can't read its
 manifests then starts a new dataset of the watch path. The pending version
 recorded beside the entry is kept. An entry of a newer `schema_version` is
 a later release's, refused as a later release's floor is, and no writer of
@@ -278,36 +279,70 @@ the cache writes over it: upgrade cargoship to read it.
 Each write over, and each removal of, a resume state, a parent snapshot, a
 restore job, or a manifest cache entry, pending version, last scan or
 record of the versions found rewritten reads the record first, with every
-check a read of it makes, and keeps it as it is on every error of that
-read but one that says there is none
-([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)): one a later
-release wrote, one a release before v0.58.0 wrote, one that lacks a key
-every record of its kind records, one that isn't its kind's JSON, and one
-the file system won't read. Nothing is written or removed, and the error
-names the record and its file, with the way on once: for a later
+check a read of it makes, and classes what it finds
+([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)). The format
+floor's check comes before the body is decoded, so a later release's
+record is known by its mark even where its body doesn't decode:
+
+| Class | What the read found |
+|------|----------|
+| A later release's | The floor mark names a later release |
+| This release's own older form | A record a release before v0.58.0 wrote (no mark), one that lacks a key every record of its kind records, one of an older `schema_version`, or an entry of an older view state |
+| Damaged | This release's mark with a body that doesn't decode or doesn't check (a key, a checksum), or no mark that can be found and no body that decodes |
+| Unreadable | The file system won't read it (permission, I/O, not a regular file) |
+
+What becomes of each depends on the record's kind
+(`internal/keep`'s kind table, which every record is listed in):
+
+| Kind | Records | Why | A later release's or an unreadable one | Its own older form or a damaged one |
+|------|----------|------------|------|------|
+| State | Resume state, restore job, pending version | It holds progress, or the one record of a manifest sent, that no other copy holds | Kept | Kept |
+| Cache | Manifest cache entry, last scan, versions found rewritten, parent snapshot | It is rebuilt from the store, or from the source, with nothing lost but the work | Kept | Replaced by a sound replacement, with a note |
+
+A record kept is kept as it is: nothing is written or removed, and the
+error names the record and its file, with the way on once: for a later
 release's, to upgrade; for a resume state, `cargoship resume clean <id>`;
 for the others, to remove the file, or for a restore job, once its restore
-is finished or no longer wanted. A resume whose state a read refuses by
-the time it first saves it is refused, and a ghostship agent keeps a failed
+is finished or no longer wanted. A command that will save a resume state
+under an upload ID whose state is kept refuses before it stores anything,
+whether it resumes the upload or not. A ghostship agent keeps a failed
 cycle's state it can't read, and says so. The removals that keep a record
 are each form of `resume clean` but one given an upload ID, `restore jobs
 clean`, a completed upload's removal of its state, and a ghostship agent's
-retire of a failed cycle's state.
+retire of a failed cycle's state. A `resume clean` that keeps a state
+leaves its lock file too.
 
-`cargoship resume clean <id>` is the way on: it removes the state and the
-parent snapshot beside it as asked, whatever a read of either finds, but
-keeps both when either is a later release's.
+A cache record is replaced only by a sound replacement, written atomically
+(a temp file, synced, then renamed over it; nothing is removed first):
 
-One exception, for a cache of store data, whose own older form is read
-from the store again: a save of a manifest cache entry that S3's stamp of
-its manifest vouches for (the response to its write, or a listing that
-finds it) writes over an entry that is JSON and is this release's own
-older form: one a release before v0.58.0 wrote, one that lacks a key every
-entry records, or one of an older `schema_version`. A save without that
-stamp keeps it, and so does every save of an entry of any other kind a
-read refuses. The guard `TestLocalStateWritesGoThroughKeep`
-(`internal/keep`) fails on a write or a removal of any of these records
-made another way, and names this exception, with its reason.
+- a manifest cache entry, by a save S3's stamp of the bytes it caches
+  vouches for: the response to the cycle's write of the manifest, a read
+  of it, or a listing whose ETag is that of the manifest the cycle sent.
+  A listing alone, with bytes from elsewhere, doesn't vouch for them, and
+  a save without a stamp keeps the entry;
+- a parent snapshot, by the fresh snapshot a resume or an upload takes of
+  the version it builds on;
+- the record of the versions found rewritten, by its removal once the
+  store confirms the full version the cycle wrote;
+- a last scan, by the count a fresh scan found, which is the anchor then,
+  as for a writer with no record.
+
+Each replacement is said once, in the cycle it happens in: in a cycle's
+heartbeat (its source warning, which `fleet status` shows), or on stderr
+for a resume or an upload. A cache record kept, a later release's or one
+the file system won't read, is in the heartbeat too, with its file and the
+way on: while it is there each cycle is a cache miss, and a writer that
+can't read its manifests uploads a full version each cycle.
+
+`cargoship resume clean <id>` is the way on for a resume state: it removes
+the state and the parent snapshot beside it as asked, whatever a read of
+either finds, but keeps both when either is a later release's.
+
+The guard `TestLocalStateWritesGoThroughKeep` (`internal/keep`) fails on a
+write or a removal of any of these records made another way, on a sound
+replacement made anywhere but the places it names, with their reasons, on
+a record not listed with its kind, and on an error of a write or a removal
+of one that is discarded.
 
 ### Optional blocks
 

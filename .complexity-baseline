@@ -37,7 +37,7 @@ cmd/cargoship/cmd/cost.go:runExhaustion - 10 - -
 cmd/cargoship/cmd/cost.go:runForecast - - - 62
 cmd/cargoship/cmd/cost.go:runProjectSummary - - 112 66
 cmd/cargoship/cmd/create_pipeline.go:autoDetectResumeUploadID 52 - - -
-cmd/cargoship/cmd/create_pipeline.go:runCreateUpload 247 79 562 358
+cmd/cargoship/cmd/create_pipeline.go:runCreateUpload 247 79 561 356
 cmd/cargoship/cmd/dataset.go:compactVersion - - 104 71
 cmd/cargoship/cmd/dataset.go:keptObjectsMissingIn 39 - - -
 cmd/cargoship/cmd/dataset.go:newDatasetDiffCmd 47 - 104 -
@@ -56,7 +56,7 @@ cmd/cargoship/cmd/ghostship.go:newGhostshipIAMPolicyCmd - - 119 -
 cmd/cargoship/cmd/ghostship.go:newGhostshipSignConfigCmd 46 - 127 -
 cmd/cargoship/cmd/ghostship.go:newGhostshipValidateConfigCmd 60 - 151 -
 cmd/cargoship/cmd/ghostship_init.go:newGhostshipInitCmd 40 - 155 -
-cmd/cargoship/cmd/ghostship_run.go:newGhostshipRunCmd 554 103 840 -
+cmd/cargoship/cmd/ghostship_run.go:newGhostshipRunCmd 540 101 830 -
 cmd/cargoship/cmd/ghostship_scuttle.go:newGhostshipScuttleCmd 61 15 182 -
 cmd/cargoship/cmd/info.go:NewInfoCmd 65 15 225 -
 cmd/cargoship/cmd/lifecycle.go:dataObjectKeys 47 - - -
@@ -72,8 +72,8 @@ cmd/cargoship/cmd/prune_key_continuity_2657.go:pruneTrust.keyContinuity 71 - 144
 cmd/cargoship/cmd/restore.go:NewRestoreCmd 142 33 418 -
 cmd/cargoship/cmd/restore_jobs.go:judgeDownload 43 - - 68
 cmd/cargoship/cmd/restore_jobs.go:newRestoreJobsCheckCmd 65 10 162 -
-cmd/cargoship/cmd/restore_jobs.go:newRestoreJobsDownloadCmd 63 - 215 -
-cmd/cargoship/cmd/resume.go:NewResumeCmd 74 - 202 -
+cmd/cargoship/cmd/restore_jobs.go:newRestoreJobsDownloadCmd 60 - 205 -
+cmd/cargoship/cmd/resume.go:NewResumeCmd 74 - 200 -
 cmd/cargoship/cmd/resume_sweep_cost.go:resumedRun.of - 6 - -
 cmd/cargoship/cmd/scuttle.go:NewScuttleCmd 112 10 359 -
 cmd/cargoship/cmd/scuttle_cleaned.go:rootedNamedBy 42 - - -
@@ -85,12 +85,12 @@ cmd/cargoship/cmd/syncrun.go:checkCachedParent 76 - 152 104
 cmd/cargoship/cmd/syncrun.go:checkRewrites 61 15 113 68
 cmd/cargoship/cmd/syncrun.go:listExpired 38 - - -
 cmd/cargoship/cmd/syncrun.go:revalidateExpired 47 8 122 87
-cmd/cargoship/cmd/syncrun.go:runOneSync 161 37 422 304
+cmd/cargoship/cmd/syncrun.go:runOneSync 159 36 418 302
 cmd/cargoship/cmd/syncrun.go:syncManifestStore.guardedChainShown 35 - - -
 cmd/cargoship/cmd/syncrun_encryption.go:listPrefixUploads 36 - - -
 cmd/cargoship/cmd/syncrun_pending.go:settlePendingVersion - - 101 67
 cmd/cargoship/cmd/syncrun_pruned.go:manifestsListed 35 - - -
-cmd/cargoship/cmd/upload.go:NewUploadCmd 778 218 1395 -
+cmd/cargoship/cmd/upload.go:NewUploadCmd 778 218 1393 -
 cmd/cargoship/cmd/upload.go:checkIncrementalParentData 36 19 - -
 cmd/cargoship/cmd/upload.go:incrementalGuard - 9 - -
 cmd/cargoship/cmd/verify.go:NewVerifyCmd 130 26 302 -

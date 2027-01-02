@@ -135,7 +135,7 @@ func TestStore_RefusesAViewThatIsntTheEntrys(t *testing.T) {
 
 			next := &manifest.Manifest{Version: "2.3", UploadID: "v3", DatasetID: "v1", VersionOrdinal: 3, PreviousManifestID: "v2",
 				Bucket: "b", Prefix: "x//y", SourcePath: "/src", DeletedPaths: []string{"/src/gone.txt"}}
-			keptThenRemoved3170(t, s, k, next)
+			replacedByAStamp3170(t, s, k, next)
 			require.NoError(t, s.Save(k, next, "test"))
 			_, rec, err := s.LoadRecorded(k, 0)
 			require.NoError(t, err)

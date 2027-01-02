@@ -11,35 +11,40 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/keep"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // damage3170 is a way a record of the cache is one a read refuses, but for
 // a later release's, which TestStore_NeverWritesOverALaterReleasesRecord
-// covers.
+// covers, with what a read finds of it (keep.ClassOf).
 type damage3170 struct {
-	name string
-	do   func(t *testing.T, path string)
-	// older is set for this release's own older form, which a Save with
-	// S3's stamp of its manifest writes over an entry of.
-	older bool
+	name  string
+	do    func(t *testing.T, path string)
+	class keep.Class
 }
 
 func damages3170() []damage3170 {
 	return []damage3170{
 		{"incomplete", func(t *testing.T, path string) {
 			rewriteRecord(t, path, func(f map[string]json.RawMessage) { delete(f, "key") })
-		}, true},
-		{"a release before v0.58.0's", asV057, true},
-		{"not JSON", func(t *testing.T, path string) { require.NoError(t, os.WriteFile(path, []byte("{"), 0o600)) }, false},
+		}, keep.Older},
+		{"a release before v0.58.0's", asV057, keep.Older},
+		{"not JSON", func(t *testing.T, path string) { require.NoError(t, os.WriteFile(path, []byte("{"), 0o600)) },
+			keep.Damaged},
 		{"unreadable", func(t *testing.T, path string) {
 			if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 				t.Skip("a mode that refuses its owner a read")
 			}
 			require.NoError(t, os.Chmod(path, 0o000))
-		}, false},
+		}, keep.Unreadable},
 	}
 }
+
+// heals3170 reports whether a sound replacement writes over, or removes, a
+// record of the cache damaged as d (#3170 review, round 4, rule C): this
+// release's own older form of it, and a damaged one.
+func (d damage3170) heals() bool { return d.class == keep.Older || d.class == keep.Damaged }
 
 // snapshot3170 returns what path holds, read with its mode set to let it.
 func snapshot3170(t *testing.T, path string) []byte {
@@ -60,10 +65,19 @@ func snapshot3170(t *testing.T, path string) []byte {
 // and keeps it as it is on any error of that read but one that confirms
 // there is none: one that lacks a key every record of its kind records, one
 // a release before v0.58.0 wrote, one that isn't JSON, and one the file
-// system won't give up. UpdateLastScan took one it couldn't use for none,
-// and wrote over it; SaveRewrites of none, and RemovePending, removed one.
-// An entry is written over by a Save with S3's stamp of its manifest when
-// it is this release's own older form (TestStore_AStampedSaveRewritesAnOlderFormOfTheEntry).
+// system won't give up. SaveRewrites of none, and RemovePending, removed
+// one.
+//
+// Round 4, rule C: but a sound replacement of a record of the cache, a
+// fresh scan's count (SaveLastScan, UpdateLastScan) or the removal of the
+// versions found rewritten once a full version is stored (ClearRewrites),
+// writes over, or removes, this release's own older form of it and a
+// damaged one, and notes that (TakeReplaced); round 3 kept those too. A
+// pending version is a record of state (keep.KindState), kept whatever
+// its read finds. UpdateLastScan refuses a last scan the format floor
+// refuses, as a cycle does every record beside the entry (#3166 review,
+// round 2). An entry's sound replacement, a stamped Save, is
+// TestStore_AStampedSaveReplacesAnOlderFormOrADamagedEntry's.
 func TestStore_KeepsARecordAReadRefuses(t *testing.T) {
 	k := testKey()
 	sent := manifest.ObjectStamp{Key: "base/writers/lab-nas-1/uploads/v2/manifest.json.gz", Size: 512, ETag: `"0123"`}
@@ -72,6 +86,12 @@ func TestStore_KeepsARecordAReadRefuses(t *testing.T) {
 	type writer struct {
 		name  string
 		write func(*Store) error
+		// sound is set for a sound replacement, which heals a damage that
+		// heals (damage3170.heals) but those floor refuses it.
+		sound bool
+		// floor is set for a writer that refuses a floor refusal of the
+		// record first (UpdateLastScan).
+		floor bool
 	}
 	for _, tc := range []struct {
 		record  string
@@ -84,12 +104,12 @@ func TestStore_KeepsARecordAReadRefuses(t *testing.T) {
 			path:   (*Store).EntryPath,
 			seed:   func(t *testing.T, s *Store) { require.NoError(t, s.Save(k, testManifest(), "test")) },
 			writers: []writer{
-				{"Save", func(s *Store) error { return s.Save(k, testManifest(), "test") }},
-				{"Refresh", func(s *Store) error { return s.Refresh(k, id, chain, nil) }},
-				{"RecordChain", func(s *Store) error { return s.RecordChain(k, id, chain, nil) }},
-				{"RecordPruned", func(s *Store) error { return s.RecordPruned(k, id, []string{"gone"}) }},
-				{"RecordChainUnread", func(s *Store) error { return s.RecordChainUnread(k, id, "denied") }},
-				{"Delete", func(s *Store) error { return s.Delete(k) }},
+				{name: "Save", write: func(s *Store) error { return s.Save(k, testManifest(), "test") }},
+				{name: "Refresh", write: func(s *Store) error { return s.Refresh(k, id, chain, nil) }},
+				{name: "RecordChain", write: func(s *Store) error { return s.RecordChain(k, id, chain, nil) }},
+				{name: "RecordPruned", write: func(s *Store) error { return s.RecordPruned(k, id, []string{"gone"}) }},
+				{name: "RecordChainUnread", write: func(s *Store) error { return s.RecordChainUnread(k, id, "denied") }},
+				{name: "Delete", write: func(s *Store) error { return s.Delete(k) }},
 			},
 		},
 		{
@@ -99,8 +119,8 @@ func TestStore_KeepsARecordAReadRefuses(t *testing.T) {
 				require.NoError(t, s.SavePending(k, Pending{Base: id, Sent: sent}, testManifest()))
 			},
 			writers: []writer{
-				{"SavePending", func(s *Store) error { return s.SavePending(k, Pending{Sent: sent}, testManifest()) }},
-				{"RemovePending", func(s *Store) error { return s.RemovePending(k) }},
+				{name: "SavePending", write: func(s *Store) error { return s.SavePending(k, Pending{Sent: sent}, testManifest()) }},
+				{name: "RemovePending", write: func(s *Store) error { return s.RemovePending(k) }},
 			},
 		},
 		{
@@ -110,15 +130,15 @@ func TestStore_KeepsARecordAReadRefuses(t *testing.T) {
 				require.NoError(t, s.SaveLastScan(LastScan{Key: k, Files: 3, At: time.Now(), Anchor: 3, AnchorAt: time.Now()}))
 			},
 			writers: []writer{
-				{"SaveLastScan", func(s *Store) error {
+				{name: "SaveLastScan", write: func(s *Store) error {
 					return s.SaveLastScan(LastScan{Key: k, Files: 9, At: time.Now(), Anchor: 9, AnchorAt: time.Now()})
-				}},
-				{"UpdateLastScan", func(s *Store) error {
+				}, sound: true},
+				{name: "UpdateLastScan", write: func(s *Store) error {
 					return s.UpdateLastScan(k, func(LastScan, bool) (LastScan, bool) {
 						return LastScan{Files: 9, At: time.Now(), Anchor: 9, AnchorAt: time.Now()}, true
 					})
-				}},
-				{"Delete", func(s *Store) error { return s.Delete(k) }},
+				}, sound: true, floor: true},
+				{name: "Delete", write: func(s *Store) error { return s.Delete(k) }},
 			},
 		},
 		{
@@ -128,11 +148,13 @@ func TestStore_KeepsARecordAReadRefuses(t *testing.T) {
 				require.NoError(t, s.SaveRewrites(k, []Rewrite{{UploadID: id, At: time.Now(), Objects: []string{"o"}}}))
 			},
 			writers: []writer{
-				{"SaveRewrites", func(s *Store) error {
+				{name: "SaveRewrites", write: func(s *Store) error {
 					return s.SaveRewrites(k, []Rewrite{{UploadID: "other", At: time.Now(), Objects: []string{"p"}}})
 				}},
-				{"SaveRewrites of none, which removes it", func(s *Store) error { return s.SaveRewrites(k, nil) }},
-				{"Delete", func(s *Store) error { return s.Delete(k) }},
+				{name: "SaveRewrites of none, which removes it", write: func(s *Store) error { return s.SaveRewrites(k, nil) }},
+				{name: "ClearRewrites, once a full version is stored", write: func(s *Store) error { return s.ClearRewrites(k) },
+					sound: true},
+				{name: "Delete", write: func(s *Store) error { return s.Delete(k) }},
 			},
 		},
 	} {
@@ -147,37 +169,57 @@ func TestStore_KeepsARecordAReadRefuses(t *testing.T) {
 					before := snapshot3170(t, path)
 
 					err := w.write(s)
+					// A writer that refuses a floor refusal first refuses
+					// a record a release before v0.58.0 wrote.
+					floorRefused := w.floor && d.class == keep.Older && d.name != "incomplete"
+					if w.sound && d.heals() && !floorRefused {
+						require.NoError(t, err, "a sound replacement of a cache's record heals it")
+						notes := s.TakeReplaced(k)
+						require.Len(t, notes, 1, "and notes it")
+						assert.Contains(t, notes[0], path)
+						assert.Contains(t, notes[0], "which was "+d.class.String())
+						return
+					}
 					require.Error(t, err, "the record is kept, and that is the error")
 					assert.Contains(t, err.Error(), path, "the error names the file")
 					assert.True(t, bytes.Equal(before, snapshot3170(t, path)), "nothing written over it")
+					assert.Empty(t, s.TakeReplaced(k))
 				})
 			}
 		}
 	}
 }
 
-// TestStore_AStampedSaveRewritesAnOlderFormOfTheEntry pins the one
-// exception to the #3170 review's round-3 rule, for "a cache of store data:
-// this release's own older form is re-read from the store": a Save with
-// S3's stamp of its manifest (WithStamp), as the write's response or a
-// listing gives it, writes over an entry that decodes and that a release
-// before v0.58.0 wrote, or that lacks a key every entry records. Without a
-// stamp, a read of the store that failed or that the cycle couldn't make,
-// the entry is kept as it is. An entry that doesn't decode, one the file
-// system won't give up, and one a later release wrote are kept, stamp or
-// none.
-func TestStore_AStampedSaveRewritesAnOlderFormOfTheEntry(t *testing.T) {
+// TestStore_AStampedSaveReplacesAnOlderFormOrADamagedEntry pins the sound
+// replacement of an entry (#3170 review, round 4, rule C): a Save with S3's
+// stamp of the bytes it caches, the response to their PUT or to the GET
+// that read them back (WithStamp), or a listing whose ETag is theirs
+// (WithListedStamp, round 3, item 2), writes over this release's own older
+// form of the entry, and a damaged one, and notes that. Round 3 kept a
+// damaged one, so a write-only writer with a torn entry started a new
+// dataset every cycle. Without a stamp, and with a listing's whose ETag is
+// no bytes' the Save holds, as under a KMS key, the entry is kept as it is:
+// a listing alone says nothing of the bytes. An entry the file system won't
+// give up, and one a later release wrote, are kept, stamp or none.
+func TestStore_AStampedSaveReplacesAnOlderFormOrADamagedEntry(t *testing.T) {
 	k := testKey()
-	stamp := WithStamp(manifest.ObjectStamp{Key: "base/writers/lab-nas-1/uploads/u/manifest.json.gz", Size: 512,
-		ETag: `"0123"`})
-	later := damage3170{"a later release's", func(t *testing.T, path string) { withFloor(t, path, "v0.59") }, false}
+	object := manifest.ObjectStamp{Key: "base/writers/lab-nas-1/uploads/u/manifest.json.gz", Size: 512,
+		ETag: `"0123"`}
+	later := damage3170{"a later release's", func(t *testing.T, path string) { withFloor(t, path, "v0.59") },
+		keep.Newer}
 	for _, d := range append(damages3170(), later) {
-		for _, stamped := range []bool{true, false} {
-			name := d.name + ", no stamp"
-			if stamped {
-				name = d.name + ", with S3's stamp"
-			}
-			t.Run(name, func(t *testing.T) {
+		for _, st := range []struct {
+			name  string
+			opts  []SaveOption
+			sound bool
+		}{
+			{"no stamp", nil, false},
+			{"with S3's stamp", []SaveOption{WithStamp(object)}, true},
+			{"with a listing's stamp of the bytes held", []SaveOption{WithListedStamp(object, "0123")}, true},
+			{"with a listing's stamp of no bytes held", []SaveOption{WithListedStamp(object, `"4567"`)}, false},
+			{"with a listing's stamp, and no bytes' ETag", []SaveOption{WithListedStamp(object, "")}, false},
+		} {
+			t.Run(d.name+", "+st.name, func(t *testing.T) {
 				s := newTestStore(t)
 				require.NoError(t, s.Save(k, testManifest(), "test"))
 				path := s.EntryPath(k)
@@ -187,21 +229,22 @@ func TestStore_AStampedSaveRewritesAnOlderFormOfTheEntry(t *testing.T) {
 
 				next := testManifest()
 				next.UploadID, next.DatasetID = "20261003-120000-full0001", "20261003-120000-full0001"
-				var opts []SaveOption
-				if stamped {
-					opts = append(opts, stamp)
-				}
-				err := s.Save(k, next, "test", opts...)
-				if stamped && d.older {
-					require.NoError(t, err, "rewritten from the store")
+				err := s.Save(k, next, "test", st.opts...)
+				if st.sound && d.heals() {
+					require.NoError(t, err, "replaced from the store")
 					got, err := s.Load(k, 0)
 					require.NoError(t, err)
 					assert.Equal(t, next.UploadID, got.UploadID)
+					notes := s.TakeReplaced(k)
+					require.Len(t, notes, 1, "and the replacement noted")
+					assert.Contains(t, notes[0], "replaced the manifest cache entry, "+path+", which was "+d.class.String())
 					return
 				}
 				require.Error(t, err)
+				require.ErrorIs(t, err, keep.ErrKept)
 				assert.Contains(t, err.Error(), "kept the manifest cache entry, "+path+", as it is, not written over")
 				assert.True(t, bytes.Equal(before, snapshot3170(t, path)), "nothing written over it")
+				assert.Empty(t, s.TakeReplaced(k))
 			})
 		}
 	}

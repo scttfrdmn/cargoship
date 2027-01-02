@@ -178,20 +178,23 @@ func (s *Store) LoadLastScan(k Key) (LastScan, bool, error) {
 	if err := floor.CheckJSON("manifestcache: last scan "+path, data); err != nil { // #3166
 		return LastScan{}, false, err
 	}
+	// #3170 review, round 4, rule A: the floor's check above comes first;
+	// what it lets through is this release's, and a body that doesn't
+	// decode, or check, is damage (keep.AsDamaged).
 	var f lastScanFile
 	if err := json.Unmarshal(data, &f); err != nil {
-		return LastScan{}, false, fmt.Errorf("manifestcache: last scan %s is corrupt: %w", path, err)
+		return LastScan{}, false, keep.AsDamaged(fmt.Errorf("manifestcache: last scan %s is corrupt: %w", path, err))
 	}
 	if err := refuseIncomplete("last scan "+path, data, &f); err != nil { // #3170
 		return LastScan{}, false, err
 	}
 	switch {
 	case f.Key != k:
-		return LastScan{}, false, fmt.Errorf("manifestcache: last scan %s doesn't record this source's count", path)
+		return LastScan{}, false, keep.AsDamaged(fmt.Errorf("manifestcache: last scan %s doesn't record this source's count", path))
 	case f.Files == nil || f.Anchor == nil:
-		return LastScan{}, false, fmt.Errorf("manifestcache: last scan %s has no files or no anchor field, so it records no count", path)
+		return LastScan{}, false, keep.AsDamaged(fmt.Errorf("manifestcache: last scan %s has no files or no anchor field, so it records no count", path))
 	case *f.Files < 0 || *f.Anchor < *f.Files || f.At.IsZero() || f.AnchorAt.IsZero():
-		return LastScan{}, false, fmt.Errorf("manifestcache: last scan %s doesn't record a valid count", path)
+		return LastScan{}, false, keep.AsDamaged(fmt.Errorf("manifestcache: last scan %s doesn't record a valid count", path))
 	}
 	return LastScan{Key: f.Key, Files: *f.Files, At: f.At, Anchor: *f.Anchor, AnchorAt: f.AnchorAt}, true, nil
 }
@@ -262,17 +265,28 @@ func (s *Store) SaveLastScan(ls LastScan) error {
 		return fmt.Errorf("manifestcache: create cache dir: %w", err)
 	}
 	// #3170 review, round 3: never over one a read refuses (keep.MustKeep),
-	// as UpdateLastScan wrote over one that couldn't be used.
-	return s.lastScanRecord(ls.Key).Replace(func() error { return s.installLastScan(s.LastScanPath(ls.Key), data) })
+	// as UpdateLastScan wrote over one that couldn't be used. Round 4, rule
+	// C: a last scan is a cache's record (keep.KindCache), and the one
+	// saved is a fresh scan's count, or one a sound record's read made,
+	// UpdateLastScan's, a sound replacement, so it writes over this
+	// release's own older form of the record, and a damaged one, too, and
+	// notes that for TakeReplaced; it keeps one a later release wrote, and
+	// one it can't read.
+	note, err := s.lastScanRecord(ls.Key).ReplaceSound(func() error {
+		return s.installLastScan(s.LastScanPath(ls.Key), data)
+	})
+	s.noteReplaced(ls.Key, note)
+	return err
 }
 
 // lastScanRecord is the keep.Record of k's LastScan (#3170 review, round
 // 3), read as LoadLastScan reads it.
 func (s *Store) lastScanRecord(k Key) keep.Record {
-	return cacheRecord("the manifest cache's last scan", s.LastScanPath(k), func() error {
-		_, _, err := s.LoadLastScan(k)
-		return err
-	}, "remove it, and the next cycle records the count it finds")
+	return keep.Record{Name: keep.LastScan, What: "the manifest cache's last scan", Path: s.LastScanPath(k),
+		Read: func() error {
+			_, _, err := s.LoadLastScan(k)
+			return err
+		}, WayOn: cacheWayOn("remove it, and the next cycle records the count it finds")}
 }
 
 // installLastScan writes data, a LastScan's encoding, as the record at

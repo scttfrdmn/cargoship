@@ -36,6 +36,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
@@ -259,6 +260,8 @@ type SaveOption func(*saveOptions)
 
 type saveOptions struct {
 	stamp        *manifest.ObjectStamp
+	listedStamp  bool   // stamp is a listing's (WithListedStamp)
+	held         string // the ETag of the bytes the entry caches, a listed stamp's
 	listed       time.Time
 	emptied      []string
 	kms          bool
@@ -268,9 +271,32 @@ type saveOptions struct {
 }
 
 // WithStamp records stamp, the manifest object of the version Save saves as
-// S3 reported it when the writer stored it (#1830).
+// S3 reported it when the writer stored it (#1830): to the PUT of the bytes
+// this writer sent, or to the GET that read them back. #3170 review, round
+// 3, item 2: it is S3's word that it stores the bytes Save caches, so the
+// entry is a sound replacement of the one it writes over
+// (keep.Record.ReplaceSound).
 func WithStamp(stamp manifest.ObjectStamp) SaveOption {
-	return func(o *saveOptions) { o.stamp = &stamp }
+	return func(o *saveOptions) { o.stamp, o.listedStamp = &stamp, false }
+}
+
+// WithListedStamp records stamp, the manifest object of the version Save
+// saves as a listing reported it, as WithStamp records one. held is the
+// ETag of the bytes Save caches, as a PUT of them would get it, when known
+// (manifest.SentObject.Expected), and "" otherwise. A listing is S3's word
+// that it stores those bytes only when its ETag is held (#3170 review,
+// round 3, item 2): then the entry is a sound replacement, as with
+// WithStamp; otherwise, as under a KMS key, whose ETag isn't the bytes'
+// MD5, the listing says nothing of the bytes, and Save writes over no
+// entry it couldn't write over unstamped.
+func WithListedStamp(stamp manifest.ObjectStamp, held string) SaveOption {
+	return func(o *saveOptions) { o.stamp, o.listedStamp, o.held = &stamp, true, held }
+}
+
+// sound reports whether o's stamp ties the bytes Save caches to the store:
+// a PUT's or a GET's of them, or a listing's whose ETag is theirs.
+func (o saveOptions) sound() bool {
+	return o.stamp != nil && (!o.listedStamp || manifest.SameETag(o.stamp.ETag, o.held))
 }
 
 // WithListed records listed as the entry's Listed: the time S3 listed the
@@ -321,6 +347,40 @@ type Store struct {
 	// fsync makes each record renamed into place survive a power loss
 	// (#2959); a test replaces its calls.
 	fsync fsync.Ops
+	// replaced are the notes of the records of each key a sound
+	// replacement wrote over or removed, this release's own older form of
+	// one or a damaged one (#3170 review, round 4, rule C), until
+	// TakeReplaced takes them.
+	mu       sync.Mutex
+	replaced map[Key][]string
+}
+
+// noteReplaced records note, of a record of k a sound replacement wrote
+// over or removed, for TakeReplaced.
+func (s *Store) noteReplaced(k Key, note string) {
+	if note == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.replaced == nil {
+		s.replaced = map[Key][]string{}
+	}
+	s.replaced[k] = append(s.replaced[k], note)
+}
+
+// TakeReplaced returns the notes of the records of k, its entry, last scan
+// and record of the versions found rewritten, that a sound replacement
+// wrote over or removed since the last call, each this release's own older
+// form of the record or a damaged one (#3170 review, round 4, rule C), and
+// forgets them: a cycle says each once, in the heartbeat of the cycle it
+// happened in.
+func (s *Store) TakeReplaced(k Key) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	notes := s.replaced[k]
+	delete(s.replaced, k)
+	return notes
 }
 
 // DefaultDir is the default cache location, alongside the resume state in
@@ -440,10 +500,10 @@ func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string, opts 
 	if len(view) > 0 {
 		e.ViewSHA256 = sha256Hex(view)
 	}
-	// #3170 review, round 3: a stamp is S3's word that it stores m's
-	// manifest, as the write's response or a listing gave it, so the entry
-	// is one a read of the store made (keep.Record.ReplaceFromStore).
-	return s.writeEntry(k, e, o.stamp != nil)
+	// #3170 review, round 3, item 2: a stamp tied to the bytes the entry
+	// caches is S3's word that it stores them, so the entry is a sound
+	// replacement (keep.Record.ReplaceSound).
+	return s.writeEntry(k, e, o.sound())
 }
 
 // prunedOf is the Pruned of the entry Save writes for m, given before, the
@@ -540,10 +600,10 @@ func stampsFor(stamps map[string]manifest.ObjectStamp, chain []string) map[strin
 // (writeEntry).
 func (s *Store) write(k Key, e Entry) error { return s.writeEntry(k, e, false) }
 
-// writeEntry installs e as the entry for k. fromStore is set for an entry a
-// read of the store made, a Save with S3's stamp of its manifest, which
-// writes over this release's own older form of the entry too (install).
-func (s *Store) writeEntry(k Key, e Entry, fromStore bool) error {
+// writeEntry installs e as the entry for k. sound is set for an entry S3's
+// stamp of its bytes ties to the store, which writes over this release's
+// own older form of the entry, and a damaged one, too (install).
+func (s *Store) writeEntry(k Key, e Entry, sound bool) error {
 	// json.Marshal, NOT MarshalIndent: indenting the entry also RE-INDENTS the embedded
 	// json.RawMessage, so the manifest bytes on disk would no longer be the bytes the
 	// digest Save took over and every Load would fail the checksum. The entry is
@@ -552,30 +612,31 @@ func (s *Store) writeEntry(k Key, e Entry, fromStore bool) error {
 	if err != nil {
 		return fmt.Errorf("manifestcache: marshal entry: %w", err)
 	}
-	return s.install(k, data, fromStore)
+	return s.install(k, data, sound)
 }
 
 // install writes data, an entry's encoding, as the entry for k, whichever
 // writer this is: Save, Refresh, RecordChain, RecordPruned,
 // RecordChainUnread. #3170 review, round 3: it reads the entry first, and
 // keeps one a read refuses as it is (keep.MustKeep), which is the error;
-// it refused only a later release's. fromStore, an entry a read of the
-// store made, writes over this release's own older form of the entry too,
-// one that decodes and that a release before v0.58.0 wrote, or that lacks a
-// key every entry records, or is at an older schema: the one exception,
-// keep.MustKeep's, for "a cache of store data: this release's own older
-// form is re-read from the store, #3170". The write is the new entry, over
-// the old one's file, in one rename, never a removal first.
-func (s *Store) install(k Key, data []byte, fromStore bool) error {
+// it refused only a later release's. Round 4, rule C: sound, an entry S3's
+// stamp of its bytes ties to the store, is a sound replacement of the
+// entry, a cache's (keep.KindCache), so it writes over this release's own
+// older form of the entry, and a damaged one, too, and notes that for
+// TakeReplaced (keep.Record.ReplaceSound); it keeps one a later release
+// wrote and one it can't read. The write is the new entry, over the old
+// one's file, in one rename, never a removal first.
+func (s *Store) install(k Key, data []byte, sound bool) error {
 	// 0700 to match the 0600 entries below: the cache enumerates the source tree, so
 	// it is owner-only rather than the 0755 used for less sensitive local state.
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return fmt.Errorf("manifestcache: create cache dir: %w", err)
 	}
 	final := filepath.Join(s.dir, k.filename())
-	if fromStore {
-		return s.entryRecord(k).ReplaceFromStore(func() error { return s.installEntry(final, data) }, floor.ErrBelow,
-			ErrIncomplete, errOlderSchema)
+	if sound {
+		note, err := s.entryRecord(k).ReplaceSound(func() error { return s.installEntry(final, data) })
+		s.noteReplaced(k, note)
+		return err
 	}
 	return s.entryRecord(k).Replace(func() error { return s.installEntry(final, data) })
 }
@@ -595,42 +656,48 @@ func (s *Store) entryToChange(k Key) (Entry, error) {
 // entryRecord is the keep.Record of k's entry (#3170 review, round 3), read
 // by readEntry.
 func (s *Store) entryRecord(k Key) keep.Record {
-	return cacheRecord("the manifest cache entry", filepath.Join(s.dir, k.filename()), func() error {
-		return s.readEntry(k)
-	}, "remove it, and the next cycle that reads the store records the entry anew")
+	return keep.Record{Name: keep.CacheEntry, What: "the manifest cache entry", Path: filepath.Join(s.dir, k.filename()),
+		Read:  func() error { return s.readEntry(k) },
+		WayOn: cacheWayOn("remove it, and the next cycle that reads the store records the entry anew")}
 }
 
-// readEntry reads k's entry with every check LoadExpired makes, once it
-// has checked that the entry decodes, so an entry a release before v0.58.0
-// wrote, which the format floor refuses before the decode (floor.ErrBelow),
-// is this release's own older form, which a read of the store writes over,
-// only when it decodes. None is fs.ErrNotExist.
+// readEntry reads k's entry with every check LoadExpired makes, tagged by
+// what it finds (keep.ClassOf). #3170 review, round 4, rule A: the format
+// floor's check comes first (load), so an entry a later release wrote is
+// refused as that, floor.ErrNewer, even where its body doesn't decode:
+// round 3 read it as JSON first, and took one that didn't decode for
+// damage. None is fs.ErrNotExist.
 func (s *Store) readEntry(k Key) error {
-	path := filepath.Join(s.dir, k.filename())
-	data, err := os.ReadFile(path) // #nosec G304 -- dir + a digest-derived name
-	if err != nil {
-		return fmt.Errorf("manifestcache: read entry: %w", err)
-	}
-	if err := json.Unmarshal(data, new(Entry)); err != nil {
-		return fmt.Errorf("manifestcache: the entry %s is not valid JSON: %w", path, err)
-	}
-	_, _, err = s.load(k, 0, loadAnyAge)
+	_, _, err := s.load(k, 0, loadAnyAge)
 	if errors.Is(err, ErrNotFound) {
-		return fs.ErrNotExist // removed since
+		return fs.ErrNotExist
 	}
 	return err
 }
 
-// cacheRecord is the keep.Record of the record of the cache at path, what
-// names, that read reads (#3170 review, round 3). way is the way on from
-// one kept but a later release's, whose way on is to upgrade.
-func cacheRecord(what, path string, read func() error, way string) keep.Record {
-	return keep.Record{What: what, Path: path, Read: read, WayOn: func(err error) string {
+// viewClass is err, a read's refusal of an entry's view, tagged by what it
+// found (#3170 review, round 4, rule A): an entry of this release's floor,
+// whose view is of an older version, is its own older form, and one whose
+// view doesn't match its digest or doesn't describe its manifest, as one of
+// a later view version, is damage, a view being the cache's own record of
+// what it read, read from S3 again, not a format of the manifest's (#2848).
+func viewClass(err error) error {
+	if errors.Is(err, keep.ErrOlder) || errors.Is(err, manifest.ErrOlderViewState) {
+		return keep.AsOlder(err)
+	}
+	return keep.AsDamaged(err)
+}
+
+// cacheWayOn is the WayOn of a keep.Record of the cache (#3170 review,
+// round 3): way, for one kept but a later release's, whose way on is to
+// upgrade.
+func cacheWayOn(way string) func(error) string {
+	return func(err error) string {
 		if errors.Is(err, floor.ErrNewer) {
 			return ""
 		}
 		return way
-	}}
+	}
 }
 
 // installEntry writes data, an entry's encoding, as the entry at final,
@@ -984,7 +1051,7 @@ func (s *Store) load(k Key, maxAge time.Duration, mode loadMode) (*manifest.Mani
 
 	var e Entry
 	if err := json.Unmarshal(data, &e); err != nil {
-		return nil, Entry{}, fmt.Errorf("manifestcache: entry is not valid JSON (ignoring): %w", err)
+		return nil, Entry{}, keep.AsDamaged(fmt.Errorf("manifestcache: entry is not valid JSON (ignoring): %w", err))
 	}
 	// #3170: an entry at a newer schema is a later release's, and refused as
 	// that; one at an older schema is a stale record of the cache, refused
@@ -1005,10 +1072,10 @@ func (s *Store) load(k Key, maxAge time.Duration, mode loadMode) (*manifest.Mani
 	if e.Key != k {
 		// Only reachable via a digest collision or a hand-edited file, but the whole
 		// point of storing the key is to not take the filename's word for it.
-		return nil, Entry{}, fmt.Errorf("manifestcache: entry describes a different destination (ignoring)")
+		return nil, Entry{}, keep.AsDamaged(errors.New("manifestcache: entry describes a different destination (ignoring)"))
 	}
 	if sha256Hex(e.Manifest) != e.ManifestSHA256 {
-		return nil, Entry{}, fmt.Errorf("manifestcache: manifest checksum mismatch (ignoring)")
+		return nil, Entry{}, keep.AsDamaged(errors.New("manifestcache: manifest checksum mismatch (ignoring)"))
 	}
 	// The age after the entry's own checks, so that ErrExpired means the age
 	// alone (#1757). Its manifest is read after it, and then its View: the
@@ -1025,7 +1092,7 @@ func (s *Store) load(k Key, maxAge time.Duration, mode loadMode) (*manifest.Mani
 		return nil, Entry{}, newerEntry(e, path, err)
 	}
 	if err != nil {
-		return nil, Entry{}, fmt.Errorf("manifestcache: cached manifest can't be read (ignoring): %w", err)
+		return nil, Entry{}, keep.AsDamaged(fmt.Errorf("manifestcache: cached manifest can't be read (ignoring): %w", err))
 	}
 	// #2704: what the view knew of its entries, which its JSON doesn't keep.
 	// The #2704 review, round 2, 2: once the manifest is one this build reads,
@@ -1047,7 +1114,7 @@ func (s *Store) load(k Key, maxAge time.Duration, mode loadMode) (*manifest.Mani
 		// was removed by hand. A view state is the cache's, read again from
 		// S3, and no format of the manifest's.
 		if err := e.checkView(m); err != nil {
-			return nil, Entry{}, fmt.Errorf("manifestcache: %w (ignoring)", err)
+			return nil, Entry{}, viewClass(fmt.Errorf("manifestcache: %w (ignoring)", err))
 		}
 	}
 	return m, e, nil
@@ -1071,8 +1138,8 @@ func (e Entry) checkView(m *manifest.Manifest) error {
 		// v0.54.0, which saved no state, holds a duplicate only a state
 		// binds in its upload's root. Read back without it, the view reads
 		// the duplicate under the prefix as typed, where nothing is stored.
-		return errors.New("cached manifest has no view state, which a build before this one's didn't save, " +
-			"and a duplicate only one binds: read the view from its versions again")
+		return keep.AsOlder(errors.New("cached manifest has no view state, which a build before this one's didn't save, " +
+			"and a duplicate only one binds: read the view from its versions again"))
 	case len(e.View) == 0 && e.ViewSHA256 == "":
 		return nil
 	case len(e.View) == 0 || sha256Hex(e.View) != e.ViewSHA256:
@@ -1170,8 +1237,11 @@ func (e olderSchemaError) Error() string {
 	return text
 }
 
-// Is reports whether target is errOlderSchema.
-func (olderSchemaError) Is(target error) bool { return target == errOlderSchema }
+// Is reports whether target is errOlderSchema, or keep.ErrOlder (#3170
+// review, round 4, rule A).
+func (olderSchemaError) Is(target error) bool {
+	return target == errOlderSchema || target == keep.ErrOlder
+}
 
 // Delete removes everything the store keeps for k: its entry and that
 // entry's lock file, its LastScan and that record's lock file, and its

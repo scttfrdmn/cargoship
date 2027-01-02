@@ -71,7 +71,9 @@ func Fact(err error) string {
 // more than one item gives, or that an item counted gives, is stated after
 // the list, for the items that give it, by what wrote them: "for each one a
 // release before v0.58.0 wrote: <way>", "for the one a later release wrote:
-// <way>". The items that give it are named without it (Fact).
+// <way>". The items that give it are named without it (Fact). #3170 review,
+// round 3: a way on of what no release's format refuses, as a file a read
+// kept (keep.Record.Kept), blames no release: "for each one: <way>".
 func List(items []error, shown int) (named, after []string) {
 	shown = max(0, min(shown, len(items)))
 	gives := map[string]int{}
@@ -95,11 +97,14 @@ func List(items []error, shown int) (named, after []string) {
 			continue
 		}
 		stated[w] = true
-		which := "for each one "
+		which := "for each one"
 		if gives[w] == 1 {
-			which = "for the one "
+			which = "for the one"
 		}
-		after = append(after, which+wroteIt(e)+": "+w)
+		if wrote := wroteIt(e); wrote != "" {
+			which += " " + wrote
+		}
+		after = append(after, which+": "+w)
 	}
 	return named, after
 }
@@ -107,12 +112,16 @@ func List(items []error, shown int) (named, after []string) {
 // wroteIt says what wrote what err, a floor refusal, refuses: a later
 // release for ErrNewer's, a manifest's a later release's format feature
 // marks included (Later, #3166 review round 10, rule G), and a release
-// before v0.58.0 otherwise.
+// before v0.58.0 for ErrBelow's. It is "" for err that isn't a refusal
+// (#3170 review, round 3).
 func wroteIt(err error) string {
-	if errors.Is(err, ErrNewer) {
+	switch {
+	case errors.Is(err, ErrNewer):
 		return "a later release wrote"
+	case errors.Is(err, ErrBelow):
+		return "a release before " + Release + " wrote"
 	}
-	return "a release before " + Release + " wrote"
+	return ""
 }
 
 // Join is errors.Join of errs, the nil ones left out, as a list of them all

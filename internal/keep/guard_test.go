@@ -14,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/internal/keep"
 )
 
 // owners are the packages that keep the records of local state the keep
@@ -23,8 +25,9 @@ var owners = []string{"pkg/resume", "pkg/restore", "pkg/manifestcache"}
 
 // rawWriters are the functions of the owners that write a record's file,
 // each with what it writes. Each is called only in a write that a
-// keep.Record's Replace (or, for the one exception, ReplaceFromStore)
-// runs, so it writes only over none or a sound record.
+// keep.Record's Replace (or, for a sound replacement, ReplaceSound) runs,
+// so it writes only over none or a sound record, or over what a sound
+// replacement replaces.
 var rawWriters = map[string]string{
 	"pkg/resume.writeAtomic":                  "a state or a parent snapshot (saveState, saveParentSnapshot)",
 	"pkg/restore.Store.writeJob":              "a restore job (Store.Save)",
@@ -47,18 +50,52 @@ var others = map[string]string{
 		"record is removed through its keep.Record",
 }
 
-// exceptions are the functions that call keep.Record.ReplaceFromStore, the
-// one exception to keep.MustKeep, each with its reason.
-var exceptions = map[string]string{
-	"pkg/manifestcache.Store.install": "a cache of store data: this release's own older form is re-read from the " +
-		"store, #3170",
+// soundReplacements are the functions that call keep.Record.ReplaceSound or
+// RemoveSound, the sound replacements of a record of keep.KindCache, which
+// write over, or remove, this release's own older form of it and a damaged
+// one too (#3170 review, round 4, rule C), each with what makes it sound.
+var soundReplacements = map[string]string{
+	"pkg/manifestcache.Store.install": "an entry whose bytes S3's stamp ties to the store: a PUT's or a GET's of " +
+		"them (WithStamp), or a listing's whose ETag is theirs (WithListedStamp)",
+	"pkg/manifestcache.Store.SaveLastScan": "a fresh scan's count, or one UpdateLastScan made from a sound record",
+	"pkg/manifestcache.Store.ClearRewrites": "the removal once a full version S3's stamp confirms stored holds " +
+		"the record's place (cacheEffective, settlePendingVersion)",
+	"pkg/resume.saveParentSnapshot": "a fresh snapshot, a listing of the version made now, when fresh is set " +
+		"(ReplaceParentSnapshot)",
+}
+
+// soundMethods are the keep.Record methods of a sound replacement.
+var soundMethods = []string{"ReplaceSound", "RemoveSound"}
+
+// mutatorPrefixes are the names of the owners' functions that write over,
+// remove or change a record (#3170 review, round 3, item 3): each declared
+// in an owner that returns an error is a mutator (ownerMutators), whose
+// error no caller may discard.
+var mutatorPrefixes = []string{"Save", "Delete", "Remove", "Replace", "Record", "Update", "Mark", "Cleanup", "Clean",
+	"Refresh", "save", "delete", "remove", "replace"}
+
+// keepMutators are the keep package's own: a keep.Record's writes and
+// removals, and the check of records that are one unit.
+var keepMutators = map[string]bool{"Replace": true, "ReplaceSound": true, "Remove": true, "RemoveSound": true,
+	"RemoveAsAsked": true, "Check": true}
+
+// notRecords are the calls, by the calling function and the receiver as
+// written, of a method another type shares a mutator's name with, each with
+// what it is: none writes or removes a record, so its error, or its result,
+// may be discarded.
+var notRecords = map[string]string{
+	"pkg/aws/cost.s3Store.Save s.mirror": "the budget store's best-effort local mirror of the state it wrote to " +
+		"S3 (cost.FileStore), no local state record",
+	"pkg/manifest.ChunkCache.put c.order":               "a container/list.List's Remove, in memory",
+	"pkg/pipeline.mmapLRUCache.evictLRU c.lruList":      "a container/list.List's Remove, in memory",
+	"pkg/staging.ChunkDeduplicator.removeLocked cd.lru": "a container/list.List's Remove, in memory",
 }
 
 // recordWrites and recordRemovals are the keep.Record methods that run a
 // write, or a removal, they are given once a read of the record lets them.
 var (
-	recordWrites   = []string{"Replace", "ReplaceFromStore"}
-	recordRemovals = []string{"Remove", "RemoveAsAsked"}
+	recordWrites   = []string{"Replace", "ReplaceSound"}
+	recordRemovals = []string{"Remove", "RemoveSound", "RemoveAsAsked"}
 )
 
 // mutators are the os functions that write, create, move or remove a file.
@@ -226,8 +263,10 @@ func calledName(call *ast.CallExpr) string {
 // moves or removes a file is in a write or a removal a keep.Record runs, in
 // a raw writer, which only such a write calls, or in a function of others,
 // with its reason. Anywhere in the module, one given a local state's path,
-// or a variable made from one, is a bypass, and keep.Record.ReplaceFromStore,
-// the one exception, is called only where exceptions names it.
+// or a variable made from one, is a bypass, and keep.Record.ReplaceSound
+// and RemoveSound, a sound replacement's, are called only where
+// soundReplacements names it. Round 4, rule F: every keep.Record is built
+// with a Name the table of kinds lists (recordNames).
 func TestLocalStateWritesGoThroughKeep(t *testing.T) {
 	files := moduleFiles(t)
 	declared := map[string]bool{}
@@ -261,9 +300,9 @@ func TestLocalStateWritesGoThroughKeep(t *testing.T) {
 					return true
 				}
 				at := pf.fset.Position(call.Pos())
-				if _, ok := exceptions[key]; !ok && calledName(call) == "ReplaceFromStore" {
-					bypasses = append(bypasses, fmt.Sprintf("%s: %s calls keep.Record.ReplaceFromStore, the one "+
-						"exception to keep.MustKeep, which only the functions the guard's exceptions name may", at, key))
+				if _, ok := soundReplacements[key]; !ok && slices.Contains(soundMethods, calledName(call)) {
+					bypasses = append(bypasses, fmt.Sprintf("%s: %s calls keep.Record.%s, a sound replacement's, "+
+						"which only the functions the guard's soundReplacements name may", at, key, calledName(call)))
 				}
 				m := mutation(call)
 				switch {
@@ -290,10 +329,16 @@ func TestLocalStateWritesGoThroughKeep(t *testing.T) {
 			}
 		}
 	}
+	discarded, matched := discards(files, ownerMutators(files))
+	bypasses = append(bypasses, discarded...)
+	bypasses = append(bypasses, recordNames(t, files)...)
 	assert.Empty(t, bypasses, "a write over or a removal of a local state, a parent snapshot, a restore job or a "+
 		"manifest cache record goes through a keep.Record (#3170 review, round 3), or the guard's lists name the "+
 		"function, with the reason:\n%s", strings.Join(bypasses, "\n"))
-	for _, list := range []map[string]string{rawWriters, others, exceptions} {
+	for key, why := range notRecords {
+		assert.True(t, matched[key], "the guard's notRecords names %s (%s), which no discarded call is", key, why)
+	}
+	for _, list := range []map[string]string{rawWriters, others, soundReplacements} {
 		for key, why := range list {
 			assert.True(t, declared[key], "the guard names %s (%s), which is declared nowhere", key, why)
 			assert.NotEmpty(t, why, "%s: the guard gives no reason", key)
@@ -380,11 +425,280 @@ func countStatePaths(body *ast.BlockStmt) int {
 	return n
 }
 
+// mutatorSet is the functions and methods, by name, whose error no caller
+// may discard: funcs, the package-level ones, by owner directory, and
+// methods, by name, whatever their receiver.
+type mutatorSet struct {
+	funcs   map[string]map[string]bool
+	methods map[string]bool
+}
+
+// ownerMutators finds, in files, each function and method of an owner that
+// returns an error and whose name has a mutatorPrefixes prefix, and adds the
+// keep package's (keepMutators).
+func ownerMutators(files []parsed) mutatorSet {
+	m := mutatorSet{funcs: map[string]map[string]bool{"internal/keep": {"Check": true}}, methods: map[string]bool{}}
+	for name := range keepMutators {
+		if name != "Check" {
+			m.methods[name] = true
+		}
+	}
+	for _, pf := range files {
+		if !slices.Contains(owners, pf.dir) {
+			continue
+		}
+		for _, decl := range pf.file.Decls {
+			d, ok := decl.(*ast.FuncDecl)
+			if !ok || !returnsError(d) || !slices.ContainsFunc(mutatorPrefixes, func(p string) bool {
+				return strings.HasPrefix(d.Name.Name, p)
+			}) {
+				continue
+			}
+			if d.Recv != nil {
+				m.methods[d.Name.Name] = true
+				continue
+			}
+			if m.funcs[pf.dir] == nil {
+				m.funcs[pf.dir] = map[string]bool{}
+			}
+			m.funcs[pf.dir][d.Name.Name] = true
+		}
+	}
+	return m
+}
+
+// returnsError reports whether d's last result is an error.
+func returnsError(d *ast.FuncDecl) bool {
+	r := d.Type.Results
+	if r == nil || len(r.List) == 0 {
+		return false
+	}
+	id, ok := r.List[len(r.List)-1].Type.(*ast.Ident)
+	return ok && id.Name == "error"
+}
+
+// imports maps the names f imports its packages by to their module
+// directories: "resume" to "pkg/resume", for the module's own.
+func imports(f *ast.File) map[string]string {
+	out := map[string]string{}
+	for _, spec := range f.Imports {
+		path := strings.Trim(spec.Path.Value, `"`)
+		dir, ok := strings.CutPrefix(path, "github.com/scttfrdmn/cargoship/")
+		if !ok {
+			dir = path
+		}
+		name := path[strings.LastIndex(path, "/")+1:]
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		out[name] = dir
+	}
+	return out
+}
+
+// mutatorCall reports whether call calls one of ms, from a file of the
+// package at dir that imports imp, and the receiver as written for a
+// method's call ("" for a function's).
+func mutatorCall(call *ast.CallExpr, dir string, imp map[string]string, ms mutatorSet) (bool, string) {
+	switch fun := call.Fun.(type) {
+	case *ast.Ident:
+		return ms.funcs[dir][fun.Name], ""
+	case *ast.SelectorExpr:
+		if x, ok := fun.X.(*ast.Ident); ok {
+			if pkg, ok := imp[x.Name]; ok {
+				return ms.funcs[pkg][fun.Sel.Name], ""
+			}
+		}
+		return ms.methods[fun.Sel.Name], exprString(fun.X)
+	}
+	return false, ""
+}
+
+// exprString is e as written, for the names of notRecords.
+func exprString(e ast.Expr) string {
+	switch e := e.(type) {
+	case *ast.Ident:
+		return e.Name
+	case *ast.SelectorExpr:
+		return exprString(e.X) + "." + e.Sel.Name
+	case *ast.CallExpr:
+		return exprString(e.Fun) + "()"
+	case *ast.StarExpr:
+		return "*" + exprString(e.X)
+	case *ast.ParenExpr:
+		return exprString(e.X)
+	case *ast.IndexExpr:
+		return exprString(e.X) + "[]"
+	}
+	return "?"
+}
+
+// discardedCalls returns the calls body discards the result of, each with
+// the form it discards it in (#3170 review, round 3, item 3): to `_`, as a
+// statement of its own, deferred or in a goroutine, or checked only for nil
+// by an if with no else, which drops any error it returns.
+func discardedCalls(body ast.Node) map[*ast.CallExpr]string {
+	out := map[*ast.CallExpr]string{}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch s := n.(type) {
+		case *ast.ExprStmt:
+			if c, ok := s.X.(*ast.CallExpr); ok {
+				out[c] = "as a statement of its own"
+			}
+		case *ast.DeferStmt:
+			out[s.Call] = "deferred, unchecked"
+		case *ast.GoStmt:
+			out[s.Call] = "in a goroutine, unchecked"
+		case *ast.AssignStmt:
+			if c, ok := blankCall(s); ok {
+				out[c] = "to _"
+			}
+		case *ast.IfStmt:
+			if c, ok := nilOnly(s); ok {
+				out[c] = "checked only for nil, by an if with no else"
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// blankCall returns the call s assigns, when s assigns one call's results
+// to _ alone.
+func blankCall(s *ast.AssignStmt) (*ast.CallExpr, bool) {
+	if len(s.Rhs) != 1 {
+		return nil, false
+	}
+	c, ok := s.Rhs[0].(*ast.CallExpr)
+	if !ok {
+		return nil, false
+	}
+	for _, l := range s.Lhs {
+		if id, ok := l.(*ast.Ident); !ok || id.Name != "_" {
+			return nil, false
+		}
+	}
+	return c, true
+}
+
+// nilOnly returns the call whose error s, an if with no else, checks only
+// for nil: "if err := f(); err == nil {…}", or "if f() == nil {…}".
+func nilOnly(s *ast.IfStmt) (*ast.CallExpr, bool) {
+	if s.Else != nil {
+		return nil, false
+	}
+	cond, ok := s.Cond.(*ast.BinaryExpr)
+	if !ok || cond.Op != token.EQL {
+		return nil, false
+	}
+	if id, ok := cond.Y.(*ast.Ident); !ok || id.Name != "nil" {
+		return nil, false
+	}
+	if c, ok := cond.X.(*ast.CallExpr); ok {
+		return c, true
+	}
+	errVar, ok := cond.X.(*ast.Ident)
+	if !ok || s.Init == nil {
+		return nil, false
+	}
+	init, ok := s.Init.(*ast.AssignStmt)
+	if !ok || len(init.Rhs) != 1 {
+		return nil, false
+	}
+	c, ok := init.Rhs[0].(*ast.CallExpr)
+	if !ok {
+		return nil, false
+	}
+	last, ok := init.Lhs[len(init.Lhs)-1].(*ast.Ident)
+	return c, ok && last.Name == errVar.Name
+}
+
+// discards returns, of files, each call of one of ms whose error its caller
+// discards, and the notRecords entries it matched.
+func discards(files []parsed, ms mutatorSet) (found []string, matched map[string]bool) {
+	matched = map[string]bool{}
+	for _, pf := range files {
+		imp := imports(pf.file)
+		for _, decl := range pf.file.Decls {
+			d, ok := decl.(*ast.FuncDecl)
+			if !ok || d.Body == nil {
+				continue
+			}
+			key := funcKey(pf.dir, d)
+			for call, form := range discardedCalls(d.Body) {
+				is, recv := mutatorCall(call, pf.dir, imp, ms)
+				if !is {
+					continue
+				}
+				if _, ok := notRecords[key+" "+recv]; recv != "" && ok {
+					matched[key+" "+recv] = true
+					continue
+				}
+				found = append(found, fmt.Sprintf("%s: %s discards the error of %s, a write or a removal of a "+
+					"local state record, %s", pf.fset.Position(call.Pos()), key, calledName(call), form))
+			}
+		}
+	}
+	slices.Sort(found)
+	return found, matched
+}
+
+// TestGuard_FindsADiscardedError pins the discard rule on a planted source:
+// each form a mutator's error is discarded in, of a function, of a method
+// and of a keep.Record's, and none of those it is handled in.
+func TestGuard_FindsADiscardedError(t *testing.T) {
+	const src = `package p
+import (
+	"os"
+
+	"github.com/scttfrdmn/cargoship/pkg/resume"
+)
+func f(store *restore.Store, rec keep.Record) error {
+	_ = store.Save(job)
+	resume.DeleteState(id)
+	defer store.Delete(id)
+	go resume.SaveState(s)
+	if err := store.Delete(id); err == nil {
+		n++
+	}
+	if resume.DeleteState(id) == nil {
+		n++
+	}
+	_ = rec.Remove(func() error { return nil })
+	if err := store.Save(job); err != nil {
+		return err
+	}
+	err := resume.DeleteState(id)
+	if err := store.Delete(id); err == nil {
+		n++
+	} else {
+		return err
+	}
+	_ = os.Remove(p)
+	return err
+}`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", src, 0)
+	require.NoError(t, err)
+	ms := mutatorSet{funcs: map[string]map[string]bool{"pkg/resume": {"DeleteState": true, "SaveState": true}},
+		methods: map[string]bool{"Save": true, "Delete": true, "Remove": true}}
+	found, _ := discards([]parsed{{dir: "cmd/p", path: "p.go", file: f, fset: fset}}, ms)
+	var forms []string
+	for _, l := range found {
+		_, form, _ := strings.Cut(l, "a local state record, ")
+		forms = append(forms, form)
+	}
+	slices.Sort(forms)
+	assert.Equal(t, []string{"as a statement of its own", "checked only for nil, by an if with no else",
+		"checked only for nil, by an if with no else", "deferred, unchecked", "in a goroutine, unchecked", "to _",
+		"to _"}, forms, "each discard, and none of the handled calls:\n%s", strings.Join(found, "\n"))
+}
+
 // TestGuard_FindsAWriteOutsideAKeepRecord pins the guard's own rules on a
 // planted source, so a guard that finds nothing is seen: a removal outside
 // a keep.Record, a raw writer called outside a Replace, a removal of a
-// local state's path in another package, and ReplaceFromStore called where
-// no exception names it.
+// local state's path in another package, and ReplaceSound called where no
+// sound replacement is named.
 func TestGuard_FindsAWriteOutsideAKeepRecord(t *testing.T) {
 	const src = `package p
 func (s *Store) Delete(id string) error {
@@ -398,7 +712,7 @@ func (s *Store) Save(id string) error {
 func clean(id string) error {
 	dir, _ := resume.GetStateDir()
 	file := filepath.Join(dir, id+resume.StateFileExtension)
-	_ = s.rec.ReplaceFromStore(func() error { return nil })
+	_, _ = s.rec.ReplaceSound(func() error { return nil })
 	return os.Remove(file)
 }`
 	fset := token.NewFileSet()
@@ -415,7 +729,7 @@ func clean(id string) error {
 			if !ok {
 				return true
 			}
-			if calledName(call) == "ReplaceFromStore" {
+			if slices.Contains(soundMethods, calledName(call)) {
 				fromStore++
 			}
 			if m := mutation(call); m != "" && !within(runs, call.Pos()) {
@@ -435,6 +749,169 @@ func clean(id string) error {
 	assert.Equal(t, 1, rawOutside, "the raw write outside the Replace, and not the one in it")
 	assert.Equal(t, 1, pathRemovals, "the removal of a state's path, through a variable made from it")
 	assert.Equal(t, 1, fromStore)
+}
+
+// recordNames returns a line for each keep.Record built in files with no
+// Name, or with one the table of kinds doesn't list (#3170 review, round 4,
+// rule F): a Name is a constant of the keep package, keep.X, whose value
+// keep.Names lists.
+func recordNames(t *testing.T, files []parsed) []string {
+	t.Helper()
+	consts := keepNames(t)
+	listed := map[keep.Name]bool{}
+	for _, n := range keep.Names() {
+		listed[n] = true
+	}
+	var found []string
+	built := 0
+	for _, pf := range files {
+		if pf.dir == "internal/keep" {
+			continue
+		}
+		ast.Inspect(pf.file, func(n ast.Node) bool {
+			lit, ok := n.(*ast.CompositeLit)
+			if !ok || !isRecordType(lit.Type) {
+				return true
+			}
+			at := pf.fset.Position(lit.Pos())
+			if len(lit.Elts) == 0 {
+				return true // keep.Record{}, the zero record of an error
+			}
+			built++
+			if why := unlistedName(lit, consts, listed); why != "" {
+				found = append(found, fmt.Sprintf("%s: a keep.Record %s", at, why))
+			}
+			return true
+		})
+	}
+	assert.Greater(t, built, 5, "the guard found next to no keep.Records built")
+	return found
+}
+
+// isRecordType reports whether x is keep.Record.
+func isRecordType(x ast.Expr) bool {
+	sel, ok := x.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Record" {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	return ok && pkg.Name == "keep"
+}
+
+// unlistedName says why lit, a keep.Record literal, names no record the
+// table lists, given consts, the keep package's Name constants by
+// identifier, and listed, the names the table lists; "" when it names one.
+func unlistedName(lit *ast.CompositeLit, consts map[string]keep.Name, listed map[keep.Name]bool) string {
+	for _, e := range lit.Elts {
+		kv, ok := e.(*ast.KeyValueExpr)
+		if !ok {
+			return "built by position"
+		}
+		if k, ok := kv.Key.(*ast.Ident); !ok || k.Name != "Name" {
+			continue
+		}
+		sel, ok := kv.Value.(*ast.SelectorExpr)
+		if pkg, isIdent := selX(sel); !ok || !isIdent || pkg != "keep" {
+			return "whose Name isn't a constant of the keep package"
+		}
+		if v, ok := consts[sel.Sel.Name]; !ok || !listed[v] {
+			return fmt.Sprintf("named keep.%s, which the table of kinds doesn't list", sel.Sel.Name)
+		}
+		return ""
+	}
+	return "with no Name, so of no kind the table of kinds lists"
+}
+
+// selX is the package identifier of sel, a selector, and whether it has one.
+func selX(sel *ast.SelectorExpr) (string, bool) {
+	if sel == nil {
+		return "", false
+	}
+	id, ok := sel.X.(*ast.Ident)
+	if !ok {
+		return "", false
+	}
+	return id.Name, true
+}
+
+// keepNames returns the keep package's constants of type Name, by
+// identifier, as kinds.go declares them.
+func keepNames(t *testing.T) map[string]keep.Name {
+	t.Helper()
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "kinds.go", nil, 0)
+	require.NoError(t, err)
+	names := map[string]keep.Name{}
+	for _, decl := range f.Decls {
+		g, ok := decl.(*ast.GenDecl)
+		if !ok || g.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range g.Specs {
+			vs := spec.(*ast.ValueSpec)
+			if typ, ok := vs.Type.(*ast.Ident); !ok || typ.Name != "Name" {
+				continue
+			}
+			for i, id := range vs.Names {
+				if lit, ok := vs.Values[i].(*ast.BasicLit); ok {
+					names[id.Name] = keep.Name(strings.Trim(lit.Value, `"`))
+				}
+			}
+		}
+	}
+	require.NotEmpty(t, names, "kinds.go declares no Name")
+	return names
+}
+
+// TestKinds_EveryNameHasAKindAndAReason pins the table of kinds (#3170
+// review, round 4, rule B): each Name the keep package declares is listed,
+// with its kind and why, and the records of each kind are the ones the
+// rule names.
+func TestKinds_EveryNameHasAKindAndAReason(t *testing.T) {
+	consts := keepNames(t)
+	assert.Len(t, keep.Names(), len(consts), "each Name is in the table, and only those")
+	for id, n := range consts {
+		assert.NotZero(t, n.Kind(), "keep.%s has no kind", id)
+		assert.NotEmpty(t, n.Why(), "keep.%s gives no reason", id)
+	}
+	for n, k := range map[keep.Name]keep.Kind{keep.ResumeState: keep.KindState, keep.RestoreJob: keep.KindState,
+		keep.PendingVersion: keep.KindState, keep.CacheEntry: keep.KindCache, keep.LastScan: keep.KindCache,
+		keep.Rewrites: keep.KindCache, keep.ParentSnapshot: keep.KindCache} {
+		assert.Equal(t, k, n.Kind(), "%s", n)
+	}
+}
+
+// TestGuard_FindsARecordOfNoKind pins recordNames on a planted source: a
+// keep.Record with no Name, one with a Name the table doesn't list, and one
+// whose Name isn't a keep constant are each found; one the table lists,
+// and the zero record, aren't.
+func TestGuard_FindsARecordOfNoKind(t *testing.T) {
+	const src = `package p
+func a() keep.Record { return keep.Record{What: "x", Path: "p"} }
+func b() keep.Record { return keep.Record{Name: keep.NoSuchRecord, What: "x"} }
+func c() keep.Record { return keep.Record{Name: "resume state", What: "x"} }
+func d() keep.Record { return keep.Record{Name: keep.ResumeState, What: "x"} }
+func e() (keep.Record, error) { return keep.Record{}, nil }`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", src, 0)
+	require.NoError(t, err)
+	consts := keepNames(t)
+	listed := map[keep.Name]bool{}
+	for _, n := range keep.Names() {
+		listed[n] = true
+	}
+	var found []string
+	ast.Inspect(f, func(n ast.Node) bool {
+		if lit, ok := n.(*ast.CompositeLit); ok && isRecordType(lit.Type) && len(lit.Elts) > 0 {
+			if why := unlistedName(lit, consts, listed); why != "" {
+				found = append(found, why)
+			}
+		}
+		return true
+	})
+	assert.Equal(t, []string{"with no Name, so of no kind the table of kinds lists",
+		"named keep.NoSuchRecord, which the table of kinds doesn't list",
+		"whose Name isn't a constant of the keep package"}, found)
 }
 
 // TestGuard_ParsesTheOwners checks the guard reads the packages it guards.

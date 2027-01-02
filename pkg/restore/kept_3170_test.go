@@ -82,3 +82,42 @@ func TestStore_AWriteOrRemovalKeepsAJobAReadRefuses(t *testing.T) {
 		}
 	}
 }
+
+// TestCleanCompleted_NamesAJobItDidntRemove pins #3170's review, round 3,
+// item 3: the clean of finished jobs counted the ones whose Delete
+// succeeded and dropped the error of each other, so a job its Delete kept,
+// or couldn't remove, was left unsaid. It names each now, with why, in a
+// *NotRemovedJobsError, beside the count of the jobs it removed.
+func TestCleanCompleted_NamesAJobItDidntRemove(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a read-only directory doesn't stop a remove on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root removes from a read-only directory")
+	}
+	s := newTestStore(t)
+	var ids []string
+	for _, key := range []string{"a", "b"} {
+		j, err := s.NewJob("s3://b/p/uploads/"+key, "/out", "us-east-1", "Standard", 7, "b", nil, SelectionCriteria{}, 0,
+			func(j *Job) { j.UploadID = key })
+		require.NoError(t, err)
+		j.Status, j.CreatedAt = JobStatusComplete, time.Now().Add(-48*time.Hour)
+		require.NoError(t, s.Save(j))
+		ids = append(ids, j.ID)
+	}
+	require.NoError(t, os.Chmod(s.dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(s.dir, 0o700) })
+
+	removed, err := s.CleanCompleted(24 * time.Hour)
+	assert.Equal(t, 0, removed)
+	var left *NotRemovedJobsError
+	require.ErrorAs(t, err, &left, "the clean says what it didn't remove")
+	require.Len(t, left.Errs, 2)
+	assert.ErrorIs(t, err, os.ErrPermission)
+	for _, id := range ids {
+		assert.Contains(t, err.Error(), id, "it names each job")
+		_, serr := os.Stat(s.jobPath(id))
+		assert.NoError(t, serr, "the job is left")
+	}
+	assert.Contains(t, err.Error(), "2 finished restore jobs weren't removed")
+}

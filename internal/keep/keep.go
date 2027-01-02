@@ -1,25 +1,33 @@
 // Package keep is the one rule of what a write over, or a removal of, a
-// record of local state keeps (#3170 review, round 3): a local resume state
-// and the parent snapshot beside it (pkg/resume), a restore job
-// (pkg/restore), and a manifest cache's records, its entries, pending
+// record of local state keeps (#3170 review, rounds 3 and 4): a local
+// resume state and the parent snapshot beside it (pkg/resume), a restore
+// job (pkg/restore), and a manifest cache's records, its entries, pending
 // versions, last scans and versions found rewritten (pkg/manifestcache).
 //
 // Each write over one, and each removal of one, goes through a Record. It
-// reads the record first, with every check a read of it makes, and keeps
-// it as it is unless that read finds it sound or confirms there is none
-// (MustKeep). A read refuses one a later release wrote, one a release
-// before v0.58.0 wrote, one that lacks what every record of its kind this
-// release writes records, one that isn't its kind's JSON, and one the file
-// system won't give up: each may be what some reader needs, a later
-// release or the user, and nothing that writes over it can tell which.
-// Each site decided that for itself, and each decided differently: a
-// resume wrote over a state that had become incomplete since it read it,
-// and a ghostship agent's retire of a failed cycle removed a state it
-// couldn't read at all.
+// reads the record first, with every check a read of it makes, and what
+// that read finds (ClassOf) and the record's kind (Kinds) decide what is
+// kept:
+//
+//   - Sound, or none: the write or the removal runs.
+//   - Newer, one a later release wrote, and Unreadable, one the file system
+//     won't give up: kept as it is, whatever the kind. A later release, or
+//     the user, may need it, and nothing that writes over it can tell.
+//   - Older, this release's own older form, and Damaged, one this release
+//     wrote that doesn't decode, or one with no floor mark that isn't
+//     whole: kept as it is, for a record of KindState, which holds what
+//     the store doesn't; replaced, for one of KindCache, whose loss costs
+//     only time and bytes, but only by a sound replacement
+//     (Record.ReplaceSound, Record.RemoveSound), and the replacement is
+//     said (the note each returns).
+//
+// Round 3's rule kept every record a read refused, of every kind, and so
+// removed the self-healing of this release's own cache: a torn manifest
+// cache entry made a write-only writer start a new dataset every cycle.
 //
 // The guard, guard_test.go, fails on a write over or a removal of such a
-// record anywhere but through a Record, and names each exception it
-// allows with its reason.
+// record anywhere but through a Record, on a Record whose Name the table
+// of kinds doesn't list, and on a discarded error of an owner's write.
 package keep
 
 import (
@@ -31,42 +39,134 @@ import (
 	"github.com/scttfrdmn/cargoship/internal/floor"
 )
 
+// Class is what a read of a record of local state finds (#3170 review,
+// round 4, rule A), by the error it returns (ClassOf).
+type Class int
+
+const (
+	// Sound is a record the read finds sound.
+	Sound Class = iota
+	// Absent is none: the read's error wraps fs.ErrNotExist.
+	Absent
+	// Newer is one a later release wrote: its floor mark says so
+	// (floor.ErrNewer), even where its body doesn't decode.
+	Newer
+	// Older is this release's own older form: one a release before v0.58.0
+	// wrote (floor.ErrBelow), or one the read tags ErrOlder, an older
+	// schema, or one with this release's floor mark that lacks a key every
+	// record of its kind this release writes records.
+	Older
+	// Damaged is one the read tags ErrDamaged: this release's floor mark
+	// with a body that doesn't decode or doesn't check, or no floor mark
+	// and no decodable body. Every release since v0.58.0 writes the mark, so
+	// what has none, and isn't whole, is no later release's (#3112 keeps
+	// that so).
+	Damaged
+	// Unreadable is any other: one a permission or an I/O error keeps
+	// unread, and any read error not tagged otherwise. The default is to
+	// keep.
+	Unreadable
+)
+
+// String names c as a note says it.
+func (c Class) String() string {
+	switch c {
+	case Sound:
+		return "sound"
+	case Absent:
+		return "none"
+	case Newer:
+		return "a later release's"
+	case Older:
+		return "this release's own older form"
+	case Damaged:
+		return "damaged"
+	}
+	return "unreadable"
+}
+
+// ErrOlder is the error, wrapped (AsOlder), of a read of a record of this
+// release's own older form (Class Older).
+var ErrOlder = errors.New("this release's own older form of the record")
+
+// ErrDamaged is the error, wrapped (AsDamaged), of a read of a damaged record
+// (Class Damaged).
+var ErrDamaged = errors.New("the record is damaged")
+
+// AsOlder returns err, the error of a read of a record, tagged as this
+// release's own older form: its text is err's, and errors.Is finds ErrOlder
+// and each error err wraps in it. Nil is nil.
+func AsOlder(err error) error { return tag(err, ErrOlder) }
+
+// AsDamaged returns err, the error of a read of a record, tagged as damage:
+// its text is err's, and errors.Is finds ErrDamaged and each error err
+// wraps in it. Nil is nil.
+func AsDamaged(err error) error { return tag(err, ErrDamaged) }
+
+// tag returns err tagged with class, or nil for nil.
+func tag(err, class error) error {
+	if err == nil {
+		return nil
+	}
+	return &taggedError{err: err, class: class}
+}
+
+// taggedError is an error of a read, tagged with its class's error.
+type taggedError struct{ err, class error }
+
+func (e *taggedError) Error() string { return e.err.Error() }
+
+// Unwrap returns the error and its class's.
+func (e *taggedError) Unwrap() []error { return []error{e.err, e.class} }
+
+// ClassOf returns what err, the error of a read of a record, says the read
+// found (rule A). The floor's verdict comes first: a later release's
+// record is Newer, whatever else its read found; then none; then this
+// release's older form and damage, each as the read tagged it; and any
+// other error is Unreadable.
+func ClassOf(err error) Class {
+	switch {
+	case err == nil:
+		return Sound
+	case errors.Is(err, floor.ErrNewer):
+		return Newer
+	case errors.Is(err, fs.ErrNotExist):
+		return Absent
+	case errors.Is(err, floor.ErrBelow), errors.Is(err, ErrOlder):
+		return Older
+	case errors.Is(err, ErrDamaged):
+		return Damaged
+	}
+	return Unreadable
+}
+
 // MustKeep reports whether err, the error of a read of a record of local
-// state, keeps the record as it is: true for every error but one that
-// confirms no record is there (fs.ErrNotExist), false for none. A record
-// the format floor refuses (floor.Refused), one that lacks a key every
-// record of its kind records, one that doesn't decode, and one a
-// permission or an I/O error keeps unread are all kept: the default is to
-// keep.
-//
-// One exception, and only one, is named here and in the guard's list,
-// with its reason: "a cache of store data: this release's own older form
-// is re-read from the store, #3170". A manifest cache entry that decodes,
-// and is this release's own older form, one a release before v0.58.0
-// wrote (floor.ErrBelow), one that lacks a key every entry records, or one
-// of an older schema_version, is written over by the entry a successful
-// read of the store makes (Record.ReplaceFromStore). Every other record a read refuses is kept:
-// one a later release wrote, one that doesn't decode, as a later release's
-// format may not, and one a permission or an I/O error keeps unread.
+// state, keeps the record from a write that isn't a sound replacement, and
+// from every write over, or removal of, a record of KindState: true for
+// every error but one that confirms no record is there (fs.ErrNotExist),
+// false for none.
 func MustKeep(err error) bool {
-	return err != nil && !errors.Is(err, fs.ErrNotExist)
+	c := ClassOf(err)
+	return c != Sound && c != Absent
 }
 
 // ErrKept is the error, wrapped, of a write over or a removal of a record
-// that a Record kept as it is (MustKeep).
+// that a Record kept as it is.
 var ErrKept = errors.New("a record of local state is kept as it is")
 
 // Record is a record of local state: the file at Path, which What names,
 // as "the resume state of upload 0123", that a write over or a removal of
-// goes through.
+// goes through. Name is its kind's name in the table of kinds (Kinds).
 type Record struct {
+	// Name is the record's in the table of kinds, which gives its kind.
+	Name Name
 	// What names the record in an error.
 	What string
 	// Path is its file.
 	Path string
 	// Read reads it with every check a read of it makes: nil for a sound
 	// one, an error that wraps fs.ErrNotExist for none, and otherwise why
-	// it can't be used.
+	// it can't be used, tagged by what it found (ClassOf).
 	Read func() error
 	// WayOn is the way on from the record kept for readErr, the error of
 	// Read, or "" for the one readErr gives (floor.WayOn). nil is the one
@@ -74,9 +174,10 @@ type Record struct {
 	WayOn func(readErr error) string
 }
 
-// Replace runs write, a write over r's record, when Read finds it sound or
-// finds none. Otherwise it keeps the record as it is, writes nothing, and
-// returns the error of that (Kept).
+// Replace runs write, a write over r's record that isn't a sound
+// replacement of it, when Read finds it sound or finds none. Otherwise it
+// keeps the record as it is, writes nothing, and returns the error of that
+// (Kept).
 func (r Record) Replace(write func() error) error {
 	if err := r.Read(); MustKeep(err) {
 		return r.Kept("written over", err)
@@ -84,27 +185,39 @@ func (r Record) Replace(write func() error) error {
 	return write()
 }
 
-// ReplaceFromStore is Replace of an entry of a cache of store data, the
-// manifest cache's, by write, the entry a successful read of the store
-// made: the one exception to MustKeep (see there). It writes over, too, an
-// entry whose Read error is one of older, the errors of this release's own
-// older form, and keeps every other. The caller checks that the entry
-// decodes before it gives one of older.
-func (r Record) ReplaceFromStore(write func() error, older ...error) error {
-	if err := r.Read(); MustKeep(err) && !isAny(err, older) {
-		return r.Kept("written over", err)
+// ReplaceSound is Replace by write, a sound replacement of r's record, as
+// a store's read of what a cache holds, or a fresh snapshot or scan (rule
+// C). Of a record of KindCache it writes over one Read finds Older or
+// Damaged too, and returns replaced, the note of that, which the caller
+// says (the heartbeat, in a cycle); it keeps one Newer or Unreadable. Of
+// one of KindState it is Replace. write is atomic: a temp file, synced,
+// renamed over the record, never a removal first.
+func (r Record) ReplaceSound(write func() error) (replaced string, err error) {
+	rerr := r.Read()
+	heal := r.heals(rerr)
+	if MustKeep(rerr) && !heal {
+		return "", r.Kept("written over", rerr)
 	}
-	return write()
+	if err := write(); err != nil {
+		return "", err
+	}
+	if heal {
+		return r.noted("replaced", rerr), nil
+	}
+	return "", nil
 }
 
-// isAny reports whether err is one of targets.
-func isAny(err error, targets []error) bool {
-	for _, t := range targets {
-		if errors.Is(err, t) {
-			return true
-		}
-	}
-	return false
+// heals reports whether a sound replacement writes over, or removes, r's
+// record, whose Read found err: one of KindCache that is Older or Damaged.
+func (r Record) heals(err error) bool {
+	c := ClassOf(err)
+	return r.Name.Kind() == KindCache && (c == Older || c == Damaged)
+}
+
+// noted is the note of op, "replaced" or "removed", done to r's record,
+// whose Read found err.
+func (r Record) noted(op string, err error) string {
+	return fmt.Sprintf("%s %s, %s, which was %s: %s", op, r.What, r.Path, ClassOf(err), floor.Fact(err))
 }
 
 // Remove removes r's file with rm, os.Remove when rm is nil, when Read
@@ -119,6 +232,28 @@ func (r Record) Remove(rm func(path string) error) error {
 		return nil // none
 	}
 	return r.remove(rm)
+}
+
+// RemoveSound is Remove of r's record once what holds it in its place is
+// stored, as the full version a store confirmed stored in place of the
+// versions a cycle found rewritten (rule C). Of a record of KindCache it
+// removes one Read finds Older or Damaged too, and returns replaced, the
+// note of that; it keeps one Newer or Unreadable. Of one of KindState it
+// is Remove.
+func (r Record) RemoveSound(rm func(path string) error) (replaced string, err error) {
+	rerr := r.Read()
+	switch {
+	case r.heals(rerr):
+		if err := r.remove(rm); err != nil {
+			return "", err
+		}
+		return r.noted("removed", rerr), nil
+	case MustKeep(rerr):
+		return "", r.Kept("removed", rerr)
+	case rerr != nil:
+		return "", nil // none
+	}
+	return "", r.remove(rm)
 }
 
 // RemoveAsAsked is Remove of a record its user named to remove it, as the

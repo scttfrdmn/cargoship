@@ -95,6 +95,11 @@ type UploadState struct {
 	// couldn't make the state private (#1440), so a run, which saves its
 	// state every 30 s, warns once. It isn't saved.
 	notPrivateWarned bool
+
+	// lastWrite is what this process's last save of this state wrote (#3170
+	// review, round 3, item 5), so a save over a file that still holds those
+	// bytes reads no state before it writes over it. It isn't saved.
+	lastWrite writtenState
 }
 
 // UploadSettings records the upload options that decide what a resumed upload

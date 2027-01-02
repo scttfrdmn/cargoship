@@ -3,6 +3,7 @@ package manifestcache
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -49,17 +50,31 @@ func TestUpdateLastScan(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, string(before), string(after), "an update that says not to write writes nothing")
 
-	// #3170 review, round 3: and it is kept as it is, and that is the
-	// error: it was replaced.
+	// #3170 review, round 4, rule C: a damaged record, a cache's, is
+	// replaced by the fresh scan's count, and the replacement noted. Round
+	// 3 kept it, and that was the error.
 	require.NoError(t, os.WriteFile(s.LastScanPath(k), []byte("{not json"), 0o600))
-	require.ErrorIs(t, s.UpdateLastScan(k, func(cur LastScan, ok bool) (LastScan, bool) {
+	require.NoError(t, s.UpdateLastScan(k, func(cur LastScan, ok bool) (LastScan, bool) {
 		assert.False(t, ok, "a corrupt record is no record")
 		assert.Zero(t, cur, "and never a count of 0")
 		return LastScan{Files: 4, At: at, Anchor: 4, AnchorAt: at}, true
-	}), keep.ErrKept)
-	corrupt, err := os.ReadFile(s.LastScanPath(k))
+	}))
+	ls, ok, err = s.LoadLastScan(k)
 	require.NoError(t, err)
-	assert.Equal(t, "{not json", string(corrupt), "the corrupt record is kept")
+	require.True(t, ok)
+	assert.Equal(t, 4, ls.Anchor, "the fresh scan's count replaces the damaged record")
+	notes := s.TakeReplaced(k)
+	require.Len(t, notes, 1)
+	assert.Contains(t, notes[0], "replaced the manifest cache's last scan, "+s.LastScanPath(k)+", which was damaged")
+
+	// One it can't read, a cache's too, is kept, and that is the error.
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		require.NoError(t, os.Chmod(s.LastScanPath(k), 0o000))
+		require.ErrorIs(t, s.UpdateLastScan(k, func(LastScan, bool) (LastScan, bool) {
+			return LastScan{Files: 5, At: at, Anchor: 5, AnchorAt: at}, true
+		}), keep.ErrKept)
+		require.NoError(t, os.Chmod(s.LastScanPath(k), 0o600))
+	}
 
 	_, err = os.Stat(s.lastScanLockPath(k))
 	assert.NoError(t, err, "the lock file stays behind")

@@ -151,7 +151,8 @@ func TestSaveState_SavesWhatItCantMakePrivate(t *testing.T) {
 	assert.Contains(t, warn.String(), id)
 
 	warn.Reset()
-	require.NoError(t, saveParentSnapshot(id, &ParentSnapshot{UploadID: id, Objects: map[string]string{"k": "e"}}, modes))
+	_, err = saveParentSnapshot(id, &ParentSnapshot{UploadID: id, Objects: map[string]string{"k": "e"}}, modes, false)
+	require.NoError(t, err)
 	snap, err := LoadParentSnapshot(id)
 	require.NoError(t, err)
 	require.NotNil(t, snap)
@@ -187,6 +188,7 @@ func TestSaveState_WarnsOnlyOfASavedState(t *testing.T) {
 
 	require.Error(t, saveState(&UploadState{UploadID: id, StartTime: time.Now(), Settings: &UploadSettings{}}, modes))
 	assert.Empty(t, warn.String(), "a state save that failed warned of a saved state")
-	require.Error(t, saveParentSnapshot(id, &ParentSnapshot{UploadID: id}, modes))
+	_, err = saveParentSnapshot(id, &ParentSnapshot{UploadID: id}, modes, false)
+	require.Error(t, err)
 	assert.Empty(t, warn.String(), "a snapshot save that failed warned of a saved state")
 }

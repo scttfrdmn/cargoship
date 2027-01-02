@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/scttfrdmn/cargoship/internal/jsonkeys"
+	"github.com/scttfrdmn/cargoship/internal/keep"
 )
 
 // ErrIncomplete is the error, wrapped, of a record of the cache, an entry, a
@@ -40,8 +41,12 @@ type incompleteError struct{ text string }
 
 func (e *incompleteError) Error() string { return e.text }
 
-// Is reports whether target is ErrIncomplete.
-func (e *incompleteError) Is(target error) bool { return target == ErrIncomplete }
+// Is reports whether target is ErrIncomplete, or keep.ErrOlder: a record
+// the format floor let through, so this release's, that lacks a key is its
+// own older form (#3170 review, round 4, rule A).
+func (e *incompleteError) Is(target error) bool {
+	return target == ErrIncomplete || target == keep.ErrOlder
+}
 
 // refuseIncomplete returns the refusal of data, the record what names,
 // written from a value of v's type, that lacks a key every such record

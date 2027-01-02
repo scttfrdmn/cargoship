@@ -331,8 +331,19 @@ func refuseConfig(config *PipelineConfig) error {
 // review, round 3: and of any other a read refuses but none there
 // (keep.MustKeep), one that doesn't decode or can't be read, as a save
 // keeps each (resume.SaveState).
+//
+// #3170 review, round 4, rule D: a resume state is a record of
+// keep.KindState, so a run never goes on to a save that will be refused. It
+// checked only in ResumeMode, the state under the resume ID; a run saves
+// its state under config.UploadID whenever it stores to S3, and a config
+// that sets that ID, or a resume ID, outside ResumeMode went on to store
+// chunks whose progress no save could record. No command gives one (each
+// resume is in ResumeMode, and `upload --resume` refuses a state it can't
+// read first); a library caller may. So each ID the run may save a state
+// under, or read one by, is checked, in every mode, before it stores
+// anything; a new upload's ID, made after this check, has no state.
 func refusedLocalState(config *PipelineConfig) error {
-	if !config.UseRealS3 || !config.ResumeMode || config.ResumeUploadID == "" {
+	if !config.UseRealS3 {
 		return nil
 	}
 	// With no state directory, no state is read or saved: the lock of the
@@ -340,11 +351,25 @@ func refusedLocalState(config *PipelineConfig) error {
 	if _, err := resume.GetStateDir(); err != nil {
 		return nil
 	}
-	if _, err := resume.LoadState(config.ResumeUploadID); keep.MustKeep(err) {
-		return fmt.Errorf("refusing to resume upload %s: %w", config.ResumeUploadID, resume.KeptState(config.ResumeUploadID,
-			"written over", err))
+	for _, id := range slices.Compact([]string{config.ResumeUploadID, config.UploadID}) {
+		if id == "" {
+			continue
+		}
+		if _, err := resume.LoadState(id); keep.MustKeep(err) {
+			return fmt.Errorf("refusing to %s upload %s: %w", stateRun(config, id), id, resume.KeptState(id,
+				"written over", err))
+		}
 	}
 	return nil
+}
+
+// stateRun is what config's run does under upload id, which refusedLocalState
+// names: "resume" the upload it resumes, "run" any other.
+func stateRun(config *PipelineConfig, id string) string {
+	if config.ResumeMode && id == config.ResumeUploadID {
+		return "resume"
+	}
+	return "run"
 }
 
 // localUploadState returns the local resume state this run saves (#119). A

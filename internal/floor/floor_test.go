@@ -70,6 +70,15 @@ func TestCheckJSON(t *testing.T) {
 		{`[1,2]`, nil},
 		{`{not json`, nil},
 		{``, nil},
+		// #3170 review, round 4, rule A: a torn object's marker, read
+		// before the tear. One past it, or none, is damage.
+		{`{"format_floor":"v0.60","x":[1,2`, ErrNewer},
+		{`{"x":{"y":[1]},"format_floor":"v0.60","z":"`, ErrNewer},
+		{`{"format_floor":"v0.58","x":[1,2`, nil},
+		{`{"x":[1,2`, nil},
+		{`{"x":1,"format_floor":`, nil},
+		{`{"format_floor":58,"x":`, nil},
+		{`{`, nil},
 	} {
 		err := CheckJSON("x", []byte(tc.data))
 		if tc.want == nil && err != nil || tc.want != nil && !errors.Is(err, tc.want) {

@@ -1242,18 +1242,7 @@ again once the destination can be written, or to another destination with
 			m, es, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID,
 				job.AllowRelocated || allowRelocated)
 			if err != nil {
-				var relocated *manifest.UploadIDMismatchError
-				if errors.As(err, &relocated) {
-					// Nothing was read: the job stays ready for a run with
-					// --allow-relocated, which the error's hint names.
-					job.Status = restore.JobStatusReady
-					_ = store.Save(job)
-					return fmt.Errorf("load manifest: %w", err)
-				}
-				job.Status = restore.JobStatusFailed
-				job.Error = err.Error()
-				_ = store.Save(job)
-				return fmt.Errorf("load manifest: %w", err)
+				return manifestLoadFailed(store, job, err)
 			}
 			// #1713 review: as restore refuses it, with the restore's
 			// --allow-mixed-roots, saved with the job, or this run's. Nothing
@@ -1336,8 +1325,7 @@ again once the destination can be written, or to another destination with
 				// ready, for a run with --trust-plaintext-manifest or
 				// --trust-manifest-key.
 				job.Status = restore.JobStatusReady
-				_ = store.Save(job)
-				return fmt.Errorf("restore refused: %w; %s", serr, jobTrustHint(serr, job))
+				return savedAs(store, job, fmt.Errorf("restore refused: %w; %s", serr, jobTrustHint(serr, job)))
 			}
 
 			now := time.Now()
@@ -1434,9 +1422,12 @@ func newRestoreJobsCleanCmd() *cobra.Command {
 			}
 			warnStrandedJobs() // #3170
 			// #3006: a job file it can't read is left, and fails the clean.
+			// #3170 review, round 3: so does a finished job it didn't remove.
 			removed, err := store.CleanCompleted(age)
 			var unreadable *restore.UnreadableJobsError
-			if err != nil && !errors.As(err, &unreadable) {
+			var notRemoved *restore.NotRemovedJobsError
+			isUnreadable, isNotRemoved := errors.As(err, &unreadable), errors.As(err, &notRemoved)
+			if err != nil && !isUnreadable && !isNotRemoved {
 				return err
 			}
 			if removed == 0 {
@@ -1444,11 +1435,16 @@ func newRestoreJobsCleanCmd() *cobra.Command {
 			} else {
 				termsafe.Printf("Removed %d job(s).\n", removed)
 			}
+			var left []error
+			if notRemoved != nil {
+				termsafe.Printf("Left %d finished job(s) that couldn't be removed.\n", len(notRemoved.Errs))
+				left = append(left, notRemoved)
+			}
 			if unreadable != nil {
 				termsafe.Printf("Left %d job file(s) that can't be read, as each may be a pending job's.\n", len(unreadable.Files))
-				return unreadable.On(termsafe.Stderr())
+				left = append(left, unreadable.On(termsafe.Stderr()))
 			}
-			return nil
+			return errors.Join(left...)
 		},
 	}
 
@@ -1494,13 +1490,40 @@ func downloadFailed(store *restore.Store, job *restore.Job, err error) error {
 	if unprobed(err) || errors.Is(err, manifest.ErrExistingFiles) || errors.Is(err, manifest.ErrSupersededNames) ||
 		errors.Is(err, manifest.ErrTwoCopies) || errors.Is(err, manifest.ErrKeepCopy) {
 		job.Status = restore.JobStatusReady
-		_ = store.Save(job)
-		return keepCopyUsage(err)
+		return savedAs(store, job, keepCopyUsage(err))
 	}
 	job.Status = restore.JobStatusFailed
 	job.Error = err.Error()
-	_ = store.Save(job)
-	return fmt.Errorf("restore failed: %w", err)
+	return savedAs(store, job, fmt.Errorf("restore failed: %w", err))
+}
+
+// manifestLoadFailed is what job's download does when its manifest's load
+// fails with err, and the error the download returns. Nothing was read: a
+// manifest whose upload ID isn't the job's leaves the job ready for a run
+// with --allow-relocated, which the error's hint names; anything else marks
+// it failed.
+func manifestLoadFailed(store *restore.Store, job *restore.Job, err error) error {
+	var relocated *manifest.UploadIDMismatchError
+	if errors.As(err, &relocated) {
+		job.Status = restore.JobStatusReady
+	} else {
+		job.Status = restore.JobStatusFailed
+		job.Error = err.Error()
+	}
+	return savedAs(store, job, fmt.Errorf("load manifest: %w", err))
+}
+
+// savedAs is err, the error job's download returns, once it has saved job
+// as it now stands, or err and the save's error, when the save fails (#3170
+// review, round 3): a job file its read refuses is kept as it is, with its
+// way on, and a job its save couldn't write still holds the status it was
+// saved with before, which the next download reads. Each is said, not
+// dropped. errors.Is finds both errors in it.
+func savedAs(store *restore.Store, job *restore.Job, err error) error {
+	if serr := store.Save(job); serr != nil {
+		return fmt.Errorf("%w (and the job couldn't be saved as %s: %w)", err, job.Status, serr)
+	}
+	return err
 }
 
 // jobOutputDir is where a job's download writes: override if given, else the

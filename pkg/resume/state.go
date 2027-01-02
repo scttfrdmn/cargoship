@@ -1,6 +1,8 @@
 package resume
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -100,11 +102,59 @@ func saveState(state *UploadState, modes fileModes) error {
 		return err
 	}
 	// #3170 review, round 3: never over a state a read refuses, as one that
-	// became incomplete after this run read it (keep.MustKeep).
-	return stateRecord(state.UploadID, finalFile).Replace(func() error {
+	// became incomplete after this run read it (keep.MustKeep). Item 5: over
+	// the bytes this process last saved of it, unchanged, no state is read,
+	// as a full read of a state of a million files, the periodic save's
+	// every 30 s, took 0.75 s and 563 MB on an M4 Pro. Any other file is read
+	// as LoadState reads it.
+	rec := stateRecord(state.UploadID, finalFile)
+	if read, last := rec.Read, state.lastWrite; last.path == finalFile {
+		rec.Read = func() error {
+			if last.holds(finalFile) {
+				return nil
+			}
+			return read()
+		}
+	}
+	if err := rec.Replace(func() error {
 		return writeAtomic(finalFile, strings.TrimSuffix(finalFile, StateFileExtension)+StateTempExtension, data, modes,
 			dirErr)
-	})
+	}); err != nil {
+		return err
+	}
+	state.lastWrite = writtenState{path: finalFile, size: int64(len(data)), sum: sha256.Sum256(data)}
+	return nil
+}
+
+// writtenState is a save's record of the bytes it wrote to path: their
+// size and SHA-256 (#3170 review, round 3, item 5).
+type writtenState struct {
+	path string
+	size int64
+	sum  [sha256.Size]byte
+}
+
+// holds reports whether path holds exactly the bytes w records, as the file
+// the save that recorded them wrote and nothing changed since. Any error of
+// the read is no.
+func (w writtenState) holds(path string) bool {
+	if w.path != path {
+		return false
+	}
+	f, err := os.Open(path) // #nosec G304 -- the state directory's own file
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() != w.size {
+		return false
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return false
+	}
+	return bytes.Equal(h.Sum(nil), w.sum[:])
 }
 
 // stateRecord is the keep.Record of upload uploadID's state file, file
@@ -112,7 +162,7 @@ func saveState(state *UploadState, modes fileModes) error {
 // kept is the one its refusal gives, or else `cargoship resume clean <id>`,
 // which removes it (RemoveStateAsAsked).
 func stateRecord(uploadID, file string) keep.Record {
-	return keep.Record{What: stateWhat(uploadID), Path: file,
+	return keep.Record{Name: keep.ResumeState, What: stateWhat(uploadID), Path: file,
 		Read: func() error {
 			_, err := loadStateAt(uploadID, file)
 			return err
@@ -135,7 +185,7 @@ func stateRecord(uploadID, file string) keep.Record {
 // (IncompleteSnapshot). orphan is set for a snapshot no state is left for,
 // whose way on, but a later release's, is to remove it.
 func snapshotRecord(uploadID, file string, orphan bool) keep.Record {
-	return keep.Record{What: fmt.Sprintf("the parent snapshot of upload %s", uploadID), Path: file,
+	return keep.Record{Name: keep.ParentSnapshot, What: fmt.Sprintf("the parent snapshot of upload %s", uploadID), Path: file,
 		Read: func() error {
 			_, err := loadParentSnapshotAt(uploadID, file)
 			return err
@@ -279,38 +329,58 @@ type UnlistedManifest struct {
 
 // SaveParentSnapshot saves snap as the parent snapshot of upload uploadID,
 // atomically, with the state file's permissions, and warns as SaveState when
-// it can't set them.
+// it can't set them. #3170 review, round 3: never over a snapshot a read
+// refuses (keep.Record.Replace). A command saves the snapshot it took
+// itself with ReplaceParentSnapshot.
 func SaveParentSnapshot(uploadID string, snap *ParentSnapshot) error {
-	return saveParentSnapshot(uploadID, snap, osModes())
+	_, err := saveParentSnapshot(uploadID, snap, osModes(), false)
+	return err
 }
 
-// saveParentSnapshot is SaveParentSnapshot, setting modes with modes.
-func saveParentSnapshot(uploadID string, snap *ParentSnapshot, modes fileModes) error {
+// ReplaceParentSnapshot is SaveParentSnapshot of snap, a fresh snapshot: a
+// listing of the version upload uploadID builds on that the caller made
+// now, as an upload does when it starts, and a resume does of a version
+// whose snapshot it can't use. #3170 review, round 4, rule C: a snapshot is
+// a cache's record (keep.KindCache), and a fresh one is its sound
+// replacement, so it writes over this release's own older form of the
+// snapshot, and a damaged one, too, and returns replaced, the note of that,
+// for the caller to say; it keeps one a later release saved, and one it
+// can't read. Round 3 kept one, so a resume couldn't replace a snapshot it
+// couldn't use, and `resume clean --completed` kept the state beside it.
+func ReplaceParentSnapshot(uploadID string, snap *ParentSnapshot) (replaced string, err error) {
+	return saveParentSnapshot(uploadID, snap, osModes(), true)
+}
+
+// saveParentSnapshot is SaveParentSnapshot, setting modes with modes, or
+// ReplaceParentSnapshot, when fresh is set.
+func saveParentSnapshot(uploadID string, snap *ParentSnapshot, modes fileModes, fresh bool) (string, error) {
 	if snap == nil {
-		return fmt.Errorf("parent snapshot cannot be nil")
+		return "", fmt.Errorf("parent snapshot cannot be nil")
 	}
 	stateDir, err := GetStateDir()
 	if err != nil {
-		return fmt.Errorf("failed to get state directory: %w", err)
+		return "", fmt.Errorf("failed to get state directory: %w", err)
 	}
 	finalFile, err := parentSnapshotPath(stateDir, uploadID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return fmt.Errorf("failed to create state directory: %w", err)
+		return "", fmt.Errorf("failed to create state directory: %w", err)
 	}
 	modes.dir, modes.upload, modes.warned = stateDir, uploadID, new(bool)
 	dirErr := modes.chmod(stateDir, 0o700)
 	snap.Floor = floor.Mark // #3166
 	data, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
-		return fmt.Errorf("failed to marshal parent snapshot to JSON: %w", err)
+		return "", fmt.Errorf("failed to marshal parent snapshot to JSON: %w", err)
+	}
+	rec := snapshotRecord(uploadID, finalFile, false)
+	if fresh {
+		return rec.ReplaceSound(func() error { return writeAtomic(finalFile, finalFile+".tmp", data, modes, dirErr) })
 	}
 	// #3170 review, round 3: never over a snapshot a read refuses.
-	return snapshotRecord(uploadID, finalFile, false).Replace(func() error {
-		return writeAtomic(finalFile, finalFile+".tmp", data, modes, dirErr)
-	})
+	return "", rec.Replace(func() error { return writeAtomic(finalFile, finalFile+".tmp", data, modes, dirErr) })
 }
 
 // LoadParentSnapshot loads the parent snapshot of upload uploadID. It
@@ -337,13 +407,15 @@ func loadParentSnapshotAt(uploadID, path string) (*ParentSnapshot, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to read parent snapshot: %w", err)
 	}
-	var snap ParentSnapshot
+	// #3170 review, round 4, rule A: the floor's check before the decode,
+	// as the state's (loadStateAt).
 	what := fmt.Sprintf("the parent snapshot of upload %s", uploadID)
+	if ferr := floor.CheckJSON(what, data); ferr != nil {
+		return nil, floorRefusalAt(uploadID, ferr, path, snapshotWith) // #3166 review round 6
+	}
+	var snap ParentSnapshot
 	if err := json.Unmarshal(data, &snap); err != nil {
-		if ferr := floor.CheckJSON(what, data); ferr != nil {
-			return nil, floorRefusalAt(uploadID, ferr, path, snapshotWith) // #3166 review round 6
-		}
-		return nil, fmt.Errorf("failed to parse parent snapshot (may be corrupted): %w", err)
+		return nil, keep.AsDamaged(fmt.Errorf("failed to parse parent snapshot (may be corrupted): %w", err))
 	}
 	if err := floor.Check(what, snap.Floor); err != nil {
 		return nil, floorRefusalAt(uploadID, err, path, snapshotWith)
@@ -352,7 +424,7 @@ func loadParentSnapshotAt(uploadID, path string) (*ParentSnapshot, error) {
 	// finding 2: a fact, which a resume takes anew, not a refusal.
 	switch missing, err := jsonkeys.Missing(data, &snap); {
 	case err != nil:
-		return nil, fmt.Errorf("failed to parse parent snapshot (may be corrupted): %w", err)
+		return nil, keep.AsDamaged(fmt.Errorf("failed to parse parent snapshot (may be corrupted): %w", err))
 	case len(missing) > 0:
 		return nil, IncompleteSnapshot(uploadID, "records no "+jsonkeys.List(missing))
 	}
@@ -430,15 +502,19 @@ func loadStateAt(uploadID, stateFile string) (*UploadState, error) {
 		return nil, fmt.Errorf("failed to read state file: %w", err)
 	}
 
-	// Unmarshal JSON. #3166: a state a release before v0.58.0 saved is
-	// refused, before anything in it is trusted (the format floor).
-	var state UploadState
+	// #3166: a state a release before v0.58.0 saved is refused, before
+	// anything in it is trusted (the format floor). #3170 review, round 4,
+	// rule A: the floor's check comes before the decode, so a state a later
+	// release saved is refused as that even where its body doesn't decode,
+	// and what the floor lets through is this release's: a body that
+	// doesn't decode, or check, is damage (keep.AsDamaged).
 	what := stateWhat(uploadID)
+	if ferr := floor.CheckJSON(what, data); ferr != nil {
+		return nil, floorRefusalAt(uploadID, ferr, stateFile, "") // #3166 review round 6
+	}
+	var state UploadState
 	if err := json.Unmarshal(data, &state); err != nil {
-		if ferr := floor.CheckJSON(what, data); ferr != nil {
-			return nil, floorRefusalAt(uploadID, ferr, stateFile, "") // #3166 review round 6
-		}
-		return nil, fmt.Errorf("failed to parse state file (may be corrupted): %w", err)
+		return nil, keep.AsDamaged(fmt.Errorf("failed to parse state file (may be corrupted): %w", err))
 	}
 	if err := floor.Check(what, state.Floor); err != nil {
 		return nil, floorRefusalAt(uploadID, err, stateFile, "")
@@ -448,14 +524,14 @@ func loadStateAt(uploadID, stateFile string) (*UploadState, error) {
 	// among them, before any is read.
 	f, err := requiredOf(data, &state)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse state file (may be corrupted): %w", err)
+		return nil, keep.AsDamaged(fmt.Errorf("failed to parse state file (may be corrupted): %w", err))
 	}
 	if err := refuseIncomplete(uploadID, stateFile, f); err != nil {
 		return nil, err
 	}
 	// Validate basic fields
 	if state.UploadID != uploadID {
-		return nil, fmt.Errorf("upload ID mismatch: file says %s, expected %s", state.UploadID, uploadID)
+		return nil, keep.AsDamaged(fmt.Errorf("upload ID mismatch: file says %s, expected %s", state.UploadID, uploadID))
 	}
 
 	return &state, nil

@@ -109,8 +109,10 @@ func TestWriterScan_IsAnchored(t *testing.T) {
 
 // TestWriterScan_UnusableRecordIsNoRecord: a record that can't be used reads
 // as no count, with a heartbeat warning, never as a count of 0. #3170
-// review, round 3: and a cycle keeps it as it is, which is a cache note
-// that names it with the way on: a cycle replaced it. #1923: while it
+// review, round 4, rule C: a last scan is a cache's record, so the cycle
+// replaces one that is damaged with the count it found, and notes that for
+// the heartbeat (round 3 kept it, and every cycle after it read no count).
+// #1923: while it
 // is there, a full version is checked against the dataset, failing closed,
 // and the refusal names the record's removal; so is one of a writer with no
 // manifest cache, which keeps no count. One whose record was removed, the
@@ -149,11 +151,15 @@ func TestWriterScan_UnusableRecordIsNoRecord(t *testing.T) {
 		res.recordScan(ws, g, p.sourcePath, 3, false, 0, time.Now())
 		assert.Contains(t, res.ScanWarning, "can't be used, so a full version is checked against the dataset")
 		assert.Contains(t, res.ScanWarning, "corrupt")
-		assert.Contains(t, res.CacheNote, "kept the manifest cache's last scan, "+record+", as it is, not written over")
-		assert.Contains(t, res.CacheNote, "remove it, and the next cycle records the count it finds")
-		kept, err := os.ReadFile(record) // #nosec G304 -- the test's own record
-		require.NoError(t, err)
-		assert.Equal(t, "{corrupt", string(kept), "the cycle keeps it")
+		assert.Empty(t, res.CacheNote, "the record is replaced, not kept")
+		notes := p.manifestCache.TakeReplaced(key)
+		require.Len(t, notes, 1, "the replacement is noted once, for the cycle's heartbeat")
+		assert.Contains(t, notes[0], "replaced the manifest cache's last scan, "+record+", which was damaged: ")
+		ls, ok, err := p.manifestCache.LoadLastScan(key)
+		require.NoError(t, err, "the cycle replaced it with the count it found")
+		require.True(t, ok)
+		assert.Equal(t, 3, ls.Files)
+		assert.Equal(t, 3, ls.Anchor, "which is the anchor, as a cycle with no usable record sets it")
 	})
 	// #1928 review round 4 (N3): with the lock not marked, the record's
 	// removal isn't a reset, so the refusal doesn't name it: with it deleted,

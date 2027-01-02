@@ -284,7 +284,10 @@ func (f UnreadableJob) describe(name func(string) string) string {
 type notAJobError struct{ err error }
 
 func (e *notAJobError) Error() string { return e.err.Error() }
-func (e *notAJobError) Unwrap() error { return e.err }
+
+// Unwrap returns the decode's error, and keep.ErrDamaged (#3170 review,
+// round 4, rule A).
+func (e *notAJobError) Unwrap() []error { return []error{e.err, keep.ErrDamaged} }
 
 // unreadable is the UnreadableJob of id, whose read failed with err.
 func (s *Store) unreadable(id string, err error) UnreadableJob {
@@ -453,7 +456,7 @@ func (s *Store) Save(job *Job) error {
 // as Load reads it. The way on from one kept is the one its refusal gives,
 // or else to remove the file, as `restore jobs clean` doesn't.
 func (s *Store) record(id string) keep.Record {
-	return keep.Record{What: "restore job " + id, Path: s.jobPath(id),
+	return keep.Record{Name: keep.RestoreJob, What: "restore job " + id, Path: s.jobPath(id),
 		Read: func() error {
 			_, err := s.read(id)
 			return err
@@ -528,12 +531,16 @@ func (s *Store) read(id string) (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	var job Job
+	// #3170 review, round 4, rule A: the floor's check before the decode,
+	// so a job a later release saved is refused as that even where its body
+	// doesn't decode; what it lets through is this release's, and a body
+	// that doesn't decode is damage.
 	what := fmt.Sprintf("restore job %s at %s", id, s.jobPath(id))
+	if ferr := floor.CheckJSON(what, data); ferr != nil {
+		return nil, jobFloorRefusal(ferr)
+	}
+	var job Job
 	if err := json.Unmarshal(data, &job); err != nil {
-		if ferr := floor.CheckJSON(what, data); ferr != nil {
-			return nil, jobFloorRefusal(ferr)
-		}
 		return nil, &notAJobError{err: err}
 	}
 	if err := floor.Check(what, job.Floor); err != nil {
@@ -581,8 +588,12 @@ type incompleteJobError struct{ text string }
 
 func (e *incompleteJobError) Error() string { return e.text }
 
-// Is reports whether target is ErrIncompleteJob.
-func (e *incompleteJobError) Is(target error) bool { return target == ErrIncompleteJob }
+// Is reports whether target is ErrIncompleteJob, or keep.ErrOlder: a job the
+// format floor let through, so this release's, that lacks a field is its
+// own older form (#3170 review, round 4, rule A).
+func (e *incompleteJobError) Is(target error) bool {
+	return target == ErrIncompleteJob || target == keep.ErrOlder
+}
 
 // refuseIncompleteJob returns the refusal of job, read from the job file
 // path of id, that lacks missing, the keys every job records
@@ -685,7 +696,10 @@ func (s *Store) Delete(id string) error {
 // CleanCompleted removes all jobs with status Complete or Failed older than age.
 // A job file that can't be read is left as it is, and named by the
 // *UnreadableJobsError it returns with the count of the jobs it removed
-// (#3006): it may be a pending job's.
+// (#3006): it may be a pending job's. #3170 review, round 3: a finished job
+// its Delete didn't remove, as one whose file a read now refuses, which is
+// kept as it is, is named by the *NotRemovedJobsError it returns, with why;
+// errors.As finds each.
 func (s *Store) CleanCompleted(age time.Duration) (int, error) {
 	jobs, err := s.List()
 	var unreadable *UnreadableJobsError
@@ -694,19 +708,47 @@ func (s *Store) CleanCompleted(age time.Duration) (int, error) {
 	}
 	cutoff := time.Now().Add(-age)
 	removed := 0
+	var failed []error
 	for _, j := range jobs {
 		if (j.Status == JobStatusComplete || j.Status == JobStatusFailed) &&
 			j.CreatedAt.Before(cutoff) {
-			if err := s.Delete(j.ID); err == nil {
-				removed++
+			if err := s.Delete(j.ID); err != nil {
+				failed = append(failed, err)
+				continue
 			}
+			removed++
 		}
 	}
-	if unreadable != nil {
-		return removed, unreadable
+	var errs []error
+	if len(failed) > 0 {
+		errs = append(errs, &NotRemovedJobsError{Errs: failed})
 	}
-	return removed, nil
+	if unreadable != nil {
+		errs = append(errs, unreadable)
+	}
+	return removed, errors.Join(errs...)
 }
+
+// NotRemovedJobsError is CleanCompleted's error for the finished jobs it
+// was to remove and didn't (#3170 review, round 3): each one's Delete
+// error, in the order it listed them. A job file kept as it is says so,
+// and its way on is stated once (floor.List).
+type NotRemovedJobsError struct {
+	// Errs are the Delete errors, one to a job.
+	Errs []error
+}
+
+// Error names each job and why it wasn't removed.
+func (e *NotRemovedJobsError) Error() string {
+	named, after := floor.List(e.Errs, len(e.Errs))
+	if len(named) == 1 && len(after) == 0 {
+		return named[0]
+	}
+	return fmt.Sprintf("%d finished restore jobs weren't removed: %s", len(e.Errs), strings.Join(append(named, after...), "; "))
+}
+
+// Unwrap returns each Delete error, so errors.Is finds keep.ErrKept in e.
+func (e *NotRemovedJobsError) Unwrap() []error { return e.Errs }
 
 // jobPath returns the file path for job with the given ID.
 func (s *Store) jobPath(id string) string {

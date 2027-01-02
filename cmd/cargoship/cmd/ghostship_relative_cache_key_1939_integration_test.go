@@ -4,8 +4,10 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -63,35 +65,52 @@ func relativeDataset1939(t *testing.T, e *uploadEmulator, cache string) (src, pr
 // v0.51.0, can list its prefix but read none of its manifests, so it can't
 // check how the versions stored there are encrypted either. With no key it
 // goes ahead, and the heartbeat says that too, and what its role lacks.
-// #3170 review, round 3: an entry it can't read is kept as it is, and each
-// cycle says so, until it is removed; the next cycle wrote over it.
+// #3170 review, round 4, rule C: an entry that doesn't decode, a torn one,
+// is damage of a cache's record, and the cycle's Save, with S3's stamp of
+// the version it stored, replaces it, and says so in that cycle's
+// heartbeat, once; the next cycle continues the new dataset. Round 3 kept
+// it, so every cycle started a new dataset, until it was removed. One the
+// file system won't give up is kept, and each cycle's heartbeat says so,
+// with its file and the way on (round 3, item 4), which `fleet status
+// --json` shows.
 func TestGhostshipRun_ANewDatasetOfAWriteOnlyWriterIsNamed(t *testing.T) {
 	clearCache := func(t *testing.T, cache string) {
 		require.NoError(t, os.RemoveAll(cache), "the cache directory cleared")
 	}
+	const unusable = "its manifest cache entry for this watch path can't be used, nor read for the dataset it names"
 	for _, tc := range []struct {
 		name, why string
 		lose      func(t *testing.T, cache string)
 		args      []string
-		// kept is set for an entry the cache keeps as it is, as it can't
-		// read it (#3170 review, round 3: keep.MustKeep): the path of its
-		// file, once lose has made it so.
-		kept *string
+		// entry is set for an entry the cycle finds and can't use: made
+		// so by damage, which gives the path of its file, and kept when
+		// the cycle keeps it as it is, as it can't read it.
+		damage func(t *testing.T, path string)
+		kept   bool
 	}{
 		{name: "the entry lost", why: "its manifest cache has no entry for this watch path", lose: clearCache},
-		{name: "the entry unreadable", why: "its manifest cache entry for this watch path can't be used, nor read " +
-			"for the dataset it names", kept: new(string), lose: nil},
+		{name: "the entry unreadable", why: unusable, damage: func(t *testing.T, path string) {
+			require.NoError(t, os.WriteFile(path, []byte("{"), 0o600))
+		}},
+		{name: "the entry can't be read", why: unusable, kept: true, damage: func(t *testing.T, path string) {
+			if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+				t.Skip("a mode that refuses its owner a read")
+			}
+			require.NoError(t, os.Chmod(path, 0o000))
+			t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+		}},
 		{name: "no manifest cache", why: "it keeps no manifest cache (--no-manifest-cache)", lose: clearCache,
 			args: []string{"--no-manifest-cache"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.kept != nil {
+			var entry string
+			if tc.damage != nil {
 				tc.lose = func(t *testing.T, cache string) {
 					entries, err := filepath.Glob(filepath.Join(cache, "*.json"))
 					require.NoError(t, err)
 					require.Len(t, entries, 1)
-					require.NoError(t, os.WriteFile(entries[0], []byte("{"), 0o600))
-					*tc.kept = entries[0]
+					entry = entries[0]
+					tc.damage(t, entry)
 				}
 			}
 			e := newUploadEmulator(t)
@@ -141,36 +160,50 @@ func TestGhostshipRun_ANewDatasetOfAWriteOnlyWriterIsNamed(t *testing.T) {
 				"of 1 upload stored there. It refuses only for what it can show, so it went ahead (#3001, #3062)")
 			assert.Contains(t, ss.Warning, "S3 refuses that read to a writer policy made before v0.51.0, which has no "+
 				"s3:GetObject on its manifests (#1561)", "#3062: and what its role lacks")
+			if entry != "" {
+				// #3170 review, round 4, rule C, and round 3, item 4: what the
+				// cycle did with the entry is the heartbeat's, which `fleet
+				// status --json` shows, with the entry's file.
+				said := "replaced the manifest cache entry, " + entry + ", which was damaged"
+				if tc.kept {
+					said = "kept the manifest cache entry, " + entry + ", as it is, not written over"
+				}
+				assert.Contains(t, ss.Warning, said, "the heartbeat says what the cycle did with the entry")
+				status, _, err := runFleetStatus(t, "s3://"+e.bucket+"/ro", "--json")
+				require.NoError(t, err)
+				assert.Contains(t, status, jsonText3170(t, said), "and fleet status --json shows it")
+				if tc.kept {
+					way := "remove it, and the next cycle that reads the store records the entry anew"
+					assert.Contains(t, ss.Warning, way, "with the way on")
+					assert.Contains(t, status, jsonText3170(t, way))
+				}
+			}
 
 			ss, vs = cycle("cargoship-test 1939 a, v3\n")
 			require.Len(t, vs, 3)
 			switch {
-			case tc.kept != nil:
-				// #3170 review, round 3: an entry that doesn't decode is kept
-				// as it is, as a later release's format may not, so each cycle
-				// is a miss, and says so, until it is removed. Then the next
-				// cycle records the entry anew, and the one after continues it.
+			case tc.kept:
+				// One it can't read is kept as it is, so each cycle is a miss,
+				// and says so, with the way on, until it can be read again.
 				assert.NotEqual(t, vs[1].DatasetID, vs[2].DatasetID, "while the entry is kept, every cycle starts one")
-				assert.Contains(t, ss.Warning, tc.why, "and says so")
-				assert.Contains(t, out, "kept the manifest cache entry, "+*tc.kept+", as it is, not written over")
-				assert.Contains(t, out, "remove it, and the next cycle that reads the store records the entry anew")
-				assert.Equal(t, "{", string(readFile3166(t, *tc.kept)), "the entry is kept as it is")
-				require.NoError(t, os.Remove(*tc.kept))
-				_, vs = cycle("cargoship-test 1939 a, v4\n")
-				require.Len(t, vs, 4)
-				ss, vs = cycle("cargoship-test 1939 a, v5\n")
-				require.Len(t, vs, 5)
-				assert.Equal(t, vs[3].DatasetID, vs[4].DatasetID, "once it is removed, the next cycles continue a dataset")
-				assert.Empty(t, ss.Warning, "and say nothing of it")
+				assert.Contains(t, ss.Warning, "kept the manifest cache entry, "+entry+", as it is, not written over")
 			case tc.args == nil:
 				assert.Equal(t, vs[1].DatasetID, vs[2].DatasetID, "the next cycle continues the new dataset")
-				assert.Empty(t, ss.Warning, "and says nothing of it")
+				assert.Empty(t, ss.Warning, "and says nothing of it, nor of the replaced entry again")
 			default:
 				assert.NotEqual(t, vs[1].DatasetID, vs[2].DatasetID, "without a cache every cycle starts one")
 				assert.Contains(t, ss.Warning, tc.why, "and says so")
 			}
 		})
 	}
+}
+
+// jsonText3170 is s as a JSON string holds it, without its quotes.
+func jsonText3170(t *testing.T, s string) string {
+	t.Helper()
+	data, err := json.Marshal(s)
+	require.NoError(t, err)
+	return strings.Trim(string(data), `"`)
 }
 
 // TestGhostshipRun_AReadingWriterWithARelativeWatchPathKeepsItsDataset pins

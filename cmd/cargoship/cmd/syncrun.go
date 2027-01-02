@@ -229,15 +229,12 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// with it, so a cycle that finds a swap still stops and says so. #2273
 	// review: a cycle with a check reads through no other handle, so one
 	// given none is refused, rather than open the path again.
-	root := p.root
-	if root == nil {
-		if p.rootCheck != nil {
-			return nil, fmt.Errorf("refusing to run the cycle of %s: it checks the directory against the one its "+
-				"check of the watch path found, but holds none open to read it through (#2273)", p.sourcePath)
-		}
-		root = sourcefs.Open(p.sourcePath)
-		defer func() { _ = root.Close() }()
+	root, closeRoot, err := cycleRoot(p)
+	if err != nil {
+		return nil, err
 	}
+	defer closeRoot()
+	defer noteCacheReplaced(&p, &rres) // #3170 review, round 4, rule C
 	// #2363: the key it stores the version under is the dataset's, for the
 	// check of the versions it builds on.
 	// #2363 review: and what the check notes, as a version accepted on
@@ -1185,6 +1182,54 @@ func lastScanNote(what string, err error) string {
 	return what + ": " + err.Error()
 }
 
+// cycleRoot returns the handle a cycle of p reads its watch path through,
+// and what closes it at the cycle's end: p.root, which its caller closes, or
+// one opened on p.sourcePath here. A cycle with a check of its watch path
+// and no handle is refused (#2273 review).
+func cycleRoot(p syncRunParams) (*sourcefs.Root, func(), error) {
+	if p.root != nil {
+		return p.root, func() {}, nil
+	}
+	if p.rootCheck != nil {
+		return nil, nil, fmt.Errorf("refusing to run the cycle of %s: it checks the directory against the one its "+
+			"check of the watch path found, but holds none open to read it through (#2273)", p.sourcePath)
+	}
+	root := sourcefs.Open(p.sourcePath)
+	return root, func() { _ = root.Close() }, nil
+}
+
+// noteCacheReplaced joins into the ParentWarning of *res, a cycle of *p's
+// result, each record of the watch path's manifest cache that a sound
+// replacement wrote over, or removed, in the cycle: this release's own
+// older form of the record, or a damaged one (#3170 review, round 4, rule
+// C). Each is said once, in the cycle's heartbeat, whether the cycle failed
+// or not. runOneSync defers it.
+func noteCacheReplaced(p *syncRunParams, res **syncRunResult) {
+	if p.manifestCache == nil {
+		return
+	}
+	notes := p.manifestCache.TakeReplaced(cacheKeyFor(*p))
+	if len(notes) == 0 {
+		return
+	}
+	if *res == nil {
+		*res = &syncRunResult{}
+	}
+	(*res).ParentWarning = joinWarnings((*res).ParentWarning, strings.Join(notes, "; "))
+}
+
+// clearRewrites clears the record of the versions k's writer found
+// rewritten, after a full version (#1758 round 4). sound is that the store
+// confirmed the full version: then ClearRewrites removes this release's own
+// older form of the record, and a damaged one, too, and notes it (#3170
+// review, round 4, rule C); otherwise SaveRewrites of none keeps them.
+func clearRewrites(c *manifestcache.Store, k manifestcache.Key, sound bool) error {
+	if sound {
+		return c.ClearRewrites(k)
+	}
+	return c.SaveRewrites(k, nil)
+}
+
 // recordScan records scanned, the count of a cycle of root that went ahead at
 // now, in the writer's LastScan (#1639 review). full is a full version: one
 // with no previous manifest. deleted is how many deletions the version
@@ -1353,6 +1398,13 @@ func cacheEffective(ctx context.Context, p syncRunParams, res *syncRunResult, m,
 	}
 	if sErr := p.manifestCache.Save(cacheKeyFor(p), effective, versionpkg.Version, opts...); sErr != nil {
 		res.CacheNote = joinWarnings(res.CacheNote, sErr.Error()) // #1939: after the cycle's own notes, not over them
+		// #3170 review, round 3, item 4: an entry kept as it is, one a
+		// later release wrote or one that can't be read, is the
+		// heartbeat's, with its file and the way on: while it is there, a
+		// write-only writer uploads a full version every cycle.
+		if errors.Is(sErr, keep.ErrKept) {
+			res.ParentWarning = joinWarnings(res.ParentWarning, sErr.Error())
+		}
 	}
 	// #1758 round 4: a full version builds on no earlier one, so the
 	// versions this writer found rewritten are out of its chain. A record
@@ -1360,9 +1412,12 @@ func cacheEffective(ctx context.Context, p syncRunParams, res *syncRunResult, m,
 	// #1758 round 5: one that can't be cleared, as a directory at its path
 	// can't, is the heartbeat's to say, not the log's alone: when it can't be
 	// read either, every cycle uploads a full version until it is removed.
+	// #3170 review, round 4, rule C: a full version S3's stamp confirms
+	// stored holds the record's place, so this release's own older form of
+	// it, and a damaged one, is removed too (ClearRewrites), and noted.
 	if previous == nil {
 		k := cacheKeyFor(p)
-		if err := p.manifestCache.SaveRewrites(k, nil); err != nil {
+		if err := clearRewrites(p.manifestCache, k, stamp != nil); err != nil {
 			res.ParentWarning = joinWarnings(res.ParentWarning, rewritesNotCleared(p.manifestCache.RewritesPath(k),
 				"this full version", err))
 		}

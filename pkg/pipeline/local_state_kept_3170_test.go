@@ -114,3 +114,48 @@ func TestNewPipeline_RefusesAVersionThatNamesNeitherItsCycleNorItsRoots(t *testi
 		})
 	}
 }
+
+// TestNewPipeline_RefusesARunUnderAStateItCantRead pins #3170's review,
+// round 4, rule D: a resume state is a record of keep.KindState, so a run
+// never goes on to a save that will be refused. refusedLocalState checked
+// only a run in ResumeMode, by its resume ID. A run saves its state under
+// its upload ID whenever it stores to S3, and one given that ID, or a
+// resume ID, outside ResumeMode, as a resume that found no progress and
+// starts fresh under the ID, went on to store chunks whose progress no save
+// of its state could record. Each is refused now, before it stores
+// anything, naming the file, with the way on once.
+func TestNewPipeline_RefusesARunUnderAStateItCantRead(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(cfg *PipelineConfig, id string)
+		verb string
+	}{
+		{"its upload ID", func(cfg *PipelineConfig, id string) { cfg.UploadID = id }, "run"},
+		{"a resume ID, outside ResumeMode", func(cfg *PipelineConfig, id string) { cfg.ResumeUploadID = id }, "run"},
+		{"a resume ID, in ResumeMode", func(cfg *PipelineConfig, id string) {
+			cfg.ResumeMode, cfg.ResumeUploadID, cfg.UploadID = true, id, id
+		}, "resume"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := fmt.Sprintf("kept-3170-%x", time.Now().UnixNano())
+			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: time.Now(),
+				SourceDir: "/data", Bucket: "b", Prefix: "p", Settings: &resume.UploadSettings{}}))
+			dir, err := resume.GetStateDir()
+			require.NoError(t, err)
+			path := filepath.Join(dir, id+resume.StateFileExtension)
+			t.Cleanup(func() { _ = os.Remove(path) })
+			require.NoError(t, os.WriteFile(path, []byte("{"), 0o600))
+
+			cfg := DefaultUploadConfig()
+			cfg.UseRealS3 = true
+			cfg.S3Bucket, cfg.S3Prefix, cfg.SourcePath = "b", "p", t.TempDir()
+			tc.set(cfg, id)
+			err = refuseConfig(cfg)
+			require.Error(t, err, "a run under a state no read takes")
+			assert.Contains(t, err.Error(), "refusing to "+tc.verb+" upload "+id+": kept the resume state of upload "+
+				id+", "+path+", as it is, not written over")
+			floortest.AssertEachWayOnOnce(t, err.Error(), "`cargoship resume clean "+id+"` removes it")
+			assert.Equal(t, "-rw------- {", statFile3170(t, path), "nothing writes over it")
+		})
+	}
+}

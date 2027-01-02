@@ -730,6 +730,12 @@ func cleanOldStates(ctx context.Context, warn io.Writer, hostname func() (string
 		remove = append(remove, s.UploadID)
 	}
 	removed, err := resume.RemoveStates(remove, maxAge, warn)
+	// #3170 review, round 4, rule E: a state it left keeps its lock file.
+	for _, id := range remove {
+		if !slices.Contains(removed, id) {
+			locks.kept(id)
+		}
+	}
 	return len(removed), floor.Join(err, marks.settle(warn, removed), locks.err(), refused, locks.refusals())
 }
 
@@ -1548,9 +1554,17 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 		}
 		// #1625 review: saved, so a resume interrupted too compares the
 		// version with how this one found it. It started with none again.
+		// #3170 review, round 4, rule C: a fresh snapshot, the sound
+		// replacement of one this release saved that can't be used, which
+		// it writes over, and says so; round 3 kept it, and the clean of
+		// the completed upload's state kept both.
 		snap := p.parentSnapshot()
 		snap.TakenByResume = true
-		if err := resume.SaveParentSnapshot(state.UploadID, snap); err != nil {
+		replaced, err := resume.ReplaceParentSnapshot(state.UploadID, snap)
+		if replaced != "" {
+			_, _ = fmt.Fprintf(warn, "⚠️  %s, with this resume's snapshot of %s\n", replaced, role.version(id))
+		}
+		if err != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  the snapshot of %s couldn't be saved (%v), so a resume after this one doesn't see a "+
 				"change to it made before then\n", role.version(id), err)
 		}
@@ -2461,6 +2475,7 @@ func cleanCompletedStates(warn io.Writer, lock cleanLocker) (int, error) {
 		if state.IsComplete() && locks.fresh(warn, state.UploadID, (*resume.UploadState).IsComplete) != nil {
 			if err := resume.DeleteState(state.UploadID); err != nil {
 				_, _ = fmt.Fprintf(warn, "⚠️  Warning: Failed to delete state %s: %v\n", state.UploadID, err)
+				locks.kept(state.UploadID) // #3170 review, round 4, rule E: and its lock file
 				failed++
 				continue
 			}

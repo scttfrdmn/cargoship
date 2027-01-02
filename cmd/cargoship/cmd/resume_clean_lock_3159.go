@@ -95,6 +95,17 @@ func (c *cleanLocks) fresh(warn io.Writer, id string, qualifies func(*resume.Upl
 	return nil
 }
 
+// kept unlocks the lock of upload id's runs that c holds, and keeps its
+// lock file, for a state the clean left (#3170 review, round 4, rule E): one
+// DeleteState kept as it is, or couldn't remove. Releasing it removed the
+// lock file of a state left in place, as cleanUploadState doesn't.
+func (c *cleanLocks) kept(id string) {
+	if l, ok := c.held[id]; ok {
+		_ = l.Unlock()
+		delete(c.held, id)
+	}
+}
+
 // release releases each lock c holds, which removes its lock file.
 func (c *cleanLocks) release() {
 	for _, l := range c.held {

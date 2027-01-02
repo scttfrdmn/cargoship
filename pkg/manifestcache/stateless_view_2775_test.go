@@ -74,7 +74,7 @@ func TestStore_AnEntryOfABuildBeforeViewStatesIsntTrustedWithADuplicateToBind(t 
 			require.NoError(t, err)
 			assert.Equal(t, "u", id.DatasetID, "the entry still names its dataset")
 
-			keptThenRemoved3170(t, s, k, manifest.MergeView(dedupChain2775()))
+			replacedByAStamp3170(t, s, k, manifest.MergeView(dedupChain2775()))
 			require.NoError(t, s.Save(k, manifest.MergeView(dedupChain2775()), "test"))
 			got, err := s.Load(k, 0)
 			require.NoError(t, err)

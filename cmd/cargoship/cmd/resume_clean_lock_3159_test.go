@@ -131,3 +131,33 @@ func TestResumeClean_KeepsTheStateOfAnUploadWhoseLockItCantTake(t *testing.T) {
 		})
 	}
 }
+
+// TestResumeClean_KeepsTheLockFileOfAStateItKeeps pins #3170's review,
+// round 4, rule E: `resume clean` and `resume clean --completed` take the
+// lock of each upload's runs before they remove its state, and released
+// it once done, which removed the lock file, of a state DeleteState kept
+// too: one beside a parent snapshot a later release saved, which keeps
+// both (keep.Check). The state was left, and its lock file removed. Each
+// unlocks it now, and keeps the lock file, as `resume clean <id>` does.
+func TestResumeClean_KeepsTheLockFileOfAStateItKeeps(t *testing.T) {
+	for i, tc := range cleanForms3159[1:] {
+		t.Run(tc.name, func(t *testing.T) {
+			id := fmt.Sprintf("20261231-3170c1ea0000000%d", i)
+			saveState3159(t, id, tc.done, time.Now().Add(-tc.started))
+			dir, err := resume.GetStateDir()
+			require.NoError(t, err)
+			snap := filepath.Join(dir, id+resume.ParentSnapshotExtension)
+			require.NoError(t, os.WriteFile(snap, []byte(`{"format_floor":"v0.99","upload_id":"parent"}`), 0o600))
+			t.Cleanup(func() { _ = os.Remove(snap) })
+			lock := lockFile3159(t, id)
+			require.NoError(t, os.WriteFile(lock, []byte("host=gone pid=1 started=2026-12-31T00:00:00Z\n"), 0o600))
+			t.Cleanup(func() { _ = os.Remove(lock) })
+
+			out, err := runResumeClean(t, tc.args(id)...)
+			require.Error(t, err, "the clean kept a state:\n%s", out)
+			assert.True(t, resume.StateExists(id), "the state is kept, beside the later release's snapshot:\n%s", out)
+			assert.FileExists(t, snap)
+			assert.FileExists(t, lock, "and its lock file:\n%s", out)
+		})
+	}
+}

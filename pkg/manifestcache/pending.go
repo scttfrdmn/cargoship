@@ -89,11 +89,12 @@ func (s *Store) SavePending(k Key, p Pending, m *manifest.Manifest) error {
 // pendingRecord is the keep.Record of k's pending version (#3170 review,
 // round 3), read as LoadPending reads it.
 func (s *Store) pendingRecord(k Key) keep.Record {
-	return cacheRecord("the manifest cache's pending version", s.PendingPath(k), func() error {
-		_, _, _, err := s.LoadPending(k)
-		return err
-	}, "remove it: until then, a version a cycle couldn't confirm it stored isn't looked for, and if one is "+
-		"stored, the next version with its changes is a second one")
+	return keep.Record{Name: keep.PendingVersion, What: "the manifest cache's pending version", Path: s.PendingPath(k),
+		Read: func() error {
+			_, _, _, err := s.LoadPending(k)
+			return err
+		}, WayOn: cacheWayOn("remove it: until then, a version a cycle couldn't confirm it stored isn't looked " +
+			"for, and if one is stored, the next version with its changes is a second one")}
 }
 
 // installPending writes data, a pending version's encoding, as the record
