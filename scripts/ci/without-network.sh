@@ -187,7 +187,13 @@ case "${1:-}" in
     printf '%s\n' "$check" >&2
     grep -q -- '^--- PASS: TestNoNetworkButLoopback ' <<<"$check" ||
       refuse "the sandbox check didn't run: no \"--- PASS: TestNoNetworkButLoopback\" in its output"
-    exec "$@"
+    # A child, not an exec: on Linux this step is the PID namespace's init,
+    # and stays so for the whole command, so the check in the command's own
+    # run (go test ./... takes internal/testenv too) still finds the script
+    # at /proc/1, and orphans are reaped.
+    rc=0
+    "$@" || rc=$?
+    exit "$rc"
     ;;
 esac
 
