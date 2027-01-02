@@ -49,8 +49,10 @@ All settings live in the [configuration schema](/reference/configuration).
 | `use_mime_type` | `false` | Also record Magika's MIME type (`magika_mime`) beside the content label. Compression goes by the label either way. |
 | `include_scores` | `false` | Retain Magika's confidence scores in results. |
 
-A key under `magika:` that isn't one of these, such as a misspelt `enabeld`, has
-no effect, and each run names it on stderr as an unread key. A value of the wrong
+A key under `magika:` that isn't one of these, such as a misspelt `enabeld`,
+stops every command with exit `2`, naming the key and its line, as any key
+CargoShip doesn't read does; before v0.58.0 each run only named it on stderr
+([#3171](https://github.com/scttfrdmn/cargoship/issues/3171)). A value of the wrong
 type (`batch_size: lots`), a `timeout` that isn't a duration above zero, or a
 negative `batch_size` (`0` is the default) stops every command with exit `2`, as
 a config file that can't be parsed does; before v0.57.0 a negative `batch_size`

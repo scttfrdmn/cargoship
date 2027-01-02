@@ -18,7 +18,7 @@ import (
 // the $5.2429 of PUTs is paid once. It gives the month apart from the
 // upload, and the first month, the two together, and --json gives both.
 func TestCostEstimate_TheUploadIsPaidOnce(t *testing.T) {
-	const offlineEDP = "aws:\n  region: us-east-1\ncost_control:\n  pricing:\n    use_aws_pricing_api: false\n" +
+	const offlineEDP = "aws:\n  region: us-east-1\ncost_control:\n  pricing:\n" +
 		"    discounts:\n      - name: EDP\n        percent: 10\n"
 	for _, tc := range []struct {
 		name, config, size, objects, class string

@@ -16,8 +16,13 @@ import (
 )
 
 // v057Config is a config file as v0.57.0 wrote it: keys, and no format
-// floor line.
+// floor line. Its default_bucket, which v0.57.0's setup wrote and no release
+// read, is refused since #3171, but the floor is checked first: a file
+// without the line is refused for that alone.
 const v057Config = "aws:\n  region: us-west-2\nstorage:\n  default_bucket: lab-archive\n"
+
+// v057ReadConfig is v057Config with only the keys CargoShip reads.
+const v057ReadConfig = "aws:\n  region: us-west-2\n"
 
 // v057Home isolates the test as unparseableConfigHome does, and writes text
 // to ~/.cargoship.yaml as it is, with no format floor line. It returns the
@@ -64,8 +69,9 @@ func TestConfigFloor_AV057FileRefusesTheRun(t *testing.T) {
 // TestConfigFloor_ValidateReportsIt: `config --validate` and `config
 // --show`, which are never refused, report a file v0.57.0 wrote with the
 // floor's message, exit 1 as every other command's refusal of it, not as
-// the usage error a mistake in the file is, and pass it once the file
-// carries the floor line.
+// the usage error a mistake in the file is. Once the file carries the floor
+// line, its unread key is refused (#3171), exit 2, and without it the file
+// passes.
 func TestConfigFloor_ValidateReportsIt(t *testing.T) {
 	path := v057Home(t, v057Config)
 	for _, args := range [][]string{{"config", "--validate"}, {"config", "--show"}} {
@@ -79,6 +85,13 @@ func TestConfigFloor_ValidateReportsIt(t *testing.T) {
 
 	require.NoError(t, os.WriteFile(path, []byte(floored(v057Config)), 0o600))
 	out, err := runRootAll(t, "config", "--validate")
+	require.Error(t, err, "the file with its floor line sets a key nothing reads:\n%s", out)
+	assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+	assert.Contains(t, err.Error(), "storage.default_bucket (line 4)")
+	assert.NotContains(t, err.Error()+out, floor.Message)
+
+	require.NoError(t, os.WriteFile(path, []byte(floored(v057ReadConfig)), 0o600))
+	out, err = runRootAll(t, "config", "--validate")
 	require.NoError(t, err, "the file with its floor line must validate:\n%s", out)
 	assert.NotContains(t, out, floor.Message)
 }
@@ -88,8 +101,8 @@ func TestConfigFloor_ValidateReportsIt(t *testing.T) {
 // meant, so needs no floor (#3166).
 func TestConfigFloor_TheLineOrNoKeyRuns(t *testing.T) {
 	for name, text := range map[string]string{
-		"the floor line":        floored(v057Config),
-		"the floor line, first": config.FloorLine + "\n" + v057Config,
+		"the floor line":        floored(v057ReadConfig),
+		"the floor line, first": config.FloorLine + "\n" + v057ReadConfig,
 		"comments only":         "# my CargoShip settings\n",
 		"empty":                 "",
 	} {

@@ -3,7 +3,6 @@ package cmd
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -34,15 +33,4 @@ func TestUnknownPricingKey_StopsEveryCommand_3022(t *testing.T) {
 			assert.Contains(t, err.Error(), "cost_control.pricing.discounts[0].storage_class (line 4) is not a key CargoShip reads")
 		})
 	}
-}
-
-// TestCostControlWarning_NamesTheKeys_3022: each run's warning of the
-// cost_control keys nothing reads names them (#3022). It named none, so a
-// key was said of only as "cost_control ... is not read". #3048: a
-// misspelled one is refused now; these are keys cargoship-cost reads.
-func TestCostControlWarning_NamesTheKeys_3022(t *testing.T) {
-	unparseableConfigHome(t, "cost_control:\n  auto_optimize: true\n  pricing:\n    currency: USD\n")
-	var b strings.Builder
-	warnUnreadConfigKeys(&b, userSettings())
-	assert.Contains(t, b.String(), "sets cost_control.auto_optimize, cost_control.pricing.currency: cost_control in the config file is not read")
 }

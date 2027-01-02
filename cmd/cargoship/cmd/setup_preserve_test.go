@@ -14,26 +14,22 @@ import (
 	cargoshipConfig "github.com/scttfrdmn/cargoship/pkg/config"
 )
 
+// userConfig is a user's config file. Since #3171 it sets only keys
+// CargoShip reads: the upload, metrics and logging sections, default_bucket
+// and a budget it set are refused by every command.
 const userConfig = `# my CargoShip settings - do not lose
 aws:
   region: eu-west-1
   profile: research   # the lab account
 storage:
-  default_bucket: lab-archive
   default_storage_class: GLACIER
   sse_encryption: false
-upload:
-  max_concurrency: 24
-  chunk_size: 64MB
-  compression_type: none
-metrics:
+magika:
   enabled: false
-logging:
-  level: warn
+  batch_size: 24
+  timeout: 45s
 cost_control:
-  project_budgets:
-    genome:
-      max_budget: 1000
+  budget_store_location: /srv/lab/budgets.json
 `
 
 // stubSetupAWS keeps setup's credential and bucket checks off the network.
@@ -109,15 +105,13 @@ func TestSetup_ForceKeepsEverySettingItDidNotChange(t *testing.T) {
 	m := readYAML(t, path)
 	assert.Equal(t, "eu-west-1", section(t, m, "aws")["region"])
 	assert.Equal(t, "research", section(t, m, "aws")["profile"])
-	assert.Equal(t, "lab-archive", section(t, m, "storage")["default_bucket"])
 	assert.Equal(t, "GLACIER", section(t, m, "storage")["default_storage_class"])
 	assert.Equal(t, false, section(t, m, "storage")["sse_encryption"])
-	assert.Equal(t, 24, section(t, m, "upload")["max_concurrency"])
-	assert.Equal(t, "64MB", section(t, m, "upload")["chunk_size"])
-	assert.Equal(t, "none", section(t, m, "upload")["compression_type"])
-	assert.Equal(t, false, section(t, m, "metrics")["enabled"])
-	assert.Equal(t, "warn", section(t, m, "logging")["level"])
-	require.Contains(t, m, "cost_control", "a section setup doesn't own must survive")
+	assert.Equal(t, false, section(t, m, "magika")["enabled"])
+	assert.Equal(t, 24, section(t, m, "magika")["batch_size"])
+	assert.Equal(t, "45s", section(t, m, "magika")["timeout"])
+	assert.Equal(t, "/srv/lab/budgets.json", section(t, m, "cost_control")["budget_store_location"],
+		"a section setup doesn't own must survive")
 
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -146,7 +140,7 @@ func TestSetup_InteractiveChangesOnlyWhatIsAnswered(t *testing.T) {
 	assert.Equal(t, "us-west-2", section(t, m, "aws")["region"])
 	assert.Equal(t, "research", section(t, m, "aws")["profile"])
 	assert.Equal(t, "GLACIER", section(t, m, "storage")["default_storage_class"])
-	assert.Equal(t, "warn", section(t, m, "logging")["level"])
+	assert.Equal(t, 24, section(t, m, "magika")["batch_size"])
 	require.Contains(t, m, "cost_control")
 }
 
@@ -154,7 +148,8 @@ func TestSetup_InteractiveChangesOnlyWhatIsAnswered(t *testing.T) {
 // every default holds no region and no storage class. setup used to write
 // aws.region: us-west-2 and INTELLIGENT_TIERING, which would now take effect
 // without the user ever choosing them, plus upload, metrics and logging keys
-// that nothing reads and that would warn on every run. The new file is private.
+// that nothing reads, which every command now refuses (#3171). The new file
+// is private.
 func TestSetup_FreshConfigBakesInNothing(t *testing.T) {
 	stubSetupAWS(t)
 	path := filepath.Join(t.TempDir(), "sub", ".cargoship.yaml")
@@ -162,11 +157,9 @@ func TestSetup_FreshConfigBakesInNothing(t *testing.T) {
 	require.NoError(t, runSetupWith(strings.NewReader(""), true, false, path))
 
 	s, err := cargoshipConfig.ReadFileSettings(path)
-	require.NoError(t, err)
+	require.NoError(t, err, "a fresh setup config must hold only keys CargoShip reads")
 	assert.Empty(t, s.Region, "no baked-in region")
 	assert.Empty(t, s.StorageClass, "no baked-in storage class")
-	assert.Empty(t, s.Unread, "a fresh setup config must hold only keys CargoShip reads")
-	assert.Empty(t, s.CostControl)
 	_, err = os.Stat(path + ".bak")
 	assert.True(t, os.IsNotExist(err), "no backup for a new file")
 	if runtime.GOOS != "windows" {
@@ -187,12 +180,11 @@ func TestSetup_FreshConfigHoldsOnlyWhatWasChosen(t *testing.T) {
 	require.NoError(t, runSetupWith(strings.NewReader(answers), false, false, path))
 
 	s, err := cargoshipConfig.ReadFileSettings(path)
-	require.NoError(t, err)
+	require.NoError(t, err, "storage.default_bucket and the rest are read by nothing, so not written")
 	assert.Equal(t, "eu-west-1", s.Region)
 	assert.Equal(t, "research", s.Profile)
 	assert.Equal(t, "INTELLIGENT_TIERING", s.StorageClass)
 	assert.Equal(t, "alias/lab", s.KMSKeyID)
-	assert.Empty(t, s.Unread, "storage.default_bucket and the rest are read by nothing, so not written")
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "lab-archive")

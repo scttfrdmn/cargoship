@@ -76,7 +76,8 @@ func runAsMain(t *testing.T, mode printMode, args ...string) (stdout, stderr str
 // stdout and on stderr, as it did when those calls went to os.Stdout and
 // os.Stderr themselves, piped and on a terminal. The set prints through each
 // kind of call: termsafe.Printf (config, cost, budget, profile, estimate),
-// stderr warnings (the pricing fallback, the unread-config warning), JSON
+// stderr warnings (the pricing fallback; the unread-config warning went with
+// #3171, which refuses the key instead), JSON
 // encoders on stdout (cost history --json, cost estimate --json), and lines
 // written raw (cost's headers, cost benchmark-compare's charts, estimate's
 // and lifecycle's styled headers).
@@ -120,7 +121,7 @@ func TestDirectPrints_AreTheSameBytesForOrdinaryText(t *testing.T) {
 			}
 		}
 		t.Run(strings.Join(name, " "), func(t *testing.T) {
-			configHome(t, "aws:\n  region: us-east-1\nunread_key_2815: 1\n")
+			configHome(t, "aws:\n  region: us-east-1\n")
 			// go-homedir caches the first home the process sees, so the
 			// context file was under another test's, and whether the first
 			// run made the default context, and said so, and the next didn't,

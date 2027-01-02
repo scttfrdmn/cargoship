@@ -32,14 +32,13 @@ func writeSpendDays(t *testing.T, def, project string, n int) {
 	require.NoError(t, os.WriteFile(def, data, 0o600))
 }
 
-// pricingOff writes the config file budgetStoreHome's home reads with the
-// AWS Price List off: a command that reads a store of records no accrual
-// entry stands for asks it nothing, even with credentials a real-AWS run
-// would give it.
-func pricingOff(t *testing.T) {
+// writeNoSettingsConfig writes the config file budgetStoreHome's home
+// reads, setting nothing. It was pricingOff, which set
+// cost_control.pricing.use_aws_pricing_api: false, a key the CLI never read
+// (cargoship-cost's), and which #3171 refuses.
+func writeNoSettingsConfig(t *testing.T) {
 	t.Helper()
-	yaml := "cost_control:\n  pricing:\n    use_aws_pricing_api: false\n"
-	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("HOME"), ".cargoship.yaml"), []byte(floored(yaml)), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("HOME"), ".cargoship.yaml"), []byte(floored("")), 0o600))
 }
 
 // TestCostJSON_ShortHistories pins #1364: `cost burnrate P --json` failed with
@@ -65,7 +64,7 @@ func TestCostJSON_ShortHistories(t *testing.T) {
 		for _, c := range commands {
 			t.Run(c.name+"/"+string(rune('0'+records))+" records", func(t *testing.T) {
 				def := budgetStoreHome(t, "")
-				pricingOff(t)
+				writeNoSettingsConfig(t)
 				writeSpendDays(t, def, "p1364", records)
 
 				out, err := runCost(t, append(c.args, "--region", "us-east-1")...)
@@ -89,7 +88,7 @@ func TestCostJSON_ShortHistories(t *testing.T) {
 // since cost_per_gb divided by a total size of 0.
 func TestCostReportJSON_NoBytesStored(t *testing.T) {
 	def := budgetStoreHome(t, "")
-	pricingOff(t)
+	writeNoSettingsConfig(t)
 	state := cost.LedgerState{Version: cost.StoreVersion, ProjectBudgets: map[string]config.ProjectBudget{}}
 	state.Records = append(state.Records, cost.CostRecord{
 		Timestamp: time.Now(), Operation: "upload", Service: "s3", Region: "us-east-1",

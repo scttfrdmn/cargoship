@@ -2,8 +2,8 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -21,55 +21,88 @@ var fileBudgetConfigs = []struct{ key, yaml string }{
 	{"cost_control.budget_periods", "cost_control:\n  budget_periods:\n    - type: monthly\n      max_budget: 100\n"},
 }
 
-// TestLoadBudgetGate_RefusesBudgetsInTheConfigFile pins #1694: CargoShip
-// doesn't read budgets from the config file, and a budget-checked command
-// warned of them and ran with none of them enforced. The gate now refuses, exit
-// 2, naming the keys and how to set them in the budget store.
-func TestLoadBudgetGate_RefusesBudgetsInTheConfigFile(t *testing.T) {
+// budgetRefusalArgs are the commands a budget in the config file is checked
+// against: one the budget gate guards, and one it doesn't. SRC is replaced
+// with a source directory.
+var budgetRefusalArgs = [][]string{
+	{"upload", "SRC", "s3://b/p"},
+	{"budget", "status"},
+}
+
+// withSource returns args with SRC replaced by a directory holding one file.
+func withSource(t *testing.T, args []string) []string {
+	t.Helper()
+	src := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(src, "f.txt"), []byte("x"), 0o600))
+	out := make([]string, len(args))
+	for i, a := range args {
+		if a == "SRC" {
+			a = src
+		}
+		out[i] = a
+	}
+	return out
+}
+
+// TestFileBudgets_StopEveryCommand_1694 pins #1694 as #3171 left it:
+// CargoShip doesn't read budgets from the config file. A budget-checked
+// command warned of them and ran with none of them enforced, until #1694 made
+// the budget gate refuse. Since #3171 every command refuses a key it doesn't
+// read, a budget among them, exit 2, naming the key, the file, and that a
+// budget is set with budget set.
+func TestFileBudgets_StopEveryCommand_1694(t *testing.T) {
 	for _, c := range fileBudgetConfigs {
-		t.Run(c.key, func(t *testing.T) {
-			path := unparseableConfigHome(t, c.yaml)
-			mgr, err := loadBudgetGate(context.Background(), io.Discard, "upload")
-			require.Error(t, err, "a budget in the config file is never enforced, so the gate must refuse")
-			assert.Nil(t, mgr)
-			assert.True(t, errors.Is(err, ErrUsage), "a usage error, exit 2: %v", err)
-			assert.Equal(t, ExitUsage, ExitCode(err))
-			for _, want := range []string{"refusing to upload", path, c.key, "cargoship budget set", "--ignore-budget"} {
-				assert.Contains(t, err.Error(), want)
-			}
-		})
+		for _, args := range budgetRefusalArgs {
+			t.Run(c.key+" "+args[0], func(t *testing.T) {
+				path := unparseableConfigHome(t, c.yaml)
+				args := withSource(t, args)
+				out, err := runRootAll(t, args...)
+				require.Error(t, err, "a budget in the config file is never enforced, so %v must refuse:\n%s", args, out)
+				assert.Equal(t, ExitUsage, ExitCode(err), "a usage error, exit 2: %v", err)
+				for _, want := range []string{path, c.key + " (line", "cargoship budget set"} {
+					assert.Contains(t, err.Error(), want)
+				}
+			})
+		}
 	}
 }
 
 // TestLoadBudgetGate_ReadCostControlKeysDontRefuse: the cost_control keys
-// CargoShip reads, and an unread key that sets no budget, don't refuse.
+// CargoShip reads don't refuse. auto_optimize, which this file set as an
+// unread key that set no budget, is refused since #3171, as every unread key
+// is.
 func TestLoadBudgetGate_ReadCostControlKeysDontRefuse(t *testing.T) {
 	store := filepath.ToSlash(filepath.Join(t.TempDir(), "team.json"))
 	unparseableConfigHome(t, "cost_control:\n"+
 		"  budget_store_location: '"+store+"'\n"+
 		"  require_live_pricing: true\n"+
-		"  auto_optimize: true\n"+
 		"  pricing:\n    discounts:\n      - name: EDP\n        percent: 5\n")
+	out, err := runRootAll(t, "config", "--validate")
+	require.NoError(t, err, out)
 	mgr, err := loadBudgetGate(context.Background(), io.Discard, "upload")
 	require.NoError(t, err)
 	assert.NotNil(t, mgr)
 }
 
-// TestBudgetSet_RunsWithBudgetsInTheConfigFile: only the budget-checked
-// commands refuse. budget set, the way to move a budget out of the file,
-// still runs, with the warning every run gives.
-func TestBudgetSet_RunsWithBudgetsInTheConfigFile(t *testing.T) {
+// TestBudgetSet_RefusesBudgetsInTheConfigFile_3171: budget set, which ran
+// with budgets in the config file and only warned (#1694), refuses them too
+// since #3171, and sets nothing: the way on is to remove them from the file,
+// then set each in the budget store.
+func TestBudgetSet_RefusesBudgetsInTheConfigFile_3171(t *testing.T) {
 	var all string
 	for _, c := range fileBudgetConfigs {
 		all += c.yaml[len("cost_control:\n"):]
 	}
-	unparseableConfigHome(t, "cost_control:\n"+all)
+	path := unparseableConfigHome(t, "cost_control:\n"+all)
 
-	var out string
-	var err error
-	stderr := captureStderr(t, func() { out, err = runRoot(t, "budget", "set", "lab", "--volume", "50") })
-	require.NoError(t, err, out)
-	assert.Contains(t, stderr, "cost_control in the config file is not read", "the per-run warning stays")
-	out, err = runRoot(t, "budget", "status", "lab")
-	require.NoError(t, err, out)
+	out, err := runRootAll(t, "budget", "set", "lab", "--volume", "50")
+	require.Error(t, err, out)
+	assert.Equal(t, ExitUsage, ExitCode(err), "a usage error, exit 2: %v", err)
+	for _, want := range []string{path, "cargoship budget set"} {
+		assert.Contains(t, err.Error(), want)
+	}
+	for _, c := range fileBudgetConfigs {
+		assert.Contains(t, err.Error(), c.key+" (line")
+	}
+	assert.NoFileExists(t, os.Getenv("CARGOSHIP_BUDGET_STORE"), "a refused budget set wrote the store")
 }

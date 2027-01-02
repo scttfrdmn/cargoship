@@ -5,12 +5,12 @@
 # and isn't in the release archives). It is NOT a CLI config: don't copy it to
 # ~/.cargoship.yaml. The cargoship CLI reads only a few keys from its own config
 # file, and most of this file's cost_control (use_aws_pricing_api, currency,
-# ...) aren't among them, so each run would name them as unread. Worse, the
-# CLI doesn't read budgets from its config file: since v0.52.0 a ~/.cargoship.yaml
-# that sets cost_control.max_monthly_budget or alert_threshold stops upload,
-# sync and the other budget-checked commands with exit 2 (#1694). CLI budgets
-# live in the budget store: set them with `cargoship budget set <project>
-# --cost USD --volume GB --period monthly` (or `budget set --global`).
+# ...) aren't among them: every cargoship command refuses a ~/.cargoship.yaml
+# that sets a key it doesn't read, with exit 2 (#3171). The CLI doesn't read
+# budgets from its config file at all (max_monthly_budget, alert_threshold and
+# the rest are among the keys refused). CLI budgets live in the budget store:
+# set them with `cargoship budget set <project> --cost USD --volume GB
+# --period monthly` (or `budget set --global`).
 #
 # For a CLI config, start from examples/cargoship-pricing.yaml, which sets only
 # keys the CLI reads: the budget store, require_live_pricing and contract

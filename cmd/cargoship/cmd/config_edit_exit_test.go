@@ -36,9 +36,9 @@ func TestConfigEdit_InvalidResultFails(t *testing.T) {
 	}{
 		{"unparseable YAML", "aws: [broken\n", true},
 		// #2616: as the commands check it: they refuse a magika.timeout of
-		// 0s, and take a value of a key none of them reads.
+		// 0s, and, since #3171, a key none of them reads.
 		{"fails validation", "magika:\n  timeout: 0s\n", true},
-		{"a key nothing reads", "cargohold:\n  shard_strategy: no-such-strategy\n", false},
+		{"a key nothing reads", "cargohold:\n  shard_strategy: no-such-strategy\n", true},
 		{"valid", "aws:\n  region: eu-west-1\n", false},
 	}
 	for _, tt := range tests {

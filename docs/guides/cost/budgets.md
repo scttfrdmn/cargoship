@@ -218,10 +218,13 @@ file that tries to (`cost_control.project_budgets`, `global_budget`,
 `budget_periods`, `max_monthly_budget` or `alert_threshold`, or the global
 budget older docs showed: `enabled`, `max_budget`, `max_volume_gb`,
 `volume_alert_threshold`, `period_type`, `period_start`, `period_end`,
-`grant_name` or `enable_rollover`) is refused by every budget-checked command,
-with exit `2`, since that budget would never be enforced.
-Move each one to the budget store with `budget set`, then remove it from the
-file. See [Config files](/guides/config/files#what-the-file-sets).
+`grant_name` or `enable_rollover`) is refused by every command, with exit `2`,
+as any key CargoShip doesn't read is, since that budget would never be
+enforced. Before v0.58.0 only the budget-checked commands refused it, and not
+with `--ignore-budget` ([#3171](https://github.com/scttfrdmn/cargoship/issues/3171)).
+Note each one's values, remove it from the file, then set it in the budget store
+with `budget set`, which, like every command, refuses to run while the file
+sets one. See [Config files](/guides/config/files#what-the-file-sets).
 
 ::: warning Check the project ID
 If an upload proceeds past a limit you thought you set, confirm that the
