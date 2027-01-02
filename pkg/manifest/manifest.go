@@ -1403,12 +1403,10 @@ type rawManifest Manifest
 // every check it makes of what the manifest records (#3251 review, findings
 // 3 and 4): a JSON decode of any value that holds a Manifest, as a field, an
 // element or through a pointer, reads it through FromJSON, whatever names
-// it. JSON's null leaves m as it is, as encoding/json leaves a value it
-// decodes null into.
+// it. JSON's null is refused as FromJSON refuses it (#3251 delta review: it
+// left m as it was, so [null] decoded an unchecked zero Manifest): a nil
+// *Manifest, which encoding/json sets to nil with no call, holds none.
 func (m *Manifest) UnmarshalJSON(data []byte) error {
-	if string(bytes.TrimSpace(data)) == "null" {
-		return nil
-	}
 	d, err := FromJSON(data)
 	if err != nil {
 		return err

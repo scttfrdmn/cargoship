@@ -18,7 +18,9 @@ import (
 // records a form no release since v0.58.0 writes was read as if one did.
 // Manifest's UnmarshalJSON is FromJSON now, so each such decode refuses it,
 // as the format floor refuses it, and decodes a well-formed one as FromJSON
-// does. JSON's null leaves the Manifest as it was.
+// does. #3251 delta review: and JSON's null, which left the Manifest as it
+// was, unchecked, is refused as FromJSON refuses it; a nil *Manifest, which
+// json sets to nil without a call, is the way to hold none.
 func TestAManifestIsCheckedWhateverHoldsIt(t *testing.T) {
 	good := recorded3168()
 	refused := recorded3168()
@@ -82,9 +84,28 @@ func TestAManifestIsCheckedWhateverHoldsIt(t *testing.T) {
 		})
 	}
 	t.Run("null", func(t *testing.T) {
-		e := env{Manifest: Manifest{UploadID: "kept"}}
-		require.NoError(t, json.Unmarshal([]byte(`{"manifest":null}`), &e))
-		assert.Equal(t, "kept", e.Manifest.UploadID)
+		for _, d := range []struct {
+			name string
+			data string
+			into any
+		}{
+			{"a field", `{"manifest":null}`, &env{Manifest: Manifest{UploadID: "kept"}}},
+			{"a slice's element", `[null]`, &[]Manifest{}},
+			{"a map's value", `{"v":null}`, &map[string]Manifest{}},
+		} {
+			err := json.Unmarshal([]byte(d.data), d.into)
+			if assert.Error(t, err, "%s: a null decoded as a Manifest, unchecked", d.name) {
+				assert.True(t, floor.Refused(err), "%s: not refused as FromJSON refuses null: %v", d.name, err)
+			}
+		}
+		// A nil *Manifest holds none: json sets it to nil and calls no
+		// UnmarshalJSON.
+		p := ptrEnv{Manifest: &Manifest{}}
+		require.NoError(t, json.Unmarshal([]byte(`{"manifest":null}`), &p))
+		assert.Nil(t, p.Manifest)
+		ms := map[string]*Manifest{}
+		require.NoError(t, json.Unmarshal([]byte(`{"v":null}`), &ms))
+		assert.Nil(t, ms["v"])
 	})
 }
 
