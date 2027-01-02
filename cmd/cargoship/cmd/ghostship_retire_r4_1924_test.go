@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"testing"
 	"time"
 
@@ -22,9 +23,9 @@ func TestKeepResumedState_RefusesAStateRemovedSince(t *testing.T) {
 	id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
 	old := time.Now().Add(-time.Hour)
 	st := &resume.UploadState{UploadID: id, StartTime: old, SourceDir: t.TempDir(), Bucket: "b", Prefix: "writers/w1",
-		Settings: &resume.UploadSettings{Cycle: resume.CycleGhostship, WriterID: "w1"}}
+		Settings: &resume.UploadSettings{Cycle: resume.CycleGhostship, WriterID: "w1", TrackDeletes: new(true)}}
 	require.NoError(t, resume.SaveState(st))
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 
 	loaded, err := resume.LoadState(id)
 	require.NoError(t, err)
@@ -33,7 +34,7 @@ func TestKeepResumedState_RefusesAStateRemovedSince(t *testing.T) {
 	assert.Empty(t, warn.String())
 	assert.WithinDuration(t, time.Now(), loaded.LastSave, time.Minute, "and stamped")
 
-	require.NoError(t, resume.DeleteState(id), "the agent retires it while the prompt is open")
+	require.NoError(t, resume.DeleteStateNoting(id, resume.NotesTo(io.Discard)), "the agent retires it while the prompt is open")
 	err = keepResumedState(&warn, loaded)
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "the local resume state of upload "+id+" was removed after this run read it, as a "+

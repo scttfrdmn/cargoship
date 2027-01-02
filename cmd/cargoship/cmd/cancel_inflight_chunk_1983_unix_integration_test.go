@@ -129,7 +129,7 @@ func stopWithAChunkWriteInFlight(t *testing.T, e *uploadEmulator, prefix string,
 	}
 	var interrupted *InterruptedError
 	require.True(t, errors.As(r.err, &interrupted), "want an interrupted upload: %v\n%s", r.err, r.out)
-	t.Cleanup(func() { _ = resume.DeleteState(interrupted.UploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(interrupted.UploadID, io.Discard) })
 	require.Positive(t, created.Load(), "the chunk must have gone up as a multipart upload")
 
 	// The emulator ignores Prefix on ListMultipartUploads (#1742), so only

@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/scttfrdmn/cargoship/internal/fsync"
+	"github.com/scttfrdmn/cargoship/internal/keep"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
@@ -470,15 +471,15 @@ func retireCycleStates(ctx context.Context, r cycleRun, states *failedCycleState
 	if r.p.dryRun {
 		return nil, nil
 	}
-	keep := maxFailedCycleStates
+	spare := maxFailedCycleStates
 	if r.completed {
-		keep = 0
+		spare = 0
 	}
 	failed := states.of(r.p)
-	if len(failed) <= keep {
+	if len(failed) <= spare {
 		return nil, nil
 	}
-	for _, s := range failed[keep:] {
+	for _, s := range failed[spare:] {
 		if now.Sub(quietSince(s)) < retireQuietPeriod {
 			continue // a resume of it may be running, or its manifest's write land
 		}
@@ -499,21 +500,12 @@ func retireCycleStates(ctx context.Context, r cycleRun, states *failedCycleState
 				continue
 			}
 		}
-		// #1924 review round 4 (L1): a resume may have saved the state while
-		// its upload was listed and recorded, so its last save is read again
-		// just before the removal. One saved since within retireQuietPeriod is
-		// kept, and its upload isn't recorded.
-		if fresh, ferr := resume.LoadStateSummary(s.UploadID); ferr == nil && now.Sub(quietSince(fresh)) < retireQuietPeriod {
-			if added {
-				if err := unfinished.drop(up); err != nil {
-					errs = append(errs, fmt.Errorf("the upload of failed cycle %s, whose state a resume saved since, stays "+
-						"recorded as unfinished: %w", s.UploadID, err))
-				}
-			}
+		if kept, why, err := keptSince(s.UploadID, now); kept {
+			errs = appendNonNil(errs, err, unrecordKept(unfinished, up, added, why))
 			continue
 		}
 		if err := deleteState(s.UploadID); err != nil {
-			errs = append(errs, fmt.Errorf("retire the resume state of failed cycle %s: %w", s.UploadID, err))
+			errs = append(errs, notRetired(unfinished, up, added, err)...)
 			continue
 		}
 		states.forget(s.UploadID)
@@ -522,6 +514,62 @@ func retireCycleStates(ctx context.Context, r cycleRun, states *failedCycleState
 		}
 	}
 	return retired, errs
+}
+
+// keptSince reads the state of failed cycle id again just before its
+// removal, and reports whether the retire keeps it, why, and the error that
+// names it. #1924 review round 4 (L1): a resume may have saved the state
+// while its upload was listed and recorded, and one saved since within
+// retireQuietPeriod of now is kept. #3170 review, round 3: so is one that
+// read can't use, whatever the reason but none there (keep.MustKeep), and
+// the error names it with the way on: it was removed on any failure of the
+// read.
+func keptSince(id string, now time.Time) (kept bool, why string, err error) {
+	fresh, ferr := resume.LoadStateSummary(id)
+	switch {
+	case keep.MustKeep(ferr):
+		return true, "whose state is kept", fmt.Errorf("retire the resume state of failed cycle %s: %w", id,
+			resume.KeptState(id, "removed", ferr))
+	case ferr == nil && now.Sub(quietSince(fresh)) < retireQuietPeriod:
+		return true, "whose state a resume saved since", nil
+	}
+	return false, "", nil
+}
+
+// unrecordKept drops up, the upload of a failed cycle whose state the
+// retire keeps, why, from unfinished when the retire recorded it (added),
+// and returns the error of that, or nil.
+func unrecordKept(unfinished *unfinishedUploads, up unfinishedUpload, added bool, why string) error {
+	if !added {
+		return nil
+	}
+	if err := unfinished.drop(up); err != nil {
+		return fmt.Errorf("the upload of failed cycle %s, %s, stays recorded as unfinished: %w", up.UploadID, why, err)
+	}
+	return nil
+}
+
+// notRetired is the errors of the state of a failed cycle, up's, that the
+// retire couldn't remove, err. #3170 review, round 3: one the removal kept
+// (keep.ErrKept), as the parent snapshot beside it keeps it, drops its
+// upload from unfinished too, when the retire recorded it (added), as for a
+// state kept before the removal.
+func notRetired(unfinished *unfinishedUploads, up unfinishedUpload, added bool, err error) []error {
+	var derr error
+	if errors.Is(err, keep.ErrKept) {
+		derr = unrecordKept(unfinished, up, added, "whose state is kept")
+	}
+	return appendNonNil(nil, derr, fmt.Errorf("retire the resume state of failed cycle %s: %w", up.UploadID, err))
+}
+
+// appendNonNil appends to errs each of more that isn't nil.
+func appendNonNil(errs []error, more ...error) []error {
+	for _, err := range more {
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errs
 }
 
 // quietSince is when s, a failed cycle's state, last showed a sign of life:
@@ -580,14 +628,28 @@ func appendUnchecked(errs []error, id string, err error) []error {
 
 // retireFailedCycles runs retireCycleStates for each of a cycle's runs, logs
 // what it retired with the delete that removes what those cycles stored,
-// and adds their uploads to unfinished, for the heartbeat (#1907).
+// and adds their uploads to unfinished, for the heartbeat (#1907). #3170
+// review, round 4, finding 4: and logs the note of a parent snapshot a
+// retire removed with its state (resume.DeleteStateNoting), this release's
+// own older form or a damaged one, which went to stderr unlogged. Round 7:
+// as the cycle's heartbeat says it (noteText), and a snapshot it couldn't
+// remove as a warning, under a field of its own.
 func retireFailedCycles(ctx context.Context, logger *slog.Logger, runs []cycleRun, states *failedCycleStates,
 	unfinished *unfinishedUploads) {
 	for _, r := range runs {
-		retired, errs := retireCycleStates(ctx, r, states, unfinished, time.Now(), resume.DeleteState)
+		var notes, warnings strings.Builder
+		retired, errs := retireCycleStates(ctx, r, states, unfinished, time.Now(), func(id string) error {
+			return resume.DeleteStateNoting(id, resume.Notes{Replaced: &notes, Warnings: &warnings})
+		})
 		srcLog := logger.With("source", r.p.sourcePath, "dest", fmt.Sprintf("s3://%s/%s", r.p.bucket, r.p.prefix))
 		for _, err := range errs {
 			srcLog.Warn("failed cycle state", "err", err)
+		}
+		for line := range strings.Lines(notes.String()) {
+			srcLog.Warn("failed cycle state", "note", noteText(line))
+		}
+		for line := range strings.Lines(warnings.String()) {
+			srcLog.Warn("failed cycle state", "warning", strings.TrimPrefix(noteText(line), "Warning: "))
 		}
 		if len(retired) == 0 {
 			continue

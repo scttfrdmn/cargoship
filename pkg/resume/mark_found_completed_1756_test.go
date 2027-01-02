@@ -1,6 +1,7 @@
 package resume
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -31,7 +32,8 @@ func TestMarkFoundCompleted(t *testing.T) {
 			name: "a kept state",
 			id:   "mark-found-0",
 			setup: func(t *testing.T, id string) {
-				require.NoError(t, SaveState(&UploadState{UploadID: id, StartTime: time.Now(), TotalFiles: 2}))
+				require.NoError(t, SaveState(&UploadState{UploadID: id, StartTime: time.Now(), TotalFiles: 2,
+					Settings: &UploadSettings{}}))
 			},
 			want:   []string{"marked completed now", "`cargoship resume clean --completed` removes it"},
 			marked: true,
@@ -57,7 +59,7 @@ func TestMarkFoundCompleted(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := tc.id
-			t.Cleanup(func() { _ = DeleteState(id) })
+			t.Cleanup(func() { _ = RemoveStateAsAsked(id, io.Discard) })
 			tc.setup(t, id)
 
 			note, err := MarkFoundCompleted(id)

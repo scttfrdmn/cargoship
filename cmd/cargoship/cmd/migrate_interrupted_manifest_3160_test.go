@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"syscall"
 	"testing"
 
@@ -36,8 +37,9 @@ func TestNewMigrateInterruptedError_ManifestMayLand(t *testing.T) {
 		{"no directory named", fmt.Errorf("upload failed: %w", stopped), "Then remove the extracted files."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Bucket: "b", Prefix: "p"}))
-			t.Cleanup(func() { _ = resume.DeleteState(id) })
+			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Bucket: "b", Prefix: "p",
+				Settings: &resume.UploadSettings{}}))
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 
 			err := newMigrateInterruptedError(syscall.SIGINT, c.err)
 			var interrupted *InterruptedError

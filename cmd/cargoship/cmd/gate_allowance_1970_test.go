@@ -44,17 +44,12 @@ func TestResumeGateLoad(t *testing.T) {
 	assert.InDelta(t, 2.0, chunked.sizeGB, 1e-12)
 	assert.Zero(t, chunked.objects, "chunks: the estimate's objects")
 	want := resumeMembers(src, scanned, nil, 2)
-	want.FrameSize = pipeline.DefaultFrameSize // a state with no settings: the defaults
+	want.FrameSize = pipeline.DefaultFrameSize // a state with no settings: the upload command's
 	assert.Equal(t, want, chunked.members, "the archive's allowance for the files left")
 
 	framed := state(true)
 	framed.Settings = &resume.UploadSettings{FrameSize: 1 << 20}
 	assert.Equal(t, int64(1<<20), resumeGateLoad(ctx, framed).members.FrameSize, "the frames the resume will cut")
-	// As v0.49.x recorded --frame-size 16 (#1627): since #2100 the resume
-	// cuts the default's frames for it, and the gate prices those.
-	small := state(true)
-	small.Settings = &resume.UploadSettings{FrameSize: 16}
-	assert.Equal(t, pipeline.DefaultFrameSize, resumeGateLoad(ctx, small).members.FrameSize, "the frames the resume will cut")
 
 	gone := state(true)
 	gone.CompletedFiles, gone.CompletedBytes = 5, 4<<30 // more than the scan found: nothing left

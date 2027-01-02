@@ -197,6 +197,12 @@ func MarshalViewState(m *Manifest) (json.RawMessage, error) {
 	return data, nil
 }
 
+// ErrOlderViewState is the error, wrapped, of UnmarshalViewState's refusal
+// of a view state of an older version than this build writes: a cache's
+// own older record of what it read, which a read of the store replaces
+// (#3170 review, round 4).
+var ErrOlderViewState = errors.New("an older view state")
+
 // UnmarshalViewState sets on m, as decoded from the JSON of a view, what
 // data, as MarshalViewState encoded it of that view, records (#2704). Empty
 // data records nothing. It refuses data that doesn't describe m, and then
@@ -223,7 +229,8 @@ func UnmarshalViewState(m *Manifest, data []byte) error {
 			"from its versions again", s.Version, viewStateVersion)
 	case s.Version < viewStateVersion:
 		return fmt.Errorf("manifest: view state: version %d, of a build before this one's %d, which kept no "+
-			"duplicate's binding: read the view from its versions again", s.Version, viewStateVersion)
+			"duplicate's binding: read the view from its versions again: %w", s.Version, viewStateVersion,
+			ErrOlderViewState)
 	}
 	prev := -1
 	for _, fs := range s.Files {

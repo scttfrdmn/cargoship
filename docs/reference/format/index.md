@@ -162,7 +162,7 @@ kind's way on is in the table below.
 | An encrypted manifest's envelope | `binding_version` 1 or later (identity binding, [#1426](https://github.com/scttfrdmn/cargoship/issues/1426)) | Before it is decrypted. The way on is a manifest's |
 | Resume state, the parent snapshot beside it | `"format_floor": "v0.58"` | `resume`, an upload that resumes, and `resume list` and `resume clean` (but `clean <id>`, which removes it), which list or clean the rest first, and a `resume clean` that reads it again under the upload's lock. Each names the state file. `upload` and `create`, which pass over it, warn of it. The way on: `cargoship resume clean <id>` removes it |
 | A restore job | `"format_floor": "v0.58"` | `restore jobs`, and a restore that continues a job. The way on: finish its restore with that release's signed binary, or remove the file |
-| The manifest cache: an entry, a pending version, a last scan, a rewrites record | `"format_floor": "v0.58"` | Every sync cycle, `--force` too, before it uploads or writes anything, the entry an agent before v0.52.0 kept under the watch path as written included, which the cycle no longer moves. For one a later release wrote, upgrade cargoship: until then it refuses every cycle, `--force` too. Then move each file the refusal names as written by a release before v0.58.0 out of the cache directory. If the prefix still holds uploads a release before v0.58.0 stored, remove each with that release's `cargoship delete` too, after restoring what you need from it with that release: a cycle that may list the manifests there is refused while one can't be read, and a `--force` while the floor refuses one. Then run the `cargoship sync --force` the refusal gives |
+| The manifest cache: an entry, a pending version, a last scan, a rewrites record | `"format_floor": "v0.58"` | Every sync cycle, `--force` too, before it uploads or writes anything. For one a later release wrote, upgrade cargoship: until then it refuses every cycle, `--force` too. Then move each file the refusal names as written by a release before v0.58.0 out of the cache directory. If the prefix still holds uploads a release before v0.58.0 stored, remove each with that release's `cargoship delete` too, after restoring what you need from it with that release: a cycle that may list the manifests there is refused while one can't be read, and a `--force` while the floor refuses one. Then run the `cargoship sync --force` the refusal gives |
 | A fleet heartbeat (`writers/<id>/status.json`) | `"format_floor": "v0.58"` | `fleet status`, `fleet monitor` and its alert, and the dashboard's Fleet view. `delete`'s live-writer check, which only warns, warns of it. Each names the heartbeat, with the way on: upgrade the writer's agent, or, for a later release's, cargoship. The Fleet view names five, by writer ID, and counts the rest, which `fleet status` names |
 | A config file (`.cargoship.yaml`) and a fleet config | the top-level line `format_floor: v0.58` | Every command that reads it. A config file that sets no key, as an empty one, needs none. The way on: add the line to it, a fleet config file given to `ghostship validate-config`, `sign-config` or `run --config` included. The signed config an agent pulls needs the line added, then to be signed again with `ghostship sign-config`, and published |
 | The fleet config an agent last adopted, saved in its baseline (`~/.cargoship/fleet-baseline/`) | the config's `format_floor: v0.58` | `ghostship run`, which names the baseline file: remove it, and the next pull adopts the signed config as a first adoption, with no rollback check against the removed one. `ghostship validate-config --baseline FILE` too: add the line to that local copy |
@@ -191,12 +191,14 @@ this release gets past a final manifest it can't read yet
 ([#3226](https://github.com/scttfrdmn/cargoship/issues/3226),
 [#3227](https://github.com/scttfrdmn/cargoship/issues/3227)).
 A resume state and the parent snapshot beside it are
-one unit, judged by the state file's floor. `resume clean`, an upload ID's
-included, keeps a later release's state with its parent snapshot, its lock
-file and its budget reservation, and fails; a state it removes goes with
-the snapshot beside it, whichever release saved that. A parent snapshot a
-later release saved that no state is left for is kept, and a `resume clean`
-that finds it fails. A resume refuses a parent snapshot the floor refuses
+one unit: a removal reads both, and keeps both when a read refuses either,
+but for a snapshot that is this release's own older form, or damaged, which
+is removed with the state
+(see [What a write or a removal keeps](#what-a-write-or-a-removal-keeps-since-v0-58-0)).
+`resume clean`, an upload ID's included, keeps a later release's state with
+its parent snapshot, its lock file and its budget reservation, and fails.
+A parent snapshot no state is left for that a read refuses is kept, and a
+`resume clean` that finds it fails. A resume refuses a parent snapshot the floor refuses
 before it writes anything. A resume of a version that follows another in
 its dataset, and `sync --force`, refuses a manifest under its prefix the
 floor refuses before it stores anything: it could be the newest version the
@@ -209,6 +211,168 @@ as a feature it doesn't know, so the refusal is loud both ways. A minor bump to
 2.4 would be read by those releases as compatible. A release before v0.51.0
 knows neither `required_features` nor a reason to refuse a later 2.x minor, so
 no marker would stop it: don't read data of v0.58.0 or later with one.
+
+### Local state: one schema (since v0.58.0)
+
+Local state has one schema, the one v0.58.0 writes
+([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)). A field every
+release since then writes is required, and a missing one isn't read as an
+older release's default. Each refusal of a resume state or a restore job
+exits 1, names the file and the field, deletes and writes over nothing, and
+gives the way on once.
+
+Each record is written from its Go type by `encoding/json`, which writes
+every field whose tag has no `omitempty`, `false`, `0` and `""` included.
+So every key of such a field is required, at every depth, in every record
+below: a reader checks the document's own keys against its type, and a
+record that lacks one is refused as damaged, never read as `false` or `0`.
+A key whose value is `null` counts as missing, unless its field can hold
+`null` (a pointer, list, map or raw value): `encoding/json` reads `null`
+into any other field as no value at all, so `"encrypt_manifest": null`
+would read as `false`. The table lists what else each requires.
+
+Each record type's required keys are pinned to a schema version, a
+constant of its package (`resume.StateSchema`, `resume.SnapshotSchema`,
+`restore.JobSchema`, `manifestcache.SchemaVersion` and the cache's
+`PendingSchema`, `LastScanSchema` and `RewritesSchema`), in a golden file
+a test checks. A field a later release adds is optional, with its
+default stated where it is read, unless that release steps the schema
+version and decides, then, what becomes of the records written at the old
+one. A required key added without that step would have every record an
+earlier release wrote refused at once, and the ways on, `resume clean`
+and running a restore again, lose an upload's progress and bill a second
+retrieval.
+
+| What | Required, beyond every key its type always writes | The way on |
+|------|----------|------------|
+| Resume state | `settings`. In it, `cycle`, when there, is `sync` or `ghostship`; a state that records `deleted_paths` records `cycle`; one that records `cycle` records `track_deletes`; one that records `previous_upload_id` records `cycle` or `allow_mixed_roots`; `frame_size` is `0` or at least 64 KiB. `chunk_size_mb` is the fixed chunk size, `0` for adaptive | `cargoship resume clean <id>` removes it |
+| Parent snapshot | A final manifest it holds with no ETag is in `unlisted` | A resume warns, and takes the snapshot anew, as one it can't read, which replaces the file |
+| Restore job | `upload_id`, with `prefix`, the upload's location; and an absolute `output_dir` | Run the restore again, which saves a new job, then remove the file |
+| Manifest cache entry, last scan, versions found rewritten | Nothing more | Each is read as a record it can't use, as a corrupt one is, and the cycle replaces it with a sound one, and says so (below) |
+| Pending version | Nothing more | It is kept, and the cycle says so; remove it, and until then a version a cycle couldn't confirm it stored isn't looked for |
+
+A form a release before v0.58.0 wrote keeps its detection, though it is no
+longer read ([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)):
+
+- A restore job a release before v0.47.0 saved in
+  `$XDG_DATA_HOME/restore-jobs` ([#1245](https://github.com/scttfrdmn/cargoship/issues/1245)),
+  which releases up to v0.57.0 moved into the job store, isn't moved. Each
+  `restore jobs` command warns of it, naming the file, with the floor's way
+  on: finish its restore with that release's signed binary, or remove the
+  file.
+- A manifest cache entry an agent before v0.52.0 kept under a relative watch
+  path as written ([#1939](https://github.com/scttfrdmn/cargoship/issues/1939)),
+  which releases up to v0.57.0 moved to the absolute path's key, isn't
+  moved. A cycle refuses it as the floor refuses a record of the cache,
+  naming it, so a writer that can't read its manifests doesn't start a new
+  dataset beside the one it names.
+
+The manifest cache is a cache. An entry of an older `schema_version`, as
+a later release that raises it finds one v0.58.0 wrote, is a miss: the
+cycle reads its dataset from S3 again, and the next save that S3's stamp
+of the manifest it caches vouches for writes over it. A writer that can't read its
+manifests then starts a new dataset of the watch path. The pending version
+recorded beside the entry is kept. An entry of a newer `schema_version` is
+a later release's, refused as a later release's floor is, and no writer of
+the cache writes over it: upgrade cargoship to read it.
+
+### What a write or a removal keeps (since v0.58.0)
+
+Each write over, and each removal of, a resume state, a parent snapshot, a
+restore job, or a manifest cache entry, pending version, last scan or
+record of the versions found rewritten reads the record first, with every
+check a read of it makes, and classes what it finds
+([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)). The format
+floor's check comes before the body is decoded, so a later release's
+record is known by its mark even where its body doesn't decode:
+
+| Class | What the read found |
+|------|----------|
+| A later release's | The floor mark names a later release |
+| This release's own older form | One with this release's mark that lacks a key every record of its kind records, one of an older `schema_version`, or an entry of an older view state |
+| Below the floor | A record a release before v0.58.0 wrote (no mark). It is an older form by class, but the [format floor](#format-floor-since-v0-58-0) refuses it ([#3166](https://github.com/scttfrdmn/cargoship/issues/3166)) |
+| Damaged | This release's mark with a body that doesn't decode or doesn't check (a key, a checksum), or no mark that can be found and no body that decodes |
+| Unreadable | The file system won't read it (permission, I/O, not a regular file) |
+
+What becomes of each depends on the record's kind
+(`internal/keep`'s kind table, which every record is listed in):
+
+| Kind | Records | Why | A later release's, an unreadable one, or one below the floor | This release's own older form or a damaged one |
+|------|----------|------------|------|------|
+| State | Resume state, restore job, pending version | It holds progress, or the one record of a manifest sent, that no other copy holds | Kept | Kept |
+| Cache | Manifest cache entry, last scan, versions found rewritten, parent snapshot | It is rebuilt from the store, or from the source, with nothing lost but the work | Kept | Replaced by a sound replacement, with a note |
+
+A record below the floor is kept whatever its kind: the floor refuses it,
+and a record is never written over or removed because a release before
+v0.58.0 wrote it. A sound replacement of a cache record leaves it as it
+is, and the refusal names it, with the floor's way on.
+
+A record kept is kept as it is: nothing is written or removed, and the
+error names the record and its file, with the way on once: for a later
+release's, to upgrade; for a resume state, `cargoship resume clean <id>`;
+for the others, to remove the file, or for a restore job, once its restore
+is finished or no longer wanted. A command that will save a resume state
+under an upload ID whose state is kept refuses before it stores anything,
+whether it resumes the upload or not. A ghostship agent keeps a failed
+cycle's state it can't read, and says so. The removals that keep a record
+are each form of `resume clean` but one given an upload ID, `restore jobs
+clean`, a completed upload's removal of its state, and a ghostship agent's
+retire of a failed cycle's state. A resume state and the parent snapshot
+beside it are one unit: a removal that keeps either keeps both. A snapshot
+that is this release's own older form, or damaged, doesn't keep the state:
+it is a cache record whose owner is going, so it is removed with the
+state, with a note. A `resume clean` that keeps a state, for any reason
+(a read refuses it, the read under its lock included, the read under its
+lock finds it is no longer one to clean, the snapshot beside it is kept,
+its budget reservation can't be marked or a run holds it, or its removal
+fails), leaves its lock file too: a lock file goes only with a state the
+clean removed.
+
+A cache record is replaced only by a sound replacement, written atomically
+(a temp file, synced, then renamed over it; nothing is removed first):
+
+- a manifest cache entry, by a save S3's stamp of the bytes it caches
+  vouches for: the response to the cycle's write of the manifest, a read
+  of it, or a listing whose ETag is that of the manifest the cycle sent.
+  A listing alone, with bytes from elsewhere, doesn't vouch for them, and
+  a save without a stamp keeps the entry;
+- a parent snapshot, by the fresh snapshot a resume or an upload takes of
+  the version it builds on, or by its removal with the resume state beside
+  it, the record it is kept for;
+- the record of the versions found rewritten, by its removal once the
+  store confirms the full version the cycle wrote;
+- a last scan, by the count a fresh scan found, which is the anchor then,
+  as for a writer with no record.
+
+Each replacement is said once, in the cycle it happens in: in a cycle's
+heartbeat (its source warning, which `fleet status` shows, a cycle that
+fails included, and the agent's log at warn), the removal of a resume
+state a cycle makes included, on stderr for a resume, an upload or a
+`resume clean`,
+or in the agent's log for a ghostship agent's retire of a failed cycle's
+state. A cache record kept, a later release's or one
+the file system won't read, is in the heartbeat too, with its file and the
+way on: while it is there each cycle is a cache miss, and a writer that
+can't read its manifests uploads a full version each cycle.
+
+A removal of a resume state says two kinds of line, each under its own
+label: the note of a parent snapshot it replaced, and a warning, in the
+CLI's form (`⚠️  Warning: `), of a snapshot it couldn't remove once the
+state was gone, or of a state it couldn't remove or mark completed. In a
+cycle both are in the heartbeat's warning. The agent logs the notes as
+the `manifest cache` record's `replaced`, and the warnings as the
+`local resume state` record's `warning`; a retire logs each as a
+`failed cycle state` record's `note` or `warning`.
+
+`cargoship resume clean <id>` is the way on for a resume state: it removes
+the state and the parent snapshot beside it as asked, whatever a read of
+either finds, but keeps both when either is a later release's.
+
+The guard `TestLocalStateWritesGoThroughKeep` (`internal/keep`) fails on a
+write or a removal of any of these records made another way, on a sound
+replacement made anywhere but the places it names, with their reasons, on
+a record not listed with its kind, and on an error of a write or a removal
+of one that is discarded.
 
 ### Optional blocks
 

@@ -47,7 +47,7 @@ func TestUploadResume_NamesAStateTheFloorRefusedByTheFloor(t *testing.T) {
 			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3166 a\n"})
 			const prefix = "resume-floor-3166"
 			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: refusedID, SourceDir: src, Bucket: "b",
-				Prefix: prefix, StartTime: time.Now(), TotalFiles: 1}))
+				Prefix: prefix, StartTime: time.Now(), TotalFiles: 1, Settings: &resume.UploadSettings{}}))
 			file := stateFileOf(t, refusedID)
 			before := string(asFloorFile(t, file, tc.mark))
 			corrupt := filepath.Join(filepath.Dir(file), corruptID+resume.StateFileExtension)

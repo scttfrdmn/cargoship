@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/internal/keep"
 )
 
 // TestLastScanWritten pins what marks a key's record as written here (#1928
@@ -85,25 +87,30 @@ func TestLastScanWritten(t *testing.T) {
 	// #1928 review round 4 (N2): through Delete itself, which stops at the
 	// first file it can't remove. A non-empty directory in a file's place is
 	// one. Delete unmarks the lock first, then removes the record, and the lock
-	// last.
-	for _, c := range []struct {
-		name string
-		stop func(s *Store, k Key) string
-	}{
-		{"a delete that stops at the record", func(s *Store, k Key) string { return s.LastScanPath(k) }},
-		{"a delete that stops after the record", func(s *Store, k Key) string { return s.RewritesPath(k) }},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			s, k := newKey(t)
-			require.NoError(t, s.UpdateLastScan(k, func(LastScan, bool) (LastScan, bool) { return record, true }))
-			require.True(t, s.LastScanWritten(k))
-			stop := c.stop(s, k)
-			require.NoError(t, os.RemoveAll(stop))
-			require.NoError(t, os.MkdirAll(filepath.Join(stop, "in-the-way"), 0o700))
+	// last. #3170 review, round 3: a directory in a record's place is one a
+	// read refuses, so Delete keeps every record, and unmarks nothing; the
+	// entry's lock, which is no record, is removed after the records now.
+	t.Run("a delete kept for a record a read refuses", func(t *testing.T) {
+		s, k := newKey(t)
+		require.NoError(t, s.UpdateLastScan(k, func(LastScan, bool) (LastScan, bool) { return record, true }))
+		require.True(t, s.LastScanWritten(k))
+		require.NoError(t, os.MkdirAll(filepath.Join(s.RewritesPath(k), "in-the-way"), 0o700))
 
-			require.Error(t, s.Delete(k), "it stops at %s", stop)
-			assert.False(t, s.LastScanWritten(k), "a lock left behind doesn't read as a reset")
-			assert.FileExists(t, s.lastScanLockPath(k), "the lock goes last")
-		})
-	}
+		require.ErrorIs(t, s.Delete(k), keep.ErrKept)
+		assert.True(t, s.LastScanWritten(k), "nothing is unmarked")
+		assert.FileExists(t, s.LastScanPath(k), "nor removed")
+	})
+	t.Run("a delete that stops after the record", func(t *testing.T) {
+		s, k := newKey(t)
+		require.NoError(t, s.UpdateLastScan(k, func(LastScan, bool) (LastScan, bool) { return record, true }))
+		require.True(t, s.LastScanWritten(k))
+		stop := s.entryLockPath(k)
+		require.NoError(t, os.RemoveAll(stop))
+		require.NoError(t, os.MkdirAll(filepath.Join(stop, "in-the-way"), 0o700))
+
+		require.Error(t, s.Delete(k), "it stops at %s", stop)
+		assert.NoFileExists(t, s.LastScanPath(k), "the record is removed")
+		assert.False(t, s.LastScanWritten(k), "a lock left behind doesn't read as a reset")
+		assert.FileExists(t, s.lastScanLockPath(k), "the lock goes last")
+	})
 }

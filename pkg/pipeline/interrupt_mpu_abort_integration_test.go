@@ -5,6 +5,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -81,7 +82,7 @@ func TestUpload_InterruptAbortsOpenMultipartUploads(t *testing.T) {
 			writePrefixedFiles(t, src, "m", 10, 2<<20)
 			prefix := fmt.Sprintf("interrupt-mpu-%d", time.Now().UnixNano())
 			uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-			t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 
 			pcfg := &PipelineConfig{
 				ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,

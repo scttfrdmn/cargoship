@@ -1351,8 +1351,7 @@ Finish it with `cargoship restore jobs list|check|download`, or retry with
 `--wait`. Since v0.52.0 a job keeps the restore's `--overwrite` or
 `--skip-existing`, for its own directory: a download with `--output` naming
 another applies only its own flags. A job refused because files exist stays retryable with
-either flag, and a job saved before v0.43.0 with a relative directory needs
-`restore jobs download --output DIR`. See [Restoring files](/guides/restoring).
+either flag. See [Restoring files](/guides/restoring).
 
 ### Files a balance moved restore as `0644`
 

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"path/filepath"
 	"testing"
 	"time"
@@ -91,8 +92,8 @@ func TestCreateUpload_ResumeReviewRound2(t *testing.T) {
 		other, err := filepath.Abs(writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1624 other\n"}))
 		require.NoError(t, err)
 		require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: time.Now(), LastSave: time.Now(),
-			SourceDir: other, Bucket: e.bucket, Prefix: prefix, Region: testRegion, KMSKeyID: key}))
-		t.Cleanup(func() { _ = resume.DeleteState(id) })
+			SourceDir: other, Bucket: e.bucket, Prefix: prefix, Region: testRegion, KMSKeyID: key, Settings: &resume.UploadSettings{}}))
+		t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 
 		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
 		require.Error(t, err, out)

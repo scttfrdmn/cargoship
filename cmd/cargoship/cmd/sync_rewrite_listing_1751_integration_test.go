@@ -186,7 +186,11 @@ func TestRunOneSync_RewrittenParentThatLosesDataGivesAFullVersion(t *testing.T) 
 // listings that can't be read can't vouch for the versions this writer
 // found rewritten, so the cycle uploads a full version, and says why
 // (#1758 round 4). #1802: the full version clears the record, so the next
-// cycle is back to normal, not another full version.
+// cycle is back to normal, not another full version. #3170 review, round
+// 4, rule C: a damaged one too, a cache's record, which the full version
+// S3's stamp confirms stored holds the place of (ClearRewrites), and the
+// cycle's heartbeat says so, once. Round 3 kept it, so every cycle uploaded
+// every file again as a full version, until it was removed by hand.
 func TestRunOneSync_UnusableRewriteRecordGivesAFullVersion(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
@@ -195,7 +199,8 @@ func TestRunOneSync_UnusableRewriteRecordGivesAFullVersion(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, res.NoChanges)
 
-	require.NoError(t, os.WriteFile(rewritesRecordPath(t, p), []byte("{not json"), 0o600))
+	record := rewritesRecordPath(t, p)
+	require.NoError(t, os.WriteFile(record, []byte("{not json"), 0o600))
 	res, err = runOneSync(ctx, p)
 	require.NoError(t, err)
 	t.Logf("parent warning: %s", res.ParentWarning)
@@ -203,11 +208,18 @@ func TestRunOneSync_UnusableRewriteRecordGivesAFullVersion(t *testing.T) {
 	assert.Contains(t, res.ParentWarning, "can't be used")
 	assertFullVersion(t, e, p, 2, want)
 
-	assert.Empty(t, recordedRewrites(t, p), "the full version clears the record")
+	assert.Equal(t, 1, strings.Count(res.CacheReplaced, "removed the manifest cache's record of the versions found "+
+		"rewritten, "+record+", which was damaged"), "the record is cleared, and the heartbeat says so, once")
+	assert.NotContains(t, res.ParentWarning, "couldn't be cleared")
+	assert.NoFileExists(t, record, "the full version clears it")
 	res, err = runOneSync(ctx, p)
 	require.NoError(t, err)
 	assert.True(t, res.NoChanges, "the next cycle builds on the full version")
-	assert.Empty(t, res.ParentWarning)
+	assert.Empty(t, res.ParentWarning, "and says nothing of the record again")
+	require.NoError(t, os.WriteFile(filepath.Join(p.sourcePath, "new-3170.txt"), []byte("cargoship-test 3170\n"), 0o600))
+	res, err = runOneSync(ctx, p)
+	require.NoError(t, err)
+	assert.Equal(t, manifest.SyncTypeIncremental, res.SyncType, "and a change is an incremental version on it")
 }
 
 // TestRunOneSync_LostChunkBesideAStrayBalanceNameIsNotARewrite pins the

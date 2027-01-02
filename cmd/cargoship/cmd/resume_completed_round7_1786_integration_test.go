@@ -5,6 +5,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -92,7 +93,7 @@ func TestResume_AChangedCompletedEncryptedUploadKeepsItsEncryption(t *testing.T)
 			stored := e.newKey(t)
 			src, id := encryptedCompleted(t, e, prefix, stored, c.encryptManifest)
 			if c.noState {
-				require.NoError(t, resume.DeleteState(id), "as `cargoship resume clean` does, or another host")
+				require.NoError(t, resume.DeleteStateNoting(id, resume.NotesTo(io.Discard)), "as `cargoship resume clean` does, or another host")
 			}
 			want := "" // the key the new upload is stored under
 			var args []string
@@ -222,7 +223,7 @@ func TestCreateUploadResume_ACompletedUploadWithNoLocalState(t *testing.T) {
 			e := newUploadEmulator(t)
 			prefix := fmt.Sprintf("completed-create-nostate-1786-r7-%d", i)
 			src, id := completedWithLeftState(t, e, prefix)
-			require.NoError(t, resume.DeleteState(id), "as `cargoship resume clean` does, or another host")
+			require.NoError(t, resume.DeleteStateNoting(id, resume.NotesTo(io.Discard)), "as `cargoship resume clean` does, or another host")
 			if c.changed {
 				newTonight(t, src)
 			}

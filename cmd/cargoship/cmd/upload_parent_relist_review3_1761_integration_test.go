@@ -204,7 +204,7 @@ func TestResumedParent_ListedBeforeARebalanceKeepsTheSecondListing(t *testing.T)
 	state := &resume.UploadState{UploadID: id, Bucket: e.bucket, Prefix: prefix, StartTime: time.Now(),
 		Settings: &resume.UploadSettings{PreviousUploadID: v1}}
 	require.NoError(t, resume.SaveState(state))
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 
 	p, err := resumedParent(ctx, io.Discard, client, nil, state, nil)
 	require.NoError(t, err)

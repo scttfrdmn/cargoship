@@ -14,15 +14,12 @@ import (
 // TestResumeChunkSize pins #1968's rule for the chunk size a resume packs
 // the files it hasn't stored into: the fixed one the upload was started with,
 // which its state records, or adaptive sizes when it recorded none. A
-// --chunk-size-mb that names another exits 2. A state saved before v0.51.0
-// records create upload's --chunk-size-mb, 200 by default, which nothing
-// applied, so that upload was adaptive. A state that isn't the upload's local
-// one records no size, so the flag's is taken.
+// --chunk-size-mb that names another exits 2. A state that isn't the
+// upload's local one records no size, so the flag's is taken.
 func TestResumeChunkSize(t *testing.T) {
 	const restart = "or run it without --resume to start a new upload"
-	fixed := &resume.UploadState{UploadID: "u", ChunkSizeMB: 64, ChunkSizeFixed: true}
+	fixed := &resume.UploadState{UploadID: "u", ChunkSizeMB: 64}
 	adaptive := &resume.UploadState{UploadID: "u"}
-	old := &resume.UploadState{UploadID: "u", ChunkSizeMB: 200} // saved before v0.51.0 (#1492)
 	for _, tc := range []struct {
 		name     string
 		state    *resume.UploadState
@@ -44,11 +41,6 @@ func TestResumeChunkSize(t *testing.T) {
 		{"adaptive sizes, with a --chunk-size-mb", adaptive, 5, true, true, 0,
 			"upload u was started with adaptive chunk sizes, and --chunk-size-mb is 5; resume it without --chunk-size-mb, " +
 				restart},
-		{"a state saved before v0.51.0", old, 0, false, true, 0, ""},
-		// #1975 review (N3): which it says, since that size was passed.
-		{"a state saved before v0.51.0, with its recorded size", old, 200, true, true, 0,
-			"upload u was started with adaptive chunk sizes (before v0.51.0, --chunk-size-mb wasn't applied), and " +
-				"--chunk-size-mb is 200; resume it without --chunk-size-mb, " + restart},
 		{"no local state", fixed, 5, true, false, 5, ""},
 		{"no state", nil, 5, true, true, 5, ""},
 	} {
@@ -74,7 +66,7 @@ func TestResumeChunkSize(t *testing.T) {
 func TestKeptOnResume_KeepsTheChunkSize(t *testing.T) {
 	none := func(string) bool { return false }
 	only := func(flag string) func(string) bool { return func(f string) bool { return f == flag } }
-	state := &resume.UploadState{UploadID: "u", StorageClass: "STANDARD", ChunkSizeMB: 5, ChunkSizeFixed: true}
+	state := &resume.UploadState{UploadID: "u", StorageClass: "STANDARD", ChunkSizeMB: 5}
 
 	k, err := keptOnResume(state, resumeAsked{storageClass: "STANDARD", changed: none})
 	require.NoError(t, err)

@@ -66,7 +66,7 @@ func unfinishedState(t *testing.T, e *uploadEmulator, id, src, prefix string, st
 		ShardCount: 4, TotalFiles: 12, CompletedFiles: 1, CompletedBytes: 1 << 20,
 		Settings: &resume.UploadSettings{FileChecksums: true, TransferMode: resume.TransferModeChunked},
 	}))
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 }
 
 // leaveStoppedRun is leaveReservation on the test's budget store, local or

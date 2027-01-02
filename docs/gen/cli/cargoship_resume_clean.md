@@ -17,9 +17,12 @@ forms leave: they clean the rest, then name it, and fail (exit 1). One a
 later release saved, which the floor refuses too, no form removes, an
 upload ID's included: each keeps it, its lock file and its budget
 reservation, names it, says to upgrade cargoship, and fails (exit 1). A
-state and the parent snapshot beside it, whichever release saved that, are
-kept or removed as one. A later release's snapshot no state is left for,
-the forms without an upload ID keep, name, and fail (exit 1).
+state and the parent snapshot beside it are kept or removed as one: a
+snapshot a later release saved keeps the state in every form, and one that
+can't be read, or that a release before v0.58.0 saved, keeps it in the
+forms without an upload ID. A snapshot no state is left for that can't be
+read, or that the floor refuses, the forms without an upload ID keep,
+name, and fail (exit 1).
 
 A run that stopped after it stored data leaves a budget reservation, which
 says to resume its upload. Removing an unfinished upload's state first marks

@@ -16,7 +16,9 @@ import (
 // is the directory watchRoot gave then. That was the path as written, and,
 // for a link it followed, what EvalSymlinks gave for the path, which is
 // relative for a relative path through a relative link. watchRoot makes that
-// absolute now, so the key moved too.
+// absolute now, so the key moved too. #3170: the cycle looks for an entry
+// under that key, and refuses one with the format floor's way on, since
+// every one there is a release's before v0.58.0.
 func TestCacheKeyPathAsWritten(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)

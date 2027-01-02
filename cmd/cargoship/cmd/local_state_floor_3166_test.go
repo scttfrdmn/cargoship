@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -65,8 +66,9 @@ func stateHome3166(t *testing.T) {
 // without the format floor (#3166), and returns its file.
 func saveV057State(t *testing.T, id string) string {
 	t.Helper()
-	require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Bucket: "b", Prefix: "p", StartTime: time.Now()}))
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Bucket: "b", Prefix: "p",
+		StartTime: time.Now(), Settings: &resume.UploadSettings{}}))
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 	dir, err := resume.GetStateDir()
 	require.NoError(t, err)
 	path := filepath.Join(dir, id+resume.StateFileExtension)
@@ -124,8 +126,8 @@ func TestResume_ListAndCleanRefuseAV057StateAfterTheRest(t *testing.T) {
 			stateHome3166(t)
 			path := saveV057State(t, old)
 			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: ours, Bucket: "b", Prefix: "p",
-				StartTime: time.Now(), Completed: true}))
-			t.Cleanup(func() { _ = resume.DeleteState(ours) })
+				StartTime: time.Now(), Completed: true, Settings: &resume.UploadSettings{}}))
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(ours, io.Discard) })
 			before, err := os.ReadFile(path) // #nosec G304 -- the test's own file
 			require.NoError(t, err)
 
@@ -158,10 +160,11 @@ func TestRestoreJobs_AV057JobIsRefused(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	store, err := restore.NewDefaultStore()
 	require.NoError(t, err)
-	ours, err := store.NewJob("s3://b/p/uploads/ours", t.TempDir(), "us-east-1", "Standard", 7, "b", nil, restore.SelectionCriteria{}, 0)
+	ours, err := store.NewJob("s3://b/p/uploads/ours", t.TempDir(), "us-east-1", "Standard", 7, "b", nil,
+		restore.SelectionCriteria{}, 0, func(j *restore.Job) { j.UploadID = "ours" })
 	require.NoError(t, err)
 	old, err := store.NewJob("s3://b/p/uploads/old", t.TempDir(), "us-east-1", "Standard", 7, "b",
-		[]string{"p/uploads/old/shard-0/chunk-0.tar.zst"}, restore.SelectionCriteria{}, 0.5)
+		[]string{"p/uploads/old/shard-0/chunk-0.tar.zst"}, restore.SelectionCriteria{}, 0.5, func(j *restore.Job) { j.UploadID = "old" })
 	require.NoError(t, err)
 	path := filepath.Join(os.Getenv("XDG_DATA_HOME"), "cargoship", "restore-jobs", old.ID+".json")
 	asV057File(t, path)

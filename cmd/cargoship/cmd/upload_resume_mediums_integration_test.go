@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"io"
 	"path/filepath"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func TestUpload_ResumeRefusesAnotherShardCount(t *testing.T) {
 		ShardCount: 4, TotalFiles: 3, CompletedFiles: 1,
 		Settings: &resume.UploadSettings{FileChecksums: true, TransferMode: resume.TransferModeChunked},
 	}))
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 
 	_, err = e.upload(t, src, "resume-shards", "--resume", "--shard-count", "9")
 	require.Error(t, err, "a --shard-count other than the upload's must be refused")

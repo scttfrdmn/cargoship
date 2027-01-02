@@ -1,0 +1,30 @@
+# The keys every *resume.UploadState records (jsonkeys.Required), pinned to resume.StateSchema (#3170).
+# A change to them comes with a step of resume.StateSchema: see the jsonkeys package doc.
+schema 1
+bucket
+completed_bytes
+completed_files
+encrypt_manifest
+format_floor
+last_save_time
+prefix
+settings.dvc_pipeline.deps[].path
+settings.dvc_pipeline.outputs[].path
+settings.dvc_pipeline.stage_name
+settings.file_checksums
+settings.frame_size
+settings.tier.archive_days
+settings.tier.cold_days
+settings.tier.fallback_to_mtime
+settings.tier.hot_days
+shards[].completed_bytes
+shards[].completed_files
+shards[].multipart_uploads[].s3_key
+shards[].multipart_uploads[].upload_id
+shards[].shard_id
+source_dir
+start_time
+total_bytes
+total_files
+upload_id
+

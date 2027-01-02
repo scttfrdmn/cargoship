@@ -22,7 +22,8 @@ func TestJobs_AListOfRefusalsGivesTheWayOnOnce(t *testing.T) {
 	s := newTestStore(t)
 	var ids []string
 	for range 2 {
-		job, err := s.NewJob("s3://b/p", "/out", "us-west-2", "bulk", 3, "b", []string{"k"}, SelectionCriteria{}, 0)
+		job, err := s.NewJob("s3://b/p", "/out", "us-west-2", "bulk", 3, "b", []string{"k"}, SelectionCriteria{}, 0,
+			func(j *Job) { j.UploadID = "u" })
 		require.NoError(t, err)
 		data, err := os.ReadFile(s.jobPath(job.ID))
 		require.NoError(t, err)

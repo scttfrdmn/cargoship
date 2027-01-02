@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"io"
 	"testing"
 	"time"
 
@@ -34,8 +35,9 @@ func runResumeClean(t *testing.T, args ...string) (string, error) {
 func TestResumeClean_AnUploadID(t *testing.T) {
 	save := func(t *testing.T, id string) {
 		t.Helper()
-		require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Bucket: "b", Prefix: "p", StartTime: time.Now()}))
-		t.Cleanup(func() { _ = resume.DeleteState(id) })
+		require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Bucket: "b", Prefix: "p",
+			StartTime: time.Now(), Settings: &resume.UploadSettings{}}))
+		t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 	}
 	const id, other = "20261206-1795c1ea0000000a", "20261206-1795c1ea0000000b"
 

@@ -31,7 +31,7 @@ func stateDirWithACorruptState(t *testing.T) string {
 func writeACorruptState(t *testing.T) string {
 	t.Helper()
 	require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: "skipped-1906-good", StartTime: time.Now(),
-		TotalFiles: 2, CompletedFiles: 1}))
+		TotalFiles: 2, CompletedFiles: 1, Settings: &resume.UploadSettings{}}))
 	dir, err := resume.GetStateDir()
 	require.NoError(t, err)
 	const bad = "skipped-1906-bad"

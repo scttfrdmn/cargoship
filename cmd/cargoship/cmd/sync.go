@@ -1037,6 +1037,10 @@ type syncPipelineParams struct {
 	// cycle gates and records the upload under it: sync's --project, and a
 	// ghostship cycle's writer id. "" records none.
 	projectID string
+	// stateNotes is where a ghostship cycle's run says what the removal of
+	// its resume state did beside it (syncRunParams.stateNotes, #3170
+	// review, round 6); nil, for a sync, says it on stderr.
+	stateNotes *cycleNotes
 }
 
 // syncEncryption is how a sync stores a version (#990): data objects SSE-KMS
@@ -1238,6 +1242,7 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	// interrupted one gated on the global ceiling alone, and recorded the
 	// upload under no project.
 	cfg.ProjectID = p.projectID
+	cfg.StateNotes = p.stateNotes.notes() // #3170 review, round 6
 
 	// #990: sync used to set no KMS field, so every sync and ghostship version
 	// was stored under the bucket's default encryption.

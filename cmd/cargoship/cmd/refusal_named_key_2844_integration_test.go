@@ -5,6 +5,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"io"
 	"slices"
 	"testing"
 	"time"
@@ -126,7 +127,7 @@ func TestWriters_NameOnlyAKeyTheDataIsShownUnder(t *testing.T) {
 	t.Run("create upload --resume of an unchanged completed upload with no local state", func(t *testing.T) {
 		const prefix = "named-key-2844-create-unchanged"
 		src, id := encryptedCompleted(t, e, prefix, k, false)
-		require.NoError(t, resume.DeleteState(id), "as `cargoship resume clean` does, or another host")
+		require.NoError(t, resume.DeleteStateNoting(id, resume.NotesTo(io.Discard)), "as `cargoship resume clean` does, or another host")
 		e.recordKey2844(t, prefix, id, k, r)
 		before := e.keys(t, prefix)
 		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--kms-key-id", e.newKey(t))

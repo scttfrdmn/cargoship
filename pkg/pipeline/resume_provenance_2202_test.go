@@ -2,7 +2,6 @@ package pipeline
 
 import (
 	"encoding/json"
-	"io"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -54,7 +53,7 @@ func TestKeepRecordedProvenance(t *testing.T) {
 			assert.Nil(t, cfg.GitMetadataData)
 			assert.Nil(t, cfg.DVCPipelineData)
 			if st != nil && st.Settings != nil {
-				ApplyUploadSettings(cfg, st.Settings, io.Discard)
+				ApplyUploadSettings(cfg, st.Settings)
 				assert.Nil(t, cfg.GitMetadataData, "cargoship resume and create upload --resume restore none either")
 				assert.Nil(t, cfg.DVCPipelineData)
 			}

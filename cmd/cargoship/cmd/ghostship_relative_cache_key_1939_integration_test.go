@@ -4,9 +4,10 @@ package cmd
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
@@ -53,109 +55,6 @@ func relativeDataset1939(t *testing.T, e *uploadEmulator, cache string) (src, pr
 	return src, prefix, v1, legacy
 }
 
-// TestGhostshipRun_ARelativeWatchPathKeepsItsDatasetAfterTheUpgrade pins
-// #1939, a regression since v0.51.1. v0.51.1 keyed a writer's manifest cache
-// entry by the watch path as written, so "src" stayed "src", and #1717 backs
-// the path up by its absolute path, which keys the entry too. After the
-// upgrade a writer that can't read its manifests found no entry, and its
-// cycle took the first-cycle path: a full version in a new dataset, with
-// every file uploaded again, and nothing said. With 3 of the source's 4 files
-// gone, as on a partial mount, the new dataset's newest version restored 1
-// file. The entry is found under the key v0.51.1 gave it now, and moved to
-// the absolute one, so the cycle continues the dataset.
-func TestGhostshipRun_ARelativeWatchPathKeepsItsDatasetAfterTheUpgrade(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		change func(t *testing.T, src string)
-		args   []string
-		// changed: the cycle writes a version; a full version, since the one
-		// it builds on records the root as written (#1803).
-		changed bool
-		// refused: the cycle is refused, and writes nothing.
-		refused bool
-	}{
-		{
-			// The full version of the 1 file left is checked against the
-			// dataset it continues (#1923), and refused. It started a new
-			// dataset, whose newest version restored 1 file.
-			name: "3 of the 4 files gone and 1 changed",
-			change: func(t *testing.T, src string) {
-				for _, rel := range []string{"a.txt", "sub/b.txt", "c.txt"} {
-					require.NoError(t, os.Remove(filepath.Join(src, filepath.FromSlash(rel))))
-				}
-				touchFile(t, src, "d.txt", "cargoship-test 1939 d, v2\n", time.Now().Add(-time.Hour))
-			},
-			refused: true,
-		},
-		{
-			name: "3 of the 4 files gone and 1 changed, the cap raised",
-			change: func(t *testing.T, src string) {
-				for _, rel := range []string{"a.txt", "sub/b.txt", "c.txt"} {
-					require.NoError(t, os.Remove(filepath.Join(src, filepath.FromSlash(rel))))
-				}
-				touchFile(t, src, "d.txt", "cargoship-test 1939 d, v2\n", time.Now().Add(-time.Hour))
-			},
-			// The full version of the 1 file left is refused against the
-			// dataset (#1923) unless the cap is raised; it is, so this pins
-			// which dataset it continues.
-			args:    []string{"--max-delete-percent", "100"},
-			changed: true,
-		},
-		{
-			name: "fully mounted, 1 changed",
-			change: func(t *testing.T, src string) {
-				touchFile(t, src, "d.txt", "cargoship-test 1939 d, v2\n", time.Now().Add(-time.Hour))
-			},
-			changed: true,
-		},
-		{name: "fully mounted, unchanged", change: func(*testing.T, string) {}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			e := newUploadEmulator(t)
-			cache := t.TempDir()
-			src, prefix, v1, legacy := relativeDataset1939(t, e, cache)
-			tc.change(t, src)
-
-			writeOnlyEndpoint(t, prefix)
-			out, err := runGhostship(t, append([]string{"run", "src", "s3://" + e.bucket + "/ro", "--writer-id", "w1",
-				"--once", "--ignore-budget", "--region", testRegion, "--manifest-cache-dir", cache}, tc.args...)...)
-			t.Log(out)
-			vs := deletionTestVersions(t, e, prefix)
-			if tc.refused {
-				var capErr *manifest.DeletionCapError
-				require.ErrorAs(t, err, &capErr, "a full version without 3 of the dataset's 4 files: %s", out)
-				assert.Equal(t, 4, capErr.PreviousFiles, "checked against the dataset the entry names")
-				assert.Len(t, vs, 1, "no version is written")
-			} else {
-				require.NoError(t, err, out)
-			}
-			switch {
-			case tc.refused:
-			case !tc.changed:
-				assert.Len(t, vs, 1, "nothing is uploaded again:\n%s", out)
-			default:
-				require.Len(t, vs, 2, out)
-				v2 := vs[1]
-				assert.Equal(t, v1.DatasetID, v2.DatasetID, "the cycle continues the dataset")
-				assert.Equal(t, v1.VersionOrdinal+1, v2.VersionOrdinal)
-				assert.Equal(t, manifest.SyncTypeFull, v2.SyncType, "a full version, in place of one built on a root "+
-					"recorded as written (#1803)")
-				assert.Contains(t, out, "records its source root as src", "and says why")
-				assert.NotContains(t, out, "starts a new dataset")
-			}
-
-			store, err := manifestcache.NewStore(cache)
-			require.NoError(t, err)
-			abs := legacy
-			abs.SourcePath = src
-			_, err = store.LoadIdentity(abs)
-			assert.NoError(t, err, "the entry is under the absolute path now")
-			_, err = store.LoadIdentity(legacy)
-			assert.True(t, errors.Is(err, manifestcache.ErrNotFound), "and only there: %v", err)
-		})
-	}
-}
-
 // TestGhostshipRun_ANewDatasetOfAWriteOnlyWriterIsNamed pins #1939's third
 // item: a writer that can't read the manifests under its prefix, with no
 // manifest cache entry for the watch path, starts a new dataset of it, as
@@ -166,38 +65,67 @@ func TestGhostshipRun_ARelativeWatchPathKeepsItsDatasetAfterTheUpgrade(t *testin
 // v0.51.0, can list its prefix but read none of its manifests, so it can't
 // check how the versions stored there are encrypted either. With no key it
 // goes ahead, and the heartbeat says that too, and what its role lacks.
+// #3170 review, round 4, rule C: an entry that doesn't decode, a torn one,
+// is damage of a cache's record, and the cycle's Save, with S3's stamp of
+// the version it stored, replaces it, and says so in that cycle's
+// heartbeat, once; the next cycle continues the new dataset. Round 3 kept
+// it, so every cycle started a new dataset, until it was removed. One the
+// file system won't give up is kept, and each cycle's heartbeat says so,
+// with its file and the way on (round 3, item 4), which `fleet status
+// --json` shows.
 func TestGhostshipRun_ANewDatasetOfAWriteOnlyWriterIsNamed(t *testing.T) {
 	clearCache := func(t *testing.T, cache string) {
 		require.NoError(t, os.RemoveAll(cache), "the cache directory cleared")
 	}
+	const unusable = "its manifest cache entry for this watch path can't be used, nor read for the dataset it names"
 	for _, tc := range []struct {
 		name, why string
 		lose      func(t *testing.T, cache string)
 		args      []string
+		// entry is set for an entry the cycle finds and can't use: made
+		// so by damage, which gives the path of its file, and kept when
+		// the cycle keeps it as it is, as it can't read it.
+		damage func(t *testing.T, path string)
+		kept   bool
 	}{
 		{name: "the entry lost", why: "its manifest cache has no entry for this watch path", lose: clearCache},
-		{name: "the entry unreadable", why: "its manifest cache entry for this watch path can't be used, nor read " +
-			"for the dataset it names", lose: func(t *testing.T, cache string) {
-			entries, err := filepath.Glob(filepath.Join(cache, "*.json"))
-			require.NoError(t, err)
-			require.Len(t, entries, 1)
-			require.NoError(t, os.WriteFile(entries[0], []byte("{"), 0o600))
+		{name: "the entry unreadable", why: unusable, damage: func(t *testing.T, path string) {
+			require.NoError(t, os.WriteFile(path, []byte("{"), 0o600))
+		}},
+		{name: "the entry can't be read", why: unusable, kept: true, damage: func(t *testing.T, path string) {
+			if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+				t.Skip("a mode that refuses its owner a read")
+			}
+			require.NoError(t, os.Chmod(path, 0o000))
+			t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
 		}},
 		{name: "no manifest cache", why: "it keeps no manifest cache (--no-manifest-cache)", lose: clearCache,
 			args: []string{"--no-manifest-cache"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var entry string
+			if tc.damage != nil {
+				tc.lose = func(t *testing.T, cache string) {
+					entries, err := filepath.Glob(filepath.Join(cache, "*.json"))
+					require.NoError(t, err)
+					require.Len(t, entries, 1)
+					entry = entries[0]
+					tc.damage(t, entry)
+				}
+			}
 			e := newUploadEmulator(t)
 			prefix := pipeline.WriterPrefix("ro", "w1")
 			writeOnlyEndpoint(t, prefix)
 			src := writeSourceTree(t, files1782)
 			cache := filepath.Join(t.TempDir(), "cache")
+			var out string
 			cycle := func(change string) (fleet.SourceStatus, []*manifest.Manifest) {
 				t.Helper()
 				if change != "" {
 					touchFile(t, src, "a.txt", change, time.Now().Add(-time.Hour))
 				}
-				out, err := runGhostship(t, append([]string{"run", src, "s3://" + e.bucket + "/ro", "--writer-id", "w1",
+				var err error
+				out, err = runGhostship(t, append([]string{"run", src, "s3://" + e.bucket + "/ro", "--writer-id", "w1",
 					"--once", "--ignore-budget", "--region", testRegion, "--manifest-cache-dir", cache}, tc.args...)...)
 				require.NoError(t, err, out)
 				t.Log(out)
@@ -232,13 +160,37 @@ func TestGhostshipRun_ANewDatasetOfAWriteOnlyWriterIsNamed(t *testing.T) {
 				"of 1 upload stored there. It refuses only for what it can show, so it went ahead (#3001, #3062)")
 			assert.Contains(t, ss.Warning, "S3 refuses that read to a writer policy made before v0.51.0, which has no "+
 				"s3:GetObject on its manifests (#1561)", "#3062: and what its role lacks")
+			if entry != "" {
+				// #3170 review, round 4, rule C, and round 3, item 4: what the
+				// cycle did with the entry is the heartbeat's, which `fleet
+				// status --json` shows, with the entry's file.
+				said := "replaced the manifest cache entry, " + entry + ", which was damaged"
+				if tc.kept {
+					said = "kept the manifest cache entry, " + entry + ", as it is, not written over"
+				}
+				assert.Contains(t, ss.Warning, said, "the heartbeat says what the cycle did with the entry")
+				status, _, err := runFleetStatus(t, "s3://"+e.bucket+"/ro", "--json")
+				require.NoError(t, err)
+				assert.Contains(t, status, jsonText3170(t, said), "and fleet status --json shows it")
+				if tc.kept {
+					way := "remove it, and the next cycle that reads the store records the entry anew"
+					assert.Contains(t, ss.Warning, way, "with the way on")
+					assert.Contains(t, status, jsonText3170(t, way))
+				}
+			}
 
 			ss, vs = cycle("cargoship-test 1939 a, v3\n")
 			require.Len(t, vs, 3)
-			if tc.args == nil {
+			switch {
+			case tc.kept:
+				// One it can't read is kept as it is, so each cycle is a miss,
+				// and says so, with the way on, until it can be read again.
+				assert.NotEqual(t, vs[1].DatasetID, vs[2].DatasetID, "while the entry is kept, every cycle starts one")
+				assert.Contains(t, ss.Warning, "kept the manifest cache entry, "+entry+", as it is, not written over")
+			case tc.args == nil:
 				assert.Equal(t, vs[1].DatasetID, vs[2].DatasetID, "the next cycle continues the new dataset")
-				assert.Empty(t, ss.Warning, "and says nothing of it")
-			} else {
+				assert.Empty(t, ss.Warning, "and says nothing of it, nor of the replaced entry again")
+			default:
 				assert.NotEqual(t, vs[1].DatasetID, vs[2].DatasetID, "without a cache every cycle starts one")
 				assert.Contains(t, ss.Warning, tc.why, "and says so")
 			}
@@ -246,55 +198,12 @@ func TestGhostshipRun_ANewDatasetOfAWriteOnlyWriterIsNamed(t *testing.T) {
 	}
 }
 
-// TestGhostshipRun_NoEntryToMoveInACacheItCantWrite pins #1961's review, M1:
-// the move took the absolute key's entry lock, which creates a lock file,
-// before it looked for an entry under the key as written. With the entry
-// gone and a cache directory the agent can't write, the cycle of a
-// write-only writer with a relative watch path was refused, saying it "could
-// not move the manifest cache entry" of an entry that didn't exist. The same
-// writer with an absolute watch path got the new-dataset warning, and with
-// nothing to move so does the relative one now.
-func TestGhostshipRun_NoEntryToMoveInACacheItCantWrite(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		relative bool
-	}{
-		{name: "a relative watch path", relative: true},
-		{name: "an absolute watch path"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			e := newUploadEmulator(t)
-			cache := t.TempDir()
-			src, prefix, v1, legacy := relativeDataset1939(t, e, cache)
-			touchFile(t, src, "d.txt", "cargoship-test 1939 d, v2\n", time.Now().Add(-time.Hour))
-			store, err := manifestcache.NewStore(cache)
-			require.NoError(t, err)
-			require.NoError(t, store.Delete(legacy), "the entry is gone")
-			require.NoError(t, os.Chmod(cache, 0o500))
-			t.Cleanup(func() { _ = os.Chmod(cache, 0o700) })
-			writeOnlyEndpoint(t, prefix)
-
-			path := src
-			if tc.relative {
-				path = "src"
-			}
-			out, err := runGhostship(t, "run", path, "s3://"+e.bucket+"/ro", "--writer-id", "w1", "--once",
-				"--ignore-budget", "--region", testRegion, "--manifest-cache-dir", cache)
-			t.Log(out)
-			require.NoError(t, err, "nothing to move, so nothing refuses the cycle: %s", out)
-			assert.NotContains(t, out, "could not move")
-			vs := deletionTestVersions(t, e, prefix)
-			require.Len(t, vs, 2, out)
-			assert.NotEqual(t, v1.DatasetID, vs[1].DatasetID, "no entry, so a new dataset")
-			st, found, err := fleet.ReadWriterStatus(context.Background(), e.s3, e.bucket, prefix)
-			require.NoError(t, err)
-			require.True(t, found)
-			require.Len(t, st.Sources, 1)
-			assert.Contains(t, st.Sources[0].Warning, "its manifest cache has no entry for this watch path, so this "+
-				"cycle starts a new dataset", "the heartbeat says so, as for an absolute watch path")
-			assert.NotContains(t, st.Sources[0].Warning, "could not move")
-		})
-	}
+// jsonText3170 is s as a JSON string holds it, without its quotes.
+func jsonText3170(t *testing.T, s string) string {
+	t.Helper()
+	data, err := json.Marshal(s)
+	require.NoError(t, err)
+	return strings.Trim(string(data), `"`)
 }
 
 // TestGhostshipRun_AReadingWriterWithARelativeWatchPathKeepsItsDataset pins
@@ -317,85 +226,51 @@ func TestGhostshipRun_AReadingWriterWithARelativeWatchPathKeepsItsDataset(t *tes
 	assert.Equal(t, v1.VersionOrdinal+1, vs[1].VersionOrdinal)
 }
 
-// TestGhostshipRun_AnEntryThatIsntMovedIsNamed pins #1939's move where it
-// can't be made. A writer that can't read its manifests would start a new
-// dataset without the entry, so when moving it fails, the cycle is refused,
-// naming the entry and why, until it can be moved. A writer that reads its
-// manifests doesn't need it: it finds the dataset in S3, and the failure is
-// a note. A file under the key as written that isn't an entry is left, and
-// named, and the cycle starts a new dataset, as the heartbeat says.
-func TestGhostshipRun_AnEntryThatIsntMovedIsNamed(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		writeOnly bool
-		notEntry  bool // the file under the key as written isn't an entry; otherwise its move fails
-	}{
-		{name: "the move fails, a write-only writer", writeOnly: true},
-		{name: "the move fails, a reading writer"},
-		{name: "not an entry, a write-only writer", writeOnly: true, notEntry: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+// TestGhostshipRun_RefusesTheEntryOfARelativeWatchPath pins #3170's review,
+// finding 5, through the agent: an agent before v0.52.0 keyed the manifest
+// cache entry of watch path "src" by the path as written, and #1939 moved it
+// to the absolute path's key. #3170 removed the move, and the agent stopped
+// looking under that key, so a writer that can't read its manifests found no
+// entry, and its cycle stored a full version in a new dataset, beside the one
+// the entry names, with every file uploaded again. The agent still looks
+// there, and refuses the cycle, exit 1, naming the entry, with the floor's way
+// on; it uploads nothing, and leaves the entry where it was, as it was.
+func TestGhostshipRun_RefusesTheEntryOfARelativeWatchPath(t *testing.T) {
+	for _, writeOnly := range []bool{true, false} {
+		name := "a reading writer"
+		if writeOnly {
+			name = "a write-only writer"
+		}
+		t.Run(name, func(t *testing.T) {
 			e := newUploadEmulator(t)
 			cache := t.TempDir()
-			src, prefix, v1, legacy := relativeDataset1939(t, e, cache)
-			touchFile(t, src, "d.txt", "cargoship-test 1939 d, v2\n", time.Now().Add(-time.Hour))
+			src, prefix, _, legacy := relativeDataset1939(t, e, cache)
 			store, err := manifestcache.NewStore(cache)
 			require.NoError(t, err)
-			abs := legacy
-			abs.SourcePath = src
-			blocker := store.EntryPath(abs) + ".tmp" // a directory where the move writes its temp file
-			if tc.notEntry {
-				require.NoError(t, os.WriteFile(store.EntryPath(legacy), []byte("{truncated"), 0o600))
-			} else {
-				require.NoError(t, os.Mkdir(blocker, 0o700))
-			}
-			if tc.writeOnly {
+			path := store.EntryPath(legacy)
+			before := string(asFloorFile(t, path, "")) // as v0.51.1 wrote it, with no floor
+			touchFile(t, src, "d.txt", "cargoship-test 3170 d, v2\n", time.Now().Add(-time.Hour))
+			if writeOnly {
 				writeOnlyEndpoint(t, prefix)
 			}
-			run := func() (string, error) {
-				return runGhostship(t, "run", "src", "s3://"+e.bucket+"/ro", "--writer-id", "w1", "--once",
-					"--ignore-budget", "--region", testRegion, "--manifest-cache-dir", cache)
-			}
-			out, err := run()
-			t.Log(out)
-			vs := deletionTestVersions(t, e, prefix)
-			const named = "could not move the manifest cache entry of watch path src, which an agent before " +
-				"v0.52.0 keyed by the path as written"
-			switch {
-			case tc.notEntry:
-				require.NoError(t, err, out)
-				assert.Contains(t, out, named)
-				assert.Contains(t, out, "not an entry for the key it is stored under")
-				require.Len(t, vs, 2)
-				assert.NotEqual(t, v1.DatasetID, vs[1].DatasetID, "no entry, so a new dataset")
-				st, found, err := fleet.ReadWriterStatus(context.Background(), e.s3, e.bucket, prefix)
-				require.NoError(t, err)
-				require.True(t, found)
-				require.Len(t, st.Sources, 1)
-				assert.Contains(t, st.Sources[0].Warning, "so this cycle starts a new dataset", "the heartbeat says so")
-				after, rErr := os.ReadFile(store.EntryPath(legacy))
-				require.NoError(t, rErr)
-				assert.Equal(t, "{truncated", string(after), "the file is left as it was")
-			case tc.writeOnly:
-				require.Error(t, err, out)
-				assert.Contains(t, err.Error(), named)
-				assert.Contains(t, err.Error(), "so it is refused until the entry can be moved")
-				assert.Len(t, vs, 1, "no new dataset is started")
-				_, err = store.LoadIdentity(legacy)
-				assert.NoError(t, err, "the entry stays under the key as written")
+			stored := e.keys(t, prefix+"/")
 
-				require.NoError(t, os.Remove(blocker))
-				out, err = run()
-				require.NoError(t, err, out)
-				vs = deletionTestVersions(t, e, prefix)
-				require.Len(t, vs, 2, out)
-				assert.Equal(t, v1.DatasetID, vs[1].DatasetID, "once it is moved, the cycle continues the dataset")
-			default:
-				require.NoError(t, err, out)
-				assert.Contains(t, out, named, "a note")
-				require.Len(t, vs, 2)
-				assert.Equal(t, v1.DatasetID, vs[1].DatasetID, "the dataset is found in S3")
-			}
+			out, err := runGhostship(t, "run", "src", "s3://"+e.bucket+"/ro", "--writer-id", "w1", "--once",
+				"--ignore-budget", "--region", testRegion, "--manifest-cache-dir", cache)
+			t.Log(out)
+			require.Error(t, err, "the cycle went on past the entry as written: %s", out)
+			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+			assert.ErrorIs(t, err, floor.ErrBelow)
+			assert.Contains(t, err.Error(), path+": "+floor.Message, "the refusal names the entry")
+			assert.Contains(t, err.Error(), "move each file named here out of the manifest cache directory")
+			assert.Equal(t, 1, strings.Count(err.Error(), "move each file named here"), "the way on, once")
+			assert.Equal(t, stored, e.keys(t, prefix+"/"), "nothing is uploaded")
+			after, rErr := os.ReadFile(path) // #nosec G304 -- the test's own file
+			require.NoError(t, rErr, "the entry is where it was")
+			assert.Equal(t, before, string(after), "and as it was")
+			abs := legacy
+			abs.SourcePath = src
+			assert.NoFileExists(t, store.EntryPath(abs), "nothing is written under the absolute path's key")
 		})
 	}
 }

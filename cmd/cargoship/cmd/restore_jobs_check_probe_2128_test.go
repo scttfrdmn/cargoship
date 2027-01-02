@@ -116,7 +116,8 @@ func TestDownloadFailed(t *testing.T) {
 		{"two files at one path, on a probe that failed, beside a bad --keep-copy", errors.Join(badKeep, assumed), true, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			job := &restore.Job{ID: "0123456789abcdef", Status: restore.JobStatusDownloading, S3URL: "s3://b/p/uploads/u1"}
+			job := &restore.Job{ID: "0123456789abcdef", Status: restore.JobStatusDownloading,
+				S3URL: "s3://b/p/uploads/u1", UploadID: "u1", Prefix: "p", OutputDir: t.TempDir()}
 			store := checkStore2128(t, job)
 			err := downloadFailed(store, job, tc.err)
 			require.Error(t, err)

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
@@ -15,17 +16,6 @@ import (
 
 // bareForceSync is the advice #1784 removes: a sync with no excludes.
 const bareForceSync = "run `cargoship sync --force` once for this source and writer"
-
-// cacheEntryRemoval is how removeCacheEntryFor names the removal of the
-// manifest cache entry at path on the platform the test runs on (#2046):
-// through compose, quoted for a POSIX shell, or, on Windows, where the
-// agent runs without compose, in PowerShell.
-func cacheEntryRemoval(path string) string {
-	if runtime.GOOS == "windows" {
-		return "with " + removalCommand(path) + " in PowerShell"
-	}
-	return "with " + removalCommand(path)
-}
 
 // removalCommand is the command, in backticks, a refusal names to remove
 // the file at path on the platform the test runs on (#2046): rm through
@@ -108,12 +98,16 @@ func TestFleetRefusals_NameAFullVersionThatKeepsTheWatchPathsExcludes(t *testing
 			func(*manifestcache.Store) []string { return sync }, false},
 		{"a manifest of the chain is refused (#1629)", fmt.Errorf("cargoship-test-1784: %w", manifest.ErrManifestDowngrade),
 			func(*manifestcache.Store) []string { return sync }, false},
+		// #3170: an entry of a newer schema is a later release's, which
+		// that release reads: its way on is to upgrade, and nothing says to
+		// remove it. It said to, and to store a full version in a new
+		// dataset.
 		{"a newer cargoship wrote the cache entry (#1582)", nil, func(store *manifestcache.Store) []string {
 			entries, err := filepath.Glob(filepath.Join(store.Dir(), "*.json"))
 			if err != nil || len(entries) != 1 {
 				t.Fatalf("glob: %v %v", entries, err)
 			}
-			return []string{cacheEntryRemoval(entries[0]), "exclude_patterns", "new dataset"}
+			return []string{entries[0] + " was written by", floor.NewerWayOn}
 		}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -145,6 +139,9 @@ func TestFleetRefusals_NameAFullVersionThatKeepsTheWatchPathsExcludes(t *testing
 				if !strings.Contains(msg, w) {
 					t.Errorf("the refusal doesn't say %q", w)
 				}
+			}
+			if c.cache && strings.Contains(msg, " rm ") {
+				t.Errorf("the refusal says to remove a later release's entry")
 			}
 		})
 	}

@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -104,6 +105,19 @@ func (e *uploadEmulator) interruptedPipelineUpload(t *testing.T, src, prefix, id
 	e.interruptedUploadWith(t, src, prefix, id, func(cfg *pipeline.PipelineConfig) { cfg.ProjectID = project })
 }
 
+// asUploadIncremental gives cfg, set up by a test, what `upload
+// --incremental` records of a version that builds on another: a set that
+// gives a parent alone, and no cycle, is its run without
+// --allow-mixed-roots (upload.go). #3170: resume.LoadState refuses a state
+// that records a parent and neither, and NewPipeline a config that gives
+// neither (#3170 review, round 3).
+func asUploadIncremental(cfg *pipeline.PipelineConfig) {
+	if cfg.PreviousUploadID != "" && cfg.SyncCycle == "" && cfg.AllowMixedRoots == nil {
+		allow := false
+		cfg.AllowMixedRoots = &allow
+	}
+}
+
 // interruptedUploadWith is interruptedPipelineUpload with set applied to the
 // run's pipeline config, for an interrupted upload with other settings.
 func (e *uploadEmulator) interruptedUploadWith(t *testing.T, src, prefix, id string, set func(*pipeline.PipelineConfig)) {
@@ -123,10 +137,16 @@ func (e *uploadEmulator) interruptedUploadWith(t *testing.T, src, prefix, id str
 	cfg.EnablePartialManifest = true
 	pipeline.RequireChunkedUpload(cfg)
 	set(cfg)
+	asUploadIncremental(cfg)
+	if cfg.SyncCycle != "" && cfg.TrackDeletes == nil {
+		// #3170 review, finding 3: and every cycle records whether it
+		// tracks deletes (sync.go), which resume.LoadState requires of it.
+		cfg.TrackDeletes = new(false)
+	}
 	p, err := pipeline.NewPipeline(cfg)
 	require.NoError(t, err)
 	defer func() { _ = p.Close() }() // #3155 review, round 3: the lock of its upload's runs
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 
 	ctx, interrupt := context.WithCancel(context.Background())
 	defer interrupt()

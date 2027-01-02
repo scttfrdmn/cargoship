@@ -23,7 +23,8 @@ func TestJob_TrustPlaintextJSON(t *testing.T) {
 	assert.NotContains(t, string(data), "trust_plaintext")
 
 	s := newTestStore(t)
-	job, err := s.NewJob("s3://b/p", "/out", "us-west-2", "bulk", 3, "b", []string{"k"}, SelectionCriteria{}, 0)
+	job, err := s.NewJob("s3://b/p", "/out", "us-west-2", "bulk", 3, "b", []string{"k"}, SelectionCriteria{}, 0,
+		func(j *Job) { j.UploadID = "u" })
 	require.NoError(t, err)
 	job.TrustPlaintext = true
 	require.NoError(t, s.Save(job))
@@ -32,9 +33,11 @@ func TestJob_TrustPlaintextJSON(t *testing.T) {
 	assert.True(t, loaded.TrustPlaintext, "the flag survives a save")
 
 	// A job file saved without the key.
-	const old = `{"format_floor":"v0.58","id":"a3f2c1d4e5b6a7f8","status":"ready","s3_url":"s3://b/p","output_dir":"/out",` +
-		`"allow_relocated":true,"region":"us-west-2","selection":{},"tier":"bulk","restore_days":3,` +
-		`"chunk_keys":["k"],"bucket":"b","created_at":"2026-12-01T00:00:00Z"}`
+	out, err := json.Marshal(t.TempDir())
+	require.NoError(t, err)
+	old := `{"format_floor":"v0.58","id":"a3f2c1d4e5b6a7f8","status":"ready","s3_url":"s3://b/p","output_dir":` +
+		string(out) + `,"upload_id":"u","allow_relocated":true,"region":"us-west-2","selection":{},"tier":"bulk",` +
+		`"restore_days":3,"chunk_keys":["k"],"bucket":"b","created_at":"2026-12-01T00:00:00Z"}`
 	require.NoError(t, os.WriteFile(filepath.Join(s.dir, "a3f2c1d4e5b6a7f8.json"), []byte(old), 0o600))
 	loaded, err = s.Load("a3f2c1d4e5b6a7f8")
 	require.NoError(t, err)

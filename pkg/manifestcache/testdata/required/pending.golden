@@ -1,0 +1,17 @@
+# The keys every *manifestcache.pendingFile records (jsonkeys.Required), pinned to manifestcache.PendingSchema (#3170).
+# A change to them comes with a step of manifestcache.PendingSchema: see the jsonkeys package doc.
+schema 1
+format_floor
+key
+key.bucket
+key.prefix
+key.source_path
+key.writer_id
+manifest
+manifest_sha256
+pending
+pending.sent
+pending.sent.etag
+pending.sent.key
+pending.sent.size
+

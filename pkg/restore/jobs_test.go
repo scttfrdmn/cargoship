@@ -30,7 +30,7 @@ func TestNewJob(t *testing.T) {
 		"bucket",
 		[]string{"shard-0/chunk-0.tar.zst"},
 		SelectionCriteria{DVCStage: "train"},
-		0.042,
+		0.042, func(j *Job) { j.UploadID = "abc" },
 	)
 	require.NoError(t, err)
 	assert.NotEmpty(t, job.ID)
@@ -44,7 +44,7 @@ func TestSaveAndLoad(t *testing.T) {
 	s := newTestStore(t)
 
 	job, err := s.NewJob("s3://b/p", "/out", "us-west-2", "bulk", 3, "b",
-		[]string{"key1", "key2"}, SelectionCriteria{GitCommit: "abc123"}, 0)
+		[]string{"key1", "key2"}, SelectionCriteria{GitCommit: "abc123"}, 0, func(j *Job) { j.UploadID = "u" })
 	require.NoError(t, err)
 
 	loaded, err := s.Load(job.ID)
@@ -71,7 +71,8 @@ func TestList(t *testing.T) {
 
 	// Add a couple of jobs.
 	for range 3 {
-		_, err := s.NewJob("s3://b/p", "/out", "us-east-1", "standard", 7, "b", nil, SelectionCriteria{}, 0)
+		_, err := s.NewJob("s3://b/p", "/out", "us-east-1", "standard", 7, "b", nil, SelectionCriteria{}, 0,
+			func(j *Job) { j.UploadID = "u" })
 		require.NoError(t, err)
 	}
 
@@ -83,9 +84,12 @@ func TestList(t *testing.T) {
 func TestListSortedByCreatedAt(t *testing.T) {
 	s := newTestStore(t)
 
-	j1, _ := s.NewJob("s3://b/p1", "/out", "us-east-1", "standard", 7, "b", nil, SelectionCriteria{}, 0)
-	j2, _ := s.NewJob("s3://b/p2", "/out", "us-east-1", "standard", 7, "b", nil, SelectionCriteria{}, 0)
-	j3, _ := s.NewJob("s3://b/p3", "/out", "us-east-1", "standard", 7, "b", nil, SelectionCriteria{}, 0)
+	j1, _ := s.NewJob("s3://b/p1", "/out", "us-east-1", "standard", 7, "b", nil, SelectionCriteria{}, 0,
+		func(j *Job) { j.UploadID = "u" })
+	j2, _ := s.NewJob("s3://b/p2", "/out", "us-east-1", "standard", 7, "b", nil, SelectionCriteria{}, 0,
+		func(j *Job) { j.UploadID = "u" })
+	j3, _ := s.NewJob("s3://b/p3", "/out", "us-east-1", "standard", 7, "b", nil, SelectionCriteria{}, 0,
+		func(j *Job) { j.UploadID = "u" })
 
 	// Manually set timestamps to guarantee ordering.
 	now := time.Now()
@@ -107,7 +111,8 @@ func TestListSortedByCreatedAt(t *testing.T) {
 func TestDelete(t *testing.T) {
 	s := newTestStore(t)
 
-	job, _ := s.NewJob("s3://b/p", "/out", "us-east-1", "standard", 7, "b", nil, SelectionCriteria{}, 0)
+	job, _ := s.NewJob("s3://b/p", "/out", "us-east-1", "standard", 7, "b", nil, SelectionCriteria{}, 0,
+		func(j *Job) { j.UploadID = "u" })
 	err := s.Delete(job.ID)
 	require.NoError(t, err)
 
@@ -122,19 +127,22 @@ func TestCleanCompleted(t *testing.T) {
 	s := newTestStore(t)
 
 	// Old completed job.
-	old, _ := s.NewJob("s3://b/p", "/out", "us-east-1", "standard", 7, "b", nil, SelectionCriteria{}, 0)
+	old, _ := s.NewJob("s3://b/p", "/out", "us-east-1", "standard", 7, "b", nil, SelectionCriteria{}, 0,
+		func(j *Job) { j.UploadID = "u" })
 	old.Status = JobStatusComplete
 	old.CreatedAt = time.Now().Add(-25 * time.Hour)
 	_ = s.Save(old)
 
 	// Recent complete job.
-	recent, _ := s.NewJob("s3://b/p2", "/out", "us-east-1", "standard", 7, "b", nil, SelectionCriteria{}, 0)
+	recent, _ := s.NewJob("s3://b/p2", "/out", "us-east-1", "standard", 7, "b", nil, SelectionCriteria{}, 0,
+		func(j *Job) { j.UploadID = "u" })
 	recent.Status = JobStatusComplete
 	recent.CreatedAt = time.Now().Add(-1 * time.Hour)
 	_ = s.Save(recent)
 
 	// Pending job — should never be cleaned.
-	pending, _ := s.NewJob("s3://b/p3", "/out", "us-east-1", "standard", 7, "b", nil, SelectionCriteria{}, 0)
+	pending, _ := s.NewJob("s3://b/p3", "/out", "us-east-1", "standard", 7, "b", nil, SelectionCriteria{}, 0,
+		func(j *Job) { j.UploadID = "u" })
 	pending.Status = JobStatusPendingGlacier
 	pending.CreatedAt = time.Now().Add(-48 * time.Hour)
 	_ = s.Save(pending)
@@ -151,7 +159,7 @@ func TestSave_UpdatesStatus(t *testing.T) {
 	s := newTestStore(t)
 
 	job, _ := s.NewJob("s3://b/p", "/out", "us-east-1", "standard", 7, "b",
-		[]string{"chunk.tar.zst"}, SelectionCriteria{}, 0)
+		[]string{"chunk.tar.zst"}, SelectionCriteria{}, 0, func(j *Job) { j.UploadID = "u" })
 	assert.Equal(t, JobStatusPendingGlacier, job.Status)
 
 	now := time.Now()
@@ -212,7 +220,8 @@ func TestNewDefaultStore(t *testing.T) {
 // saved as given and later resolved against wherever `restore jobs download` ran.
 func TestNewJob_StoresAbsoluteOutputDir(t *testing.T) {
 	s := newTestStore(t)
-	job, err := s.NewJob("s3://b/uploads/u", "out/sub", "us-east-1", "bulk", 1, "b", nil, SelectionCriteria{FilePaths: []string{"f"}}, 0)
+	job, err := s.NewJob("s3://b/uploads/u", "out/sub", "us-east-1", "bulk", 1, "b", nil,
+		SelectionCriteria{FilePaths: []string{"f"}}, 0, func(j *Job) { j.UploadID = "u" })
 	require.NoError(t, err)
 	wd, err := os.Getwd()
 	require.NoError(t, err)
@@ -237,108 +246,4 @@ func TestDefaultStoreDir_XDGJoinsCargoship(t *testing.T) {
 	dir, err := DefaultStoreDir()
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(xdg, "cargoship", "restore-jobs"), dir)
-}
-
-// TestNewDefaultStore_MovesV046Jobs pins the other half of #1245: a job saved
-// by v0.46 under $XDG_DATA_HOME/restore-jobs must still be listed, loaded and
-// downloaded after the move, not stranded in the old directory. Files there
-// that aren't CargoShip restore jobs are left alone: the old directory is in
-// a shared XDG data directory, so its name alone proves nothing.
-func TestNewDefaultStore_MovesV046Jobs(t *testing.T) {
-	xdg := t.TempDir()
-	t.Setenv("XDG_DATA_HOME", xdg)
-
-	legacy, err := NewStore(filepath.Join(xdg, "restore-jobs"))
-	require.NoError(t, err)
-	old, err := legacy.NewJob("s3://b/p/uploads/u1", "/out", "us-east-1", "standard", 7, "b",
-		[]string{"p/uploads/u1/shard-0/chunk-0.tar.zst"}, SelectionCriteria{FilePaths: []string{"a.txt"}}, 0.01)
-	require.NoError(t, err)
-	require.NoError(t, legacy.Save(old))
-	foreign := filepath.Join(xdg, "restore-jobs", "not-ours.json")
-	require.NoError(t, os.WriteFile(foreign, []byte(`{"some":"other app"}`), 0o600))
-
-	store, err := NewDefaultStore()
-	require.NoError(t, err)
-	jobs, err := store.List()
-	require.NoError(t, err)
-	require.Len(t, jobs, 1, "the v0.46 job must be listed")
-	assert.Equal(t, old.ID, jobs[0].ID)
-	got, err := store.Load(old.ID)
-	require.NoError(t, err)
-	assert.Equal(t, old.S3URL, got.S3URL)
-	assert.Equal(t, old.ChunkKeys, got.ChunkKeys)
-
-	_, err = os.Stat(filepath.Join(xdg, "restore-jobs", old.ID+".json"))
-	assert.True(t, os.IsNotExist(err), "the job must be moved, not copied: %v", err)
-	_, err = os.Stat(foreign)
-	assert.NoError(t, err, "a file that isn't a restore job must be left where it is")
-
-	// Once moved, a second open finds the job once, not twice.
-	store, err = NewDefaultStore()
-	require.NoError(t, err)
-	jobs, err = store.List()
-	require.NoError(t, err)
-	assert.Len(t, jobs, 1)
-}
-
-// TestNewDefaultStore_IgnoresForeignLegacyPath: $XDG_DATA_HOME/restore-jobs
-// may be another program's. A file there, or a directory holding only files
-// that aren't restore jobs, must neither block the store nor be touched.
-func TestNewDefaultStore_IgnoresForeignLegacyPath(t *testing.T) {
-	t.Run("a file", func(t *testing.T) {
-		xdg := t.TempDir()
-		t.Setenv("XDG_DATA_HOME", xdg)
-		require.NoError(t, os.WriteFile(filepath.Join(xdg, "restore-jobs"), []byte("x"), 0o600))
-		store, err := NewDefaultStore()
-		require.NoError(t, err)
-		jobs, err := store.List()
-		require.NoError(t, err)
-		assert.Empty(t, jobs)
-	})
-	t.Run("other files", func(t *testing.T) {
-		xdg := t.TempDir()
-		t.Setenv("XDG_DATA_HOME", xdg)
-		legacy := filepath.Join(xdg, "restore-jobs")
-		require.NoError(t, os.MkdirAll(filepath.Join(legacy, "sub.json"), 0o700))
-		for name, body := range map[string]string{
-			"notes.txt":             "x",
-			"broken.json":           "{",
-			"other-id.json":         `{"id":"not-this-name","s3_url":"s3://b/uploads/u"}`,
-			"0123456789abcdef.json": `{"id":"0123456789abcdef","s3_url":"https://b/uploads/u"}`,
-		} {
-			require.NoError(t, os.WriteFile(filepath.Join(legacy, name), []byte(body), 0o600))
-		}
-		store, err := NewDefaultStore()
-		require.NoError(t, err)
-		jobs, err := store.List()
-		require.NoError(t, err)
-		assert.Empty(t, jobs)
-		left, err := os.ReadDir(legacy)
-		require.NoError(t, err)
-		assert.Len(t, left, 5, "nothing that isn't a restore job may be moved")
-	})
-}
-
-// TestNewDefaultStore_KeepsNewerJob: when a job ID is in both directories, the
-// one in the new store is kept and the old copy is left in place.
-func TestNewDefaultStore_KeepsNewerJob(t *testing.T) {
-	xdg := t.TempDir()
-	t.Setenv("XDG_DATA_HOME", xdg)
-	legacy, err := NewStore(filepath.Join(xdg, "restore-jobs"))
-	require.NoError(t, err)
-	current, err := NewStore(filepath.Join(xdg, "cargoship", "restore-jobs"))
-	require.NoError(t, err)
-	job, err := legacy.NewJob("s3://b/uploads/u1", "/out", "us-east-1", "standard", 7, "b", nil, SelectionCriteria{Hash: "h"}, 0)
-	require.NoError(t, err)
-	require.NoError(t, legacy.Save(job))
-	job.Status = JobStatusComplete
-	require.NoError(t, current.Save(job))
-
-	store, err := NewDefaultStore()
-	require.NoError(t, err)
-	got, err := store.Load(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, JobStatusComplete, got.Status)
-	_, err = os.Stat(filepath.Join(xdg, "restore-jobs", job.ID+".json"))
-	assert.NoError(t, err)
 }

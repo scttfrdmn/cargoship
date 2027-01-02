@@ -3,7 +3,6 @@ package pipeline
 import (
 	"context"
 	"errors"
-	"io"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -32,7 +31,7 @@ func TestApplyUploadSettings_TransferMode(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := PipelineConfig{S3Client: &s3.Client{}, S3Bucket: "b"}
-			ApplyUploadSettings(&cfg, &resume.UploadSettings{TransferMode: tc.mode}, io.Discard)
+			ApplyUploadSettings(&cfg, &resume.UploadSettings{TransferMode: tc.mode})
 			p, err := NewPipeline(&cfg)
 			require.NoError(t, err)
 			defer p.cancel()

@@ -5,6 +5,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -136,7 +137,7 @@ func TestUpload_InterruptKeepsResumeState(t *testing.T) {
 	writePrefixedFiles(t, src, "a", 200, 40*1024)
 	prefix := fmt.Sprintf("resume-interrupt-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 
 	newPipeline := func(client *s3.Client, resumeRun bool) *Pipeline {
 		t.Helper()
@@ -252,7 +253,7 @@ func TestUpload_FailedRunCleanupRemovesResumeState(t *testing.T) {
 	writePrefixedFiles(t, src, "a", 200, 40*1024)
 	prefix := fmt.Sprintf("resume-fail-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 	p, err := NewPipeline(&PipelineConfig{
 		ScannerWorkers: 2, ArchiverWorkers: 2, UploaderWorkers: 2,
 		S3Bucket: bucket, S3Prefix: prefix, S3Region: region,
@@ -317,7 +318,7 @@ func TestUpload_CompletedRunLeavesNoResumeState(t *testing.T) {
 	writePrefixedFiles(t, src, "a", 4, 40*1024)
 	prefix := fmt.Sprintf("resume-race-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 	p, err := NewPipeline(&PipelineConfig{
 		ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
 		S3Bucket: bucket, S3Prefix: prefix, S3Region: region,

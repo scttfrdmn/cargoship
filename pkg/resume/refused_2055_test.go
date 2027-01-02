@@ -2,6 +2,7 @@ package resume
 
 import (
 	"errors"
+	"io"
 	"testing"
 	"time"
 )
@@ -19,10 +20,11 @@ func TestMarkRefused(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			const id = "mark-refused-2055"
 			if err := SaveState(&UploadState{UploadID: id, StartTime: time.Now(), Bucket: "b", Prefix: "p", TotalFiles: 3,
-				Settings: &UploadSettings{Cycle: CycleGhostship, PreviousUploadID: "parent-2055"}}); err != nil {
+				Settings: &UploadSettings{Cycle: CycleGhostship, PreviousUploadID: "parent-2055",
+					TrackDeletes: new(true)}}); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = DeleteState(id) })
+			t.Cleanup(func() { _ = RemoveStateAsAsked(id, io.Discard) })
 			if err := MarkRefused(id, "parent-2055", tc.what, tc.checkErr); err != nil {
 				t.Fatalf("MarkRefused: %v", err)
 			}
@@ -51,7 +53,7 @@ func TestMarkRefused(t *testing.T) {
 // Enter. It isn't offered, as recent and as far along as it is.
 func TestShouldPromptForResume_NotForARefusedState(t *testing.T) {
 	st := &UploadState{UploadID: "prompt-2060", StartTime: time.Now().Add(-time.Hour), TotalFiles: 100,
-		CompletedFiles: 50, TotalBytes: 1 << 20, CompletedBytes: 1 << 19}
+		CompletedFiles: 50, TotalBytes: 1 << 20, CompletedBytes: 1 << 19, Settings: &UploadSettings{}}
 	if !ShouldPromptForResume(st) {
 		t.Fatal("the unmarked state isn't offered; the pin would prove nothing")
 	}

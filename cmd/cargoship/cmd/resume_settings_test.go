@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"encoding/json"
-	"io"
 	"reflect"
 	"testing"
 	"time"
@@ -34,7 +33,7 @@ func loadStateJSON(t *testing.T, body string) *resume.UploadState {
 // command's defaults.
 func TestNewResumePipelineConfig_OldStateKeepsUploadDefaults(t *testing.T) {
 	st := loadStateJSON(t, `{"upload_id":"20260101-old","source_dir":"/data","bucket":"b","prefix":"p","shard_count":8}`)
-	cfg := newResumePipelineConfig(st, &s3.Client{}, nil, io.Discard)
+	cfg := newResumePipelineConfig(st, &s3.Client{}, nil)
 	assert.True(t, cfg.FileChecksums, "per-file checksums are on by default for upload; a resume must keep them")
 
 	def, err := humanize.ParseBytes(NewUploadCmd().Flags().Lookup("frame-size").DefValue)
@@ -71,7 +70,7 @@ func TestNewResumePipelineConfig_RestoresSavedSettings(t *testing.T) {
     "tier": {"hot_days": 10, "cold_days": 60, "archive_days": 200, "max_tier": "GLACIER", "default_class": "STANDARD", "fallback_to_mtime": true}
   }
 }`)
-	cfg := newResumePipelineConfig(st, &s3.Client{}, nil, io.Discard)
+	cfg := newResumePipelineConfig(st, &s3.Client{}, nil)
 
 	assert.False(t, cfg.FileChecksums, "an explicit --no-file-checksums must survive resume")
 	assert.Equal(t, int64(4<<20), cfg.FrameSize)
@@ -145,7 +144,9 @@ func TestResume_RebuiltConfigEqualsOriginal(t *testing.T) {
 		SourcePath: "/data", FileChecksums: false, EnableDeduplication: true,
 		IncludeOnlyFiles: []string{"/data/a"}, ExcludePatterns: []string{"#recycle"},
 		SyncType: "incremental", PreviousUploadID: "20251231-prev", DeletedPaths: []string{"/data/gone"},
-		DatasetID: "20251201-root", VersionOrdinal: 3, ProjectID: "proj", Tags: map[string]string{"k": "v"}, Replaces: "20251230-head",
+		SyncCycle:    resume.CycleSync, // #3170: only a cycle records deletions, and it records itself
+		TrackDeletes: new(true),        // #3170: and every cycle whether it tracks deletes
+		DatasetID:    "20251201-root", VersionOrdinal: 3, ProjectID: "proj", Tags: map[string]string{"k": "v"}, Replaces: "20251230-head",
 		TierChunkingStrategy: "tier-aware", TagChunks: true, AllowMixedRoots: new(true), // #1827
 		AllowEmptySource: true, MaxDeletePercent: 70, // #1959 review round 2
 		// #2202: the partial manifest doesn't carry them, as notResumed said;
@@ -163,7 +164,7 @@ func TestResume_RebuiltConfigEqualsOriginal(t *testing.T) {
 	require.NoError(t, resume.SaveState(pipeline.NewUploadState(orig)))
 	st, err := resume.LoadState(orig.UploadID)
 	require.NoError(t, err)
-	got := newResumePipelineConfig(st, &s3.Client{}, nil, io.Discard)
+	got := newResumePipelineConfig(st, &s3.Client{}, nil)
 	// #1835 review: the rebuilt selector applies the access times the first
 	// run recorded only to a file not modified since that run started, which
 	// the first run's own selector has no need of.

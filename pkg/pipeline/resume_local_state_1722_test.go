@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,8 +20,8 @@ import (
 // prompt's <1% rule would read less progress than the upload has.
 func TestSaveLocalState_NeverCountsLess(t *testing.T) {
 	id := fmt.Sprintf("u-1722-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
-	st := &resume.UploadState{UploadID: id, StartTime: time.Now(),
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
+	st := &resume.UploadState{UploadID: id, StartTime: time.Now(), Settings: &resume.UploadSettings{},
 		TotalFiles: 240, TotalBytes: 240 << 20, CompletedFiles: 100, CompletedBytes: 100 << 20}
 	p := &Pipeline{config: &PipelineConfig{}, uploadState: st,
 		progress: &ProgressTracker{progress: Progress{TotalFiles: 10, TotalBytes: 10 << 20, StoredFiles: 25, StoredBytes: 25 << 20}}}
@@ -50,7 +51,7 @@ func TestLocalUploadState(t *testing.T) {
 	saveState := func(t *testing.T, bucket string) string {
 		t.Helper()
 		id := fmt.Sprintf("u-1722-%d", time.Now().UnixNano())
-		t.Cleanup(func() { _ = resume.DeleteState(id) })
+		t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 		require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: start, SourceDir: src,
 			Bucket: bucket, Prefix: "p", CompletedFiles: 7, Settings: &resume.UploadSettings{TagChunks: true}}))
 		return id
@@ -98,7 +99,7 @@ func TestLocalUploadState(t *testing.T) {
 
 	// #1957 review round 3: a continued state that records no project takes
 	// the run's, with its tags, which the resume gates and records under. One
-	// that records a project keeps it, and one with no settings gets none.
+	// that records a project keeps it.
 	t.Run("the run's project, in a continued state that records none", func(t *testing.T) {
 		id := saveState(t, "b")
 		cfg := config(id, true)
@@ -111,7 +112,7 @@ func TestLocalUploadState(t *testing.T) {
 	})
 	t.Run("a continued state's own project", func(t *testing.T) {
 		id := fmt.Sprintf("u-1722-%d", time.Now().UnixNano())
-		t.Cleanup(func() { _ = resume.DeleteState(id) })
+		t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 		require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: start, SourceDir: src,
 			Bucket: "b", Prefix: "p", Settings: &resume.UploadSettings{ProjectID: "p1", Tags: map[string]string{"env": "y"}}}))
 		cfg := config(id, true)
@@ -119,16 +120,6 @@ func TestLocalUploadState(t *testing.T) {
 		st, _ := localUploadState(cfg)
 		assert.Equal(t, "p1", st.Settings.ProjectID)
 		assert.Equal(t, map[string]string{"env": "y"}, st.Settings.Tags)
-	})
-	t.Run("a continued state with no settings", func(t *testing.T) {
-		id := fmt.Sprintf("u-1722-%d", time.Now().UnixNano())
-		t.Cleanup(func() { _ = resume.DeleteState(id) })
-		require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: start, SourceDir: src,
-			Bucket: "b", Prefix: "p"}))
-		cfg := config(id, true)
-		cfg.ProjectID = "q"
-		st, _ := localUploadState(cfg)
-		assert.Nil(t, st.Settings, "a state saved before #1011 records none")
 	})
 }
 
@@ -157,19 +148,10 @@ func TestInterruptedMessage(t *testing.T) {
 
 // TestRecordTransferMode_LeavesAnOldStatesSettingsUnrecorded pins the merge of
 // #1722 with #1628's review (TestUploadResume_AutoTierAfterAResumeOfAnOldState).
-// A resumed run continues the state its upload saved, and one saved before
-// #1011 recorded no settings. Recording the transfer mode made them
-// Settings{TransferMode: "chunked"}: settings recorded as their zero values,
-// so a resume read the upload as started without --auto-tier, and refused one
-// with it, and took no exclude patterns, compression level or the like. They
-// stay unrecorded; a resume of such a state takes the mode from what its
-// partial manifest stored (#1338). A state that records settings records the
-// mode.
-func TestRecordTransferMode_LeavesAnOldStatesSettingsUnrecorded(t *testing.T) {
-	old := &resume.UploadState{UploadID: "u"}
-	(&Pipeline{uploadState: old}).recordTransferMode(false)
-	assert.Nil(t, old.Settings, "no settings recorded, not zero ones")
-
+// TestRecordTransferMode_RecordsTheMode pins #1282: a state records the
+// transfer mode with the settings it records. #3170: every state records its
+// settings; one saved before #1011 recorded none, and got no mode.
+func TestRecordTransferMode_RecordsTheMode(t *testing.T) {
 	recorded := &resume.UploadState{UploadID: "u", Settings: &resume.UploadSettings{CompressionLevel: 3}}
 	(&Pipeline{uploadState: recorded}).recordTransferMode(true)
 	require.NotNil(t, recorded.Settings)
@@ -189,7 +171,7 @@ func TestRecordTransferMode_LeavesAnOldStatesSettingsUnrecorded(t *testing.T) {
 // run's for the files it has.
 func TestSaveLocalState_KeepsTheContinuedStatesAccessRecords(t *testing.T) {
 	id := fmt.Sprintf("u-1729-f1-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 	st := &resume.UploadState{UploadID: id, StartTime: time.Now(), Settings: &resume.UploadSettings{
 		Tier: &resume.TierSettings{HotDays: 30, AccessRecords: map[string]string{"a": "a-recorded", "b": "b-recorded"}}}}
 	p := &Pipeline{config: &PipelineConfig{}, uploadState: st, progress: &ProgressTracker{},

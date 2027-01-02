@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -31,7 +32,7 @@ func TestResumeClean_AnUploadIDWhoseStateDoesNotParse(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			const id = "20261213-2211000000000001"
 			require.NoError(t, os.WriteFile(filepath.Join(dir, id+resume.StateFileExtension), []byte(tc.body), 0o600))
-			t.Cleanup(func() { _ = resume.DeleteState(id) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 			mine := skippedOf(t, id)
 			require.Len(t, mine, 1)
 			assert.Contains(t, mine[0].String(), "; `cargoship resume clean "+id+"` removes it",

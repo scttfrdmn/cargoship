@@ -292,7 +292,7 @@ func TestSaveLocalState_RecordsAccessTimes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &PipelineConfig{UploadID: fmt.Sprintf("u1825-%d", time.Now().UnixNano()),
 				S3Bucket: "b", SourcePath: t.TempDir(), TierSelector: tc.tier}
-			t.Cleanup(func() { _ = resume.DeleteState(cfg.UploadID) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(cfg.UploadID, io.Discard) })
 			p := &Pipeline{config: cfg, uploadState: NewUploadState(cfg), progress: &ProgressTracker{}}
 			p.recordAccessTime("a.txt", time.Unix(1_700_000_000, 0), a)
 			p.recordAccessTime("d/b.txt", time.Unix(1_600_000_000, 0), b)
@@ -309,7 +309,7 @@ func TestSaveLocalState_RecordsAccessTimes(t *testing.T) {
 			assert.Equal(t, tc.want, st.Settings.Tier.AccessRecords)
 
 			got := &PipelineConfig{}
-			ApplyUploadSettings(got, st.Settings, io.Discard)
+			ApplyUploadSettings(got, st.Settings)
 			require.NotNil(t, got.TierSelector)
 			KeepRecordedAccesses(got.TierSelector, st)
 			assert.Equal(t, RecordedAccessesFrom(tc.want), got.TierSelector.RecordedAccessTimes,
@@ -364,7 +364,7 @@ func TestKeepRecordedAccesses(t *testing.T) {
 	// ApplyUploadSettings restores the thresholds, not the records: a resume
 	// that called it alone tiers no file by a record.
 	cfg := &PipelineConfig{}
-	ApplyUploadSettings(cfg, &resume.UploadSettings{Tier: &resume.TierSettings{HotDays: 30, AccessRecords: records}}, io.Discard)
+	ApplyUploadSettings(cfg, &resume.UploadSettings{Tier: &resume.TierSettings{HotDays: 30, AccessRecords: records}})
 	require.NotNil(t, cfg.TierSelector)
 	assert.Nil(t, cfg.TierSelector.RecordedAccessTimes)
 }

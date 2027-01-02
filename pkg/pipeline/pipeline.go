@@ -25,6 +25,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
+	"github.com/scttfrdmn/cargoship/internal/keep"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
@@ -304,6 +305,17 @@ func refuseConfig(config *PipelineConfig) error {
 		return fmt.Errorf("file splitting isn't supported: ChunkingConfig.EnableFileSplitting is set, and an " +
 			"upload stores each file whole, in one chunk (#1628)")
 	}
+	// #3170 review, round 3: nor one whose resume state, the one it saves
+	// (NewUploadState), no read takes (resume.Unreadable): a version that
+	// builds on another and names neither its cycle nor whether it allows
+	// mixed roots, say. No command gives such a config (upload.go, sync.go);
+	// a run of one saved a state that every removal of it then kept, as a
+	// completed upload's.
+	if config.EnableLocalState && config.UseRealS3 {
+		if err := resume.Unreadable(NewUploadState(config)); err != nil {
+			return fmt.Errorf("refusing the run: %w", err)
+		}
+	}
 	return refusedLocalState(config)
 }
 
@@ -313,15 +325,51 @@ func refuseConfig(config *PipelineConfig) error {
 // this run saved over it, as a fresh start under the upload's ID or
 // localUploadState saves over one it can't read, would lose what that
 // release resumes the upload from. The run keeps a local state whenever it
-// stores to S3.
+// stores to S3. #3170: and of one that lacks a field every state records
+// (resume.ErrIncomplete), which `cargoship resume clean <id>` removes: a new
+// state saved over it is written over a file the refusal names. #3170
+// review, round 3: and of any other a read refuses but none there
+// (keep.MustKeep), one that doesn't decode or can't be read, as a save
+// keeps each (resume.SaveState).
+//
+// #3170 review, round 4, rule D: a resume state is a record of
+// keep.KindState, so a run never goes on to a save that will be refused. It
+// checked only in ResumeMode, the state under the resume ID; a run saves
+// its state under config.UploadID whenever it stores to S3, and a config
+// that sets that ID, or a resume ID, outside ResumeMode went on to store
+// chunks whose progress no save could record. No command gives one (each
+// resume is in ResumeMode, and `upload --resume` refuses a state it can't
+// read first); a library caller may. So each ID the run may save a state
+// under, or read one by, is checked, in every mode, before it stores
+// anything; a new upload's ID, made after this check, has no state.
 func refusedLocalState(config *PipelineConfig) error {
-	if !config.UseRealS3 || !config.ResumeMode || config.ResumeUploadID == "" {
+	if !config.UseRealS3 {
 		return nil
 	}
-	if _, err := resume.LoadState(config.ResumeUploadID); floor.Refused(err) {
-		return fmt.Errorf("refusing to resume upload %s: %w", config.ResumeUploadID, err)
+	// With no state directory, no state is read or saved: the lock of the
+	// upload's runs refuses the run, and names the fix (#3155).
+	if _, err := resume.GetStateDir(); err != nil {
+		return nil
+	}
+	for _, id := range slices.Compact([]string{config.ResumeUploadID, config.UploadID}) {
+		if id == "" {
+			continue
+		}
+		if _, err := resume.LoadState(id); keep.MustKeep(err) {
+			return fmt.Errorf("refusing to %s upload %s: %w", stateRun(config, id), id, resume.KeptState(id,
+				"written over", err))
+		}
 	}
 	return nil
+}
+
+// stateRun is what config's run does under upload id, which refusedLocalState
+// names: "resume" the upload it resumes, "run" any other.
+func stateRun(config *PipelineConfig, id string) string {
+	if config.ResumeMode && id == config.ResumeUploadID {
+		return "resume"
+	}
+	return "run"
 }
 
 // localUploadState returns the local resume state this run saves (#119). A
@@ -360,7 +408,7 @@ func localUploadState(config *PipelineConfig) (*resume.UploadState, string) {
 		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  The local resume state of upload %s records another source or destination, so "+
 			"this run saves a new one\n", config.ResumeUploadID)
 	case resume.StateExists(config.ResumeUploadID):
-		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Can't read the local resume state of upload %s (%v), so this run saves a new one\n",
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Can't read the local resume state of upload %s (%v), so this run starts a new one\n",
 			config.ResumeUploadID, err)
 	}
 	return NewUploadState(config), cycle
@@ -370,8 +418,7 @@ func localUploadState(config *PipelineConfig) (*resume.UploadState, string) {
 // a resumed run continues, when st records none (#1957 review round 3). A
 // resume of such a state gates and records the upload under the run's
 // --project (the CLI's resumeProject), but the state it saved still recorded
-// none, so the next resume took its own --project, or none. A state with no
-// settings, one saved before #1011, records none.
+// none, so the next resume took its own --project, or none.
 func keepRunProject(st *resume.UploadState, config *PipelineConfig) {
 	if st.Settings == nil || st.Settings.ProjectID != "" || config.ProjectID == "" {
 		return
@@ -2083,14 +2130,10 @@ func (p *Pipeline) keepResumeState(ctx context.Context, allStored bool) {
 
 // recordTransferMode notes in the local resume state whether this upload stores
 // its files directly or in chunks (#1282). The first save happens once the
-// first chunk or file is stored, after this.
-//
-// A state with no settings is one saved before #1011 recorded them, which a
-// resumed run continues (#1722). It records none: settings holding only the
-// mode read as settings recorded with their zero values, so a resume of the
-// upload took it as started without --auto-tier, and refused one with it. A
-// resume of such a state takes the mode from what its partial manifest stored
-// (keepStoredTransferMode, #1338).
+// first chunk or file is stored, after this. #3170: every state records
+// its settings (NewUploadState), a continued one included (resume.LoadState
+// refuses one without them); one saved before #1011 recorded none, and got
+// no mode.
 func (p *Pipeline) recordTransferMode(direct bool) {
 	if p.uploadState == nil {
 		return
@@ -2619,13 +2662,25 @@ func (p *Pipeline) deleteLocalState() {
 		return
 	}
 
-	if err := resume.DeleteState(uploadID); err != nil {
+	// #3170 review, round 6: what the removal says, in the cycle's notes for a
+	// cycle's run (StateNotes). Round 7: by kind, and its own warnings are
+	// of the warning kind, in the CLI's warning form (#1936).
+	say := p.config.StateNotes
+	if say.Replaced == nil {
+		say.Replaced = termsafe.Stderr()
+	}
+	if say.Warnings == nil {
+		say.Warnings = termsafe.Stderr()
+	}
+	if err := resume.DeleteStateNoting(uploadID, say); err != nil {
 		// Log but don't fail - state cleanup is not critical. #1438: mark it
 		// completed, so nothing offers to resume it and `resume clean
 		// --completed` removes it.
-		_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: Failed to delete local state for %s: %v\n", uploadID, err)
+		_, _ = fmt.Fprintf(say.Warnings, "⚠️  Warning: the local resume state of upload %s couldn't be removed: %s\n",
+			uploadID, termsafe.Line(err.Error()))
 		if merr := resume.MarkCompleted(uploadID); merr != nil {
-			_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: Failed to mark local state for %s completed: %v\n", uploadID, merr)
+			_, _ = fmt.Fprintf(say.Warnings, "⚠️  Warning: the local resume state of upload %s couldn't be marked "+
+				"completed either: %s\n", uploadID, termsafe.Line(merr.Error()))
 		}
 	}
 }

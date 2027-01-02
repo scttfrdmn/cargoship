@@ -209,7 +209,7 @@ func TestResumes_DontRecordAnUploadThisMachineHasNoStateOf(t *testing.T) {
 		func(t *testing.T, e *uploadEmulator, src, prefix string) (string, error) {
 			return e.createUpload(t, src, "--prefix", prefix, "--project", "p")
 		})
-	require.NoError(t, resume.DeleteState(id))
+	require.NoError(t, resume.DeleteStateNoting(id, resume.NotesTo(io.Discard)))
 
 	out, err := e.createUpload(t, src, "--prefix", prefix, "--project", "p", "--resume", "--upload-id", id)
 	require.NoError(t, err, out)

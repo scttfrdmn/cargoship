@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/floor/floortest"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
@@ -100,36 +102,51 @@ func TestResumes_TheDeletionsWorkedOutAgainAreRecorded(t *testing.T) {
 	}
 }
 
-// TestResumes_AStateFromBeforeKeepsItsDeletions pins tracksDeletes' rule
-// (#1959 review rounds 2 and 3). A state saved before v0.52.0 records no
-// TrackDeletes, and no cycle. One that records deletions is a sync's that
-// tracks them, and a resume works them out again as for one that says so.
-// Taken as a sync's that doesn't, it worked out none, and since the
-// deletions worked out again replace the partial manifest's, a restore
-// brought the deleted file back.
-func TestResumes_AStateFromBeforeKeepsItsDeletions(t *testing.T) {
+// TestResumes_ACycleStateWithoutTrackDeletesIsRefused pins #3170 review,
+// finding 3. A cycle's state records whether it tracks deletes
+// (settings.track_deletes). One that doesn't, as a release before v0.52.0
+// saved it, was taken for a sync's that tracks them when it recorded
+// deletions, and read as one that doesn't otherwise, so a resumed
+// --track-deletes cycle recorded none. It is refused, naming its file and
+// the key, with the way on once; nothing is stored, and the state is kept.
+func TestResumes_ACycleStateWithoutTrackDeletesIsRefused(t *testing.T) {
 	const name = "f2500.dat" // unchanged since the first version
 	for _, rc := range replanResumes {
 		t.Run(rc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
-			prefix := fmt.Sprintf("resume-legacy-1959-%d", time.Now().UnixNano())
-			src, id, _ := interruptedTrackedSync(t, e, prefix, name, func(cfg *pipeline.PipelineConfig) {
-				cfg.TrackDeletes, cfg.SyncCycle = nil, ""
-			})
-			st, err := resume.LoadState(id)
+			prefix := fmt.Sprintf("resume-untracked-1959-%d", time.Now().UnixNano())
+			src, id, _ := interruptedTrackedSync(t, e, prefix, name, nil)
+			// The cycle's state, as the sync saved it, without the key: no
+			// writer saves one so (sync.go records it on every cycle).
+			dir, err := resume.GetStateDir()
 			require.NoError(t, err)
-			require.Nil(t, st.Settings.TrackDeletes, "a state saved before v0.52.0")
-			require.Len(t, st.Settings.DeletedPaths, 1)
+			path := filepath.Join(dir, id+resume.StateFileExtension)
+			data, err := os.ReadFile(path) // #nosec G304 -- the test's own state file
+			require.NoError(t, err)
+			var fields map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(data, &fields))
+			var settings map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(fields["settings"], &settings))
+			require.Contains(t, settings, "track_deletes", "the cycle records it")
+			delete(settings, "track_deletes")
+			fields["settings"], err = json.Marshal(settings)
+			require.NoError(t, err)
+			data, err = json.Marshal(fields)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(path, data, 0o600))
+			_, err = resume.LoadState(id)
+			require.ErrorIs(t, err, resume.ErrIncomplete)
+			before := e.keys(t, prefix+"/uploads/"+id)
 
 			out, err := rc.resume(t, e, src, prefix, id)
-			require.NoError(t, err, out)
-			m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
-			require.NoError(t, err)
-			assert.Equal(t, st.Settings.DeletedPaths, m.DeletedPaths, "the deletion is kept")
-			got := restoredTree(t, e, prefix, id)
-			_, has := got[name]
-			assert.False(t, has, "the deleted file doesn't restore")
-			assert.Equal(t, snapshotTree(t, src), got, "a restore is the source as it is")
+			require.Error(t, err, out)
+			assert.ErrorIs(t, err, resume.ErrIncomplete)
+			assert.ErrorContains(t, err, "records settings.cycle and no settings.track_deletes")
+			floortest.AssertEachWayOnOnce(t, err.Error(), "`cargoship resume clean "+id+"` removes it")
+			assert.ElementsMatch(t, before, e.keys(t, prefix+"/uploads/"+id), "nothing is stored or deleted")
+			after, rerr := os.ReadFile(path) // #nosec G304 -- the test's own state file
+			require.NoError(t, rerr, "the state is kept")
+			assert.Equal(t, string(data), string(after), "as it was")
 		})
 	}
 }
@@ -201,10 +218,9 @@ func loseOverTheCap(t *testing.T, src string) {
 // Round 3: the refusal says to run the resume again once the source is
 // right, and, if the deletions are real, to clear the upload away, its
 // stored objects with `cargoship delete` too, and run the sync again with a
-// higher cap.
-//
-// Approval nit: a state saved before v0.52.0 records no cap, so the default
-// applies, and the refusal says so: the sync may have run with another cap.
+// higher cap. #3170 review, finding 3: every cycle's state records its cap;
+// one saved before v0.52.0, which recorded none, got the default, and the
+// refusal said so.
 func TestResumes_DeletionsOverTheCapAreRefused(t *testing.T) {
 	againBy := map[string]func(id string) string{
 		"cargoship resume":       func(id string) string { return "`cargoship resume " + id + "`" },
@@ -218,10 +234,6 @@ func TestResumes_DeletionsOverTheCapAreRefused(t *testing.T) {
 			rerun      string // the run it says to run again with a higher cap
 		}{
 			{"the default cap", "", nil, "(54%, over the 50% cap the sync ran with)", "over the default", "`cargoship sync`"},
-			{"a state saved before v0.52.0", "f2500.dat", func(cfg *pipeline.PipelineConfig) {
-				cfg.TrackDeletes, cfg.SyncCycle = nil, ""
-			}, "(54%, over the default 50% cap; a resume state saved before v0.52.0 doesn't record the cap the sync " +
-				"ran with)", "over the 50% cap the sync ran with", "`cargoship sync` or a `cargoship ghostship run` cycle"},
 		} {
 			t.Run(rc.name+", "+sc.name, func(t *testing.T) {
 				require.Contains(t, againBy, rc.name)
@@ -230,10 +242,6 @@ func TestResumes_DeletionsOverTheCapAreRefused(t *testing.T) {
 				src, id, _ := interruptedTrackedSync(t, e, prefix, sc.gone, sc.set)
 				st, err := resume.LoadState(id)
 				require.NoError(t, err)
-				if sc.set != nil {
-					require.Nil(t, st.Settings.TrackDeletes, "a state saved before v0.52.0")
-					require.Zero(t, st.Settings.MaxDeletePercent, "which records no cap")
-				}
 				before := e.keys(t, prefix+"/uploads/"+id)
 				loseOverTheCap(t, src)
 

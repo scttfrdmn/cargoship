@@ -1,0 +1,7 @@
+# The keys every *resume.ParentSnapshot records (jsonkeys.Required), pinned to resume.SnapshotSchema (#3170).
+# A change to them comes with a step of resume.SnapshotSchema: see the jsonkeys package doc.
+schema 1
+format_floor
+objects
+upload_id
+

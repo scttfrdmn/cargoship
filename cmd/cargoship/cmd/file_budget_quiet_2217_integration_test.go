@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -57,7 +58,7 @@ func TestBudgetCheckedCommands_RefuseConfigBudgetsBeforeAnyOutput(t *testing.T) 
 				StorageClass: "STANDARD", TotalFiles: 2, TotalBytes: 52, CompletedFiles: 1, CompletedBytes: 33,
 				Settings: &resume.UploadSettings{FileChecksums: true, TransferMode: resume.TransferModeDirect},
 			}))
-			t.Cleanup(func() { _ = resume.DeleteState(id) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 			return []string{"resume", id}
 		}},
 		{"create upload", func(_ *testing.T, prefix string) []string {

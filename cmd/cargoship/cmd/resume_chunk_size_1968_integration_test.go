@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -75,7 +76,7 @@ func (e *uploadEmulator) stoppedCreateUpload(t *testing.T, src, prefix string, a
 	_, stored := splitKeys(e.keys(t, prefix))
 	require.Len(t, stored, 1, "the run stored one chunk: %s", out)
 	id := strings.Split(strings.TrimPrefix(stored[0], prefix+"/uploads/"), "/")[0]
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 	return id, stored
 }
 
@@ -134,7 +135,6 @@ func TestResumes_KeepTheFixedChunkSize(t *testing.T) {
 			id, stored := e.stoppedCreateUpload(t, src, prefix, "--chunk-size-mb", fmt.Sprint(fixedChunkMB))
 			st, err := resume.LoadState(id)
 			require.NoError(t, err)
-			require.True(t, st.ChunkSizeFixed)
 			require.Equal(t, fixedChunkMB, st.ChunkSizeMB)
 
 			written := chunkWrites(t)
@@ -175,7 +175,7 @@ func TestResumes_KeepTheFixedChunkSize(t *testing.T) {
 		prefix := fmt.Sprintf("resume-chunk-size-1968-partial-%d", time.Now().UnixNano())
 		src := chunkSizeSource(t)
 		id, stored := e.stoppedCreateUpload(t, src, prefix, "--chunk-size-mb", fmt.Sprint(fixedChunkMB))
-		require.NoError(t, resume.DeleteState(id))
+		require.NoError(t, resume.DeleteStateNoting(id, resume.NotesTo(io.Discard)))
 
 		written := chunkWrites(t)
 		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id,
@@ -200,7 +200,7 @@ func TestResumes_KeepTheFixedChunkSize(t *testing.T) {
 		prefix := fmt.Sprintf("resume-chunk-size-1968-partial-warn-%d", time.Now().UnixNano())
 		src := chunkSizeSource(t)
 		id, _ := e.stoppedCreateUpload(t, src, prefix, "--chunk-size-mb", fmt.Sprint(fixedChunkMB))
-		require.NoError(t, resume.DeleteState(id))
+		require.NoError(t, resume.DeleteStateNoting(id, resume.NotesTo(io.Discard)))
 
 		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
 		require.NoError(t, err, out)
@@ -235,7 +235,7 @@ func TestResumes_KeepTheFixedChunkSize(t *testing.T) {
 		id, _ := e.stoppedCreateUpload(t, src, prefix, "--shards", "2")
 		st, err := resume.LoadState(id)
 		require.NoError(t, err)
-		require.False(t, st.ChunkSizeFixed)
+		require.Zero(t, st.ChunkSizeMB)
 		before := e.keys(t, prefix)
 		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id,
 			"--chunk-size-mb", fmt.Sprint(fixedChunkMB))

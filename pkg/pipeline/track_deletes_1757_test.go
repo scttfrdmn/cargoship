@@ -1,7 +1,6 @@
 package pipeline
 
 import (
-	"io"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -17,7 +16,7 @@ func TestUploadSettings_TrackDeletes(t *testing.T) {
 		st := NewUploadState(orig)
 		require.NotNil(t, st.Settings.TrackDeletes)
 		got := &PipelineConfig{}
-		ApplyUploadSettings(got, st.Settings, io.Discard)
+		ApplyUploadSettings(got, st.Settings)
 		require.NotNil(t, got.TrackDeletes, "track_deletes %v survives a resume", track)
 		assert.Equal(t, track, *got.TrackDeletes)
 		*got.TrackDeletes = !track
@@ -26,6 +25,6 @@ func TestUploadSettings_TrackDeletes(t *testing.T) {
 	st := NewUploadState(&PipelineConfig{UploadID: "u"})
 	assert.Nil(t, st.Settings.TrackDeletes, "an upload isn't a sync")
 	got := &PipelineConfig{}
-	ApplyUploadSettings(got, st.Settings, io.Discard)
+	ApplyUploadSettings(got, st.Settings)
 	assert.Nil(t, got.TrackDeletes)
 }

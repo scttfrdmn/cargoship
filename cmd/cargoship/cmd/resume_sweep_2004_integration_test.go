@@ -615,7 +615,7 @@ func TestCreateUploadResume_ACompletedUploadsPartialManifestIsNoResume(t *testin
 			e := newUploadEmulator(t)
 			prefix := fmt.Sprintf("create-completed-partial-2004-%d-%d", i, time.Now().UnixNano())
 			src, id := completedWithLeftState(t, e, prefix)
-			require.NoError(t, resume.DeleteState(id), "as on another host: a cycle ran in its container")
+			require.NoError(t, resume.DeleteStateNoting(id, resume.NotesTo(io.Discard)), "as on another host: a cycle ran in its container")
 			// The partial a cycle's resume leaves records what its final
 			// manifest does.
 			ctx := context.Background()

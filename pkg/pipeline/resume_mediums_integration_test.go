@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -128,7 +129,7 @@ func TestResume_KeepsTheUploadsShardCount(t *testing.T) {
 	writePrefixedFiles(t, src, "a", 200, 40*1024)
 	prefix := fmt.Sprintf("resume-shards-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 
 	// Started with --shard-count 1 and resumed without it, so the resuming run
 	// picks its own count. With one shard, every new chunk numbered above the
@@ -202,7 +203,7 @@ func TestUpload_SignalDuringFinalManifestIsAnInterrupt(t *testing.T) {
 	writePrefixedFiles(t, src, "a", 20, 40*1024)
 	prefix := fmt.Sprintf("signal-manifest-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 
 	p, err := NewPipeline(e.pipelineConfig(e.client(rt), src, prefix, uploadID, 4))
 	require.NoError(t, err)
@@ -251,7 +252,7 @@ func TestUpload_SignalAfterFinalManifestStoredCompletes(t *testing.T) {
 	writePrefixedFiles(t, src, "a", 20, 40*1024)
 	prefix := fmt.Sprintf("signal-stored-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 
 	p, err := NewPipeline(e.pipelineConfig(e.client(rt), src, prefix, uploadID, 4))
 	require.NoError(t, err)
@@ -279,9 +280,10 @@ func TestResume_NoSavedProgressRemovesTheState(t *testing.T) {
 	writePrefixedFiles(t, src, "a", 5, 40*1024)
 	prefix := fmt.Sprintf("resume-empty-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 	require.NoError(t, resume.SaveState(&resume.UploadState{
 		UploadID: uploadID, StartTime: time.Now(), SourceDir: src, Bucket: e.bucket, Prefix: prefix,
+		Settings: &resume.UploadSettings{},
 	}))
 
 	cfg := e.pipelineConfig(e.plain, src, prefix, uploadID, 4)

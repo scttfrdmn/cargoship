@@ -661,11 +661,11 @@ whole upload:
   leaves in one line, `⚠️  This writer's role can't delete, by design, what
   upload <upload-id> leaves under …`, and the budget records the objects
   ([Ghost Ship](/enterprise/ghost-ship#lifecycle-hygiene-the-agent-never-cleans-up)).
-  A cycle's state saved before v0.52.0 doesn't record that it is a cycle's,
-  so its resume sweeps as an upload's does. The writer's role refuses each
-  delete, and the resume warns of each object it leaves and counts it. The
-  role can't list the open multipart uploads either, so they are neither
-  named nor counted; the bucket's lifecycle rule aborts them.
+  Every cycle's state records that it is a cycle's, and which: since v0.58.0
+  a state that records a version it builds on, or files deleted since it,
+  and neither a cycle nor the upload's `--allow-mixed-roots` is refused
+  ([below](#a-state-that-can-t-be-used)), and no longer resumed as an
+  upload's ([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)).
 
 A resume that completes stores what an uninterrupted run of the source as it is
 then would store. A stored chunk whose files changed is uploaded again. Since
@@ -884,6 +884,67 @@ may have stored`. Since v0.58.0 the cleanup deletes nothing when a final
 manifest of the upload is stored, or when S3 won't say whether one is (see
 [One run of an upload at a time](#one-run-of-an-upload-at-a-time)).
 :::
+
+### A state that can't be used
+
+Since v0.58.0 a resume state has one schema, the one v0.58.0 saves, and a
+field every state records is required
+([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)). A state that
+lacks one isn't read as an older release's: it is refused. That is a state
+that records:
+
+- no key that every state records, at any depth: one whose field has no
+  `omitempty` in the state's JSON, such as `encrypt_manifest`,
+  `settings.file_checksums`, `settings.frame_size` or a shard's `shard_id`.
+  Read as `false` or `0`, a missing `encrypt_manifest` resumed an
+  `--encrypt-manifest` upload with a plaintext manifest;
+- no `settings`;
+- a `settings.cycle` other than `sync` or `ghostship`;
+- files deleted since the version it builds on (`settings.deleted_paths`),
+  and no `settings.cycle`: only a sync or an agent's cycle records them;
+- a `settings.cycle` and no `settings.track_deletes`, which every cycle
+  records: a resume took such a state for one that tracks deletes when it
+  recorded a deletion, and for one that doesn't otherwise;
+- a version it builds on (`settings.previous_upload_id`), and neither
+  `settings.cycle` nor `settings.allow_mixed_roots`, which
+  `upload --incremental` records;
+- a `settings.frame_size` other than `0` below 64 KiB.
+
+CargoShip saves none of these, so such a state was damaged or edited by
+hand. `cargoship resume <upload-id>`, `upload --resume` and `create upload
+--resume` of its upload exit `1`, and so do `resume list` and the `resume
+clean` forms without an ID, once they have listed or cleaned the rest. Each
+names the state file and the field, and the way on, once:
+
+```text
+the resume state of upload <upload-id> can't be used: its file, ~/.cargoship/state/<upload-id>.json, records a settings.frame_size of 16 bytes, which is neither 0 nor at least 64 KiB; `cargoship resume clean <upload-id>` removes it
+```
+
+A run that only looks for a state to resume, such as `upload` without
+`--resume`, warns of it and passes over it. Nothing deletes or writes over
+the file: since v0.58.0 each save of a state, and each removal of one,
+reads it first, and keeps one a read refuses for any reason but that it
+isn't there, one that isn't JSON or can't be read included, as it is
+([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)). A resume
+whose state becomes so before its first save is refused, and a ghostship agent
+keeps such a state of a failed cycle, and says so.
+`cargoship resume clean <upload-id>` removes it, with its parent
+snapshot; what the upload stored stays in S3 until you
+[delete it](#deleting-an-interrupted-upload).
+
+A parent snapshot that lacks a key every snapshot records, or that holds a
+final manifest it records no ETag of and nothing else of, isn't refused:
+`resume clean` would remove the upload's progress with it. The resume warns,
+naming its file and what it lacks, and takes the snapshot anew, as it does
+for one it can't read ([below](#what-a-resume-keeps)), so it can't see a
+rewrite of the version it builds on made before then. A parent snapshot is a
+cache of the version's listing, so the new snapshot replaces the file, and
+the resume says so once, naming it. So does one that isn't JSON. One the
+file system won't read is kept: the new snapshot isn't saved over it, and
+the upload's state is kept with it when it would be removed, until you
+remove the file the warning names, or run
+`cargoship resume clean <upload-id>`. A resume refuses one the format floor
+refuses, a later release's included, before it writes anything.
 
 ### What a resume keeps
 
@@ -1198,8 +1259,7 @@ manifest of the upload is stored, or when S3 won't say whether one is (see
   ([#1968](https://github.com/scttfrdmn/cargoship/issues/1968)). One started
   without it resumes with adaptive sizes. A `create upload --resume` whose
   `--chunk-size-mb` names another size, or any size for an adaptive upload,
-  exits `2`, and says so when the upload's state, saved before v0.51.0,
-  records a `--chunk-size-mb` that wasn't applied. With only the partial
+  exits `2`. With only the partial
   manifest (on another host, or with the local resume state lost), nothing
   records the size, so the flag's is taken: pass the first run's
   `--chunk-size-mb` again, or the resume sizes the chunks adaptively and
@@ -1211,20 +1271,13 @@ manifest of the upload is stored, or when S3 won't say whether one is (see
 - **Frame size** (since v0.52.0). `cargoship resume` and `create upload
   --resume` frame the chunks they store at the size the upload's state
   records, and since v0.54.0 so does `upload --resume`
-  ([#2386](https://github.com/scttfrdmn/cargoship/issues/2386)), unless the
-  size is below the 64 KiB minimum `--frame-size` has since
-  v0.52.0 ([#1627](https://github.com/scttfrdmn/cargoship/issues/1627)). A
-  state saved by v0.51.1 or earlier can record such a size: those releases
-  took `--frame-size 16`, meant as MiB, and framed every 16 bytes. The
-  resume frames the rest at the 16 MiB default instead and says so on
-  stderr: `⚠️  Warning: upload <upload-id>'s state records a frame size of
-  16 bytes, below the 64 KiB minimum (#1627), so this resume frames the
-  chunks it stores at 16 MiB (16777216 bytes), the default; …`
-  ([#2100](https://github.com/scttfrdmn/cargoship/issues/2100)). The state
-  keeps the size it records, so each resume of the upload says so. The
-  chunks the first run stored keep their frames: restore and `verify --deep`
-  read each chunk by its own frame index. `upload --resume --frame-size
-  16MiB` asks for the size such a resume frames at, so it isn't refused.
+  ([#2386](https://github.com/scttfrdmn/cargoship/issues/2386)). Since
+  v0.58.0 a state that records a size other than `0` below the 64 KiB
+  minimum `--frame-size` has had since v0.52.0
+  ([#1627](https://github.com/scttfrdmn/cargoship/issues/1627)) is refused
+  ([below](#a-state-that-can-t-be-used), [#3170](https://github.com/scttfrdmn/cargoship/issues/3170)). Before, the resume
+  framed the rest at the 16 MiB default, and warned
+  ([#2100](https://github.com/scttfrdmn/cargoship/issues/2100)).
   Before v0.54.0 `upload --resume` framed at its own `--frame-size`, and said
   nothing. Before v0.52.0 `cargoship resume` framed at the
   recorded size, however small, and `create upload --resume` at 16 MiB, as it
@@ -1431,8 +1484,11 @@ too. The resume checks the version:
   ghostship cycle. One that recorded none may be an upload's too, so the
   warning names all three: `upload --incremental`, `cargoship sync` and a
   ghostship cycle
-  ([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)). A snapshot that can't be read, or
-  that is of another version, counts as none. For those the resume takes a
+  ([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)). A snapshot that can't be read,
+  that lacks a key every snapshot records, that holds a final manifest it
+  records no ETag of and nothing else of
+  ([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)), or that is of
+  another version, counts as none. For those the resume takes a
   snapshot when it starts, saves it for a resume after this one, and warns
   that it can't see a rewrite made before then. A later resume that compares
   with that snapshot repeats the warning. It still sees a version whose
@@ -1556,10 +1612,11 @@ too. The resume checks the version:
   So a version of another directory, or a chain that already has two roots,
   exits `2` before the resume uploads anything, and the local state is kept,
   when the upload was run without the flag. When it was run with it, the
-  resume warns and goes on. A state saved before v0.52.0 records no flag, so
-  that resume warns and goes on too, and so does a resume of a
-  `cargoship sync` or `cargoship ghostship run` cycle, which takes no
-  `--allow-mixed-roots`; the warning says which it is. `upload --resume --incremental` takes
+  resume warns and goes on. So does a resume of a `cargoship sync` or
+  `cargoship ghostship run` cycle, which takes no `--allow-mixed-roots`; the
+  warning says which it is. Since v0.58.0 a state of an upload that builds
+  on a version records the flag, or a cycle, and one that records neither
+  is refused ([below](#a-state-that-can-t-be-used), [#3170](https://github.com/scttfrdmn/cargoship/issues/3170)). `upload --resume --incremental` takes
   `--allow-mixed-roots` itself as well. Before, the resumes didn't check the
   root, and `upload --resume` checked it under its own flags only.
 

@@ -240,8 +240,8 @@ func TestUpload_OnAChainAlreadyOfTwoRoots(t *testing.T) {
 
 // newInterruptedOnAnotherRoot stores version 1 of directory A under prefix,
 // and interrupts an `upload --incremental` of directory B on it, recording
-// allow as the --allow-mixed-roots the upload was run with (nil: a state
-// saved before v0.52.0). u.parent and u.root are version 1.
+// allow as the --allow-mixed-roots the upload was run with. u.parent and
+// u.root are version 1.
 func newInterruptedOnAnotherRoot(t *testing.T, e *uploadEmulator, prefix string, allow *bool) interruptedIncremental {
 	t.Helper()
 	ctx := context.Background()
@@ -272,9 +272,9 @@ func newInterruptedOnAnotherRoot(t *testing.T, e *uploadEmulator, prefix string,
 // chain readers warn about and restore refuses. Each resume now checks it,
 // under the --allow-mixed-roots the upload was run with, which its state
 // records: refused (exit 2, keeping the state) when it was run without it,
-// and built with a warning when it was run with it, or when the state, saved
-// before v0.52.0, records neither, since that upload couldn't have been run
-// with a flag that didn't exist yet.
+// and built with a warning when it was run with it. #3170: a state saved
+// before v0.52.0 recorded neither, and was built with a warning; every state
+// records it now (resume.LoadState refuses one that doesn't).
 func TestResumes_CheckTheSourceRoot(t *testing.T) {
 	yes, no := true, false
 	for i, p := range resumePaths {
@@ -300,7 +300,6 @@ func TestResumes_CheckTheSourceRoot(t *testing.T) {
 				why   string
 			}{
 				{"run with --allow-mixed-roots", &yes, "⚠️  --allow-mixed-roots: this upload"},
-				{"a state saved before v0.52.0", nil, "doesn't record whether it was run with --allow-mixed-roots"},
 			} {
 				t.Run(c.name, func(t *testing.T) {
 					e := newUploadEmulator(t)
@@ -333,8 +332,8 @@ func TestUploadResume_TakesAllowMixedRoots(t *testing.T) {
 // newInterruptedOnAChainOfTwoRoots stores version 1 of directory A under
 // prefix and version 2 of directory B on it, a chain of two source roots,
 // and interrupts an `upload --incremental` of B on version 2 numbered 3,
-// recording allow as the --allow-mixed-roots it was run with (nil: none, as
-// a state saved before v0.52.0 records). Version 2 is of B, so the root check
+// recording allow as the --allow-mixed-roots it was run with. Version 2 is
+// of B, so the root check
 // (refuseMixedRoot) finds one root, and only the chain's (refuseMixedChain)
 // finds two. u.parent is version 2, and u.root version 1.
 func newInterruptedOnAChainOfTwoRoots(t *testing.T, e *uploadEmulator, prefix string, allow *bool) interruptedIncremental {
@@ -367,22 +366,14 @@ func newInterruptedOnAChainOfTwoRoots(t *testing.T, e *uploadEmulator, prefix st
 // TestResumes_CheckTheChainsSourceRoots pins #1863 review round 2's N2: no
 // test reached the chain's check in the resumes' (refuseMixedChain in
 // judgeResumedVersion), so dropping it passed. Each resume of an upload of B
-// on version 2 of a chain of A then B now warns, for a state that records no
-// --allow-mixed-roots, and exits 2, keeping the state, for one run without
-// it. The root check alone finds one root: version 2 is of B too.
+// on version 2 of a chain of A then B now exits 2, keeping the state, for one
+// run without --allow-mixed-roots. The root check alone finds one root:
+// version 2 is of B too. #3170: one that records none, saved before v0.52.0,
+// was warned of; every state records it now.
 func TestResumes_CheckTheChainsSourceRoots(t *testing.T) {
 	no := false
 	for i, p := range resumePaths {
 		t.Run(p.name, func(t *testing.T) {
-			t.Run("a state saved before v0.52.0", func(t *testing.T) {
-				e := newUploadEmulator(t)
-				u := newInterruptedOnAChainOfTwoRoots(t, e, fmt.Sprintf("resume-chain-1863-nil-%d", i), nil)
-				out, err := p.resume(t, e, u)
-				require.NoError(t, err, out)
-				assert.Contains(t, out, "records 2 source roots", "the resume warns as the readers do:\n%s", out)
-				assert.Contains(t, out, "built on it anyway (this upload's resume state, saved before v0.52.0")
-				assert.Contains(t, versionsUnder(t, e, u.prefix), u.id, "the version is recorded")
-			})
 			t.Run("run without --allow-mixed-roots", func(t *testing.T) {
 				e := newUploadEmulator(t)
 				u := newInterruptedOnAChainOfTwoRoots(t, e, fmt.Sprintf("resume-chain-1863-no-%d", i), &no)

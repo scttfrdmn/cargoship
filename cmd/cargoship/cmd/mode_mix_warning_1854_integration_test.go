@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -357,4 +358,15 @@ func TestRunOneSync_TheChunkFlagNoteNamesTheFullVersion(t *testing.T) {
 		assert.Equal(t, manifest.SyncTypeFull, next.SyncType, "with the entry gone, the cycle writes a full version")
 		assert.Positive(t, next.Result.TotalChunks, "packed into chunks by the flags")
 	})
+}
+
+// cacheEntryRemoval is how removeCacheEntryFor names the removal of the
+// manifest cache entry at path on the platform the test runs on (#2046):
+// through compose, quoted for a POSIX shell, or, on Windows, where the
+// agent runs without compose, in PowerShell.
+func cacheEntryRemoval(path string) string {
+	if runtime.GOOS == "windows" {
+		return "with " + removalCommand(path) + " in PowerShell"
+	}
+	return "with " + removalCommand(path)
 }

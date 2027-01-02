@@ -60,7 +60,8 @@ func TestValidatorHashesLeaveAccessTimeAlone(t *testing.T) {
 			return err
 		},
 		"ValidateSourceFiles": func() error {
-			r, err := ValidateSourceFiles(&UploadState{SourceDir: dir, FileHashes: map[string]string{"old.dat": hash}})
+			r, err := ValidateSourceFiles(&UploadState{SourceDir: dir, FileHashes: map[string]string{"old.dat": hash},
+				Settings: &UploadSettings{}})
 			if err == nil {
 				require.Equal(t, []string{"old.dat"}, r.UnchangedFiles, "the file was hashed")
 			}
