@@ -59,10 +59,10 @@ cmd/cargoship/cmd/fleet.go:newFleetMonitorCmd 141 - 311 -
 cmd/cargoship/cmd/fleet.go:newFleetStatusCmd - - 126 -
 cmd/cargoship/cmd/ghostship.go:newGhostshipIAMPolicyCmd - - 119 -
 cmd/cargoship/cmd/ghostship.go:newGhostshipSignConfigCmd 46 - 127 -
-cmd/cargoship/cmd/ghostship.go:newGhostshipValidateConfigCmd 79 13 161 -
+cmd/cargoship/cmd/ghostship.go:newGhostshipValidateConfigCmd 71 10 153 -
 cmd/cargoship/cmd/ghostship_init.go:newGhostshipInitCmd 40 - 155 -
-cmd/cargoship/cmd/ghostship_run.go:newGhostshipRunCmd 617 121 889 -
-cmd/cargoship/cmd/ghostship_scuttle.go:newGhostshipScuttleCmd 61 15 184 -
+cmd/cargoship/cmd/ghostship_run.go:newGhostshipRunCmd 596 116 875 -
+cmd/cargoship/cmd/ghostship_scuttle.go:newGhostshipScuttleCmd 61 15 182 -
 cmd/cargoship/cmd/info.go:NewInfoCmd 65 15 225 -
 cmd/cargoship/cmd/lifecycle.go:dataObjectKeys 47 - - -
 cmd/cargoship/cmd/lifecycle.go:newLifecycleTagExistingCmd - - 177 -

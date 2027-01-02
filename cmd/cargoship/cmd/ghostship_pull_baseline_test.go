@@ -109,7 +109,6 @@ func TestConfigPuller_Baseline(t *testing.T) {
 				require.NotNil(t, fallback)
 				assert.Empty(t, note)
 				assert.Equal(t, 5, ref.cfg.Version)
-				assert.True(t, ref.bound)
 				for _, w := range fallback.warnings {
 					assert.Contains(t, w, "the last config this writer adopted", "a baseline warning names the baseline")
 				}
@@ -118,7 +117,6 @@ func TestConfigPuller_Baseline(t *testing.T) {
 				require.NotNil(t, ref, "a saved config that can't run must still guard")
 				assert.Nil(t, fallback, "a saved config that can't run is no fallback")
 				assert.Equal(t, 5, ref.cfg.Version)
-				assert.True(t, ref.bound)
 				assert.NotContains(t, note, "the config from s3://", "the note blames the baseline, not the pulled config")
 				for _, m := range tc.msg {
 					assert.Contains(t, note, m)

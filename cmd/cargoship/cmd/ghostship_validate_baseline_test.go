@@ -16,8 +16,8 @@ import (
 // TestGhostshipValidateConfig_BaselineRefusals pins #1354: validate-config
 // --baseline reported only a scope widening, so an operator learnt from the
 // fleet's config_error that an agent running the baseline refuses a rollback,
-// another config under the same version, or an unbound signature after a
-// bound one.
+// another config under the same version, or a format-1 (unbound) signature,
+// which since #3171 every agent refuses, whatever the baseline's is.
 func TestGhostshipValidateConfig_BaselineRefusals(t *testing.T) {
 	priv, _ := fleetKey(t)
 	control := fleet.ControlLocation("my-bucket", fleet.ControlPrefix("nas", "box-1"))
@@ -30,11 +30,7 @@ func TestGhostshipValidateConfig_BaselineRefusals(t *testing.T) {
 		require.NoError(t, err)
 		return data
 	}
-	unbound := func(body string) []byte {
-		data, err := fleet.SignConfigBytes(priv, []byte(body)).Marshal()
-		require.NoError(t, err)
-		return data
-	}
+	unbound := func(body string) []byte { return format1Sidecar(t, priv, body) }
 	type file struct {
 		body string
 		sig  func(string) []byte // nil: no sidecar
@@ -57,12 +53,13 @@ func TestGhostshipValidateConfig_BaselineRefusals(t *testing.T) {
 		{"unversioned, edited", file{unversioned, nil}, file{unversioned + "description: edited\n", nil},
 			[]string{"version 0 is the baseline's version, but the content differs", "version: 1"}},
 		{"unbound after bound", file{box(5, ""), bound}, file{box(6, ""), unbound},
-			[]string{"ERROR: signature: ", "old, unbound format", "baseline's signature is bound"}},
+			[]string{"ERROR: signature: ", "format 1", "sign-config --config-url"}},
 		{"bound after unbound", file{box(5, ""), unbound}, file{box(6, ""), bound}, nil},
-		{"unbound, baseline unsigned", file{box(5, ""), nil}, file{box(6, ""), unbound}, nil},
+		{"unbound, baseline unsigned", file{box(5, ""), nil}, file{box(6, ""), unbound},
+			[]string{"ERROR: signature: ", "format 1", "sign-config --config-url"}},
 		{"unsigned after bound", file{box(5, ""), bound}, file{box(6, ""), nil}, nil},
 		{"rollback and unbound", file{box(5, ""), bound}, file{box(4, ""), unbound},
-			[]string{"version 4 is below the baseline's version 5", "old, unbound format", "2 error(s) against the baseline"}},
+			[]string{"version 4 is below the baseline's version 5", "format 1", "2 error(s) against the baseline"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -92,20 +89,19 @@ func TestGhostshipValidateConfig_BaselineRefusals(t *testing.T) {
 }
 
 // TestGhostshipValidateConfig_BaselineSignatureUnreadable: a sidecar that is
-// there but doesn't parse is an error, not a skipped check.
+// named but isn't there is an error, not a skipped check; so is one that is
+// there but doesn't parse.
 func TestGhostshipValidateConfig_BaselineSignatureUnreadable(t *testing.T) {
 	dir := t.TempDir()
 	body := floored("id: box-1\nversion: 5\ns3_config:\n  bucket: my-bucket\nwatch_paths:\n  - path: /data\n")
 	base, next := filepath.Join(dir, "deployed.yaml"), filepath.Join(dir, "new.yaml")
 	require.NoError(t, os.WriteFile(base, []byte(body), 0o600))
-	require.NoError(t, os.WriteFile(base+".sig", []byte("{not json"), 0o600))
 	require.NoError(t, os.WriteFile(next, []byte(strings.Replace(body, "version: 5", "version: 6", 1)), 0o600))
+	require.NoError(t, os.WriteFile(next+".sig", []byte("{not json"), 0o600))
 	out, err := runGhostship(t, "validate-config", next, "--baseline", base)
 	require.Error(t, err, out)
-	assert.Contains(t, err.Error(), base+".sig")
+	assert.Contains(t, err.Error(), next+".sig")
 
-	// So is a --signature that names no file.
-	require.NoError(t, os.Remove(base+".sig"))
 	missing := filepath.Join(dir, "missing.sig")
 	out, err = runGhostship(t, "validate-config", next, "--baseline", base, "--signature", missing)
 	require.Error(t, err, out)
@@ -113,8 +109,8 @@ func TestGhostshipValidateConfig_BaselineSignatureUnreadable(t *testing.T) {
 }
 
 // TestGhostshipValidateConfig_BaselineWithVerifiedSignature: with
-// --public-key, the verified signature is the one compared with the
-// baseline's.
+// --public-key, a format-1 signature doesn't verify (#3171), so the baseline
+// isn't reached.
 func TestGhostshipValidateConfig_BaselineWithVerifiedSignature(t *testing.T) {
 	privPEM, pubPEM, err := fleet.GenerateConfigKeypair()
 	require.NoError(t, err)
@@ -136,11 +132,20 @@ func TestGhostshipValidateConfig_BaselineWithVerifiedSignature(t *testing.T) {
 		return p
 	}
 	base := write("deployed.yaml", body(5), fleet.SignBoundConfig(priv, []byte(body(5)), "box-1", control))
-	next := write("new.yaml", body(6), fleet.SignConfigBytes(priv, []byte(body(6))))
+	next := filepath.Join(dir, "new.yaml")
+	require.NoError(t, os.WriteFile(next, []byte(body(6)), 0o600))
+	require.NoError(t, os.WriteFile(next+".sig", format1Sidecar(t, priv, body(6)), 0o600))
 	out, err := runGhostship(t, "validate-config", next, "--baseline", base, "--public-key", pub)
 	require.Error(t, err, out)
-	assert.Contains(t, out, "SIGNATURE: ok (old format")
-	assert.Contains(t, out, "ERROR: signature: ")
+	assert.NotContains(t, out, "SIGNATURE: ok")
+	assert.Contains(t, err.Error(), "signature: config signature is format 1")
+
+	// A bound one verifies, and is compared with the baseline.
+	next = write("new.yaml", body(4), fleet.SignBoundConfig(priv, []byte(body(4)), "box-1", control))
+	out, err = runGhostship(t, "validate-config", next, "--baseline", base, "--public-key", pub)
+	require.Error(t, err, out)
+	assert.Contains(t, out, `SIGNATURE: ok (bound to writer "box-1"`)
+	assert.Contains(t, out, "ERROR: version: version 4 is below the baseline's version 5")
 }
 
 // TestGhostshipSignConfig_WarnsWhenUnversioned (#1354): once an agent adopts a

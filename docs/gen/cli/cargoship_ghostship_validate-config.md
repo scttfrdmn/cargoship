@@ -20,16 +20,18 @@ max_concurrent_jobs, worker_pool_size, reporting_enabled and report_interval.
 --strict fails on any of them, and sign-config refuses to sign a config that
 has one.
 
+When CONFIG_FILE.sig (or --signature, which must exist) does, it fails on a
+signature in format 1, the old, unbound format, or one this release doesn't
+read, which every agent refuses: re-sign it with sign-config --config-url.
+
 With --baseline, also checks CONFIG_FILE against the currently-deployed config
 as an agent running it checks a pulled config. It reports how CONFIG_FILE widens
 what a writer reads (new/broadened watch paths, recursive flips, added
 includes, removed excludes), which needs
 allow_scope_expansion. It fails on what the agent refuses outright: a version
 below the baseline's, a different config under the baseline's version, and a
-signature in the old, unbound format after a bound one. The signature formats
-are compared when both sidecars exist: CONFIG_FILE.sig (or --signature) and
-BASELINE.sig. It warns of a move of s3_config.kms_key_id, with
-encrypt_manifest, that trust_manifest_keys doesn't cover: every cycle would
+signature it refuses, as above. It warns of a move of s3_config.kms_key_id,
+with encrypt_manifest, that trust_manifest_keys doesn't cover: every cycle would
 refuse the chain sealed under the baseline's key (--strict fails on it).
 A weaker encryption is a widening too: s3_config.kms_key_id removed, or moved
 from a customer managed key to the AWS managed key alias/aws/s3 (or its alias
@@ -49,10 +51,10 @@ cargoship ghostship validate-config CONFIG_FILE [flags]
 ### Options
 
 ```
-      --baseline string     Path to the currently-deployed config; report how CONFIG_FILE widens watch scope vs it, fail on a rollback, a reused version or an unbound signature, and warn of a KMS key move trust_manifest_keys doesn't cover
+      --baseline string     Path to the currently-deployed config; report how CONFIG_FILE widens watch scope vs it, fail on a rollback or a reused version, and warn of a KMS key move trust_manifest_keys doesn't cover
   -h, --help                help for validate-config
       --public-key string   Verify the config's detached signature against this PEM ed25519 public key (fails if invalid)
-      --signature string    Path to the signature sidecar (default CONFIG_FILE.sig)
+      --signature string    Path to the signature sidecar, which must exist (default CONFIG_FILE.sig, when it exists); its format is checked with or without --public-key
       --strict              Treat unknown keys, warnings and scope-widenings as failures (non-zero exit)
 ```
 
