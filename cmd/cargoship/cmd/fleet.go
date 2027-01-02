@@ -916,10 +916,10 @@ func renderFleetTable(cmd *cobra.Command, target string, statuses []fleet.Writer
 	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "WRITER\tHOST\tINSTANCE\tVERSION\tCONFIG\tAGE\tHEALTHY\tSOURCES\tUNFINISHED\tHELD\tLAST ERROR")
 	for _, st := range statuses {
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n",
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\t%s\n",
 			orDash(printable(st.WriterID)), orDash(printable(st.Hostname)), orDash(shortInstanceID(st.InstanceID)), orDash(printable(st.CargoshipVersion)),
 			configVersionLabel(st.ConfigVersion), humanizeAge(st.Age(now)), writerHealthLabel(st, now, threshold), len(st.Sources),
-			countLabel(st.Unfinished()), countLabel(st.HeldStates()), orDash(writerLastError(st)))
+			st.Unfinished(), countLabel(st.HeldStates()), orDash(writerLastError(st)))
 	}
 	// A writer with no usable heartbeat (#1342) has no known host, instance,
 	// version, config, age, sources, unfinished uploads or held states.
@@ -933,9 +933,9 @@ func renderFleetTable(cmd *cobra.Command, target string, statuses []fleet.Writer
 	return nil
 }
 
-// countLabel renders a count a heartbeat may not report, for the UNFINISHED
-// and HELD columns: a dash for an agent that doesn't report it, as one
-// before v0.52.0, rather than a 0 it never said (#1924 review round 2).
+// countLabel renders a count a heartbeat may not report, for the HELD
+// column: a dash when the agent doesn't report it, as when its listing of
+// the states failed, rather than a 0 it never said (#1924 review round 2).
 func countLabel(n int, reported bool) string {
 	if !reported {
 		return "-"

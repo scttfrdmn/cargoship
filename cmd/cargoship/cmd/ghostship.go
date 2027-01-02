@@ -211,10 +211,10 @@ as an agent running it checks a pulled config. It reports how CONFIG_FILE widens
 what a writer reads (new/broadened watch paths, recursive flips, added
 includes, removed excludes), which needs
 allow_scope_expansion. It fails on what the agent refuses outright: a version
-below the baseline's, a different config under the baseline's version, and a
-signature in the old, unbound format after a bound one. The signature formats
-are compared when both sidecars exist: CONFIG_FILE.sig (or --signature) and
-BASELINE.sig. It warns of a move of s3_config.kms_key_id, with
+below the baseline's, a different config under the baseline's version, and,
+when CONFIG_FILE.sig (or --signature) exists, a signature in format 1, the
+old, unbound format, or in one this release doesn't read. It warns of a move
+of s3_config.kms_key_id, with
 encrypt_manifest, that trust_manifest_keys doesn't cover: every cycle would
 refuse the chain sealed under the baseline's key (--strict fails on it).
 A weaker encryption is a widening too: s3_config.kms_key_id removed, or moved
@@ -253,11 +253,7 @@ Examples:
 				signed = true
 				// #1027: say what the signature is bound to, since that decides which
 				// agent accepts it.
-				if sig.Bound() {
-					_, _ = fmt.Fprintf(out, "SIGNATURE: ok (bound to writer %q at %s)\n", sig.WriterID, sig.Control)
-				} else {
-					_, _ = fmt.Fprintln(out, "SIGNATURE: ok (old format: bound to no writer or control prefix; re-sign with sign-config --config-url)")
-				}
+				_, _ = fmt.Fprintf(out, "SIGNATURE: ok (bound to writer %q at %s)\n", sig.WriterID, sig.Control)
 			}
 
 			// #1306: a key no config field reads is ignored by the agent. #710: so
@@ -299,10 +295,6 @@ Examples:
 					_, _ = fmt.Fprintf(out, "NOTE: %s\n", n)
 				}
 				// #1354: what an agent running the baseline refuses outright.
-				baseSig, baseSigned, err := readSignatureSidecar(baseline + ".sig")
-				if err != nil {
-					return fmt.Errorf("baseline signature: %w", err)
-				}
 				if !signed {
 					named := sigPath != ""
 					if !named {
@@ -315,7 +307,7 @@ Examples:
 						return fmt.Errorf("signature: %s does not exist", sigPath)
 					}
 				}
-				refusals = baselineRefusals(newConfigReference(base, baseRaw, baseSig), cfg, raw, sig, baseSigned && signed)
+				refusals = baselineRefusals(newConfigReference(base, baseRaw), cfg, raw, sig, signed)
 				for _, r := range refusals {
 					_, _ = fmt.Fprintf(out, "ERROR: %s\n", r)
 				}
@@ -421,13 +413,12 @@ func baselineReadError(baseline, config string, err error) error {
 // baselineRefusals returns why an agent that adopted the baseline ref would
 // refuse next, as the exact bytes raw signed with sig, apart from a scope
 // widening, which is reported on its own (#1354). These are the checks of
-// refusePulledConfig. The signature formats are compared only when sigsKnown:
-// both configs have a sidecar.
-func baselineRefusals(ref *configReference, next *launch.GhostShipConfig, raw []byte, sig fleet.ConfigSignature, sigsKnown bool) []string {
+// refusePulledConfig, and the agent's refusal of a signature in a format it
+// doesn't accept (#3171), made only when signed: the config has a sidecar.
+func baselineRefusals(ref *configReference, next *launch.GhostShipConfig, raw []byte, sig fleet.ConfigSignature, signed bool) []string {
 	var out []string
-	if sigsKnown && ref.downgradesSignature(sig) {
-		out = append(out, "signature: the config is signed in the old, unbound format, and the baseline's signature is bound: "+
-			"an agent that adopted the baseline refuses it (#1027); re-sign it with `cargoship ghostship sign-config --config-url`")
+	if err := sig.CheckFormat(); signed && err != nil {
+		out = append(out, "signature: "+err.Error())
 	}
 	if ref.rollsBack(next) {
 		out = append(out, fmt.Sprintf("version: version %d is below the baseline's version %d: an agent that adopted the "+

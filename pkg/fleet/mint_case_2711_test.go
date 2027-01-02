@@ -435,33 +435,3 @@ func TestMintWriter_AUserItCantReadIsNotTakenForNone(t *testing.T) {
 	assert.NotContains(t, err.Error(), "scuttle the existing writer")
 	assert.Len(t, f.policies, 1, "a policy it can't tell the owner of is left")
 }
-
-// TestScuttleWriterIAM_ACaseVariantDeletesAPolicyOfItsOwnName pins #2730's
-// review round 2. A scuttle of NAS1, whose user IAM finds is writer nas1's,
-// returned before it reached the policy, so one named for NAS1 exactly,
-// which a mint before #2711 created and then found nas1's user, stayed,
-// while the scuttle said NAS1 has no IAM identity. It revokes nothing of
-// nas1's still, but deletes that policy when no principal holds it, and
-// says so; one a principal holds is left, and named.
-func TestScuttleWriterIAM_ACaseVariantDeletesAPolicyOfItsOwnName(t *testing.T) {
-	ctx := context.Background()
-	f, orphan := orphanedCaseVariant(0)
-	err := ScuttleWriterIAM(ctx, f, "NAS1")
-	var cv *CaseVariantError
-	require.ErrorAs(t, err, &cv)
-	assert.True(t, cv.Scuttle)
-	assert.Equal(t, orphan.arn, cv.Deleted)
-	assert.Contains(t, err.Error(), "deleted policy "+orphan.arn)
-	assert.Empty(t, f.policies, "the policy no principal held is deleted")
-	user, keys, _, _ := f.identity("nas1")
-	assert.Equal(t, "cargoship-writer-nas1", user, "nas1's user is kept")
-	assert.Equal(t, 1, keys, "and its access key")
-
-	f, orphan = orphanedCaseVariant(1)
-	err = ScuttleWriterIAM(ctx, f, "NAS1")
-	require.ErrorAs(t, err, &cv)
-	assert.Empty(t, cv.Deleted)
-	assert.Contains(t, err.Error(), "1 principal(s) hold it")
-	assert.Contains(t, err.Error(), "aws iam delete-policy --policy-arn "+orphan.arn)
-	assert.Len(t, f.policies, 1, "a policy a principal holds is left")
-}

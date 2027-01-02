@@ -25,10 +25,10 @@ as an agent running it checks a pulled config. It reports how CONFIG_FILE widens
 what a writer reads (new/broadened watch paths, recursive flips, added
 includes, removed excludes), which needs
 allow_scope_expansion. It fails on what the agent refuses outright: a version
-below the baseline's, a different config under the baseline's version, and a
-signature in the old, unbound format after a bound one. The signature formats
-are compared when both sidecars exist: CONFIG_FILE.sig (or --signature) and
-BASELINE.sig. It warns of a move of s3_config.kms_key_id, with
+below the baseline's, a different config under the baseline's version, and,
+when CONFIG_FILE.sig (or --signature) exists, a signature in format 1, the
+old, unbound format, or in one this release doesn't read. It warns of a move
+of s3_config.kms_key_id, with
 encrypt_manifest, that trust_manifest_keys doesn't cover: every cycle would
 refuse the chain sealed under the baseline's key (--strict fails on it).
 A weaker encryption is a widening too: s3_config.kms_key_id removed, or moved

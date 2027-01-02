@@ -110,15 +110,14 @@ func ConfigSigKey(controlPrefix string) string { return path.Join(controlPrefix,
 // PulledConfig is a config fetched from a control prefix whose signature verified.
 type PulledConfig struct {
 	Raw       []byte          // the exact signed bytes (the caller parses + validates them)
-	Signature ConfigSignature // its signature sidecar
-	Bound     bool            // format 2: bound to this writer and control location (#1027)
+	Signature ConfigSignature // its signature sidecar, bound to this writer and control location (#1027)
 }
 
 // PullSignedConfig fetches the config object and its detached signature from
 // writerID's control prefix and verifies the signature against pub, bound to
-// writerID and this control location when it is format 2 (VerifyConfig). It fails
-// closed: a missing config, missing signature, or an invalid/wrong-key/tampered
-// signature, or one bound to another writer or location, all return an error and the
+// writerID and this control location (VerifyConfig). It fails closed: a missing
+// config, missing signature, or an invalid/wrong-key/tampered signature, one in
+// format 1 (#3171), or one bound to another writer or location, all return an error and the
 // verified bytes are never produced.
 func PullSignedConfig(ctx context.Context, api s3ReadAPI, bucket, controlPrefix, writerID string, pub ed25519.PublicKey) (*PulledConfig, error) {
 	raw, err := getObjectBounded(ctx, api, bucket, ConfigKey(controlPrefix))
@@ -133,11 +132,10 @@ func PullSignedConfig(ctx context.Context, api s3ReadAPI, bucket, controlPrefix,
 	if err != nil {
 		return nil, err
 	}
-	bound, err := VerifyConfig(pub, raw, sig, writerID, ControlLocation(bucket, controlPrefix))
-	if err != nil {
+	if err := VerifyConfig(pub, raw, sig, writerID, ControlLocation(bucket, controlPrefix)); err != nil {
 		return nil, fmt.Errorf("verify config: %w", err)
 	}
-	return &PulledConfig{Raw: raw, Signature: sig, Bound: bound}, nil
+	return &PulledConfig{Raw: raw, Signature: sig}, nil
 }
 
 // getObjectBounded GETs an object and reads at most maxConfigBytes of its body.

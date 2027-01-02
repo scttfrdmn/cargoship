@@ -172,9 +172,10 @@ func MintWriter(ctx context.Context, api IAMWriterAPI, writerID, policyDoc strin
 // refuses, with a *CaseVariantError, unless IAM stores its name as
 // cargoship-writer-<id> byte for byte. A scuttle of NAS1 deleted nas1's
 // access key and user and detached its policy, which neither writer's
-// scuttle then found. It revokes nothing of that user, but deletes a
-// policy of the writer's own name exactly that no principal holds, which
-// the error names (CaseVariantError.Deleted, #2730 review round 2).
+// scuttle then found. It deletes nothing then: a policy of the writer's own
+// name beside that user is one a mint left, and the mint's error names it
+// (CaseVariantError.Left). #3171: the scuttle no longer deletes one a mint
+// before v0.55.0 (#2711) left there.
 func ScuttleWriterIAM(ctx context.Context, api IAMWriterAPI, writerID string) error {
 	if writerID == "" {
 		return errors.New("writer id is required")
@@ -185,13 +186,7 @@ func ScuttleWriterIAM(ctx context.Context, api IAMWriterAPI, writerID string) er
 	switch {
 	case err == nil && u != nil && u.User != nil:
 		if stored := aws.ToString(u.User.UserName); stored != name {
-			// #2730 review round 2: the user is another writer's, but a
-			// policy of this writer's own name may be its, left by a mint
-			// before #2711 that created it and then found that user. It is
-			// deleted when no principal holds it, as mint deletes it.
-			cv := &CaseVariantError{WriterID: writerID, Entity: "user", Stored: stored, Scuttle: true}
-			cv.Deleted, cv.LeftARN, cv.Left = deleteOrphanedPolicy(ctx, api, name)
-			return cv
+			return &CaseVariantError{WriterID: writerID, Entity: "user", Stored: stored, Scuttle: true}
 		}
 	case err == nil:
 		return fmt.Errorf("read user %s: IAM returned no user, so scuttle can't tell whose it is; nothing was deleted", name)
