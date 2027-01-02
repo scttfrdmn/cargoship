@@ -112,11 +112,19 @@ var (
 //
 // The block holds for code that takes its proxy from those variables, and
 // for children whose environment test code builds the ways
-// TestChildEnvsComeFromTheEnvironment, a source guard, allows. In CI, the
-// Linux unit and integration lanes also run in a network namespace with
-// loopback alone (scripts/ci/without-network.sh), which stops any packet
-// whatever the code does. Local runs, macOS included, have the block and the
-// source guard only.
+// TestChildEnvsComeFromTheEnvironment, a source guard, allows. The guard is
+// a second line against accidental forms, not a proof: it doesn't follow a
+// helper's parameters, nested selectors, index expressions or pointers, or
+// writes through a shared backing array (append(env[:0], …),
+// sort.Sort(sort.StringSlice(env))). The guarantee is the OS's:
+// scripts/ci/without-network.sh runs a command where no packet leaves the
+// machine but to loopback, in a network namespace on Linux and under
+// sandbox-exec on macOS. CI's Linux unit and integration lanes and the
+// macOS smoke lane run in it, and so does the pre-commit hook's go test
+// (which, on a Linux box that can make no namespace, warns and runs with
+// the block alone). Run go test locally the same way:
+//
+//	bash scripts/ci/without-network.sh go test -short ./...
 //
 // It also clears the variables that point git at another
 // repository (gitRepoVars), so a test's git call can't reach the developer's

@@ -185,10 +185,37 @@ run_tests() {
     # profile; under `set -e`, its 120s timeout on a loaded machine exited the
     # hook silently, right after "Running tests…". The budget is configurable
     # (CARGOSHIP_HOOK_TEST_TIMEOUT, seconds) and a timeout says so.
+    #
+    # #3235: the tests run where no packet can leave the machine but to
+    # loopback (scripts/ci/without-network.sh: sandbox-exec on macOS, a
+    # network namespace on Linux), the OS-level guarantee under testenv's
+    # network block. On macOS there is no fallback: if the sandbox can't be
+    # made or its check fails, the hook fails. On a Linux box that can make
+    # no namespace (no unprivileged user namespace, no sudo -n), the hook
+    # warns, loudly, and runs the tests with the env block alone.
     local test_timeout="${CARGOSHIP_HOOK_TEST_TIMEOUT:-300}"
     local rc=0
-    timeout "${test_timeout}s" go test -short -timeout="${test_timeout}s" -p=4 -parallel=4 \
-        -cover -coverprofile=coverage.out $(go list ./... | grep -v '/examples/') > test_output.tmp 2>&1 || rc=$?
+    local sandbox=(bash scripts/ci/without-network.sh)
+    case "$(uname -s)" in
+        Darwin) ;;
+        Linux)
+            if ! bash scripts/ci/without-network.sh --can-run >/dev/null 2>&1; then
+                log_warning "NO OS NETWORK BLOCK: this Linux box can make no network namespace (no unprivileged user namespace with unshare --map-user, and no sudo -n)."
+                log_warning "The tests run with testenv's env block alone, which stops only code that reads HTTPS_PROXY and its kin (#3235)."
+                sandbox=()
+            fi
+            ;;
+        *)
+            log_warning "NO OS NETWORK BLOCK on $(uname -s): the tests run with testenv's env block alone (#3235)."
+            sandbox=()
+            ;;
+    esac
+    # The package list is made outside the sandbox, which has no network.
+    local pkgs
+    pkgs=$(go list ./... | grep -v '/examples/')
+    # shellcheck disable=SC2086 # the package list is one word per package
+    timeout "${test_timeout}s" ${sandbox[@]+"${sandbox[@]}"} go test -short -timeout="${test_timeout}s" -p=4 -parallel=4 \
+        -cover -coverprofile=coverage.out $pkgs > test_output.tmp 2>&1 || rc=$?
     if [ "$rc" -ne 0 ]; then
         if [ "$rc" -eq 124 ]; then
             log_error "Tests did not finish within ${test_timeout}s (machine under load?). Partial output:"

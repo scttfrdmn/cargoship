@@ -57,8 +57,18 @@ jobs:
       - name: CLI runs and reports its version
         run: go run ./cmd/cargoship --version
       - name: Unit tests (short, credential-free)
-        if: runner.os != 'Linux'
+        if: runner.os == 'Windows'
         run: go test -short ./...
+      # #3235: on macOS the unit tests run under sandbox-exec, as local runs
+      # and the pre-commit hook do (scripts/ci/without-network.sh): no
+      # outbound connection but to loopback, proved first by
+      # TestNoNetworkButLoopback. There is no network inside, so the module
+      # cache is filled first.
+      - name: Unit tests (short, credential-free, no network)
+        if: runner.os == 'macOS'
+        run: |
+          go mod download
+          bash scripts/ci/without-network.sh go test -short ./...
       # #2440: this test restores 256 MiB and skips under -short, and every
       # other PR lane runs -short, so without this step it would first run on
       # the tag-time real-AWS lane. It checks what a restore holds against

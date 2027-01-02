@@ -80,6 +80,22 @@ const testenvPath = "github.com/scttfrdmn/cargoship/internal/testenv"
 // which never drops the network block's. The proxy-name check in
 // scripts/ci/check-test-home-isolation.sh covers each _test.go line; this
 // one reaches the test-helper packages, which a grep can't find.
+//
+// The guard is the second line, against ACCIDENTAL forms; it is not a
+// proof, and the guarantee comes from the OS (scripts/ci/without-network.sh:
+// a network namespace on Linux, sandbox-exec on macOS). It reads
+// assignments, the in-place changes listed above on a variable or a field
+// of one, and the environment arguments of the process starters. It does
+// not follow:
+//   - a helper's parameters: an Env given to a function of the test's that
+//     scrubs it (scrub(cmd.Env));
+//   - nested selectors, index expressions or pointers: x.cmd.Env,
+//     cmds[i].Env, (*p)[0] = …;
+//   - writes through a backing array that another slice shares, other than
+//     by the in-place forms above: append(env[:0], …), and sort.Sort or
+//     sort.Stable over sort.StringSlice(env).
+//
+// Those were found in review (#3249 round 3) and are left to the OS.
 func TestChildEnvsComeFromTheEnvironment(t *testing.T) {
 	skipTypedGuardOnWindows(t)
 	if testing.Short() {
@@ -308,11 +324,11 @@ func typeCheck(t *testing.T, root string, files []string) map[string]*checkedFil
 	return checked
 }
 
-// triggers are the names every form the guard flags has to spell: an Env
-// field, a process type (for a literal without field names), a function
-// that starts a process on an environment or empties it, and exec.Command
-// and exec.CommandContext, for go and gh.
-var triggers = []string{"Env", "Cmd", "Command", "CommandContext", "ProcAttr", "Clearenv", "StartProcess", "ForkExec", "Exec"}
+// triggers are the names every form the guard flags has to spell, but for
+// go and gh run directly (needsTypes): an Env field, a process type (for a
+// literal without field names), and a function that starts a process on an
+// environment or empties it.
+var triggers = []string{"Env", "Cmd", "ProcAttr", "Clearenv", "StartProcess", "ForkExec", "Exec"}
 
 // triggerNames returns triggers and the name of each type declared under
 // root whose declaration names one of them, or such a type, in turn: an
@@ -377,10 +393,12 @@ func triggerNames(t *testing.T, root string) map[string]bool {
 	return names
 }
 
-// needsTypes reports whether the file at p has a name of names or a string
-// that names a proxy variable. One with neither has nothing the guard
-// flags, so it isn't type-checked: that spares the builds for other
-// platforms all but the files they are needed for.
+// needsTypes reports whether the file at p has a name of names, a string
+// that names a proxy variable, or a string that is go or gh, as a command's
+// name (a file that spells only exec.Command has nothing else the guard
+// flags). One with none of them has nothing the guard flags, so it isn't
+// type-checked: that spares the builds for other platforms all but the
+// files they are needed for.
 func needsTypes(t *testing.T, p string, names map[string]bool) bool {
 	t.Helper()
 	f, err := parser.ParseFile(token.NewFileSet(), p, nil, parser.SkipObjectResolution)
@@ -393,7 +411,8 @@ func needsTypes(t *testing.T, p string, names map[string]bool) bool {
 		case *ast.Ident:
 			needs = needs || names[n.Name]
 		case *ast.BasicLit:
-			if v, err := strconv.Unquote(n.Value); n.Kind == token.STRING && err == nil && proxyName.MatchString(v) {
+			if v, err := strconv.Unquote(n.Value); n.Kind == token.STRING && err == nil &&
+				(proxyName.MatchString(v) || toolName(v) == "go" || toolName(v) == "gh") {
 				needs = true
 			}
 		}
@@ -715,12 +734,14 @@ func newPkgInfo(fset *token.FileSet, files []*ast.File, info *types.Info, pkg *t
 var inPlaceChangers = [][2]string{
 	{"slices", "Delete"}, {"slices", "DeleteFunc"}, {"slices", "Compact"}, {"slices", "CompactFunc"},
 	{"slices", "Replace"}, {"slices", "Reverse"}, {"slices", "Sort"}, {"slices", "SortFunc"},
-	{"slices", "SortStableFunc"}, {"sort", "Strings"},
+	{"slices", "SortStableFunc"}, {"slices", "Insert"}, {"sort", "Strings"},
 }
 
 // changedInPlace returns the slices n changes the elements of, where they
 // are: the one given clear, copy (its destination) or one of
-// inPlaceChangers, and the one an assignment indexes on its left.
+// inPlaceChangers, and the one an assignment indexes on its left. It reads
+// those forms alone, on a variable or a field of one (see the limits in
+// TestChildEnvsComeFromTheEnvironment's doc comment).
 func (p *pkgInfo) changedInPlace(n ast.Node) []ast.Expr {
 	switch n := n.(type) {
 	case *ast.CallExpr:
@@ -1344,6 +1365,7 @@ func scratchEnv() []string { return []string{"PATH=/usr/bin"} }
 		{"an Env filtered in place", "cmd := exec.Command(\"x\")\ncmd.Env = os.Environ()\nslices.DeleteFunc(cmd.Env, func(string) bool { return true })", true, ""},
 		{"an Env with an entry replaced", "cmd := exec.Command(\"x\")\ncmd.Env = os.Environ()\ncmd.Env[0] = \"PATH=/usr/bin\"", true, ""},
 		{"an Env of a literal cleared through an alias", "cmd := &exec.Cmd{Path: \"x\", Env: os.Environ()}\ne := cmd.Env\nclear(e)", true, ""},
+		{"an env changed in place by slices.Insert", "env := os.Environ()\n_ = slices.Insert(env, 0, \"PATH=/usr/bin\")\ncmd := exec.Command(\"x\")\ncmd.Env = env", true, ""},
 		{"another slice changed in place", "args := []string{\"a\"}\nargs = slices.DeleteFunc(args, func(string) bool { return false })\nargs[0] = \"b\"\ncmd := exec.Command(\"x\", args...)\ncmd.Env = os.Environ()", false, ""},
 
 		// #3249 round 3: go and gh, which the test binary doesn't run.

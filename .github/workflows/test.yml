@@ -807,6 +807,17 @@ jobs:
       - name: Check the namespace check tells the host from the namespace
         run: CARGOSHIP_CI_NETNS=outside go test -count=1 -v -run '^TestNoNetworkButLoopback$' ./internal/testenv/
 
+      # Local Linux runs make the namespace without sudo where they can: an
+      # unprivileged user namespace (unshare --user, then --map-user back to
+      # the caller). Ubuntu 24.04 restricts those, so the lanes use sudo;
+      # this step lifts the restriction for itself alone, to check that way
+      # on a real kernel, with the same namespace check.
+      - name: Check the unprivileged namespace, local Linux runs' way
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          CARGOSHIP_NETNS_VIA=userns bash scripts/ci/without-network.sh go version
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+
       - name: Run tests with coverage
         run: bash scripts/ci/without-network.sh go test ./... -short -coverprofile=coverage.out -covermode=atomic -timeout=10m
 

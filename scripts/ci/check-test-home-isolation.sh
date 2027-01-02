@@ -30,11 +30,21 @@
 # the tests, outside the test binary: the module cache (go mod download) and
 # the compat lane's releases (scripts/ci/compat-fetch.sh).
 #
-# The OS-level backstop is CI's: the Linux unit and integration lanes, and
-# their race-detector twins, run in a network namespace with loopback alone
-# (scripts/ci/without-network.sh), which first proves itself with
-# TestNoNetworkButLoopback; the compat lane and the real-AWS workflow don't.
-# Local runs have the block and the guard only.
+# The guarantee is the OS's, not the guard's. The guard below is a second
+# line against ACCIDENTAL forms, not a proof. It reads assignments, the
+# in-place changes it lists on a variable or a field of one, and the
+# environment arguments of the process starters. It doesn't follow a
+# helper's parameters (scrub(cmd.Env)), nested selectors, index expressions
+# or pointers (x.cmd.Env, cmds[i].Env, (*p)[0] = …), or writes through a
+# shared backing array (append(env[:0], …), sort.Sort(sort.StringSlice(env))).
+# scripts/ci/without-network.sh runs a command where no packet leaves the
+# machine but to loopback, and first proves it with TestNoNetworkButLoopback:
+# a network namespace on Linux, sandbox-exec on macOS. CI's Linux unit and
+# integration lanes, their race-detector twins and the macOS smoke lane run
+# in it; the compat lane and the real-AWS workflow don't. Locally, the
+# pre-commit hook's go test runs in it (on a Linux box that can make no
+# namespace, it warns and runs with the block alone), and so should any:
+# bash scripts/ci/without-network.sh go test -short ./...
 #
 # The isolation has two exempt packages, each for its reason; neither is an
 # exemption from the network block:
