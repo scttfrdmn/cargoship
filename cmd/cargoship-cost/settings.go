@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -198,6 +199,9 @@ func setupRun(ctx context.Context, stderr io.Writer) (*runSetup, int, error) {
 		cfg.Profile = *awsProfile
 	}
 	awsCfg, err := loadAWS(ctx, cfg.Profile, *regionFlag, own.region)
+	if errors.Is(err, cargoconfig.ErrLocalstackEndpoint) { // #3171: as cargoship refuses it
+		return nil, exitUsage, err
+	}
 	if err != nil {
 		return nil, exitAWS, err
 	}

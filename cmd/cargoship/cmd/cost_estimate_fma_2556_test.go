@@ -16,7 +16,7 @@ import (
 // arm64, which fused it into a subtraction, where S3 bills nothing beyond
 // the size and amd64 gives 0.
 func TestCostEstimate_JSONBillsNoMinimumWhereNoneIsBilled(t *testing.T) {
-	const offlineEDP = "aws:\n  region: us-east-1\ncost_control:\n  pricing:\n    use_aws_pricing_api: false\n" +
+	const offlineEDP = "aws:\n  region: us-east-1\ncost_control:\n  pricing:\n" +
 		"    discounts:\n      - name: EDP\n        percent: 10\n"
 	for _, tc := range []struct{ name, config, size, class string }{
 		{"10 GB in STANDARD", offlineConfig, "10GB", "STANDARD"},

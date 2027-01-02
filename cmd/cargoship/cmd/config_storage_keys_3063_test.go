@@ -18,7 +18,7 @@ func TestUnknownStorageKey_StopsEveryCommand_3063(t *testing.T) {
 		{"a misspelled KMS key", "aws:\n  region: us-east-1\nstorage:\n  kms_key: alias/lab\n",
 			"storage.kms_key (line 4) is not a key CargoShip reads"},
 		{"the plan's replication", "aws:\n  region: us-east-1\nstorage:\n  replication:\n    enabled: true\n",
-			"storage.replication (line 4) is not a key CargoShip reads"},
+			"storage.replication.enabled (line 5) is not a key CargoShip reads"},
 	} {
 		for _, args := range [][]string{
 			{"config", "--validate"},

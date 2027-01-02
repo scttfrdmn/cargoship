@@ -7,8 +7,10 @@ Manage CargoShip configuration
 Manage CargoShip configuration files and settings.
 
 CargoShip uses YAML configuration files to store settings for AWS, storage,
-upload optimization, metrics, logging, and security. A setting comes from, in
-order of precedence:
+security, Magika file-type detection and cost control. A file that sets a key
+CargoShip doesn't read stops every command with exit 2, naming the key;
+--generate prints every key it reads. A setting comes from, in order of
+precedence:
 
 1. Command line flags (highest priority)
 2. Configuration file
@@ -82,7 +84,7 @@ cargoship config [flags]
   -h, --help                help for config
       --show                Show current configuration
       --validate            Validate configuration file
-      --validate-detailed   Validate configuration with AWS connectivity and bucket access checks
+      --validate-detailed   Validate configuration, and check the AWS credentials
 ```
 
 ### Options inherited from parent commands

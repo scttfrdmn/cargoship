@@ -1,9 +1,9 @@
 # Contract pricing and a shared budget store, for the cargoship CLI.
 #
 # Copy what you need into ~/.cargoship.yaml (or ~/.config/cargoship/.cargoship.yaml).
-# Every key here is one the CLI reads; a run names any key it doesn't read on
-# stderr, and `cargoship config --validate` lists them. A value the CLI can't use
-# (a discount of 100%, a negative price) stops every command with exit 2.
+# Every key here is one the CLI reads. A key it doesn't read, or a value it
+# can't use (a discount of 100%, a negative price), stops every command with
+# exit 2, naming it; `cargoship config --validate` checks the file the same way.
 #
 # The rules, with worked examples: https://cargoship.app/guides/cost/pricing
 # The key reference: https://cargoship.app/reference/configuration#cost-control-pricing

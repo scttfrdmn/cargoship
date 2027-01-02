@@ -509,17 +509,14 @@ func TestGenerateExampleConfig(t *testing.T) {
 	}
 
 	// ...all commented out: saved as-is, it sets nothing, so no region,
-	// profile, storage class or key the user never chose takes effect, and no
-	// run warns about unread keys.
+	// profile, storage class or key the user never chose takes effect, and
+	// no key it sets is refused as one CargoShip doesn't read (#3171).
 	s, err := readSettingsFromText(t, example)
 	if err != nil {
 		t.Fatalf("the example must parse: %v", err)
 	}
 	if s.Region != "" || s.Profile != "" || s.StorageClass != "" || s.KMSKeyID != "" || s.RequireEncryption {
 		t.Errorf("the saved example sets a read key: %+v", s)
-	}
-	if len(s.Unread) != 0 || len(s.CostControl) != 0 {
-		t.Errorf("the saved example has unread keys: %v %v", s.Unread, s.CostControl)
 	}
 	// ...and a config --edit started from it loads and validates.
 	p := writeSettingsFile(t, example)

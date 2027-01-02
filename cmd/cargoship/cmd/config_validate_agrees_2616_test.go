@@ -49,15 +49,16 @@ var validateAgreementConfigs = []struct {
 	// #2616 item 3: a batch_size the detector defaults.
 	{"magika enabled, batch_size 0", "magika:\n  enabled: true\n  batch_size: 0\n", false},
 	{"magika enabled, batch_size 50000", "magika:\n  enabled: true\n  batch_size: 50000\n", false},
-	// Keys no command reads are warned about, whatever their value.
-	{"upload.max_concurrency 0", "upload:\n  max_concurrency: 0\n", false},
-	{"upload.max_concurrency not a number", "upload:\n  max_concurrency: lots\n", false},
-	{"upload.chunk_size not a size", "upload:\n  chunk_size: big\n", false},
-	{"logging.level unknown", "logging:\n  level: loud\n", false},
-	{"metrics enabled with no namespace", "metrics:\n  enabled: true\n  namespace: \"\"\n", false},
-	{"metrics.enabled: yes", "metrics:\n  enabled: yes\n", false},
-	{"cargohold out of range", "cargohold:\n  shard_count: 0\n  compression_level: 99\n  shard_strategy: nope\n", false},
-	{"upload not a mapping", "upload: 5\n", false},
+	// Keys no command reads were warned about, whatever their value. Since
+	// #3171 they are refused, whatever their value.
+	{"upload.max_concurrency 0", "upload:\n  max_concurrency: 0\n", true},
+	{"upload.max_concurrency not a number", "upload:\n  max_concurrency: lots\n", true},
+	{"upload.chunk_size not a size", "upload:\n  chunk_size: big\n", true},
+	{"logging.level unknown", "logging:\n  level: loud\n", true},
+	{"metrics enabled with no namespace", "metrics:\n  enabled: true\n  namespace: \"\"\n", true},
+	{"metrics.enabled: yes", "metrics:\n  enabled: yes\n", true},
+	{"cargohold out of range", "cargohold:\n  shard_count: 0\n  compression_level: 99\n  shard_strategy: nope\n", true},
+	{"upload not a mapping", "upload: 5\n", true},
 	// What the writers refuse.
 	{"default_storage_class not a class", "storage:\n  default_storage_class: FOO\n", true},
 	{"default_storage_class lower case", "storage:\n  default_storage_class: standard_ia\n", false},
@@ -76,8 +77,10 @@ var validateAgreementConfigs = []struct {
 	{"a price override's misspelled rate", "cost_control:\n  pricing:\n    price_overrides:\n      STANDARD: {storage_per_gb_mnth: 0.01}\n", true},
 	{"egress_waiver.percnt", "cost_control:\n  pricing:\n    egress_waiver: {program: gdew, percnt: 40}\n", true},
 	{"pricing.discount", "cost_control:\n  pricing:\n    discount:\n      - {name: edp, percent: 5}\n", true},
-	{"an old discount key", "cost_control:\n  pricing:\n    global_discount: 0.15\n", false},
-	{"pricing.currency", "cost_control:\n  pricing:\n    currency: USD\n", false},
+	// #3171: the old discount keys, and cargoship-cost's currency, are
+	// refused as every key nothing reads is.
+	{"an old discount key", "cost_control:\n  pricing:\n    global_discount: 0.15\n", true},
+	{"pricing.currency", "cost_control:\n  pricing:\n    currency: USD\n", true},
 }
 
 // configRefused reports whether a run's err is a refusal of the config file:
@@ -91,8 +94,8 @@ func configRefused(t *testing.T, err error, path string) bool {
 // --validate decoded the file its own way, so it passed files every command
 // refuses (a magika.timeout of 0s), failed with no report, exit 1, on
 // booleans the commands read and enforce (require_encryption: yes), failed
-// values the commands take (a magika.batch_size of 0, keys nothing reads),
-// and never checked a relative upload_history_location, which cost history
+// values the commands take (a magika.batch_size of 0, keys nothing reads,
+// which every command refuses since #3171), and never checked a relative upload_history_location, which cost history
 // refuses. Each file is run through config --validate, upload (a writer, with
 // a KMS key so require_encryption is met, at a dead endpoint) and cost
 // history, and config --validate must refuse it, exit 2, exactly when one of

@@ -174,6 +174,9 @@ func TestPinConfigFile_AWriteUnpins(t *testing.T) {
 		// absent is whether no file is there when the run pins it.
 		absent bool
 		write  func(t *testing.T, p string) error
+		// unread is whether the writer writes keys CargoShip doesn't read,
+		// which the reader then refuses (#3171).
+		unread bool
 	}{
 		{name: "WriteKeys, setup's for a file it read", write: func(t *testing.T, p string) error {
 			_, cf, err := LoadWriteTarget("")
@@ -194,7 +197,7 @@ func TestPinConfigFile_AWriteUnpins(t *testing.T) {
 			cfg := &Config{AWS: AWSConfig{Region: "ap-south-1"}}
 			_, err := WriteConfigSections(p, cfg, []string{"aws"})
 			return err
-		}},
+		}, unread: true},
 		// #2709 review round 6, 2.
 		{name: "ConfigEdit.Finish, config --edit's", write: func(t *testing.T, p string) error {
 			e, err := StartConfigEdit("", "")
@@ -208,7 +211,7 @@ func TestPinConfigFile_AWriteUnpins(t *testing.T) {
 			require.NoError(t, m.ReadConfig(""))
 			m.GetConfig().AWS.Region = "ap-south-1"
 			return m.SaveConfig(p)
-		}},
+		}, unread: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home, _ := isolate(t)
@@ -222,6 +225,13 @@ func TestPinConfigFile_AWriteUnpins(t *testing.T) {
 
 			require.NoError(t, tc.write(t, p))
 			s, err := LoadFileSettings("")
+			if tc.unread {
+				// #3171: this writer writes keys CargoShip doesn't read, which
+				// the pinned file doesn't set, so the refusal naming one shows
+				// the reader read what was written.
+				require.ErrorContains(t, err, "aws.max_retries", "a reader after a write read the pinned file")
+				return
+			}
 			require.NoError(t, err)
 			assert.Equal(t, "ap-south-1", s.Region, "a reader after a write read the pinned file")
 		})

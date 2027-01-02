@@ -1,9 +1,6 @@
 package cmd
 
 import (
-	"context"
-	"errors"
-	"io"
 	"strings"
 	"testing"
 
@@ -28,32 +25,34 @@ var oldDocsBudgetConfigs = []struct{ key, yaml string }{
 	{"cost_control.enable_rollover", "cost_control:\n  enable_rollover: false\n"},
 }
 
-// TestLoadBudgetGate_RefusesTheOldDocsBudgetKeys_3063 pins #3063's first
-// item: a global budget written from the old docs (enabled, max_budget,
+// TestOldDocsBudgetKeys_StopEveryCommand_3063 pins #3063's first item: a
+// global budget written from the old docs (enabled, max_budget,
 // max_volume_gb and the rest) was never read, and only warned of, while
-// #1694 refused the cargoship-cost budgets. Every budget-checked command
-// refuses it the same way, exit 2, naming the key and budget set.
-// enabled: false is refused too: nothing reads it, so the budgets in the
-// store are enforced all the same, and --ignore-budget is the way to run
-// without them.
-func TestLoadBudgetGate_RefusesTheOldDocsBudgetKeys_3063(t *testing.T) {
+// #1694 refused the cargoship-cost budgets. Since #3171 every command
+// refuses it, exit 2, naming the file, the key and budget set. enabled:
+// false is refused too: nothing reads it, so the budgets in the store are
+// enforced all the same.
+func TestOldDocsBudgetKeys_StopEveryCommand_3063(t *testing.T) {
 	for _, c := range oldDocsBudgetConfigs {
-		t.Run(strings.TrimSpace(c.yaml[len("cost_control:\n"):]), func(t *testing.T) {
-			path := unparseableConfigHome(t, c.yaml)
-			mgr, err := loadBudgetGate(context.Background(), io.Discard, "upload")
-			require.Error(t, err, "an old-docs budget key is never read, so the gate must refuse")
-			assert.Nil(t, mgr)
-			assert.True(t, errors.Is(err, ErrUsage), "a usage error, exit 2: %v", err)
-			for _, want := range []string{"refusing to upload", path, c.key, "cargoship budget set", "--ignore-budget"} {
-				assert.Contains(t, err.Error(), want)
-			}
-		})
+		for _, args := range budgetRefusalArgs {
+			t.Run(strings.TrimSpace(c.yaml[len("cost_control:\n"):])+" "+args[0], func(t *testing.T) {
+				path := unparseableConfigHome(t, c.yaml)
+				args := withSource(t, args)
+				out, err := runRootAll(t, args...)
+				require.Error(t, err, "an old-docs budget key is never read, so %v must refuse:\n%s", args, out)
+				assert.Equal(t, ExitUsage, ExitCode(err), "a usage error, exit 2: %v", err)
+				for _, want := range []string{path, c.key + " (line 2)", "cargoship budget set"} {
+					assert.Contains(t, err.Error(), want)
+				}
+			})
+		}
 	}
 }
 
 // TestConfigValidate_RefusesTheOldDocsBlocks_3063: the old docs' whole
 // cost_control blocks, files.md's and BUDGET.md's, fail config --validate,
-// exit 2, each key named as a budget the writers refuse.
+// exit 2, each key named, and budget set named once as the way to set a
+// budget.
 func TestConfigValidate_RefusesTheOldDocsBlocks_3063(t *testing.T) {
 	for _, tc := range []struct {
 		name, text string
@@ -72,24 +71,32 @@ func TestConfigValidate_RefusesTheOldDocsBlocks_3063(t *testing.T) {
 			require.Error(t, err, out)
 			assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
 			for _, k := range tc.keys {
-				assert.Contains(t, out, "cost_control."+k+" sets a budget, which CargoShip doesn't read from the config file")
+				assert.Contains(t, err.Error(), "cost_control."+k+" (line")
 			}
+			assert.Equal(t, 1, strings.Count(err.Error(), "cargoship budget set"), "%v", err)
 		})
 	}
 }
 
-// TestLoadBudgetGate_AMergedInEnabledDoesntRefuse_3063: an enabled a
-// defaults block brings into cost_control is magika's or metrics' key, not
-// the old docs' budget switch. It is warned of as ignored there, and the
-// budget-checked commands run, as in v0.56.0; config --validate passes it.
-func TestLoadBudgetGate_AMergedInEnabledDoesntRefuse_3063(t *testing.T) {
+// TestAMergedInEnabled_StopsEveryCommand_3063: an enabled that a defaults
+// block brings into cost_control was warned of as another section's key, and
+// the commands ran (#3063). Since #3171 it is refused, exit 2, named with the
+// alias that brought it, as is the metrics section that merges the same
+// block. #3171 review: and the block itself, a key nothing reads where it is
+// written.
+func TestAMergedInEnabled_StopsEveryCommand_3063(t *testing.T) {
 	const text = "d: &d\n  enabled: true\nmetrics:\n  <<: *d\ncost_control:\n  <<: *d\n"
-	unparseableConfigHome(t, text)
-	mgr, err := loadBudgetGate(context.Background(), io.Discard, "upload")
-	require.NoError(t, err)
-	assert.NotNil(t, mgr)
-	out, err := runRootAll(t, "config", "--validate")
-	require.NoError(t, err, out)
-	assert.Contains(t, out, "cost_control.enabled (line 2, through the alias at line 6) is ignored here: "+
-		"it is a key of metrics, which takes it from the same block, and no release read cost_control's")
+	for _, args := range append([][]string{{"config", "--validate"}}, budgetRefusalArgs...) {
+		t.Run(args[0], func(t *testing.T) {
+			path := unparseableConfigHome(t, text)
+			args := withSource(t, args)
+			out, err := runRootAll(t, args...)
+			require.Error(t, err, "%v ran:\n%s", args, out)
+			assert.Equal(t, ExitUsage, ExitCode(err), "a usage error, exit 2: %v", err)
+			for _, want := range []string{path, "cost_control.enabled (line 2, through the alias at line 6)",
+				"metrics.enabled (line 2, through the alias at line 4)", " d.enabled (line 2)", "cargoship budget set"} {
+				assert.Contains(t, err.Error(), want)
+			}
+		})
+	}
 }

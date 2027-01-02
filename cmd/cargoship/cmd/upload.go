@@ -446,27 +446,6 @@ Examples:
 			if err != nil {
 				return err
 			}
-			// #2217: a budget in the config file refuses the upload (#1694)
-			// before it says anything. The refusal came at the gate, after
-			// the upload's whole configuration and shard analysis were
-			// printed, as if it were about to write. The gate keeps its own
-			// check.
-			// #2318 review round 4: the class only when there is nothing to
-			// resume. A resume stores in the class it keeps, which is checked
-			// once it is settled, below, as is a new upload started instead.
-			// A resume that kept STANDARD was refused for the file's default.
-			policyClass := ""
-			if forceRestart || !interrupted {
-				policyClass = storageClass
-			}
-			if err := refuseFilePolicies(userSettings(), "upload", policyClass); err != nil { // #2318: --ignore-budget too
-				return err
-			}
-			if !ignoreBudget {
-				if err := refuseFileBudgets(userSettings(), "upload"); err != nil {
-					return err
-				}
-			}
 			// #1279: --auto-tier picks a class per chunk, so there is no one class.
 			jsonRes.Bucket, jsonRes.Prefix = bucket, prefix
 			if !autoTier {
@@ -716,11 +695,6 @@ Examples:
 							}
 						}
 						kmsKeyID, encryptManifest, storageClass = kept.kmsKeyID, kept.encryptManifest, kept.storageClass
-						if !autoTier { // #2318 review round 3: the class the resume stores in, checked as above
-							if err := refuseOldDefaultClass(settings, "upload", storageClass); err != nil {
-								return err
-							}
-						}
 						hotDays, coldDays, archiveDays = kept.tiers.hotDays, kept.tiers.coldDays, kept.tiers.archiveDays
 						tierMax, tierStrategy = kept.tiers.max, kept.tiers.strategy
 						resumeMode, shardCount, dvcProject = kept.mode, kept.shardCount, kept.project
@@ -762,11 +736,6 @@ Examples:
 			if resumeUploadID == "" {
 				if err := requireEncryption(settings, kmsKeyID, "upload"); err != nil {
 					return err
-				}
-				if !autoTier { // #2318 review round 4: and its class, as above
-					if err := refuseOldDefaultClass(settings, "upload", storageClass); err != nil {
-						return err
-					}
 				}
 				// #1713. #1827: a resume checks the root under the
 				// --allow-mixed-roots its upload was run with (resumeGuards).

@@ -401,17 +401,6 @@ Examples:
 					defer func() { _ = lock.Close() }()
 				}
 
-				// #2630 area E: a config file that sets a security policy
-				// nothing enforces refuses the run (#2318) before a config is
-				// pulled, adopted and saved as the baseline. It was refused
-				// after, so the pulled config became the baseline of a run
-				// that never ran. The storage classes are checked once the
-				// config is pulled (pulledConfigClassRefusal), and with the
-				// sources' below.
-				if err := refuseFilePolicies(settings, "run"); err != nil {
-					return err
-				}
-
 				// #1027: check the pulled config against the last one this writer
 				// adopted, persisted across restarts, not only against one held in
 				// memory since this process started. If it is refused, run that
@@ -426,17 +415,6 @@ Examples:
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", note)
 				}
 				next, pErr := puller.pull(cmd.Context(), ref)
-				// #2318 review round 4: a class the config file's old setup
-				// list doesn't name is refused before the config is saved, as
-				// on refresh. It was checked after: the refused config became
-				// the baseline, and the start exited 2 with nothing to fall
-				// back to, so every start after it did too.
-				var classErr error
-				if pErr == nil {
-					if classErr = pulledConfigClassRefusal(settings, next.cfg.Version, sourceClasses(next.sources)...); classErr != nil {
-						next, pErr = nil, classErr
-					}
-				}
 				if pErr == nil {
 					// #1419: adopt only a config the writer can save, or the
 					// next start checks against an older one, or none at all.
@@ -445,37 +423,22 @@ Examples:
 						reloadBaseline = reload // #1614, #2408
 					}
 				}
-				// The last-good config is checked too: it is what the run
-				// falls back to.
-				var lastGoodErr error
-				if pErr != nil && lastGood != nil {
-					if reason := oldDefaultClassReason(settings, sourceClasses(lastGood.sources)...); reason != "" {
-						lastGoodErr = errors.New(reason)
-					}
-				}
 				switch {
 				case pErr == nil:
 					running = next
 					if ref != nil {
 						startupWidenings = scopeWidenings(ref.cfg, next.cfg, next.fallbackKey)
 					}
-				case lastGood != nil && lastGoodErr == nil:
+				case lastGood != nil:
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v; running the last config this writer adopted (version %d)\n",
 						pErr, lastGood.cfg.Version)
 					configError, startupRefusal = pErr.Error(), pErr
 					running = lastGood
 				default:
 					err := pErr
-					switch {
-					case lastGoodErr != nil:
-						err = fmt.Errorf("%w; the last config this writer adopted (version %d) can't run either: %w",
-							pErr, lastGood.cfg.Version, lastGoodErr)
-					case ref != nil:
+					if ref != nil {
 						err = fmt.Errorf("%w; the last config this writer adopted can't run either (see the warning above), "+
 							"so there is none to fall back to", pErr)
-					}
-					if classErr != nil || lastGoodErr != nil { // with nothing to fall back to, the config file's list refuses the run
-						err = fmt.Errorf("%w: %w", ErrUsage, err)
 					}
 					return err
 				}
@@ -577,9 +540,6 @@ Examples:
 			// the gate silently left every budget unenforced. #2171:
 			// --ignore-budget skips the check, as sync's does, not the record
 			// of each cycle.
-			if err := refuseFilePolicies(userSettings(), "run", sourceClasses(sources)...); err != nil { // #2318: --ignore-budget too
-				return err
-			}
 			// #2956: under a context of the agent's, which each cycle's record
 			// bounds, and the signal doesn't end (agentBudget).
 			budget := newAgentBudget(cmd.Context())
@@ -672,13 +632,6 @@ Examples:
 						return
 					}
 					if rErr == nil {
-						// #2318 review round 3: a class the config file's old
-						// setup list doesn't name is refused, as at startup,
-						// before the config is saved. Not a usage error: it
-						// is the writer's config error.
-						rErr = pulledConfigClassRefusal(settings, next.cfg.Version, sourceClasses(next.sources)...)
-					}
-					if rErr == nil {
 						// #1419: as at startup, a config that can't be saved isn't adopted.
 						if reload, sErr := puller.adopt(next, fallback, ref); sErr != nil {
 							rErr = sErr
@@ -687,19 +640,8 @@ Examples:
 					}
 					refusal := ""
 					if rErr != nil {
-						// A reloaded baseline another process saved is checked
-						// too, and why it can't run is said with why the pulled
-						// config can't (#2318 review round 4).
-						var fallbackErr error
-						if fallback != running {
-							if reason := oldDefaultClassReason(settings, sourceClasses(fallback.sources)...); reason != "" {
-								fallbackErr = errors.New(reason)
-								rErr = fmt.Errorf("%w; the reloaded baseline (version %d) can't run either: %w",
-									rErr, fallback.cfg.Version, fallbackErr)
-							}
-						}
 						refusal = rErr.Error()
-						if fallback == running || fallbackErr != nil {
+						if fallback == running {
 							configError = refusal
 							logger.Warn("config refresh refused; keeping last-good", "err", rErr, "running_version", configVersion)
 							return
@@ -1284,16 +1226,6 @@ func runEncryption(cfg *launch.GhostShipConfig, d runDefaults) (syncEncryption, 
 		}
 	}
 	return enc, nil
-}
-
-// sourceClasses are the storage classes sources store in (#2318 review
-// round 3).
-func sourceClasses(sources []syncRunParams) []string {
-	classes := make([]string, 0, len(sources))
-	for _, s := range sources {
-		classes = append(classes, s.storageClass)
-	}
-	return classes
 }
 
 // buildRunPlan turns a ghostship config into the per-source sync params for the

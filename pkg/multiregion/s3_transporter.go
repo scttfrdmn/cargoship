@@ -425,7 +425,7 @@ func (t *MultiRegionS3Transporter) initializeRegionTransporters(ctx context.Cont
 		// Create S3 client with emulator compatibility
 		client := s3.NewFromConfig(cfg, func(o *s3.Options) {
 			// Enable path-style addressing for emulator (Substrate) compatibility
-			if awsconfig.IsLocalStackConfig() {
+			if awsconfig.IsEmulatorConfig() {
 				o.UsePathStyle = true
 			}
 		}, awsconfig.WithoutChecksumSkipLogs)

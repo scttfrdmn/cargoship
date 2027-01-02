@@ -92,7 +92,7 @@ func (f *keyFolder) fold(n *yaml.Node, at string) error {
 	}
 	named := nameKeyed[at]
 	if prev := f.seen[n]; prev != nil {
-		if prev.named && !named && isReadKey(at) && prev.changesCase() {
+		if prev.named && !named && isReadPath(strings.Split(at, ".")) && prev.changesCase() {
 			return fmt.Errorf("%s is the mapping %s is (an anchor and its alias), where its keys are names and keep their "+
 				"case, so here they wouldn't be read whatever their case: give %s a mapping of its own", at, prev.at, at)
 		}
@@ -160,7 +160,7 @@ func (f *keyFolder) fold(n *yaml.Node, at string) error {
 				continue
 			}
 			key := joinKey(at, lower)
-			if isReadKey(key) {
+			if isReadPath(strings.Split(key, ".")) { // a refusal either way: one set twice, or not read
 				return fmt.Errorf("%s is set twice, as %s (line %d) and %s (line %d): keys are read whatever their case, "+
 					"so keep one", key, a.as, a.line, b.as, b.line)
 			}

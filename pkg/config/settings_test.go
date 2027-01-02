@@ -26,30 +26,24 @@ func readSettingsFromText(t *testing.T, text string) (*FileSettings, error) {
 }
 
 // TestReadFileSettings pins #989: the keys CargoShip reads are extracted
-// without defaults filled in, and every other key the file sets is reported.
+// without defaults filled in, and every other key the file sets was
+// reported. Since #3171 each is refused, naming it.
 func TestReadFileSettings(t *testing.T) {
-	p := writeSettingsFile(t, `# a user's config
+	const read = `# a user's config
 aws:
   region: eu-north-1
   profile: research
-  max_retries: 5
 storage:
-  default_bucket: lab
   default_storage_class: glacier
   kms_key_id: alias/lab
   sse_encryption: false
-  object_tagging:
-    Project: genome
 security:
   require_encryption: true
-  allowed_regions: [eu-north-1]
 magika:
   enabled: true
   batch_size: 50
-cost_control:
-  max_budget: 1000
-upload: {}
-`)
+`
+	p := writeSettingsFile(t, read)
 	s, err := ReadFileSettings(p)
 	if err != nil {
 		t.Fatal(err)
@@ -57,13 +51,24 @@ upload: {}
 	want := FileSettings{
 		Path: p, Region: "eu-north-1", Profile: "research", KMSKeyID: "alias/lab", StorageClass: "GLACIER",
 		RequireEncryption: true, SSEDisabled: true,
-		Unread: []string{"aws.max_retries", "security.allowed_regions", "storage.default_bucket",
-			"storage.object_tagging.Project", "upload"},
-		CostControl: []string{"cost_control.max_budget"}, // #3048: an unknown key is refused
 	}
 	if !reflect.DeepEqual(*s, want) {
 		t.Fatalf("got  %+v\nwant %+v", *s, want)
 	}
+	assertFileRefusesKeys(t, read+"upload: {}\n", "upload")
+	assertFileRefusesKeys(t, `aws:
+  region: eu-north-1
+  max_retries: 5
+storage:
+  default_bucket: lab
+  object_tagging:
+    Project: genome
+security:
+  allowed_regions: [eu-north-1]
+cost_control:
+  max_budget: 1000
+`, "aws.max_retries", "security.allowed_regions", "storage.default_bucket", "storage.object_tagging.Project",
+		"cost_control.max_budget")
 }
 
 func TestReadFileSettings_UnsetIsEmpty(t *testing.T) {
@@ -73,9 +78,6 @@ func TestReadFileSettings_UnsetIsEmpty(t *testing.T) {
 	}
 	if s.Region != "" || s.Profile != "" || s.KMSKeyID != "" || s.StorageClass != "" || s.RequireEncryption || s.SSEDisabled {
 		t.Fatalf("an unset key must read as unset, got %+v", s)
-	}
-	if len(s.Unread) != 0 || len(s.CostControl) != 0 {
-		t.Fatalf("every key here is read: %+v", s)
 	}
 }
 
@@ -112,14 +114,14 @@ func TestLoadFileSettings_UsesTheResolvedFile(t *testing.T) {
 
 // TestReadFileSettings_CommentsAndBareSections: a file of only comments (the
 // example), or with a bare section that would hold read keys, sets nothing and
-// warns about nothing.
+// refuses nothing.
 func TestReadFileSettings_CommentsAndBareSections(t *testing.T) {
 	for _, text := range []string{"# only\n# comments\n", "aws:\nstorage: {}\n# region: x\n"} {
 		s, err := readSettingsFromText(t, text)
 		if err != nil {
 			t.Fatalf("%q: %v", text, err)
 		}
-		if s.Region != "" || len(s.Unread) != 0 {
+		if s.Region != "" {
 			t.Fatalf("%q: %+v", text, s)
 		}
 	}
@@ -152,7 +154,7 @@ func TestWriteConfigKeys(t *testing.T) {
 			t.Fatalf("WriteConfigKeys: %q, %v", backup, err)
 		}
 		s, err := ReadFileSettings(p)
-		if err != nil || s.Region != "eu-west-1" || len(s.Unread) != 0 {
+		if err != nil || s.Region != "eu-west-1" {
 			t.Fatalf("got %+v, %v", s, err)
 		}
 		data, _ := os.ReadFile(p)
@@ -165,7 +167,7 @@ func TestWriteConfigKeys(t *testing.T) {
 		if _, err := WriteConfigKeys(p, nil, "written by setup"); err != nil {
 			t.Fatal(err)
 		}
-		if s, err := ReadFileSettings(p); err != nil || len(s.Unread) != 0 || s.Region != "" {
+		if s, err := ReadFileSettings(p); err != nil || s.Region != "" {
 			t.Fatalf("got %+v, %v", s, err)
 		}
 	})

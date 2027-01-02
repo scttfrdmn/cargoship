@@ -196,9 +196,6 @@ Examples:
 			// extracted size is checked before anything is uploaded. A budget
 			// store that can't be loaded refuses the migration (#1078);
 			// --ignore-budget skips the check.
-			if err := refuseFilePolicies(userSettings(), "migrate", storageClass); err != nil { // #2318: --ignore-budget too
-				return err
-			}
 			var costMgr *cost.Manager
 			// #2880: the gate's reservation, if it made one, ended as the
 			// command returns: released after the record, or left for a

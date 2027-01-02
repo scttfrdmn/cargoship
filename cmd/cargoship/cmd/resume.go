@@ -77,17 +77,6 @@ Each state file contains upload progress, configuration, and file hashes.
 			if err := resume.ValidateUploadID(uploadID); err != nil {
 				return fmt.Errorf("%w: %w ('cargoship resume list' lists the uploads it can resume)", ErrUsage, err)
 			}
-			// #2217: a budget in the config file refuses the resume (#1694)
-			// before it says anything. The refusal came at the gate, after
-			// the upload's state was printed. The gate keeps its own check.
-			if err := refuseFilePolicies(userSettings(), "resume"); err != nil { // #2318: --ignore-budget too
-				return err
-			}
-			if !ignoreBudget {
-				if err := refuseFileBudgets(userSettings(), "resume"); err != nil {
-					return err
-				}
-			}
 			termsafe.Printf("🔄 Resuming upload: %s\n\n", uploadID)
 
 			// Load state
@@ -110,12 +99,6 @@ Each state file contains upload progress, configuration, and file hashes.
 				return err
 			}
 			if err := refuseBucketless(state); err != nil { // #3018 review, round 5: before its gate
-				return err
-			}
-			// #2318 review round 3: the class the upload started in, which
-			// the resume stores the rest in. refuseFilePolicies, above, comes
-			// before the state that records it is loaded.
-			if err := refuseOldDefaultClass(userSettings(), "resume", state.StorageClass); err != nil {
 				return err
 			}
 			if err := keepResumedState(cmd.ErrOrStderr(), state); err != nil {

@@ -17,6 +17,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	pricingpkg "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
+	"github.com/scttfrdmn/cargoship/pkg/config"
 )
 
 // #1391 PR 3: the config file's cost_control.pricing reaches every cost
@@ -26,10 +27,11 @@ import (
 // edpConfig is a config file with a 10% EDP.
 const edpConfig = "cost_control:\n  pricing:\n    discounts:\n      - name: EDP\n        percent: 10\n"
 
-// offlineConfig is a config file in us-east-1 with the AWS Price List off:
-// a command that reads a store of records no accrual entry stands for asks
-// it nothing, even with credentials a real-AWS run would give it.
-const offlineConfig = "aws:\n  region: us-east-1\ncost_control:\n  pricing:\n    use_aws_pricing_api: false\n"
+// offlineConfig is a config file in us-east-1. It set
+// cost_control.pricing.use_aws_pricing_api: false too, to turn the AWS Price
+// List off, but the CLI never read that key (it is cargoship-cost's), and
+// since #3171 it is refused.
+const offlineConfig = "aws:\n  region: us-east-1\n"
 
 // TestContractPricing_ReachesEveryCostManager: the budget gate's manager, the
 // spend readers' and `cost estimate`'s all price net of the file's discount.
@@ -38,8 +40,8 @@ func TestContractPricing_ReachesEveryCostManager(t *testing.T) {
 	unparseableConfigHome(t, edpConfig)
 	ctx := context.Background()
 
-	s := userSettings()
-	assert.Empty(t, s.CostControl, "cost_control.pricing.discounts is read")
+	s, err := config.LoadFileSettings("")
+	require.NoError(t, err, "cost_control.pricing.discounts is read")
 	assert.Equal(t, []cargoconfig.Discount{{Name: "EDP", Percent: 10}}, s.Pricing.Discounts)
 
 	gate, err := loadCostManagerAt(ctx, "")
@@ -313,14 +315,17 @@ func TestContractPricing_BadValueStopsEveryCommand(t *testing.T) {
 	assert.Contains(t, err.Error(), "cost_control.pricing.discounts[0] (EDP): percent must be at least 0 and below 100, not 150")
 }
 
-// TestLegacyPricingKeys_Warned: the old discount keys, which nothing read,
-// are named with what replaces them.
-func TestLegacyPricingKeys_Warned(t *testing.T) {
-	unparseableConfigHome(t, "cost_control:\n  pricing:\n    global_discount: 0.15\n")
-	var b strings.Builder
-	warnUnreadConfigKeys(&b, userSettings())
-	assert.Contains(t, b.String(), "cost_control.pricing.global_discount: CargoShip never read these. Contract pricing is cost_control.pricing.discounts")
-	assert.Contains(t, costControlNote, "pricing.discounts, pricing.price_overrides and pricing.egress_waiver")
+// TestLegacyPricingKeys_Refused: the old discount keys, which nothing read,
+// were named on each run with what replaces them. Since #3171 they are
+// refused, exit 2, saying what cost_control.pricing takes.
+func TestLegacyPricingKeys_Refused(t *testing.T) {
+	path := unparseableConfigHome(t, "cost_control:\n  pricing:\n    global_discount: 0.15\n")
+	_, err := runRootOut(t, "budget", "status", "p1")
+	require.Error(t, err)
+	assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+	assert.Contains(t, err.Error(), path)
+	assert.Contains(t, err.Error(), "cost_control.pricing.global_discount (line 3) is not a key CargoShip reads: "+
+		"cost_control.pricing takes discounts, price_overrides, egress_waiver")
 }
 
 // TestPriceSourceSummary_Overrides: a price override is the user's, not a
