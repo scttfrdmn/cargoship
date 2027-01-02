@@ -127,7 +127,7 @@ func TestResume_ARefusedCyclesStateIsRefusedUpFront(t *testing.T) {
 			}
 			assert.NotContains(t, refuseCycle(t, p, id, changed).Error(), "couldn't be marked refused")
 			if !tc.snapshot {
-				require.NoError(t, resume.DeleteParentSnapshot(id))
+				require.NoError(t, resume.DeleteParentSnapshotNoting(id, io.Discard))
 			}
 			snap, err := resume.LoadParentSnapshot(id)
 			require.NoError(t, err)
@@ -220,7 +220,7 @@ func TestResume_ARefusedSyncResumeWhoseDeleteFailedIsRefusedUpFront(t *testing.T
 
 	t.Setenv("AWS_ENDPOINT_URL", substrateURL)
 	cargoconfig.ClearGlobalCache() // the first resume's client is cached, through the proxy
-	require.NoError(t, resume.DeleteParentSnapshot(id))
+	require.NoError(t, resume.DeleteParentSnapshotNoting(id, io.Discard))
 	out, err := runResumeCmd(t, id)
 	t.Log(out)
 	require.Error(t, err, "a resume of the refused state must be refused")

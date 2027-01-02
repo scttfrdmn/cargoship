@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -92,7 +93,7 @@ func TestIncrementalParent_AReadDeniedRoleHoldsItsManifestAtTheWrite(t *testing.
 			var warn bytes.Buffer
 			var p *syncParent
 			if c.resumed {
-				t.Cleanup(func() { _ = resume.DeleteParentSnapshot(resumed2111) })
+				t.Cleanup(func() { _ = resume.DeleteParentSnapshotNoting(resumed2111, io.Discard) })
 				mixed := false
 				state := &resume.UploadState{UploadID: resumed2111, Bucket: e.bucket, Prefix: prefix,
 					Settings: &resume.UploadSettings{PreviousUploadID: id, AllowMixedRoots: &mixed}}
@@ -226,7 +227,7 @@ func TestIncrementalParent_TheCheckAtTheWriteSaysWhatItCantTell(t *testing.T) {
 			version := parentRole{}.version(id)
 			if c.resumed {
 				saveParentSnapshot(&warn, resumed2111, p, "")
-				t.Cleanup(func() { _ = resume.DeleteParentSnapshot(resumed2111) })
+				t.Cleanup(func() { _ = resume.DeleteParentSnapshotNoting(resumed2111, io.Discard) })
 				mixed := false
 				state := &resume.UploadState{UploadID: resumed2111, Bucket: e.bucket, Prefix: prefix,
 					Settings: &resume.UploadSettings{PreviousUploadID: id, AllowMixedRoots: &mixed}}

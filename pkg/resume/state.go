@@ -431,23 +431,19 @@ func loadParentSnapshotAt(uploadID, path string) (*ParentSnapshot, error) {
 	return &snap, nil
 }
 
-// DeleteParentSnapshot is DeleteParentSnapshotNoting, saying its note on
-// stderr.
-func DeleteParentSnapshot(uploadID string) error {
-	return DeleteParentSnapshotNoting(uploadID, termsafe.Stderr())
-}
-
 // DeleteParentSnapshotNoting removes the parent snapshot of upload
 // uploadID, if it has one, once the run it was saved for is over and left
-// no state to resume (#1625). DeleteState removes it with the state file,
-// and CleanupOrphanedParentSnapshots one whose state is gone. #3170 review,
-// round 6, finding 5: the run, its owner, is over, so the removal is a
-// sound one (keep.Record.RemoveSound): it removes a snapshot that is this
-// release's own older form, and a damaged one, too, and says so on warn, a
-// line in the CLI's warning form (#1936). It removed such a snapshot with
-// a plain removal, which kept it, with no state left for it. One a later
-// release saved, one it can't read, and one a release before v0.58.0 saved
-// are kept (keep.MustKeep), and that is the error.
+// no state to resume (#1625). DeleteStateNoting removes it with the state
+// file, and CleanupOrphanedParentSnapshots one whose state is gone. #3170
+// review, round 6, finding 5: the run, its owner, is over, so the removal
+// is a sound one (keep.Record.RemoveSound): it removes a snapshot that is
+// this release's own older form, and a damaged one, too, and says so on
+// warn, a line in the CLI's warning form (#1936). It removed such a
+// snapshot with a plain removal, which kept it, with no state left for it.
+// One a later release saved, one it can't read, and one a release before
+// v0.58.0 saved are kept (keep.MustKeep), and that is the error. Round 7:
+// there is no form that says its note on stderr unasked
+// (DeleteParentSnapshot was one), as there is none of DeleteStateNoting.
 func DeleteParentSnapshotNoting(uploadID string, warn io.Writer) error {
 	stateDir, err := GetStateDir()
 	if err != nil {

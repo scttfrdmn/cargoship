@@ -59,7 +59,7 @@ func TestParentSnapshot(t *testing.T) {
 	got, err = LoadParentSnapshot(id)
 	require.NoError(t, err)
 	assert.Nil(t, got, "removed with the state")
-	require.NoError(t, DeleteParentSnapshot(id), "removing none is no error")
+	require.NoError(t, DeleteParentSnapshotNoting(id, io.Discard), "removing none is no error")
 
 	require.NoError(t, os.WriteFile(path, []byte("{"), 0o600))
 	_, err = LoadParentSnapshot(id)

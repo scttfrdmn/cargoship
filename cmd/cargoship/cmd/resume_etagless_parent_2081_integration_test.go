@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -141,7 +142,7 @@ func startOn2081(t *testing.T, e *uploadEmulator, client *s3.Client, prefix, id 
 	require.NoError(t, checkIncrementalParentData(ctx, &warn, p, parentRole{}, local, storedVersion(store, id, false)),
 		warn.String())
 	saveParentSnapshot(&warn, resumed2081, p, "")
-	t.Cleanup(func() { _ = resume.DeleteParentSnapshot(resumed2081) })
+	t.Cleanup(func() { _ = resume.DeleteParentSnapshotNoting(resumed2081, io.Discard) })
 	mixed := false
 	return &resume.UploadState{UploadID: resumed2081, Bucket: e.bucket, Prefix: prefix,
 		Settings: &resume.UploadSettings{PreviousUploadID: id, AllowMixedRoots: &mixed}}

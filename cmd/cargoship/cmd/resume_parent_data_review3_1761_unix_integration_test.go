@@ -5,6 +5,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -35,7 +36,7 @@ func TestResume_NoSnapshotParentWithLostDataNamesTheResumedUploadsDeleteFirst(t 
 		t.Run(c.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
 			u, prev := interruptedIncrementalCmd(t, e, fmt.Sprintf("resume-1761-r3-order-%d", i))
-			require.NoError(t, resume.DeleteParentSnapshot(u.id))
+			require.NoError(t, resume.DeleteParentSnapshotNoting(u.id, io.Discard))
 			t.Logf("dropped %v", dropUploadData(t, e, u.prefix, u.parent))
 
 			_, err := c.run(t, e, u, prev)
@@ -92,7 +93,7 @@ func deniedParentManifest(t *testing.T, e *uploadEmulator, prefix, id string) (s
 func TestUploadResume_AnUnreadableParentManifestIsJudgedByTheFile(t *testing.T) {
 	e := newUploadEmulator(t)
 	u, prev := interruptedIncrementalCmd(t, e, "resume-1761-r3-unread")
-	require.NoError(t, resume.DeleteParentSnapshot(u.id))
+	require.NoError(t, resume.DeleteParentSnapshotNoting(u.id, io.Discard))
 	t.Logf("dropped %v", dropUploadData(t, e, u.prefix, u.parent))
 	proxyURL, denied := deniedParentManifest(t, e, u.prefix, u.parent)
 	endpointFor1625(t, proxyURL)
@@ -140,7 +141,7 @@ func TestResume_NoSnapshotOntoAnEncryptedParent(t *testing.T) {
 	rewriteVersion(t, v.src, "v4")
 	id := e.interruptedUploadCmd(t, v.src, v.prefix, "--incremental", "--prev-manifest",
 		e.encryptedManifestFile(t, v.prefix, enc), "--direct-upload=false", "--kms-key-id", key, "--encrypt-manifest")
-	require.NoError(t, resume.DeleteParentSnapshot(id))
+	require.NoError(t, resume.DeleteParentSnapshotNoting(id, io.Discard))
 
 	out, err := runResumeCmd(t, id)
 	require.NoError(t, err, "the version's encrypted manifest is read with KMS:\n%s", out)

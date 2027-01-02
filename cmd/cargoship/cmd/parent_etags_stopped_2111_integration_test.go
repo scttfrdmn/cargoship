@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"sync/atomic"
 	"testing"
 
@@ -110,7 +111,7 @@ func TestParent_OnAStoreThatStopsReportingETags(t *testing.T) {
 				storedVersion(store, id, false)), warn.String())
 			if c.resumed {
 				saveParentSnapshot(&warn, resumed2111, p, "")
-				t.Cleanup(func() { _ = resume.DeleteParentSnapshot(resumed2111) })
+				t.Cleanup(func() { _ = resume.DeleteParentSnapshotNoting(resumed2111, io.Discard) })
 			}
 			if c.write != none {
 				rewrite2081(t, e, prefix, id, key, c.write == sameSize)

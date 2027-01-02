@@ -138,7 +138,7 @@ func TestStateWrites_KeepAStateAReadRefuses(t *testing.T) {
 // whose state is gone, CleanupOrphanedParentSnapshots removes when it is
 // this release's own older form, or damaged
 // (TestCleanupOrphanedParentSnapshots_RemovesADamagedOrphan). Round 6,
-// finding 5: and so does DeleteParentSnapshot, the removal once the run it
+// finding 5: and so does DeleteParentSnapshotNoting, the removal once the run it
 // was saved for is over
 // (TestDeleteParentSnapshot_RemovesADamagedSnapshotOfARunThatIsOver).
 func TestSnapshotWrites_KeepASnapshotAReadRefuses(t *testing.T) {
@@ -155,7 +155,9 @@ func TestSnapshotWrites_KeepASnapshotAReadRefuses(t *testing.T) {
 			"SaveParentSnapshot": func(_ *testing.T, id, _ string) error {
 				return SaveParentSnapshot(id, &ParentSnapshot{UploadID: "other", Objects: map[string]string{"k": "f"}})
 			},
-			"DeleteParentSnapshot": func(_ *testing.T, id, _ string) error { return DeleteParentSnapshot(id) },
+			"DeleteParentSnapshotNoting": func(_ *testing.T, id, _ string) error {
+				return DeleteParentSnapshotNoting(id, io.Discard)
+			},
 			"CleanupOrphanedParentSnapshots": func(t *testing.T, _, statePath string) error {
 				require.NoError(t, os.Remove(statePath)) // an orphan
 				_, _, err := CleanupOrphanedParentSnapshots(-time.Hour)

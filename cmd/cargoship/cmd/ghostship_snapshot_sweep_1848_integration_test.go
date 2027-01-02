@@ -31,7 +31,7 @@ func TestGhostshipRun_RemovesOrphanedParentSnapshots(t *testing.T) {
 	const orphan, recent, resumable = "20261201-1848000000000001", "20261201-1848000000000002", "20261201-1848000000000003"
 	for _, id := range []string{orphan, recent, resumable} {
 		require.NoError(t, resume.SaveParentSnapshot(id, &resume.ParentSnapshot{UploadID: "20261130-parent"}))
-		t.Cleanup(func() { _ = resume.DeleteParentSnapshot(id) })
+		t.Cleanup(func() { _ = resume.DeleteParentSnapshotNoting(id, io.Discard) })
 	}
 	require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: resumable, Bucket: e.bucket, Prefix: "elsewhere",
 		StartTime: time.Now().Add(-72 * time.Hour), Settings: &resume.UploadSettings{}}))
