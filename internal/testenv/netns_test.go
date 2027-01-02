@@ -64,10 +64,10 @@ const podmanSocket = "/run/podman/podman.sock"
 // host, as the control shows, sudo -n true succeeds and the socket answers.
 // Each container runtime's socket that exists, and each path the script
 // says it hid, is /dev/null inside (checkHidden). On macOS, inside, the
-// docker socket and mDNSResponder's can't be reached, nor can port 53 on
-// loopback, where a local resolver would forward a lookup, and DOCKER_HOST
-// is unset, while a Unix socket under the temp directory, as a test makes,
-// still answers. Unset, the test skips.
+// docker socket and mDNSResponder's can't be reached, nor, on macOS 27 and
+// later, can port 53 on loopback, where a local resolver would forward a
+// lookup; DOCKER_HOST is unset, while a Unix socket under the temp
+// directory, as a test makes, still answers. Unset, the test skips.
 func TestNoNetworkButLoopback(t *testing.T) {
 	var inside bool
 	switch os.Getenv("CARGOSHIP_CI_NETNS") {
@@ -165,7 +165,9 @@ func TestNoNetworkButLoopback(t *testing.T) {
 	if inside && runtime.GOOS == "linux" {
 		checkHidden(t)
 	}
-	if inside && runtime.GOOS == "darwin" {
+	if inside && runtime.GOOS == "darwin" && macOSMajor(t) < 27 {
+		t.Log("port 53 on loopback isn't checked: on macOS 26 the sandbox's loopback allow wins over its deny of port 53 (#3249); the lookup above still fails if the system's resolver is on loopback")
+	} else if inside && runtime.GOOS == "darwin" {
 		for _, addr := range []string{"127.0.0.1:53", "[::1]:53"} {
 			for _, network := range []string{"tcp", "udp"} {
 				dc, dnsErr := d.Dial(network, addr)
@@ -181,6 +183,22 @@ func TestNoNetworkButLoopback(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		checkTempSocket(t)
 	}
+}
+
+// macOSMajor returns the running macOS's major version (26 for 26.7.3),
+// from sw_vers.
+func macOSMajor(t *testing.T) int {
+	t.Helper()
+	out, err := exec.Command("sw_vers", "-productVersion").Output()
+	if err != nil {
+		t.Fatalf("sw_vers -productVersion: %v", err)
+	}
+	v := strings.TrimSpace(string(out))
+	major, err := strconv.Atoi(strings.SplitN(v, ".", 2)[0])
+	if err != nil {
+		t.Fatalf("macOS version %q: %v", v, err)
+	}
+	return major
 }
 
 // containerSockets are where the sockets of container runtimes that can

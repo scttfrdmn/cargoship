@@ -50,7 +50,12 @@
 # macOS: sandbox-exec, with a profile that denies every outbound connection
 # but to loopback and to Unix sockets under the temp directory, as tests
 # make. It denies port 53 on loopback too, so a resolver listening there (a
-# dnsmasq, a VPN client's DNS proxy) can't forward a lookup. It denies the
+# dnsmasq, a VPN client's DNS proxy) can't forward a lookup, on macOS 27 and
+# later. On macOS 26 (GitHub's runner, 26.7.3) an allow wins over a deny
+# that matches the same connection, in either order, so port 53 on
+# loopback stays open there; the script warns, and a resolver the system
+# is configured with on loopback is still caught, as the check's lookup
+# under .invalid would get NXDOMAIN from it. It denies the
 # resolver daemon's socket (mDNSResponder), which would look a name up from
 # outside the sandbox, and the docker sockets. GODEBUG=netdns=go has Go
 # resolve names itself, so localhost still resolves from /etc/hosts, and
@@ -234,14 +239,11 @@ linux_way() {
 }
 
 # darwin_profile is the sandbox-exec profile: no outbound connection but to
-# loopback, less port 53, and to Unix sockets under tmp. Port 53 is denied
-# both before and after loopback is allowed: macOS 27 keeps the last rule
-# that matches, and on macOS 26 (GitHub's runner) a deny after the allow
-# was seen to leave port 53 open, so the profile doesn't lean on either
-# order. A sandbox strips the setuid and setgid bits from a chmod unless
-# file-write-setugid is allowed, which the tests of the manifest's mode
-# bits need; a set-user-ID file of the caller's own gains nothing over the
-# caller.
+# loopback, less port 53 (macOS 27 and later, where the last rule that
+# matches wins), and to Unix sockets under tmp. A sandbox strips the setuid
+# and setgid bits from a chmod unless file-write-setugid is allowed, which
+# the tests of the manifest's mode bits need; a set-user-ID file of the
+# caller's own gains nothing over the caller.
 darwin_profile() {
   local tmp=$1
   cat <<EOF
@@ -249,9 +251,8 @@ darwin_profile() {
 (allow default)
 (allow file-write-setugid)
 (deny network-outbound)
-(deny network-outbound (remote ip "*:53"))
 (allow network-outbound (remote ip "localhost:*"))
-(deny network-outbound (remote ip "*:53"))
+(deny network-outbound (remote ip "localhost:53"))
 (allow network-outbound (remote unix-socket (subpath "$tmp")))
 (deny network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
 EOF
@@ -298,6 +299,10 @@ case "$os" in
       *'"'* | *\\*) refuse "the temp directory $tmp has a quote or backslash the profile can't hold" ;;
     esac
     sandbox=(sandbox-exec -p "$(darwin_profile "$tmp")")
+    version=$(sw_vers -productVersion 2>/dev/null) || version=
+    if [ "${version%%.*}" -lt 27 ] 2>/dev/null; then
+      echo "without-network: on macOS $version the sandbox can't deny port 53 on loopback (an allow wins over a deny there): a resolver listening on loopback but not configured as the system's can still forward a lookup" >&2
+    fi
     if [ "$mode" = --can-run ]; then
       "${sandbox[@]}" /usr/bin/true || refuse "sandbox-exec refused its profile"
       echo "without-network: can run here, by sandbox-exec"
