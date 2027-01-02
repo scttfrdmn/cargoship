@@ -29,14 +29,13 @@ func TestNewUploadCmd_Structure(t *testing.T) {
 	assert.Contains(t, cmd.Use, "DESTINATION")
 
 	// Verify flags exist
-	flags := []string{"bucket", "region", "storage-class", "shard-count", "shard-strategy", "compression-level", "quiet"}
+	flags := []string{"region", "storage-class", "shard-count", "shard-strategy", "compression-level", "quiet"}
 	for _, flag := range flags {
 		f := cmd.Flags().Lookup(flag)
 		assert.NotNil(t, f, "Flag %s should exist", flag)
 	}
 
 	// Verify flag shortcuts
-	assert.Equal(t, "b", cmd.Flags().Lookup("bucket").Shorthand)
 	assert.Equal(t, "r", cmd.Flags().Lookup("region").Shorthand)
 
 	// Verify default values
@@ -110,14 +109,6 @@ func TestUploadCmd_FlagsReachPipelineConfig(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 64, workers)
 	})
-
-	t.Run("interactive is hidden rather than accepted-and-inert", func(t *testing.T) {
-		cmd := NewUploadCmd()
-		f := cmd.Flags().Lookup("interactive")
-		require.NotNil(t, f, "the flag stays defined so existing scripts don't break")
-		assert.True(t, f.Hidden,
-			"--interactive has no live implementation (see #325); it must not be advertised")
-	})
 }
 
 // TestUploadCmd_FlagTypes tests that flags have correct types (Issue #95)
@@ -125,7 +116,7 @@ func TestUploadCmd_FlagTypes(t *testing.T) {
 	cmd := NewUploadCmd()
 
 	// String flags
-	stringFlags := []string{"bucket", "region", "storage-class", "shard-strategy"}
+	stringFlags := []string{"region", "storage-class", "shard-strategy"}
 	for _, flag := range stringFlags {
 		f := cmd.Flags().Lookup(flag)
 		assert.Equal(t, "string", f.Value.Type(), "Flag %s should be string type", flag)

@@ -67,9 +67,10 @@ func TestNewRootCmdWithVersion(t *testing.T) {
 	require.NotNil(t, traceFlag)
 	assert.Equal(t, "false", traceFlag.DefValue)
 
-	profileFlag := flags.Lookup("profile")
-	require.NotNil(t, profileFlag)
-	assert.Equal(t, "false", profileFlag.DefValue)
+	cpuProfileFlag := flags.Lookup("cpu-profile")
+	require.NotNil(t, cpuProfileFlag)
+	assert.Equal(t, "false", cpuProfileFlag.DefValue)
+	assert.Nil(t, flags.Lookup("profile"), "the root's deprecated --profile is gone (#3171)")
 
 	memoryLimitFlag := flags.Lookup("memory-limit")
 	require.NotNil(t, memoryLimitFlag)

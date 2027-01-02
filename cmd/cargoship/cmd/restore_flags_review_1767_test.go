@@ -23,11 +23,6 @@ func TestRestoreFlags_ReviewRefusals(t *testing.T) {
 	over := strconv.FormatInt(math.MaxInt64>>30+1, 10)
 	require.Equal(t, "8589934591", maxGB, "the most GB whose bytes fit an int64")
 	tooMany := "--cache-gb must be 8589934591 or less (the most GB whose bytes fit in 64 bits), got " + over
-	// Where the flag is deprecated (#2008) the refusal says so (#2024).
-	noEffect := func(cmd string) string {
-		return "--cache-gb has no effect on cargoship " + cmd + ", which keeps no chunk cache (#2008); omit the flag (got " +
-			over + ", and a value given must still be 8589934591 or less)"
-	}
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -41,10 +36,7 @@ func TestRestoreFlags_ReviewRefusals(t *testing.T) {
 			"--max-restore-cost must be more than 0; omit the flag for no cap (got 0)"},
 		{"browse --max-restore-cost -1", []string{"browse", restoreFlagUpload, "SRC", "--max-restore-cost", "-1"},
 			"--max-restore-cost must be more than 0; omit the flag for no cap (got -1)"},
-		{"restore --cache-gb past the maximum", []string{"restore", restoreFlagUpload, "SRC", "--all", "--cache-gb", over}, noEffect("restore")},
-		{"browse --cache-gb past the maximum", []string{"browse", restoreFlagUpload, "SRC", "--cache-gb", over}, noEffect("browse")},
 		{"shell --cache-gb past the maximum", []string{"shell", restoreFlagUpload, "--cache-gb", over}, tooMany},
-		{"restore jobs download --cache-gb past the maximum", []string{"restore", "jobs", "download", "job1", "--cache-gb", over}, noEffect("restore jobs download")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reqs, err := runRestoreFlagCmd(t, tc.args...)
@@ -57,7 +49,7 @@ func TestRestoreFlags_ReviewRefusals(t *testing.T) {
 
 	// The maximum itself is a size the chunk cache takes: the run goes on to
 	// S3, which the fake refuses.
-	reqs, err := runRestoreFlagCmd(t, "restore", restoreFlagUpload, "SRC", "--all", "--cache-gb", maxGB)
+	reqs, err := runRestoreFlagCmd(t, "shell", restoreFlagUpload, "--cache-gb", maxGB)
 	require.Error(t, err, "the fake S3 refuses every read")
 	assert.NotEqual(t, ExitUsage, ExitCode(err), "--cache-gb %s: %v", maxGB, err)
 	assert.NotEmpty(t, reqs, "--cache-gb %s reached S3", maxGB)
