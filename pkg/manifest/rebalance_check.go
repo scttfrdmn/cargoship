@@ -849,7 +849,7 @@ func expectedHash(m *Manifest, f *FileEntry) string {
 	if f.TotalParts > 1 {
 		return "" // a part of a split file: the checksum is the whole file's
 	}
-	if f.Checksum != "" && (m.ChecksumAlgorithm == "" || m.ChecksumAlgorithm == ChecksumAlgorithmSHA256) {
+	if f.Checksum != "" && m.ChecksumAlgorithm == ChecksumAlgorithmSHA256 {
 		return f.Checksum
 	}
 	if f.IsDuplicate && f.DuplicateOfHash != "" {

@@ -6,8 +6,8 @@ for scripts and CI, and are covered by tests so they don't drift.
 | Code | Meaning | When |
 |------|---------|------|
 | `0` | Success | The command completed. |
-| `1` | Runtime error | The command was invoked correctly but failed — network error, missing S3 object, verification mismatch, permission denied. |
-| `2` | Usage error | The invocation itself was wrong — unknown command or flag, missing required flag, bad flag value, wrong number of arguments — or the [config file](/guides/config/files) exists but can't be read or parsed. |
+| `1` | Runtime error | The command was invoked correctly but failed — network error, missing S3 object, verification mismatch, permission denied. Since v0.58.0, also the [format floor](/reference/format/#format-floor-since-v0-58-0)'s refusal of anything a release before v0.58.0 wrote: a manifest, local state, a cache file, a heartbeat, or a config file or fleet config without `format_floor: v0.58`. |
+| `2` | Usage error | The invocation itself was wrong — unknown command or flag, missing required flag, bad flag value, wrong number of arguments — or the [config file](/guides/config/files) exists but can't be read or parsed (one without the format floor's line exits `1`, since v0.58.0). |
 | `75` | Pending | A restore requested a Glacier/Deep Archive retrieval that hasn't finished, so nothing is restored yet. Only `restore`, `browse`, `restore jobs download` and `restore jobs check`. |
 | `130` / `143` | Interrupted | `upload` was stopped by `SIGINT` (Ctrl-C) or `SIGTERM`. It saved its resume state first; run the same command with `--resume` to continue (since v0.47.0). `create upload` does the same since v0.52.0; a run of several directories names the one to resume, or, stopped between two, the ones it completed and didn't start. `balance --execute` stopped before its updated manifest was stored (since v0.52.0): it deleted the new chunks it wrote, and the manifest is as it was, unless S3 may still store the write, when the chunks are kept and named. `cargoship resume` (since v0.52.0), `sync` and `migrate` (since v0.54.0) save their resume state too, and name the way on: `cargoship resume <upload-id>` for a resume or a sync; for a migrate, `cargoship resume` with `--keep-temp`, else a new run. `restore` and `download` (since v0.55.0) keep the files they finished, remove the temporary files of those they were writing, and say how to finish: the same command, with `--skip-existing` unless it had `--overwrite` or `--skip-existing`. So do `browse` once its files are chosen (run it again and select them again), `restore jobs download`, which leaves its job ready, and the archive shell's `get`, which then ends the shell (since v0.55.0). The shell's `cat` and `head` end it too, and remove the temporary directory they read the file into. |
 
@@ -400,8 +400,23 @@ row says.
   manifest, a chunk or a file under `files/`, until you pass
   `--allow-nested-uploads`. A few genuine uploads are refused too. Where it
   can't list such a root, `delete` refuses; a prune's dry run says so and
-  exits `0`, and the prune refuses
-  ([#2877](https://github.com/scttfrdmn/cargoship/issues/2877),
+  exits `0`, and the prune refuses. Each refuses then whatever its flags,
+  `--allow-nested-uploads` included, and so it does over a manifest there a
+  later release wrote, or, without `delete`'s `--allow-unreadable`, one it
+  doesn't read whole as a manifest marked with its format floor (one a
+  release before v0.58.0 wrote included), each object there named
+  `manifest.*` read at the key it listed. The refusal names the way on from what stopped it: the grant S3
+  or KMS refused, enabling the KMS key or cancelling its deletion,
+  restoring an archived object, a retry, or, for one it can't judge, which a
+  later release may have written, the upgrade first, then `delete`'s
+  `--allow-unreadable`, or, for a prune, that this release's prune can't go
+  past it: past a nested object it doesn't judge, prune names no command
+  that deletes or removes it, as no CargoShip command gets past a final
+  manifest it can't read yet
+  ([#3226](https://github.com/scttfrdmn/cargoship/issues/3226),
+  [#3227](https://github.com/scttfrdmn/cargoship/issues/3227);
+  [#3166](https://github.com/scttfrdmn/cargoship/issues/3166),
+  [#2877](https://github.com/scttfrdmn/cargoship/issues/2877),
   [#2935](https://github.com/scttfrdmn/cargoship/issues/2935),
   [#2964](https://github.com/scttfrdmn/cargoship/issues/2964);
   [Delete, prune, balance and scuttle](/start/upgrading#v0-56-0-delete-prune-balance-and-scuttle)).

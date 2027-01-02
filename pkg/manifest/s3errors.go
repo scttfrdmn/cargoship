@@ -210,11 +210,19 @@ func isKMSNotFound(err error) bool {
 // which a retry may not get again.
 func kmsPassingFailure(err error) bool {
 	var apiErr smithy.APIError
-	if errors.As(err, &apiErr) {
-		switch apiErr.ErrorCode() {
-		case "ThrottlingException", "KMSInternalException", "DependencyTimeoutException":
-			return true
-		}
+	if errors.As(err, &apiErr) && kmsPassingCode(apiErr.ErrorCode()) {
+		return true
 	}
 	return passingFailure(err)
+}
+
+// kmsPassingCode reports whether code is KMS's error code for a request it
+// throttles or couldn't serve, which a retry may not get again
+// (kmsPassingFailure).
+func kmsPassingCode(code string) bool {
+	switch code {
+	case "ThrottlingException", "KMSInternalException", "DependencyTimeoutException":
+		return true
+	}
+	return false
 }

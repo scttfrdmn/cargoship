@@ -32,7 +32,7 @@ type Manifest struct {
 
 	// Sync information (Issue #148)
 	PreviousManifestID string `json:"previous_manifest_id,omitempty"` // For version chain in incremental syncs
-	SyncType           string `json:"sync_type,omitempty"`            // "full" or "incremental" (empty = full for backwards compat)
+	SyncType           string `json:"sync_type,omitempty"`            // "full" or "incremental"; NewBuilder records "full"
 
 	// Dataset versioning (Issue #521). DatasetID names the version chain this
 	// upload belongs to — it defaults to the chain root's UploadID (see
@@ -172,9 +172,9 @@ type Manifest struct {
 	CompressionLevel int     `json:"compression_level"` // Compression level used
 	CompressionRatio float64 `json:"compression_ratio"` // Actual compression ratio achieved
 
-	// ChecksumAlgorithm names the hash used for chunk (and per-file) checksums,
-	// e.g. "sha256" (#271). Empty on manifests written before checksum capture
-	// existed; verify --deep treats those as unverifiable rather than assuming.
+	// ChecksumAlgorithm names the hash used for chunk (and per-file) checksums:
+	// "sha256" (#271). A reader recomputes no other, "" included: restore and
+	// verify --deep report such checksums unverifiable rather than assuming.
 	ChecksumAlgorithm string `json:"checksum_algorithm,omitempty"`
 
 	// FormatFeatures lists the optional format capabilities present in this
@@ -186,9 +186,11 @@ type Manifest struct {
 
 	// RequiredFeatures lists the features in FormatFeatures that a reader must
 	// understand to read this manifest correctly (format 2.3, #1504): frames,
-	// direct and encrypted-manifest today. A reader refuses a manifest that
-	// requires a feature it doesn't know ("this archive needs a newer
-	// cargoship"). ToJSON adds each one the manifest uses, so a writer needn't.
+	// direct and encrypted-manifest today, and on every manifest the format
+	// floor's marker, FormatFeatureFloor (#3166). A reader refuses a manifest
+	// that requires a feature it doesn't know ("this archive needs a newer
+	// cargoship"), and one without the floor's marker, which a release before
+	// v0.58.0 wrote. ToJSON adds each one the manifest uses, so a writer needn't.
 	RequiredFeatures []string `json:"required_features,omitempty"`
 
 	// Encryption (Issue #163)
@@ -198,10 +200,9 @@ type Manifest struct {
 	Deduplication *ManifestDeduplication `json:"deduplication,omitempty"` // Deduplication metadata if enabled
 
 	// DVC integration (Issue #172) — all omitempty for v1.0 backward compatibility
-	VersionInfo      *VersionInfo      `json:"version_info,omitempty"`      // Dataset version and experiment metadata
-	GitMetadata      *GitMetadata      `json:"git_metadata,omitempty"`      // Git repository state at upload time
-	DVCCompatibility *DVCCompatibility `json:"dvc_compatibility,omitempty"` // DVC remote compatibility settings
-	DVCPipeline      *DVCPipeline      `json:"dvc_pipeline,omitempty"`      // DVC pipeline provenance (Issue #185)
+	VersionInfo *VersionInfo `json:"version_info,omitempty"` // Dataset version and experiment metadata
+	GitMetadata *GitMetadata `json:"git_metadata,omitempty"` // Git repository state at upload time
+	DVCPipeline *DVCPipeline `json:"dvc_pipeline,omitempty"` // DVC pipeline provenance (Issue #185)
 
 	// Files - array of all files with their locations
 	Files []FileEntry `json:"files"`
@@ -279,23 +280,6 @@ type GitMetadata struct {
 
 	// Dirty is true when the working tree had uncommitted changes at upload time
 	Dirty bool `json:"dirty,omitempty"`
-}
-
-// DVCCompatibility records DVC remote configuration for this manifest (Issue #172).
-// When Enabled is true the manifest was produced in DVC-compatible mode and
-// .dvc sidecar files may have been generated alongside the upload.
-type DVCCompatibility struct {
-	// Enabled indicates DVC compatibility mode was active during this upload
-	Enabled bool `json:"enabled"`
-
-	// DVCVersion is the DVC CLI version detected at upload time (e.g., "3.51.2")
-	DVCVersion string `json:"dvc_version,omitempty"`
-
-	// CacheDir is the resolved path to the DVC cache directory (typically .dvc/cache)
-	CacheDir string `json:"cache_dir,omitempty"`
-
-	// DVCFilesGenerated is true when .dvc sidecar files were written to the source tree
-	DVCFilesGenerated bool `json:"dvc_files_generated,omitempty"`
 }
 
 // DVCMetadata holds DVC pipeline provenance for a single file entry (Issue #172).
@@ -683,7 +667,7 @@ type ChunkEntry struct {
 	// #2716 review, round 2). It is absent from a chunk holding an archive
 	// padding member too, which UncompressedSize doesn't count (round 3). A
 	// compaction keeps the field as its chunks record it, where it records
-	// its own format Version over theirs (ChunkEntry.WriterVersion).
+	// its own format Version over theirs.
 	WrittenBy string `json:"written_by,omitempty"`
 
 	// Frames is the random-access frame index for this chunk (format 2.1, #436).
@@ -693,16 +677,9 @@ type ChunkEntry struct {
 	// is a single continuous frame (the pre-2.1 layout) and must be read whole.
 	Frames []FrameEntry `json:"frames,omitempty"`
 
-	// writerVersion is the format version of the manifest that wrote this chunk.
-	// MergeChain sets it, because the merged view carries the newest manifest's
-	// Version while still holding older versions' chunks, and what a chunk's
-	// fields mean depends on its writer (#971). Empty means the chunk was read
-	// from the manifest it is used through. Not serialized.
-	writerVersion string
-
 	// recordedIn is the prefix and bucket the manifest that wrote this chunk
 	// records, when they aren't those of the manifest c is read through
-	// (#2151). MergeChain sets it, as it sets writerVersion. Not serialized.
+	// (#2151). MergeChain sets it. Not serialized.
 	recordedIn entryPrefix
 }
 
@@ -730,16 +707,6 @@ func (p entryPrefix) recordedUnder(m, merged *Manifest) entryPrefix {
 		return p
 	}
 	return entryPrefix{prefix: m.Prefix, bucket: m.Bucket, set: true}
-}
-
-// WriterVersion returns the format version of the manifest that wrote c: the
-// one MergeChain recorded, or manifestVersion (the version of the manifest c is
-// read through) when c wasn't merged from another (#971).
-func (c *ChunkEntry) WriterVersion(manifestVersion string) string {
-	if c.writerVersion != "" {
-		return c.writerVersion
-	}
-	return manifestVersion
 }
 
 // FrameEntry maps one independent zstd frame within a chunk object to the tar

@@ -388,7 +388,7 @@ func agentSources(t *testing.T, bucket, writer string, n int) (cfg string, srcs 
 		body += "  - path: " + src + "\n"
 	}
 	cfg = filepath.Join(t.TempDir(), "box.yaml")
-	require.NoError(t, os.WriteFile(cfg, []byte(body), 0o600))
+	require.NoError(t, os.WriteFile(cfg, []byte(floored(body)), 0o600))
 	return cfg, srcs
 }
 

@@ -44,7 +44,7 @@ func TestWriters_DefaultStorageClassIsRead(t *testing.T) {
 		t.Helper()
 		p := filepath.Join(t.TempDir(), "box.yaml")
 		body := "id: box-1\nversion: 1\ns3_config:\n  bucket: bkt\n" + classLine + "watch_paths:\n  - path: " + src + "\n"
-		require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
+		require.NoError(t, os.WriteFile(p, []byte(floored(body)), 0o600))
 		return p
 	}
 	ghostship := []string{"--once", "--ignore-budget", "--region", "us-east-1"}

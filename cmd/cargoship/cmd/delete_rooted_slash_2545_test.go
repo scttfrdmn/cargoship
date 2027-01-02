@@ -46,12 +46,13 @@ func TestProbeRootedOrphan_EachOwnRoot(t *testing.T) {
 	probe, err := probeRootedOrphan(ctx, f, "b", "p", "u", nil, nil)
 	require.NoError(t, err)
 	var w bytes.Buffer
-	// #2988 review, round 4: "u" may be an ID a release before v0.51.0
-	// made, and such a release may have stored objects of it there.
-	err = probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}})
+	// #2988 review, round 4: a version records the prefix "/p", so a release
+	// before v0.44.0 may have stored objects of the upload there. (No ID is
+	// judged by its shape any more, #3166.)
+	err = probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion, Prefix: "/p"}})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "as its ID, u, may be one a release before v0.51.0 made")
-	// One a release since made has nothing there, which is noted.
+	assert.Contains(t, err.Error(), `as upload a records the prefix "/p"`)
+	// With no such version, nothing of it is there, which is noted.
 	require.NoError(t, probe.judge(&w, "b", "p", "20261229-0123456789abcdef",
 		[]*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
 	assert.Contains(t, w.String(), "Rooted roots:     s3://b/"+r1+", where a release before v0.52.0 stored an upload to "+

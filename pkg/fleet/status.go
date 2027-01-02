@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -42,12 +43,77 @@ func (e *UnreadableHeartbeatsError) Error() string {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	parts := make([]string, 0, len(ids))
-	for _, id := range ids {
-		parts = append(parts, fmt.Sprintf("%s: %v", id, e.Writers[id]))
+	errs := make([]error, len(ids))
+	for i, id := range ids {
+		errs[i] = e.Writers[id]
 	}
-	return fmt.Sprintf("could not read the heartbeat of %d writer(s) (a fleet with a KMS key needs kms:Decrypt on it to read them): %s",
-		len(ids), strings.Join(parts, "; "))
+	// #3166 review round 8, rule F: each way on once (floor.List).
+	named, after := floor.List(errs, len(errs))
+	parts := make([]string, 0, len(ids)+len(after))
+	for i, text := range named {
+		parts = append(parts, fmt.Sprintf("%s: %s", ids[i], text))
+	}
+	hint := " (a fleet with a KMS key needs kms:Decrypt on it to read them)"
+	switch {
+	case e.floorOnly():
+		hint = "" // #3166: each was read, and is refused for what wrote it
+	case e.floorAny():
+		// #3166 review round 10, rule H: not of those the floor refused.
+		hint = " (a fleet with a KMS key needs kms:Decrypt on it to read those the format floor didn't refuse)"
+	}
+	return fmt.Sprintf("could not read the heartbeat of %d writer(s)%s: %s", len(ids), hint,
+		strings.Join(append(parts, after...), "; "))
+}
+
+// floorAny reports whether the format floor refused a heartbeat e names
+// (#3166): floor.ErrBelow or floor.ErrNewer.
+func (e *UnreadableHeartbeatsError) floorAny() bool {
+	for _, err := range e.Writers {
+		if floor.Refused(err) {
+			return true
+		}
+	}
+	return false
+}
+
+// floorOnly reports whether the format floor refused every heartbeat e
+// names.
+func (e *UnreadableHeartbeatsError) floorOnly() bool {
+	for _, err := range e.Writers {
+		if !floor.Refused(err) {
+			return false
+		}
+	}
+	return len(e.Writers) > 0
+}
+
+// HeartbeatWayOn is the way on from a heartbeat an agent before v0.58.0
+// wrote, which the format floor refused (#3166): it goes once its writer's
+// agent is upgraded, as the next heartbeat it writes carries the floor.
+// #3166 review round 8, rule F: it named the writer, so a list of the
+// heartbeats of many writers gave the one way on once for each; it is the
+// same for every writer, and a list states it once (floor.List), each
+// heartbeat, which its writer's key names, without it.
+const HeartbeatWayOn = "upgrade its writer's agent to " + floor.Release + " or later, and the next heartbeat it " +
+	"writes carries the floor"
+
+// heartbeatFloorRefusal is err, the read of a writer's heartbeat, when the
+// format floor refused it (#3166), with the way on from it; nil when the
+// floor didn't refuse it. err names the heartbeat's object. #3166 review
+// round 5: one an agent before v0.58.0 wrote (floor.ErrBelow) goes once that
+// writer's agent is upgraded (HeartbeatWayOn); the floor's message alone
+// said to restore it and upload it again. One a later release's agent wrote
+// (floor.ErrNewer) says to upgrade cargoship, as err does. Every command
+// that reads a heartbeat (ReadWriterStatus, ListWriterStatuses) names one
+// so.
+func heartbeatFloorRefusal(err error) error {
+	switch {
+	case errors.Is(err, floor.ErrNewer):
+		return err
+	case errors.Is(err, floor.ErrBelow):
+		return floor.WithWay(err, HeartbeatWayOn)
+	}
+	return nil
 }
 
 // SilentWriter is a writer with objects under writers/<id>/ but no usable
@@ -185,6 +251,10 @@ type SourceStatus struct {
 // (`cargoship fleet status`, and the stale-writer monitor). InstanceID is per-boot: two
 // distinct instance ids observed under one writer id indicate a cloned-VM collision.
 type WriterStatus struct {
+	// Floor is the format floor the heartbeat meets (#3166): floor.Mark,
+	// which WriteStatus writes. A heartbeat without it, as an agent before
+	// v0.58.0 wrote one, is refused with floor.Message.
+	Floor            string `json:"format_floor,omitempty"`
 	WriterID         string `json:"writer_id"`
 	Hostname         string `json:"hostname"`
 	InstanceID       string `json:"instance_id"`
@@ -402,6 +472,7 @@ func StatusKey(writerPrefix string) string {
 // is stored SSE-KMS under it too, not under the bucket default (#1212). The writer
 // policy's kms:GenerateDataKey on that key already covers this PUT.
 func WriteStatus(ctx context.Context, api s3PutAPI, bucket, writerPrefix string, st WriterStatus, kmsKeyID string) error {
+	st.Floor = floor.Mark // #3166
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal writer status: %w", err)
@@ -590,6 +661,17 @@ func getWriterStatus(ctx context.Context, api s3ReadAPI, bucket, writerPrefix st
 	defer func() { _ = obj.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(obj.Body, maxStatusBytes))
 	if err != nil {
+		return WriterStatus{}, err
+	}
+	// #3166: an agent before v0.58.0 wrote one without the format floor. It
+	// is refused, so ListWriterStatuses reports it as a heartbeat that can't
+	// be read (UnreadableHeartbeatsError), and fleet monitor alerts on it.
+	// Review round 5: with the way on from it (heartbeatFloorRefusal), which
+	// every reader of it gives.
+	if err := floor.CheckJSON("heartbeat s3://"+bucket+"/"+StatusKey(writerPrefix), data); err != nil {
+		if refused := heartbeatFloorRefusal(err); refused != nil {
+			return WriterStatus{}, refused
+		}
 		return WriterStatus{}, err
 	}
 	var st WriterStatus

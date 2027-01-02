@@ -43,19 +43,6 @@ func TestRootedCleanedAtBucketRoot(t *testing.T) {
 	}
 }
 
-// TestMayPredateV044 pins which manifests delete's guard takes for ones a
-// release before v0.44.0 may have written (#2141): a format before 2.3,
-// which every release before v0.51.0 wrote, or none recorded.
-func TestMayPredateV044(t *testing.T) {
-	for version, want := range map[string]bool{
-		"": true, "2.0": true, "2.1": true, "2.2": true, "garbage": true,
-		"2.3": false, "2.4": false, "2.10": false, "3.0": false,
-	} {
-		assert.Equal(t, want, MayPredateV044(&Manifest{Version: version}), version)
-	}
-	assert.False(t, MayPredateV044(nil))
-}
-
 // TestObjectKeys_RootedTwin pins the other spelling of a key of a manifest
 // read rooted (#2132), which delete removes an object at too (#2141), and
 // none for a manifest read unrooted.

@@ -98,7 +98,7 @@ func TestRefuseCwdLink_CountsHardLinksOnWindows(t *testing.T) {
 	_, cwd := isolate(t)
 	t.Cleanup(UnpinConfigFile)
 	p := filepath.Join(cwd, ".cargoship.yaml")
-	require.NoError(t, os.WriteFile(p, []byte("aws:\n  region: us-west-2\n"), 0o600))
+	require.NoError(t, os.WriteFile(p, []byte(floored("aws:\n  region: us-west-2\n")), 0o600))
 	info, err := os.Lstat(p)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(1), hardLinks(p, info))
@@ -107,7 +107,7 @@ func TestRefuseCwdLink_CountsHardLinksOnWindows(t *testing.T) {
 	e, err := StartConfigEdit("", "")
 	require.NoError(t, err)
 	victim := filepath.Join(t.TempDir(), "victim.yaml")
-	require.NoError(t, os.WriteFile(victim, []byte("aws:\n  region: us-west-2\n"), 0o600))
+	require.NoError(t, os.WriteFile(victim, []byte(floored("aws:\n  region: us-west-2\n")), 0o600))
 	require.NoError(t, os.Remove(p))
 	if err := os.Link(victim, p); err != nil {
 		t.Skipf("hard links unavailable here: %v", err)

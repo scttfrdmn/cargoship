@@ -364,7 +364,7 @@ func manifestSmall(m *manifest.Manifest) *pricingfallback.SmallObjects {
 			return nil
 		}
 		for i := range m.Chunks {
-			n := manifest.StoredChunkSize(&m.Chunks[i], m.Version)
+			n := manifest.StoredChunkSize(&m.Chunks[i])
 			if n <= 0 {
 				return nil
 			}

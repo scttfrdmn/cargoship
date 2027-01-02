@@ -117,6 +117,51 @@ func TestDashboard_CountsTheStatesItCantRead(t *testing.T) {
 	}
 }
 
+// TestDashboard_LabelsTheStatesTheFloorRefusedByTheFloor pins #3166 review
+// round 3: a resume state the format floor refused, as a release before
+// v0.58.0 saved it or a later release, was counted as one that can't be
+// read. The Uploads view labels each by the floor now, and counts only the
+// rest as unreadable.
+func TestDashboard_LabelsTheStatesTheFloorRefusedByTheFloor(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if err := resume.SaveState(&resume.UploadState{UploadID: "dash-3166-good", Bucket: "b", StartTime: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := resume.GetStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, body := range map[string]string{
+		"dash-3166-below": `{"upload_id":"dash-3166-below","bucket":"b"}`,
+		"dash-3166-newer": `{"format_floor":"v0.59","upload_id":"dash-3166-newer","bucket":"b"}`,
+		"dash-3166-bad":   "{not json",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, id+resume.StateFileExtension), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	d := newTestDashboard()
+	d.Update(d.fetch()())
+	d.currentView = DashboardUploads
+	out := d.View()
+	for _, want := range []string{
+		"1 resume state written by a release before v0.58.0 (upload dash-3166-below); `cargoship resume clean <id>` " +
+			"removes it",
+		"1 resume state written by a later release; upgrade cargoship to read it",
+		"1 unreadable resume state; see `cargoship resume list`",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the Uploads view says %q:\n%s", want, out)
+		}
+	}
+	if got := len(d.uploadTable.Rows()); got != 1 {
+		t.Errorf("upload rows = %d, want the one it can read", got)
+	}
+}
+
 // TestDashboard_ViewHonestWhenEmpty confirms the View surfaces honest empty/
 // unavailable states rather than fabricated numbers (nil cost provider, no data).
 func TestDashboard_ViewHonestWhenEmpty(t *testing.T) {

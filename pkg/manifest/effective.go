@@ -36,9 +36,6 @@ type ChainFetcher func(ctx context.Context, uploadID string) (*Manifest, error)
 // the full logical file set so a single (synthetic) manifest again describes the
 // whole dataset.
 //
-// Each chunk keeps the format version of the manifest that wrote it
-// (ChunkEntry.WriterVersion), so readers apply that version's rules to it (#971).
-//
 // Merge rules:
 //   - Files are unioned newest-wins by Path: the newest manifest that contains a
 //     path supplies its FileEntry (so a modified file uses its latest bytes).
@@ -534,7 +531,6 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 		}
 		won := make(map[string]bool)   // paths this manifest decides
 		taken := make(map[partOf]bool) // the parts taken from it
-		full := fullKeys(mm)           // its file keys are full keys (ObjectKeys)
 		// #1982: only a version whose paths mergeKeys respells can hold one
 		// place under two spellings; any other keys each spelling as itself.
 		var spelled map[string]string
@@ -594,8 +590,7 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 				continue
 			}
 			decided[k], won[k], taken[part] = true, true, true
-			f.chainDepth = depth // #1043
-			f.fullKey = f.fullKey || full
+			f.chainDepth = depth                                            // #1043
 			f.cleanedKey = f.cleanedKey || cleanedFileKey(mm, &mm.Files[i]) // #2052
 			// #2745, and the #2775 review, round 5: with the upload and format
 			// of the version that recorded it, which a view's state keeps.
@@ -625,11 +620,6 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 	for _, mm := range chain {
 		for _, c := range mm.Chunks {
 			if _, ok := chunkByKey[c.S3Key]; !ok {
-				// #971: the merged view takes the newest manifest's Version, so record
-				// the writer's own version on each chunk. A v0.16-v0.23 root's chunks
-				// carry the pre-#445 size estimate, which only that version marks as
-				// untrustworthy.
-				c.writerVersion = c.WriterVersion(mm.Version)
 				c.recordedIn = c.recordedIn.recordedUnder(mm, newest) // #2151
 				chunkByKey[c.S3Key] = c
 			}

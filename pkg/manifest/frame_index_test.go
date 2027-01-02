@@ -135,16 +135,18 @@ func (d *rangeDownloader) GetObject(_ context.Context, in *s3.GetObjectInput, _ 
 	return &s3.GetObjectOutput{Body: io.NopCloser(bytes.NewReader(slice)), ContentRange: &cr}, nil
 }
 
-// framedManifest builds a 2.1 manifest describing a single framed chunk.
+// framedManifest builds a manifest, as this build writes one, describing a
+// single framed chunk: its frames' checksums are SHA-256.
 func framedManifest(key string, files []framedFile, frames []FrameEntry, offsets map[string]int64) *Manifest {
 	m := &Manifest{
-		Version:         ManifestVersion,
-		UploadID:        "20260909-frame",
-		Bucket:          "test-bucket",
-		Prefix:          "backups",
-		Region:          "us-east-1",
-		CompressionType: "zstd",
-		FormatFeatures:  []string{FormatFeatureFrames},
+		Version:           ManifestVersion,
+		UploadID:          "20260909-frame",
+		Bucket:            "test-bucket",
+		Prefix:            "backups",
+		Region:            "us-east-1",
+		CompressionType:   "zstd",
+		ChecksumAlgorithm: ChecksumAlgorithmSHA256,
+		FormatFeatures:    []string{FormatFeatureFrames},
 		Chunks: []ChunkEntry{{
 			ID: 0, ShardID: 0, S3Key: key, FileCount: len(files),
 			CreatedAt: time.Now(), UploadedAt: time.Now(), Frames: frames,

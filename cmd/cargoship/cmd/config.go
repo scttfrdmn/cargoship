@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
@@ -325,15 +326,11 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	// (refuseUnreadableConfig): the settings, as ReadFileSettings reads them,
 	// and the magika section, as the upload commands read it.
 	if err := config.CheckConfigFile(configFile); err != nil {
-		termsafe.Printf("❌ %v\n\n", err)
-		printValidationSummary([]string{err.Error()}, warnings)
-		return fmt.Errorf("%w: configuration validation failed: %w; %s", ErrUsage, err, refusedBy(configFile))
+		return validationRefused(err, warnings, "; "+refusedBy(configFile))
 	}
 	settings, settingsErr := config.LoadFileSettings(configFile)
 	if settingsErr != nil { // CheckConfigFile read it; only a file changed since can fail
-		termsafe.Printf("❌ %v\n\n", settingsErr)
-		printValidationSummary([]string{settingsErr.Error()}, warnings)
-		return fmt.Errorf("%w: configuration validation failed: %w", ErrUsage, settingsErr)
+		return validationRefused(settingsErr, warnings, "")
 	}
 
 	// The values shown of keys no command reads. #2616: a value that can't be
@@ -703,6 +700,19 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	return nil
 }
 
+// validationRefused reports err, why config --validate refuses the config
+// file, with the warnings so far, and returns the refusal, with then after
+// it: a usage error, exit 2, unless it is the format floor's refusal
+// (#3166), which exits 1, as every command's refusal of the file does.
+func validationRefused(err error, warnings []string, then string) error {
+	termsafe.Printf("❌ %v\n\n", err)
+	printValidationSummary([]string{err.Error()}, warnings)
+	if floor.Refused(err) {
+		return fmt.Errorf("configuration validation failed: %w%s", err, then)
+	}
+	return fmt.Errorf("%w: configuration validation failed: %w%s", ErrUsage, err, then)
+}
+
 // printValidationSummary prints config --validate's summary: the count of
 // errors and warnings, then each error, or each warning when there is none.
 func printValidationSummary(errors, warnings []string) {
@@ -795,15 +805,19 @@ func isFoundConfigFile(path string) bool {
 // readShownConfig reads the file in use (or --file) for --show, as the
 // commands read it (#2896), and as --validate reads it (#2616 review). A file
 // every other command refuses (CheckConfigFile) is refused, exit 2, as
-// --validate refuses it; #1460 showed such a file with a warning that the
-// commands refuse it, and LoadConfig failed on some, exit 1. A value of a key
-// no command reads that doesn't decode is a warning on stderr, as --validate
+// --validate refuses it, or exit 1 for the format floor's refusal (#3166);
+// #1460 showed such a file with a warning that the commands refuse it, and
+// LoadConfig failed on some, exit 1. A value of a key no command reads that
+// doesn't decode is a warning on stderr, as --validate
 // warns of it.
 func readShownConfig(manager *config.Manager) (shownConfig, error) {
 	if err := config.CheckConfigFile(configFile); err != nil {
 		edit, validate := "cargoship config --edit", "cargoship config --validate"
 		if configFile != "" {
 			edit, validate = edit+" --file "+configFile, validate+" --file "+configFile
+		}
+		if floor.Refused(err) { // #3166: exit 1, as every command's refusal of the file
+			return shownConfig{}, fmt.Errorf("%w; %s", err, refusedBy(configFile))
 		}
 		return shownConfig{}, fmt.Errorf("%w: %w; %s: fix it ('%s' opens it), and see '%s'", ErrUsage, err,
 			refusedBy(configFile), edit, validate)

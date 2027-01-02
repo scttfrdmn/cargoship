@@ -223,7 +223,7 @@ func TestBudgetReconcile_EmulatorReprices(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".cargoship.yaml"),
-		[]byte("cost_control:\n  pricing:\n    price_overrides:\n      STANDARD:\n        storage_per_gb_month: 0.02\n"), 0o600))
+		[]byte(floored("cost_control:\n  pricing:\n    price_overrides:\n      STANDARD:\n        storage_per_gb_month: 0.02\n")), 0o600))
 	out, err = reconcileCLI(t, "p", "--apply")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "repriced")

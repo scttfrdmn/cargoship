@@ -26,8 +26,8 @@ const cmk2884 = "arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-
 // WIDENS-SCOPE line now, so --strict fails, as for a removed key.
 func TestGhostshipValidateConfig_BaselineMoveToTheAWSManagedKey(t *testing.T) {
 	box := func(version int, kms string) string {
-		return fmt.Sprintf("id: nas-1\nversion: %d\ns3_config:\n  bucket: my-bucket\n  kms_key_id: %s\n"+
-			"watch_paths:\n  - path: /data\n", version, kms)
+		return floored(fmt.Sprintf("id: nas-1\nversion: %d\ns3_config:\n  bucket: my-bucket\n  kms_key_id: %s\n"+
+			"watch_paths:\n  - path: /data\n", version, kms))
 	}
 	for _, next := range []string{"alias/aws/s3", "arn:aws:kms:us-west-2:111122223333:alias/aws/s3"} {
 		t.Run(next, func(t *testing.T) {
@@ -83,7 +83,7 @@ func TestRefusePulledConfig_MoveFromTheFileKeyToTheAWSManagedKey(t *testing.T) {
 		if kms != "" {
 			s += "  kms_key_id: " + kms + "\n"
 		}
-		return s + "watch_paths:\n  - path: /data\n"
+		return floored(s + "watch_paths:\n  - path: /data\n")
 	}
 	p := &configPuller{bucket: "bkt", controlPrefix: fleet.ControlPrefix("nas", "box-1"), writerID: "box-1",
 		defaults: runDefaults{storageClass: "STANDARD", shardCount: 10, shardStrategy: "round-robin", fileKMSKeyID: cmk2884}}

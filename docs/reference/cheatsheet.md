@@ -129,6 +129,7 @@ machine's `~/.cargoship.yaml`
 ([contract pricing](/guides/cost/estimate#contract-pricing)):
 
 ```yaml
+format_floor: v0.58
 cost_control:
   budget_store_location: s3://my-bucket/budgets   # or CARGOSHIP_BUDGET_STORE
   pricing:

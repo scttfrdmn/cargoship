@@ -12,14 +12,14 @@ import (
 )
 
 // writeEditor writes a stand-in $EDITOR that replaces the file it is given
-// with content.
+// with content, and the format floor (#3166) a save carries.
 func writeEditor(t *testing.T, content string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the stand-in editor is a POSIX shell script")
 	}
 	src := filepath.Join(t.TempDir(), "new-content.yaml")
-	require.NoError(t, os.WriteFile(src, []byte(content), 0o600))
+	require.NoError(t, os.WriteFile(src, []byte(floored(content)), 0o600))
 	p := filepath.Join(t.TempDir(), "editor.sh")
 	require.NoError(t, os.WriteFile(p, []byte("#!/bin/sh\ncat '"+src+"' > \"$1\"\n"), 0o700))
 	return p
@@ -47,7 +47,7 @@ func TestConfigEdit_InvalidResultFails(t *testing.T) {
 			t.Setenv("HOME", home)
 			t.Setenv("USERPROFILE", home)
 			path := filepath.Join(t.TempDir(), "cargoship.yaml")
-			require.NoError(t, os.WriteFile(path, []byte("aws:\n  region: us-west-2\n"), 0o600))
+			require.NoError(t, os.WriteFile(path, []byte(floored("aws:\n  region: us-west-2\n")), 0o600))
 			t.Setenv("EDITOR", writeEditor(t, tt.content))
 			t.Setenv("VISUAL", "")
 			prev := configFile

@@ -28,16 +28,24 @@ const nestedUploadsIssue = "https://github.com/scttfrdmn/cargoship/issues/2877"
 
 // allowNestedUploadsUsage is that flag's help, what it deletes named by the
 // command's own words for what it removes; multiparts says whether the
-// command aborts multipart uploads, which then mark a nested root too.
-func allowNestedUploadsUsage(removed string, multiparts bool) string {
+// command aborts multipart uploads, which then mark a nested root too, and
+// unreadable whether it takes --allow-unreadable, which deletes a nested
+// root whose manifest it can't read (#3166 review round 12).
+func allowNestedUploadsUsage(removed string, multiparts, unreadable bool) string {
 	takes := "deletes"
 	if multiparts {
 		takes = "deletes, or aborts,"
 	}
+	unread := "refused too"
+	if unreadable {
+		unread = "refused too, unless --allow-unreadable is given as well, which deletes it unjudged"
+	}
 	return "Delete " + removed + " though some of what it " + takes + " is in, or beside, an upload root nested in " +
 		"its own, uploads/<id>/ below it, that holds what CargoShip writes in an upload's root (" +
 		nestedMarks(multiparts) + "), which it otherwise refuses: another upload may be stored there. It deletes them " +
-		"as releases before v0.56.0 did and names each such root once it is done. The budget entries of an upload " +
+		"as releases before v0.56.0 did and names each such root once it is done. It reads each manifest there " +
+		"first: one a later release wrote is refused whatever the flags (#3166), and one it can't read is " + unread +
+		". A root it can't list is refused whatever the flags. The budget entries of an upload " +
 		"stored there close only in a budget store here that records them at that location; budget reconcile closes " +
 		"the others"
 }
@@ -381,15 +389,33 @@ func (n *nestedUploads) lookObjects(ctx context.Context, client s3.ListObjectsV2
 			}
 		}
 	}
-	listed, err := listObjectsUnder(ctx, client, bucket, roots)
-	if err != nil {
-		return err
-	}
-	for k := range listed {
-		n.object(k)
+	for _, r := range roots {
+		listed, err := listObjectsUnder(ctx, client, bucket, []string{r})
+		if err != nil {
+			return &nestedListError{root: r, err: err}
+		}
+		for k := range listed {
+			n.object(k)
+		}
 	}
 	return nil
 }
+
+// nestedListError is a nested look's listing that failed, err, which names
+// it: of the objects under root, or, multiparts, of the multipart uploads
+// there. #3166 review round 13: what it failed by decides the way on from
+// it (nestedWayOn), as a retry is none from S3 refusing a policy's listing.
+type nestedListError struct {
+	root       string
+	multiparts bool
+	err        error
+}
+
+// Error implements error.
+func (e *nestedListError) Error() string { return e.err.Error() }
+
+// Unwrap returns the listing's error.
+func (e *nestedListError) Unwrap() error { return e.err }
 
 // lookMultiparts takes in the multipart uploads seen lists, and lists, in
 // bucket, those under each of n's own roots that one of objectKeys, or of
@@ -413,7 +439,8 @@ func (n *nestedUploads) lookMultiparts(ctx context.Context, client s3.ListMultip
 		for p.HasMorePages() {
 			page, err := p.NextPage(ctx)
 			if err != nil {
-				return fmt.Errorf("list the multipart uploads under s3://%s/%s: %w", bucket, o, err)
+				return &nestedListError{root: o, multiparts: true,
+					err: fmt.Errorf("list the multipart uploads under s3://%s/%s: %w", bucket, o, err)}
 			}
 			for _, u := range page.Uploads {
 				if k := aws.ToString(u.Key); strings.HasPrefix(k, o) {

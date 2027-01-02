@@ -244,8 +244,10 @@ Full documentation lives at **[cargoship.app](https://cargoship.app)**.
 CargoShip is at **v0.57.0** and is alpha. Until the
 [format freeze](https://cargoship.app/project/maturity#format-freeze)
 (planned for v0.59.0, before beta), a release may refuse data written by an
-older one; read [Upgrading](docs/start/upgrading.md) before you upgrade. CLI
-behaviour can also change between minor releases. The
+older one: v0.58.0, the alpha reset, reads only what v0.58.0 or a later release
+wrote (the [format floor](https://cargoship.app/reference/format/#format-floor-since-v0-58-0)). Read
+[Upgrading](docs/start/upgrading.md) before you upgrade. CLI behaviour can also
+change between minor releases. The
 [maturity page](https://cargoship.app/project/maturity) says what is stable and
 what is still evolving. To report a security issue, see [SECURITY.md](SECURITY.md).
 

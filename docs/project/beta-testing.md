@@ -120,4 +120,5 @@ There is no support SLA, no recovery-time objective, and this is pre-1.0 softwar
 components marked Alpha, Beta or Experimental may change shape between minor releases. The thing we will hold most firmly is
 the [archive-compatibility guarantee](/project/maturity#guarantees), from the
 [format freeze](/project/maturity#format-freeze) on (planned for v0.59.0, before beta). Until then, a
-release may refuse data written by an older one.
+release may refuse data written by an older one: v0.58.0, the alpha reset, set a
+[format floor](/reference/format/#format-floor-since-v0-58-0) and refuses what earlier releases wrote.

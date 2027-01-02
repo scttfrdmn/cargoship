@@ -2,6 +2,9 @@
 # Generic production-ready configuration for QNAP Container Station deployment
 
 # Ghost ship identification
+# Every config for v0.58.0 and later carries this line (#3166).
+format_floor: v0.58
+
 id: "qnap-production-ghost"
 name: "QNAP Production Ghost Ship"
 description: "Production ghost ship running on QNAP NAS with Container Station"

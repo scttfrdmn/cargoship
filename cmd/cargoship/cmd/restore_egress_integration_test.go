@@ -32,7 +32,7 @@ func contractRestoreHome(t *testing.T, config string) (s3URL, filePath string) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "test")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
 	if config != "" {
-		require.NoError(t, os.WriteFile(filepath.Join(home, ".cargoship.yaml"), []byte(config), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".cargoship.yaml"), []byte(floored(config)), 0o600))
 	}
 	return s3URL, filePath
 }

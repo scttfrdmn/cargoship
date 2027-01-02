@@ -3,6 +3,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -13,6 +14,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
@@ -128,6 +130,14 @@ type WriterSummary struct {
 	ConfigVersion    int
 	LastError        string    // fleet status's LAST ERROR: a failing source's error, else its config_error, else a warning
 	UpdatedAt        time.Time // last check-in; age is derived at render time
+	// Refusal is the format floor's refusal of the writer's heartbeat
+	// (#3166), which names the heartbeat and the floor, with the way on
+	// from it (floor.WayOn), and which the Fleet view shows under its
+	// table, as the Status column cuts a cell to its width (#3166 review
+	// round 7). Round 8, rule F: the view lists those of all its writers
+	// as one list (floor.List), which states each way on once. nil when
+	// the floor didn't refuse it.
+	Refusal error
 }
 
 // Dashboard is a read-only Bubble Tea dashboard over CargoShip's real local
@@ -151,7 +161,7 @@ type Dashboard struct {
 	summary    *cost.CostSummary
 	budget     map[string]interface{}
 	uploads    []*resume.UploadState
-	unreadable int               // #1936 review: the resume state files ListStates skipped
+	unreadable skippedStates     // #1936 review: the resume state files ListStates skipped
 	manifests  []ManifestSummary // #449: completed uploads from S3
 	invErr     error
 	analysis   *AnalyzeResult // #449: last on-demand bucket analysis
@@ -280,7 +290,7 @@ type dataMsg struct {
 	summary    *cost.CostSummary
 	budget     map[string]interface{}
 	uploads    []*resume.UploadState
-	unreadable int
+	unreadable skippedStates
 	manifests  []ManifestSummary
 	invErr     error
 	writers    []WriterSummary
@@ -315,7 +325,7 @@ func (d *Dashboard) fetch() tea.Cmd {
 		// #1906: ListStates printed it on stderr, over the screen this draws,
 		// on every refresh.
 		if states, skipped, err := resume.ListStates(); err == nil {
-			msg.uploads, msg.unreadable = states, len(skipped)
+			msg.uploads, msg.unreadable = states, countSkipped(skipped)
 		} else {
 			msg.err = err
 		}
@@ -518,18 +528,81 @@ func (d *Dashboard) renderCosts() string {
 
 func (d *Dashboard) renderUploads() string {
 	body := "Uploads — in-progress / resumable (resume with: cargoship resume <id>)\n\n" + d.uploadTable.View()
-	if d.unreadable > 0 {
-		states := "states"
-		if d.unreadable == 1 {
-			states = "state"
-		}
-		body += "\n\n  " + d.errStyle.Render(fmt.Sprintf("%d unreadable resume %s; see `cargoship resume list`",
-			d.unreadable, states))
+	for _, line := range d.unreadable.lines() {
+		body += "\n\n  " + d.errLine(line) // #3166 review round 8: it names upload IDs, from file names
 	}
 	if d.fetchErr != nil {
 		body += "\n\n  " + d.errLine("could not read upload state: "+d.fetchErr.Error())
 	}
 	return body
+}
+
+// skippedStates counts the resume state files ListStates skipped, which
+// the Uploads view names (#1936 review, N1): the format floor refused
+// (#3166), as a release before v0.58.0 saved them (below, their upload IDs)
+// or a later one (newer), and the rest, which can't be read. #3166 review
+// round 3: it counted the floor's as unreadable.
+type skippedStates struct {
+	below             []string
+	newer, unreadable int
+}
+
+// countSkipped counts skipped.
+func countSkipped(skipped []resume.SkippedState) skippedStates {
+	var c skippedStates
+	for _, s := range skipped {
+		switch {
+		case errors.Is(s.Err, floor.ErrNewer):
+			c.newer++
+		case errors.Is(s.Err, floor.ErrBelow):
+			c.below = append(c.below, s.UploadID)
+		default:
+			c.unreadable++
+		}
+	}
+	return c
+}
+
+// belowNamed is how many upload IDs the Uploads view names of the resume
+// states a release before v0.58.0 saved.
+const belowNamed = 3
+
+// lines are the Uploads view's lines of c, one for each kind it counts.
+// #3166 review round 7: the line of the states a release before v0.58.0
+// saved gives the way on from them, `cargoship resume clean <id>`, with
+// their IDs; it said only to see `cargoship resume list`.
+func (c skippedStates) lines() []string {
+	var out []string
+	if n := len(c.below); n > 0 {
+		ids := strings.Join(c.below[:min(n, belowNamed)], ", ")
+		if n > belowNamed {
+			ids += fmt.Sprintf(" and %d more, which `cargoship resume list` names", n-belowNamed)
+		}
+		out = append(out, fmt.Sprintf("%s written by a release before %s (%s %s); `cargoship resume clean <id>` "+
+			"removes %s", resumeStates(n), floor.Release, plural(n, "upload", "uploads"), ids, plural(n, "it", "each")))
+	}
+	if c.newer > 0 {
+		out = append(out, fmt.Sprintf("%s written by a later release; upgrade cargoship to read %s",
+			resumeStates(c.newer), plural(c.newer, "it", "them")))
+	}
+	if c.unreadable > 0 {
+		out = append(out, fmt.Sprintf("%d unreadable resume %s; see `cargoship resume list`", c.unreadable,
+			plural(c.unreadable, "state", "states")))
+	}
+	return out
+}
+
+// resumeStates is "n resume state(s)".
+func resumeStates(n int) string {
+	return fmt.Sprintf("%d resume %s", n, plural(n, "state", "states"))
+}
+
+// plural is one when n is 1, and many otherwise.
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 func (d *Dashboard) renderInventory() string {
@@ -542,10 +615,51 @@ func (d *Dashboard) renderInventory() string {
 
 func (d *Dashboard) renderFleet() string {
 	body := fmt.Sprintf("Fleet — writers reporting under %s\n\n%s", termsafe.Line(d.target), d.fleetTable.View())
+	if lines := refusalLines(d.writers); len(lines) > 0 {
+		for i, line := range lines {
+			lines[i] = d.errLine(line)
+		}
+		body += "\n\n  " + strings.Join(lines, "\n  ")
+	}
 	if d.fleetErr != nil {
 		body += "\n\n  " + d.errLine("could not list writers: "+d.fleetErr.Error())
 	}
 	return body
+}
+
+// refusalsShown is how many heartbeat refusals the Fleet view shows in
+// full under its table; it counts the rest.
+const refusalsShown = 5
+
+// refusalLines are the Fleet view's lines under its table of the format
+// floor's refusals of writers' heartbeats (WriterSummary.Refusal), by
+// writer ID: the first refusalsShown, then how many more, which `cargoship
+// fleet status` names, then each way on that more than one of them gives,
+// or that one counted gives, once (floor.List). #3166 review round 8: it
+// was a line for each writer, in the order of a map, so the lines of a
+// fleet of agents before v0.58.0 ran on and changed places on each
+// refresh, and each repeated the way on.
+func refusalLines(writers []WriterSummary) []string {
+	var refused []WriterSummary
+	for _, w := range writers {
+		if w.Refusal != nil {
+			refused = append(refused, w)
+		}
+	}
+	sort.SliceStable(refused, func(i, j int) bool { return refused[i].WriterID < refused[j].WriterID })
+	errs := make([]error, len(refused))
+	for i, w := range refused {
+		errs[i] = w.Refusal
+	}
+	lines, after := floor.List(errs, refusalsShown)
+	if n := len(refused) - len(lines); n > 0 {
+		lines = append(lines, fmt.Sprintf("and %d more heartbeats the format floor refused, which `cargoship fleet "+
+			"status` names", n))
+	}
+	for _, w := range after {
+		lines = append(lines, strings.ToUpper(w[:1])+w[1:])
+	}
+	return lines
 }
 
 func (d *Dashboard) renderAnalyze() string {

@@ -279,6 +279,9 @@ func (cf *ConfigFile) ReadInto(v *viper.Viper) error {
 	if cf.Err != nil {
 		return cf.Err
 	}
+	if err := checkFloorData(cf.Path, cf.Data); err != nil { // #3166, as Settings refuses it
+		return err
+	}
 	v.SetConfigType("yaml")
 	return v.ReadConfig(bytes.NewReader(viperData(cf.Data)))
 }

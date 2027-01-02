@@ -221,15 +221,21 @@ anywhere in the file turned off `security.require_encryption`, so `upload` and
 cargoship config --generate
 ```
 
-Prints an example configuration: every key CargoShip reads, commented out, so
-saved as-is it changes nothing. Uncomment the keys you want. To keep it, save it to a new file
+Prints an example configuration: the
+[format floor line](/reference/configuration#format-floor), `format_floor: v0.58`,
+which every config file for v0.58.0 and later carries and which sets nothing
+else, then every key CargoShip reads, commented out, so saved as-is it changes
+nothing. Uncomment the keys you want. To keep it, save it to a new file
 (`cargoship config --generate > cargoship-example.yaml`) and copy the keys you want
 into your config, or run [`cargoship setup`](/guides/config/setup), which updates
-your config and keeps what it doesn't ask about. Don't redirect it onto an existing
+your config and keeps what it doesn't ask about. It refuses a config without the
+floor line, as it refuses any configuration it can't read, so add the line to
+such a file first. Don't redirect it onto an existing
 config: `>` empties the file before the example is written. A config with those
 keys set looks like:
 
 ```yaml
+format_floor: v0.58   # every config for v0.58.0 and later carries this line
 aws:
   region: us-west-2
   profile: default

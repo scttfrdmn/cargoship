@@ -82,7 +82,7 @@ func configKey2697(t *testing.T, key string) {
 	t.Setenv("USERPROFILE", home)
 	t.Chdir(t.TempDir())
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".cargoship.yaml"),
-		[]byte("storage:\n  kms_key_id: "+key+"\n"), 0o600))
+		[]byte(floored("storage:\n  kms_key_id: "+key+"\n")), 0o600))
 }
 
 // TestPrune_RefusesACompactionUnderAKeyOnlyItsManifestsWriterVouchesFor pins

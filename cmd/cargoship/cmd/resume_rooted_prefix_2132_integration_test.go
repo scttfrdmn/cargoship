@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
@@ -48,6 +49,9 @@ type stateV0431 struct {
 	CompletedBytes  int64             `json:"completed_bytes"`
 	Shards          []shardStateV0431 `json:"shards,omitempty"`
 	FileHashes      map[string]string `json:"file_hashes,omitempty"`
+	// Floor is the format floor (#3166), which v0.43.1 never wrote:
+	// stoppedV0431 sets it, so what is refused is the prefix.
+	Floor string `json:"format_floor,omitempty"`
 }
 
 // shardStateV0431 is v0.43.1's ShardState.
@@ -75,19 +79,29 @@ func saveStateV0431(t *testing.T, st stateV0431) string {
 }
 
 // stoppedV0431 saves the state v0.43.1 left of upload id of src, stopped
-// after its first chunk under prefix, as typed, and returns the state file's
-// path.
+// after its first chunk under prefix, as typed, with the format floor
+// (#3166) added, so the prefix is what a resume of it is refused for, and
+// returns the state file's path. v0.43.1's own, which carries no floor, is
+// refused by the floor first (stateV0431Of).
 func (e *uploadEmulator) stoppedV0431(t *testing.T, src, prefix, id string) string {
 	t.Helper()
+	st := e.stateV0431Of(src, prefix, id)
+	st.Floor = floor.Mark
+	return saveStateV0431(t, st)
+}
+
+// stateV0431Of is the state v0.43.1 left of upload id of src, stopped after
+// its first chunk under prefix, as typed, as that release saved it.
+func (e *uploadEmulator) stateV0431Of(src, prefix, id string) stateV0431 {
 	started := time.Now().Add(-time.Hour)
-	return saveStateV0431(t, stateV0431{
+	return stateV0431{
 		UploadID: id, StartTime: started, LastSave: started.Add(time.Minute),
 		SourceDir: src, Bucket: e.bucket, Prefix: prefix, Region: testRegion, StorageClass: "STANDARD",
 		ShardCount: 2, TotalFiles: interruptedFiles, TotalBytes: interruptedFiles * 4 << 10,
 		CompletedFiles: 400, CompletedBytes: 400 * 4 << 10,
 		Shards: []shardStateV0431{{ShardID: 0, CompletedFiles: 400, CompletedBytes: 400 * 4 << 10, CompletedChunks: 1},
 			{ShardID: 1}},
-	})
+	}
 }
 
 // stoppedV044 leaves upload id of src as v0.44.0 and v0.44.1 left one that
@@ -195,6 +209,22 @@ func (r strayRefusal) assertRefused(t *testing.T, e *uploadEmulator, out string,
 	}
 }
 
+// assertFloorRefused checks that err refuses the resume r describes for the
+// format floor (#3166), exit 1, before any write: the state was saved by a
+// release before v0.58.0, so its prefix isn't looked at, and the bucket and
+// the local state are as they were.
+func (r strayRefusal) assertFloorRefused(t *testing.T, e *uploadEmulator, out string, err error) {
+	t.Helper()
+	require.Error(t, err, "a resume of upload %s, saved with no format floor:\n%s", r.id, out)
+	assert.Equal(t, ExitError, ExitCode(err))
+	assert.ErrorContains(t, err, "the resume state of upload "+r.id+": "+floor.Message)
+	assert.NotContains(t, err.Error(), "records the prefix")
+	assert.Empty(t, diffObjects(r.before, e.bucketObjects(t)), "nothing is stored, and nothing replaced")
+	now, rerr := os.ReadFile(r.state)
+	require.NoError(t, rerr)
+	assert.Equal(t, r.saved, string(now), "the state is left as it was")
+}
+
 // diffObjects returns the keys stored, replaced or removed from before to now.
 func diffObjects(before, now map[string]string) []string {
 	var keys []string
@@ -243,11 +273,16 @@ func readState(t *testing.T, path string) string {
 // run's files are under x/uploads/<id>/, not the chunks' x///uploads/<id>/.
 // The refusal named only the chunks' root, where nothing is, and gave
 // commands that didn't reach the files.
+//
+// Since the format floor (#3166) a state those releases saved is refused
+// for that first: the cases carry the floor, so the prefix is what is
+// refused, and one, as v0.43.1 saved it, shows the floor's refusal.
 func TestResume_AStateAStrayPrefixRecordsIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name, prefix string
 		v044         bool   // stopped by v0.44.x's create upload, not v0.43.1's upload
 		file         string // the key of the file a direct run stored, under its path.Join root; "" for a chunked run
+		floorless    bool   // the state as v0.43.1 saved it, with no format floor (#3166)
 	}{
 		{name: "/x, from s3://b//x", prefix: "/x"},
 		{name: "/, from s3://b/// or --prefix /", prefix: "/"},
@@ -255,6 +290,7 @@ func TestResume_AStateAStrayPrefixRecordsIsRefused(t *testing.T) {
 		{name: "x/y//, from s3://b/x/y///", prefix: "x/y//"},
 		{name: "/x, from v0.44.x's create upload --prefix /x", prefix: "/x", v044: true},
 		{name: "x//, a direct upload", prefix: "x//", file: "x/uploads/%s/a.txt"},
+		{name: "/x, as v0.43.1 saved it, with no format floor", prefix: "/x", floorless: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
@@ -262,9 +298,12 @@ func TestResume_AStateAStrayPrefixRecordsIsRefused(t *testing.T) {
 			require.NoError(t, err)
 			id := fmt.Sprintf("20261209-%016x", time.Now().UnixNano())
 			var state string
-			if tc.v044 {
+			switch {
+			case tc.v044:
 				state = e.stoppedV044(t, src, id)
-			} else {
+			case tc.floorless:
+				state = saveStateV0431(t, e.stateV0431Of(src, tc.prefix, id))
+			default:
 				state = e.stoppedV0431(t, src, tc.prefix, id)
 			}
 			if tc.file != "" {
@@ -278,6 +317,10 @@ func TestResume_AStateAStrayPrefixRecordsIsRefused(t *testing.T) {
 			r := strayRefusal{id: id, prefix: tc.prefix, src: src, before: e.bucketObjects(t), state: state, saved: readState(t, state)}
 
 			out, err := runResumeCmd(t, id)
+			if tc.floorless {
+				r.assertFloorRefused(t, e, out, err)
+				return
+			}
 			r.assertRefused(t, e, out, err)
 		})
 	}

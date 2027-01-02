@@ -27,8 +27,8 @@ func TestGhostshipValidateConfigHelp_SourceDeletionIsNoWidening(t *testing.T) {
 	}
 	dir := t.TempDir()
 	base, next := filepath.Join(dir, "base.yaml"), filepath.Join(dir, "next.yaml")
-	require.NoError(t, os.WriteFile(base, []byte(box(1, false)), 0o600))
-	require.NoError(t, os.WriteFile(next, []byte(box(2, true)), 0o600))
+	require.NoError(t, os.WriteFile(base, []byte(floored(box(1, false))), 0o600))
+	require.NoError(t, os.WriteFile(next, []byte(floored(box(2, true))), 0o600))
 	out, err := runGhostship(t, "validate-config", next, "--baseline", base, "--strict")
 	require.NoError(t, err, out)
 	assert.NotContains(t, out, "WIDENS-SCOPE")

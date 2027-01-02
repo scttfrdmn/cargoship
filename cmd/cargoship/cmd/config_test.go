@@ -106,7 +106,7 @@ logging:
   level: info
 `
 
-	err := os.WriteFile(configPath, []byte(validConfig), 0644)
+	err := os.WriteFile(configPath, []byte(floored(validConfig)), 0644)
 	require.NoError(t, err)
 
 	// Test with file that doesn't exist (manager should use defaults)
@@ -402,7 +402,7 @@ func TestEditConfigWithEditor(t *testing.T) {
 storage:
   default_bucket: test
 `
-	err := os.WriteFile(testConfig, []byte(initialConfig), 0644)
+	err := os.WriteFile(testConfig, []byte(floored(initialConfig)), 0644)
 	require.NoError(t, err)
 
 	editor := appendingEditor(t)
@@ -680,7 +680,7 @@ func TestRunConfigWithEdit(t *testing.T) {
 storage:
   default_bucket: test
 `
-	err := os.WriteFile(testConfig, []byte(initialConfig), 0644)
+	err := os.WriteFile(testConfig, []byte(floored(initialConfig)), 0644)
 	require.NoError(t, err)
 
 	// Capture stdout
@@ -755,7 +755,7 @@ func TestRunConfigWithValidFileLoad(t *testing.T) {
 storage:
   default_bucket: test-bucket
 `
-	err := os.WriteFile(testConfig, []byte(validConfig), 0644)
+	err := os.WriteFile(testConfig, []byte(floored(validConfig)), 0644)
 	require.NoError(t, err)
 
 	// Capture stdout
@@ -836,7 +836,7 @@ func TestShowConfigYAMLIsReadOnly(t *testing.T) {
 	t.Setenv("HOME", home)
 	path := filepath.Join(home, ".cargoship.yaml")
 	original := "# my comment\naws:\n  region: eu-west-1 # keep\ncost_control:\n  enabled: true\n  max_budget: 10000.0\n"
-	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored(original)), 0o600))
 
 	originalFile := configFile
 	t.Cleanup(func() { configFile = originalFile })
@@ -857,7 +857,7 @@ func TestShowConfigYAMLIsReadOnly(t *testing.T) {
 
 	after, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Equal(t, original, string(after), "config --show must not modify the config file")
+	assert.Equal(t, floored(original), string(after), "config --show must not modify the config file")
 	assert.Contains(t, out.String(), "region: eu-west-1", "the effective config must still be printed")
 
 	// And it must not create one where none existed.

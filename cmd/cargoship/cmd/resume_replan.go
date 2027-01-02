@@ -12,10 +12,22 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
+
+// fixTheReadAndRun is the step a refused read of a version ends with: to
+// fix it and run by again, unless the format floor refused it (#3166 review
+// round 10, rule H), whose refusal gives its way on, and fixing the read is
+// none.
+func fixTheReadAndRun(err error, by string) string {
+	if floor.Refused(err) {
+		return ""
+	}
+	return fmt.Sprintf("; fix that and run %s again", by)
+}
 
 // replanResume sets the change set of cfg, the resume of state's interrupted
 // upload, to what an uninterrupted run of the source as it is now would store
@@ -83,7 +95,7 @@ func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 		if prev, read, err = store.readVersion(ctx, id, state.EncryptManifest); err != nil {
 			return fmt.Errorf("resume refused: upload %s is a version of upload %s, and a resume works out again what "+
 				"it stores, against that version's files, but upload %s's manifest can't be read: %w. Nothing was "+
-				"stored; fix that and run %s again", state.UploadID, id, id, err, way.by)
+				"stored%s", state.UploadID, id, id, err, fixTheReadAndRun(err, way.by))
 		}
 	}
 	fetch := store.fetcherFor(prev)

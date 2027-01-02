@@ -295,8 +295,9 @@ refuse an upload it would price otherwise.
 **Manifest** — The JSON index of an upload (`manifest.json.gz`, gzip-compressed;
 `manifest.encrypted.json.gz` with `--encrypt-manifest`). It maps every file entry
 to where it is stored and records totals, compression, encryption, and optional
-Git/DVC metadata. The current format is 2.3; 2.0 to 2.2 remain readable, and a
-3.x manifest is refused. It is the source of truth for all later operations — see
+Git/DVC metadata. The current format is 2.3; since v0.58.0 a manifest without the
+[format floor](/reference/format/#format-floor-since-v0-58-0) is refused, whatever its version, and so is a 3.x
+manifest. It is the source of truth for all later operations — see
 the [manifest schema](/reference/format/manifest).
 
 <a id="minimum-billable-object-size"></a>**Minimum billable object size** — The

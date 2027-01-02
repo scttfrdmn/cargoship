@@ -4,7 +4,9 @@ package cmd
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -38,8 +41,9 @@ func bucketKeys2663(t *testing.T, e *uploadEmulator) []string {
 // (#1637) is victim, as #2734 plants one for prune: it claims format 2.0,
 // which a writer before #1637 wrote, and the bucket "uploads/<its id>", and
 // names that chunk "uploads/<its id>/<victim>", in its own root. The
-// resolution before #1637 strips that bucket from it. It returns the
-// planted version.
+// resolution before #1637 strips that bucket from it. It is stored as such a
+// writer stored it (putRawManifest2663), with no format floor (#3166). It
+// returns the planted version.
 func (e *uploadEmulator) plantPriorKey2663(t *testing.T, v1 *manifest.Manifest, victim string) *manifest.Manifest {
 	t.Helper()
 	p := *v1
@@ -72,30 +76,42 @@ func (e *uploadEmulator) plantPriorKey2663(t *testing.T, v1 *manifest.Manifest, 
 			}
 		}
 	}
-	at := manifest.NewObjectKeys(&p, p.Prefix)
-	prior, ok := at.PriorObjectKey(at.Key(p.Chunks[0].S3Key))
-	require.True(t, ok, "the chunk has a prior key")
-	require.Equal(t, victim, prior)
-	body, err := p.ToJSONCompressed()
-	require.NoError(t, err)
-	_, err = e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
-		Key: aws.String(manifest.UploadKey("", p.UploadID, manifest.ManifestFileNameGZ)), Body: bytes.NewReader(body)})
-	require.NoError(t, err)
+	e.putRawManifest2663(t, &p)
 	return &p
 }
 
+// putRawManifest2663 stores m, gzipped, at the bucket root as upload
+// m.UploadID's manifest, as a writer of the format version it claims stored
+// it: with no required or format features, and so no format floor (#3166).
+func (e *uploadEmulator) putRawManifest2663(t *testing.T, m *manifest.Manifest) {
+	t.Helper()
+	old := *m
+	old.RequiredFeatures, old.FormatFeatures = nil, nil
+	data, err := json.Marshal(&old)
+	require.NoError(t, err)
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	_, err = zw.Write(data)
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	_, err = e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(manifest.UploadKey("", m.UploadID, manifest.ManifestFileNameGZ)), Body: bytes.NewReader(buf.Bytes())})
+	require.NoError(t, err)
+}
+
 // TestDelete_RefusesAPriorKeyOutsideItsRoots pins delete's half of #2734
-// (#2762 review, for #2663's B8). Delete deletes a chunk's prior key
+// (#2762 review, for #2663's B8). Delete deleted a chunk's prior key
 // (#1637), where a writer before #1637 may have stored the chunk, when the
-// object is at none of its other keys and no upload's manifest is stored in
-// a root it is in (deletablePriors). A version planted at the bucket root
-// that claims format 2.0 and the bucket "uploads/<its id>", with a chunk at
-// "uploads/<its id>/<key>", has the prior key <key>, any object of the
-// bucket, and its delete deleted that object. Now delete refuses, exit 1,
-// in a dry run too, with nothing deleted, unless --allow-outside-objects,
-// as prune refuses it. Where the chunk is at its key, the object at the
-// prior key is another, which delete keeps as before, and it deletes the
-// rest.
+// object was at none of its other keys and no upload's manifest was stored
+// in a root it was in (deletablePriors). A version planted at the bucket
+// root that claims format 2.0 and the bucket "uploads/<its id>", with a
+// chunk at "uploads/<its id>/<key>", had the prior key <key>, any object of
+// the bucket, and its delete deleted that object.
+//
+// Since the format floor (#3166) no such manifest is read: it carries no
+// floor, so delete of it refuses, exit 1, with the floor's one message, in
+// a dry run, with --yes and with --allow-outside-objects, and deletes
+// nothing, with the planted chunk at its key or not.
 func TestDelete_RefusesAPriorKeyOutsideItsRoots(t *testing.T) {
 	const line = "cargoship-test 2663 delete ......................................\n"
 	for _, tc := range []struct {
@@ -124,39 +140,21 @@ func TestDelete_RefusesAPriorKeyOutsideItsRoots(t *testing.T) {
 			const victim = "notes/2663.txt"
 			e.putObject(t, victim, "cargoship-test 2663: an object of the bucket no manifest here names\n")
 			planted := e.plantPriorKey2663(t, v1, victim)
-			at := "uploads/" + planted.UploadID + "/" + victim
 			if tc.atKey {
-				e.putObject(t, at, "cargoship-test 2663: the planted chunk\n")
+				e.putObject(t, "uploads/"+planted.UploadID+"/"+victim, "cargoship-test 2663: the planted chunk\n")
 			}
 			url := "s3://" + e.bucket + "/uploads/" + planted.UploadID
 
-			if tc.atKey {
-				out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
-				t.Log(out)
-				require.NoError(t, err, out)
-				assert.Contains(t, out, "may be another upload's", "delete says what it kept")
-				keys := bucketKeys2663(t, e)
-				assert.Contains(t, keys, victim, "the object at the prior key is another, and kept")
-				assert.NotContains(t, keys, at, "the chunk at its key is deleted")
-				return
-			}
 			before := bucketKeys2663(t, e)
-			for _, args := range [][]string{{"--dry-run"}, {"--yes"}} {
+			for _, args := range [][]string{{"--dry-run"}, {"--yes"}, {"--yes", "--allow-outside-objects"}} {
 				out, err := runOut(t, NewDeleteCmd(), append([]string{url, "--region", testRegion}, args...)...)
 				t.Log(out)
 				require.Error(t, err, "%v:\n%s", args, out)
 				assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
-				assert.ErrorContains(t, err, "s3://"+e.bucket+"/"+victim, "%v: it names the object", args)
-				assert.ErrorContains(t, err, "--allow-outside-objects", "%v", args)
+				assert.ErrorContains(t, err, floor.Message, "%v", args)
 				assert.Equal(t, before, bucketKeys2663(t, e), "%v: nothing deleted", args)
 			}
-
-			// The flag takes it, as it takes an object the manifest names in
-			// no upload's root.
-			out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes", "--allow-outside-objects")
-			t.Log(out)
-			require.NoError(t, err, out)
-			assert.NotContains(t, bucketKeys2663(t, e), victim, "deleted with consent")
+			assert.Contains(t, bucketKeys2663(t, e), victim, "the object at the prior key survives")
 		})
 	}
 }

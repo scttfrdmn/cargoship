@@ -100,14 +100,17 @@ type EncryptedManifest struct {
 	EncryptedData string `json:"encrypted_data"`
 
 	// Nonzero when the manifest is cryptographically bound to its upload
-	// identity (KMS EncryptionContext + GCM AAD). Absent/0 = legacy unbound.
+	// identity (KMS EncryptionContext + GCM AAD). Since v0.58.0 it is always
+	// 1 or more: an absent or 0 one is refused (the format floor).
 	BindingVersion int `json:"binding_version,omitempty"`
 }
 ```
 
 The manifest inside lists the `encrypted-manifest`
 [format feature](/reference/format/#format-features) in `format_features` and
-`required_features` (format 2.3).
+`required_features` (format 2.3), with `floor-v0.58`, the
+[format floor](/reference/format/#format-floor-since-v0-58-0)'s marker: a
+decrypted manifest without it is refused before anything in it is trusted.
 
 ### Identity binding (`binding_version`)
 
@@ -124,8 +127,10 @@ a legitimate copy/rename to another location.
 A reader derives the expected identity from the location it is fetching (the
 upload id in the object key), **not** from the ciphertext, and passes it to
 `Decrypt`; a `binding_version ≥ 1` manifest with no expected upload id is
-rejected (fail closed). A `binding_version` of 0 or absent is decrypted with no
-context and nil AAD, so manifests written before the scheme remain readable.
+rejected (fail closed). Since v0.58.0 a `binding_version` of 0 or absent is
+refused before it is decrypted, with the
+[format floor](/reference/format/#format-floor-since-v0-58-0)'s message: only a
+release before v0.58.0 wrote one unbound.
 
 ::: warning Forward compatibility
 A bound manifest cannot be decrypted by a cargoship build older than the binding

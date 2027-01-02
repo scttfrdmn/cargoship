@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
@@ -140,11 +141,12 @@ func TestRunOneSync_LastScanWithNoCountIsUnusable(t *testing.T) {
 	key := cacheKeyFor(p)
 	at := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
 	raw, err := json.Marshal(struct {
+		Floor    string            `json:"format_floor"` // this build's (#3166): the count is what is missing
 		Key      manifestcache.Key `json:"key"`
 		At       time.Time         `json:"at"`
 		Anchor   int               `json:"anchor"`
 		AnchorAt time.Time         `json:"anchor_at"`
-	}{key, at, 10, at})
+	}{floor.Mark, key, at, 10, at})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(p.manifestCache.LastScanPath(key), raw, 0o600))
 

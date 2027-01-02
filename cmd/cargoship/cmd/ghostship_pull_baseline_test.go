@@ -42,10 +42,11 @@ func (f *baselineFixture) save(t *testing.T, version int, raw string, key ed2551
 
 func (f *baselineFixture) path() string { return f.p.store.Path(f.p.control(), f.p.writerID) }
 
+// The baselines carry their format floor (#3166).
 const (
-	baselineV5        = "id: box\nwriter_id: w1\nversion: 5\ns3_config:\n  bucket: b\nwatch_paths:\n  - path: /data\n"
-	baselineV5Unknown = "id: box\nwriter_id: w1\nversion: 5\ntrack_deletes: true\ns3_config:\n  bucket: b\nwatch_paths:\n  - path: /data\n"
-	baselineV5Invalid = "id: box\nwriter_id: w1\nversion: 5\ns3_config:\n  bucket: b\n  storage_class: BOGUS\nwatch_paths:\n  - path: /data\n"
+	baselineV5        = "id: box\nwriter_id: w1\nversion: 5\ns3_config:\n  bucket: b\nwatch_paths:\n  - path: /data\nformat_floor: v0.58\n"
+	baselineV5Unknown = "id: box\nwriter_id: w1\nversion: 5\ntrack_deletes: true\ns3_config:\n  bucket: b\nwatch_paths:\n  - path: /data\nformat_floor: v0.58\n"
+	baselineV5Invalid = "id: box\nwriter_id: w1\nversion: 5\ns3_config:\n  bucket: b\n  storage_class: BOGUS\nwatch_paths:\n  - path: /data\nformat_floor: v0.58\n"
 )
 
 // TestConfigPuller_Baseline pins #1337: a saved baseline that can't run still
@@ -170,7 +171,7 @@ func TestConfigPuller_BaselineAfterKeyRotation(t *testing.T) {
 		return a
 	}
 	assert.NoError(t, refusePulledConfig(ref, resigned(baselineV5)), "the same config re-signed with the new key")
-	older := "id: box\nwriter_id: w1\nversion: 4\ns3_config:\n  bucket: b\nwatch_paths:\n  - path: /data\n  - path: /etc\n"
+	older := floored("id: box\nwriter_id: w1\nversion: 4\ns3_config:\n  bucket: b\nwatch_paths:\n  - path: /data\n  - path: /etc\n")
 	err = refusePulledConfig(ref, resigned(older))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "already adopted version 5")

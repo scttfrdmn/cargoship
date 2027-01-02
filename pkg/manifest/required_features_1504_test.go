@@ -12,12 +12,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/internal/floor"
 )
 
-// fixtureWith is the v2.2 fixture manifest with each field in set replaced.
+// fixtureWith is the fixture manifest this release writes (v2.3-floor.json,
+// #3166) with each field in set replaced.
 func fixtureWith(t *testing.T, set map[string]any) []byte {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", "manifests", "v2.2.json"))
+	data, err := os.ReadFile(filepath.Join("testdata", "manifests", "v2.3-floor.json"))
 	require.NoError(t, err)
 	var raw map[string]any
 	require.NoError(t, json.Unmarshal(data, &raw))
@@ -32,23 +35,29 @@ func fixtureWith(t *testing.T, set map[string]any) []byte {
 // TestFromJSON_RequiredFeatures pins the reader half of #1504: a name in
 // required_features that this build doesn't know is refused, "this archive
 // needs a newer cargoship"; a known one reads; an unknown name in
-// format_features is ignored.
+// format_features is ignored. #3166: and one without the format floor's
+// marker is refused as a release before v0.58.0's, with the one message.
 func TestFromJSON_RequiredFeatures(t *testing.T) {
 	tests := []struct {
 		name    string
 		set     map[string]any
 		refused []string // the names the error must give; none: it reads
+		below   bool     // refused by the format floor
 	}{
 		{"an unknown required feature", map[string]any{"required_features": []string{"frames", "cargoship-test-future-layout"}},
-			[]string{"cargoship-test-future-layout"}},
+			[]string{"cargoship-test-future-layout"}, false},
 		{"two unknown required features", map[string]any{"required_features": []string{"cargoship-test-a", "cargoship-test-b"}},
-			[]string{"cargoship-test-a", "cargoship-test-b"}},
-		{"today's required features", map[string]any{"required_features": []string{"frames", "direct", "encrypted-manifest"}}, nil},
-		{"an unknown format feature", map[string]any{"format_features": []string{"frames", "cargoship-test-future-hint"}}, nil},
+			[]string{"cargoship-test-a", "cargoship-test-b"}, false},
+		{"today's required features", map[string]any{"required_features": []string{"frames", "direct", "encrypted-manifest",
+			FormatFeatureFloor}}, nil, false},
+		{"an unknown format feature", map[string]any{"format_features": []string{"frames", "cargoship-test-future-hint"}}, nil, false},
 		// A writer lists only must-understand features, but a reader refuses
 		// only what it doesn't know.
-		{"a may-ignore feature listed as required", map[string]any{"required_features": []string{"versioning", "writers"}}, nil},
-		{"no required features", map[string]any{}, nil},
+		{"a may-ignore feature listed as required", map[string]any{"required_features": []string{"versioning", "writers",
+			FormatFeatureFloor}}, nil, false},
+		{"the format floor's marker alone", map[string]any{"required_features": []string{FormatFeatureFloor}}, nil, false},
+		{"no required features", map[string]any{"required_features": []string{}}, nil, true},
+		{"today's required features but the marker", map[string]any{"required_features": []string{"frames"}}, nil, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -66,6 +75,13 @@ func TestFromJSON_RequiredFeatures(t *testing.T) {
 				"decrypt": func() (*Manifest, error) { return parseManifestJSON(gz.Bytes()) },
 			} {
 				m, err := read()
+				if tt.below {
+					assert.Nil(t, m, form)
+					require.True(t, errors.Is(err, floor.ErrBelow), "%s: %v", form, err)
+					assert.False(t, errors.Is(err, ErrNeedsNewerCargoship), form)
+					assert.Equal(t, floor.ManifestRefusal("manifest").Error(), err.Error(), form)
+					continue
+				}
 				if len(tt.refused) == 0 {
 					require.NoError(t, err, form)
 					assert.NotNil(t, m, form)
@@ -102,8 +118,10 @@ func storedFeatures(t *testing.T, m *Manifest) (format, required []string) {
 // stored manifest lists in required_features each must-understand feature it
 // uses (frames, the direct layout, an encrypted manifest), and lists it in
 // format_features too. A may-ignore feature (versioning, writers) is listed
-// in format_features only.
+// in format_features only. #3166: every one lists the format floor's
+// marker, last, in both.
 func TestToJSON_ListsTheFeaturesAReaderNeeds(t *testing.T) {
+	const floorF = FormatFeatureFloor
 	file := FileEntry{Path: "a.txt", Size: 4, S3Key: "uploads/x/files/a.txt"}
 	chunk := ChunkEntry{ID: 0, S3Key: "uploads/x/shard-0/chunk-0.tar.zst", UncompressedSize: 1024, CompressedSize: 100}
 	framed := chunk
@@ -115,23 +133,25 @@ func TestToJSON_ListsTheFeaturesAReaderNeeds(t *testing.T) {
 		wantFormat   []string
 		wantRequired []string
 	}{
-		{"direct", &Manifest{Files: []FileEntry{file}}, []string{"direct"}, []string{"direct"}},
-		{"chunked, one frame each", &Manifest{Files: []FileEntry{file}, Chunks: []ChunkEntry{chunk}, TotalChunks: 1}, nil, nil},
+		{"direct", &Manifest{Files: []FileEntry{file}}, []string{"direct", floorF}, []string{"direct", floorF}},
+		{"chunked, one frame each", &Manifest{Files: []FileEntry{file}, Chunks: []ChunkEntry{chunk}, TotalChunks: 1},
+			[]string{floorF}, []string{floorF}},
 		{"framed", &Manifest{Files: []FileEntry{file}, Chunks: []ChunkEntry{framed}, TotalChunks: 1,
 			FormatFeatures: []string{FormatFeatureVersioning, FormatFeatureFrames}},
-			[]string{"versioning", "frames"}, []string{"frames"}},
+			[]string{"versioning", "frames", floorF}, []string{"frames", floorF}},
 		{"framed chunks without the marker", &Manifest{Files: []FileEntry{file}, Chunks: []ChunkEntry{framed}, TotalChunks: 1},
-			[]string{"frames"}, []string{"frames"}},
+			[]string{"frames", floorF}, []string{"frames", floorF}},
 		{"encrypted manifest", &Manifest{Files: []FileEntry{file}, Chunks: []ChunkEntry{chunk}, TotalChunks: 1,
 			Encryption: &EncryptionMetadata{Enabled: true, DataKMSKeyID: "k", ManifestEncrypted: true}},
-			[]string{"encrypted-manifest"}, []string{"encrypted-manifest"}},
+			[]string{"encrypted-manifest", floorF}, []string{"encrypted-manifest", floorF}},
 		{"data encryption only", &Manifest{Files: []FileEntry{file}, Chunks: []ChunkEntry{chunk}, TotalChunks: 1,
-			Encryption: &EncryptionMetadata{Enabled: true, DataKMSKeyID: "k"}}, nil, nil},
+			Encryption: &EncryptionMetadata{Enabled: true, DataKMSKeyID: "k"}}, []string{floorF}, []string{floorF}},
 		{"direct, versioned, a writer, encrypted", &Manifest{Files: []FileEntry{file},
 			FormatFeatures: []string{FormatFeatureVersioning, FormatFeatureWriters},
 			Encryption:     &EncryptionMetadata{ManifestEncrypted: true}},
-			[]string{"versioning", "writers", "direct", "encrypted-manifest"}, []string{"direct", "encrypted-manifest"}},
-		{"empty", &Manifest{}, nil, nil},
+			[]string{"versioning", "writers", "direct", "encrypted-manifest", floorF},
+			[]string{"direct", "encrypted-manifest", floorF}},
+		{"empty", &Manifest{}, []string{floorF}, []string{floorF}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

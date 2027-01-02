@@ -9,6 +9,16 @@ name: Released-Binary Compatibility
 # and runs them against the in-process Substrate emulator and a local file
 # store. No real AWS.
 #
+# #3166: since the format floor (v0.58.0, the alpha reset) the lane also
+# checks that this build and the releases before the floor REFUSE each
+# other's uploads loudly, where it checked that they read them: this build
+# refuses every upload, chain and config file such a release wrote with the
+# floor's one message and exit code 1, and changes nothing; the release
+# refuses every upload this build writes as needing a newer cargoship; and
+# this build reads back its own (verify --deep and restore, an encrypted
+# manifest and a compaction included). See tests/compat/floor_test.go. The
+# budget store isn't under the floor, so its cases stand as they were.
+#
 # NOT a required check, and path-filtered on purpose: it runs when the code
 # the build under test is made from (cmd/cargoship, pkg, internal, go.mod and
 # go.sum) or the lane itself changes, and not for a change only to docs or to
@@ -58,7 +68,7 @@ env:
 
 jobs:
   compat:
-    name: Released-binary compatibility (budget store)
+    name: Released-binary compatibility (budget store, format floor)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:

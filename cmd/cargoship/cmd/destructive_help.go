@@ -66,6 +66,18 @@ prefix it is read under with a leading slash is refused, as its keys name
 the original's objects under /PREFIX/uploads/<id>/
 (https://github.com/scttfrdmn/cargoship/issues/2514).
 
+A manifest a later release wrote (its format floor, or a format feature this
+release doesn't know) is refused whatever the flags, and the refusal says to
+upgrade cargoship: the upload's own, final or partial, one in the version
+chain it builds on, one under the prefix, which may build on it, and one in
+an upload root nested in its own, which --allow-nested-uploads deletes with
+it. --allow-unreadable, --allow-dependents and --allow-nested-uploads don't
+get past it. One a release before v0.58.0 wrote is refused with the way on
+from it, and, as another manifest that can't be read, --allow-unreadable
+goes past it where it goes past one; in a nested upload root, it is one of
+what --allow-nested-uploads deletes
+(https://github.com/scttfrdmn/cargoship/issues/3166).
+
 A run that stopped before it saved any manifest (a sync that was interrupted
 or crashed, a failed ghostship cycle) leaves only its objects under
 uploads/<id>/. Delete finds them by
@@ -164,12 +176,31 @@ stored a file there after its last partial manifest, which doesn't name it:
 nothing tells that file from another upload's, and the refusal says it may
 be this upload's own, and how to tell.
 --allow-nested-uploads deletes them as v0.55.0 did, and names each such
-root once it is done. The budget entries of an upload stored there close
+root once it is done. It reads each object there named as a manifest is
+(manifest.*), whatever the name, first, at the key it listed, and deletes
+the root with the flag alone only when it reads each one whole, marked
+with this release's format floor: one a later release wrote, or sealed as
+only a later release seals one, is refused whatever the flags, and the
+refusal says to upgrade cargoship; any other is refused unless
+--allow-unreadable is given as well, which deletes it unjudged, and the
+refusal names what else gets past it: the s3:GetObject on its key, or the
+kms:Decrypt on a sealed one's key, that S3 or KMS refused; enabling the
+KMS key it is encrypted under, or cancelling its deletion; restoring an
+archived one; a retry; or, for one it can't judge (a release's before
+v0.58.0, which lacks the marker as a later format may, one of a name it
+reads none from, over a bound, or that doesn't decode), the upgrade first,
+as a later release may have written it, and then --allow-unreadable, or,
+for a release's before v0.58.0, that release's cargoship delete. The
+budget entries of an upload stored there close
 with what was deleted only in a budget store here that records them at
 that location; one in another store, such as another machine's, stays open
 until budget reconcile runs with that store. It looks again just before
 deleting, in each such root an object it deletes is in, and at the
-multipart uploads it aborts.
+multipart uploads it aborts. A look that fails, that one or the first,
+refuses the delete whatever the flags, --allow-nested-uploads included: the
+refusal names the s3:ListBucket on that root (or
+s3:ListBucketMultipartUploads) S3 refused, or says to retry once S3 lists
+it.
 
 Before deleting, it refuses if the upload is still needed: if a newer
 version chains through it or another upload names its objects (a compacted
@@ -303,17 +334,12 @@ a grant on BUCKET/PREFIX/* doesn't cover; a refusal of either refuses the
 delete, and deletes nothing. If S3 refuses the listing of the objects, or of
 the multipart uploads, under /PREFIX/uploads/<id>/ of an upload with no
 manifest, the delete is refused when a version under PREFIX/uploads/ records
-such a prefix or format, or when the upload's ID may be one a release before
-v0.51.0 made (8 hex digits after its date, where each release since makes
-16), as only such a release began an upload that stored anything there.
-Otherwise the plan notes where it couldn't look (Rooted roots:), and the
-delete goes on, as before. The ID can't tell an upload a release before
-v0.51.0 began under an ID given by hand in the shape since (create upload
---resume --upload-id with no saved progress started a fresh one under it):
-such an upload is deleted as before, unless a version or its partial
-manifest says otherwise. Any other failure of that listing refuses it. An
-interrupted upload, or one with no manifest, is refused on the same terms
-when S3 refuses delete's read of a final manifest of it under
+such a prefix. Otherwise the plan notes where it couldn't look (Rooted
+roots:), and that what a release before v0.52.0 stored of the upload there
+wasn't looked at, or deleted, and the delete goes on, as before. The
+upload's ID isn't judged by its shape. Any other failure of that listing
+refuses it. An interrupted upload, or one with no manifest, is refused on
+the same terms when S3 refuses delete's read of a final manifest of it under
 /PREFIX/uploads/<id>/ and the listing there, as S3 refuses a role whose
 s3:GetObject covers only PREFIX/* and whose s3:ListBucket covers only the
 prefix PREFIX/; an interrupted upload's own partial manifest counts among
@@ -696,14 +722,34 @@ a tree that holds such a file itself, as a web
 site's uploads/x/manifest.json, is refused too: the refusal names each such
 file a pruned version's manifest names, and says how to tell who wrote it
 (aws s3api head-object, or CloudTrail). --allow-nested-uploads prunes as
-v0.55.0 did, and names each such root once it is done. The budget entries of
-an upload stored there close with what was deleted only in a budget store
+v0.55.0 did, and names each such root once it is done. It reads each
+object there named as a manifest is (manifest.*), whatever the name,
+first, at the key it listed: one a later release wrote, or sealed as only
+a later release seals one, is refused whatever the flags, and the refusal
+says to upgrade cargoship; any other it doesn't read whole, marked with
+this release's format floor, is refused too, as prune has no
+--allow-unreadable, and the refusal names what gets past it: the grant S3
+or KMS refused; enabling the KMS key it is encrypted under, or cancelling
+its deletion; restoring an archived one; a retry; or, for one it can't
+judge (a release's before v0.58.0, which lacks the marker as a later
+format may, one of a name it reads none from, over a bound, or that
+doesn't decode), the upgrade first, as a later release may have written
+it; if the upgraded release can't read it either, this release's prune
+can't go past it. Past a nested object it doesn't judge, prune names no
+command that deletes or removes it: the nested root may sit beside files a
+version it keeps, or another dataset, reads, and no cargoship command of
+this release gets past a final manifest it can't read (#3226), nor judges
+a file such as a web app's uploads/<name>/manifest.json to be no upload's
+(#3227). The budget entries
+of an upload stored there close with what was deleted only in a budget store
 here that records them at that location; one in another store, such as
 another machine's, stays open until budget reconcile runs with that store.
 To tell, prune lists the roots of the versions it removes, one LIST per
 1,000 of their objects, and just before it deletes, each such root an
 object it deletes is in. A dry run that can't list them says so and goes
-on; the prune refuses then, unless --allow-nested-uploads.
+on; the prune refuses then, whatever its flags, --allow-nested-uploads
+included: the refusal names the s3:ListBucket on that root S3 refused, or
+says to retry once S3 lists it.
 
 Prune also deletes the chunks a balance of a version it removes wrote under
 that version's root (shard-N/chunk-rebalance-M) that no manifest names: those
@@ -718,7 +764,9 @@ again deletes them with the version. Each listing is one LIST request per
 An interrupted upload (one with a partial manifest only) that builds on a
 version prune would remove, or names an object it would delete, stops the
 prune, in a dry run too: resume it, or delete it, first. So does one whose
-partial manifest can't be read; the refusal names the delete that removes it.
+partial manifest can't be read; the refusal names the delete that removes it,
+unless a later release wrote one of them: the way on from that one is to
+upgrade cargoship, and delete refuses while it is there.
 
 A dataset with a version whose manifest records a prefix with a leading
 slash, as a release before v0.44.0 recorded one for s3://BUCKET//PREFIX and

@@ -24,6 +24,7 @@ import (
 	smithy "github.com/aws/smithy-go"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
@@ -79,14 +80,8 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 	if config == nil {
 		return nil, fmt.Errorf("pipeline config cannot be nil")
 	}
-	// #1628: the chunker splits a file larger than a chunk into parts, but
-	// the archiver stores each file whole, so every part's chunk failed with
-	// "changed size since the scan" and no version holding a split file was
-	// stored. Balance and restore don't read parts either. No CargoShip
-	// command sets it; a library caller is told.
-	if config.ChunkingConfig != nil && config.ChunkingConfig.EnableFileSplitting {
-		return nil, fmt.Errorf("file splitting isn't supported: ChunkingConfig.EnableFileSplitting is set, and an " +
-			"upload stores each file whole, in one chunk (#1628)")
+	if err := refuseConfig(config); err != nil {
+		return nil, err
 	}
 
 	// Apply defaults if not specified
@@ -294,6 +289,39 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 	}
 
 	return p, nil
+}
+
+// refuseConfig is NewPipeline's refusal of config, before it applies a
+// default or opens the upload.
+//
+// #1628: the chunker splits a file larger than a chunk into parts, but the
+// archiver stores each file whole, so every part's chunk failed with
+// "changed size since the scan" and no version holding a split file was
+// stored. Balance and restore don't read parts either. No CargoShip command
+// sets it; a library caller is told.
+func refuseConfig(config *PipelineConfig) error {
+	if config.ChunkingConfig != nil && config.ChunkingConfig.EnableFileSplitting {
+		return fmt.Errorf("file splitting isn't supported: ChunkingConfig.EnableFileSplitting is set, and an " +
+			"upload stores each file whole, in one chunk (#1628)")
+	}
+	return refusedLocalState(config)
+}
+
+// refusedLocalState is the format floor's refusal (#3166) of the local
+// resume state of the upload config resumes, when a release before v0.58.0,
+// or a later one, saved it: `cargoship resume` refuses it, and a new state
+// this run saved over it, as a fresh start under the upload's ID or
+// localUploadState saves over one it can't read, would lose what that
+// release resumes the upload from. The run keeps a local state whenever it
+// stores to S3.
+func refusedLocalState(config *PipelineConfig) error {
+	if !config.UseRealS3 || !config.ResumeMode || config.ResumeUploadID == "" {
+		return nil
+	}
+	if _, err := resume.LoadState(config.ResumeUploadID); floor.Refused(err) {
+		return fmt.Errorf("refusing to resume upload %s: %w", config.ResumeUploadID, err)
+	}
+	return nil
 }
 
 // localUploadState returns the local resume state this run saves (#119). A
@@ -662,7 +690,7 @@ type CompletedUploadError struct {
 	// Note is what to say of the upload's local resume state (#1756): it is
 	// marked completed now, or "" with none on this machine. MarkErr is set
 	// instead when the state couldn't be marked, and names the files to
-	// delete.
+	// delete, or the format floor's refusal of the state (#3166).
 	Note    string
 	MarkErr error
 }
@@ -678,6 +706,19 @@ func (e *CompletedUploadError) Error() string {
 
 // Unwrap returns ErrUploadCompleted.
 func (e *CompletedUploadError) Unwrap() error { return ErrUploadCompleted }
+
+// OrRefusal is e as a resume's finding: e, unless the format floor refused
+// the upload's local resume state as it was to be marked completed (MarkErr,
+// #3166 review round 4). Then it is a refusal, which names the state by the
+// floor and exits 1, as a floor refusal does wherever it is found: as
+// MarkErr it was a warning beside the upload found complete, and the run
+// exited 0. It isn't a *CompletedUploadError, so no caller takes it for one.
+func (e *CompletedUploadError) OrRefusal() error {
+	if !floor.Refused(e.MarkErr) {
+		return e
+	}
+	return fmt.Errorf("upload %s is stored (s3://%s/%s exists), but %w", e.UploadID, e.Bucket, e.Key, e.MarkErr)
+}
 
 // FoundCompleted is the CompletedUploadError of uploadID, whose final manifest
 // is stored at s3://bucket/key, after marking the upload's local resume state
@@ -704,7 +745,7 @@ func refuseCompletedResume(ctx context.Context, client headObjectAPI, bucket, pr
 	for _, key := range manifest.ManifestObjectKeys(prefix, uploadID) {
 		_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 		if err == nil {
-			return FoundCompleted(uploadID, bucket, key, false)
+			return FoundCompleted(uploadID, bucket, key, false).OrRefusal()
 		}
 		if !isNoSuchKeyErr(err) {
 			return fmt.Errorf("check whether upload %s already completed (s3://%s/%s; HeadObject on a missing key "+

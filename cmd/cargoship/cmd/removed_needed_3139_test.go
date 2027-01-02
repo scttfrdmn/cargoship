@@ -353,16 +353,18 @@ func TestRemoval_UnlistedRootedRootStopsAsDeleteStops(t *testing.T) {
 	assert.Contains(t, err.Error(), "`cargoship delete` of it can't tell either, so first fix the listing "+
 		"(permissions, throttling)")
 
-	// "u" may be an ID a release before v0.51.0 made, which may have left
-	// one open there: delete stops on S3's refusal, and the check names the
-	// permissions its listings there take.
+	// A version records the prefix "/p", so a release before v0.44.0 may
+	// have left one open there: delete stops on S3's refusal, and the check
+	// names the permissions its listings there take. (No ID is judged by its
+	// shape any more, #3166.)
 	denied.root = "/p/uploads/u/"
-	f = (&rootedOrphanProbe{open: []*rootedListing{denied}}).stop("b", "u", versions)
+	recordsRooted := []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion, Prefix: "/p"}}
+	f = (&rootedOrphanProbe{open: []*rootedListing{denied}}).stop("b", "u", recordsRooted)
 	require.NotNil(t, f)
-	assert.Contains(t, f.why, "its ID, u, may be one a release before v0.51.0 made")
+	assert.Contains(t, f.why, `upload a records the prefix "/p"`)
 	err = r.unlisted("u", f)
 	require.ErrorIs(t, err, errPartialGone)
-	assert.Contains(t, err.Error(), ", and such a release may have left one open, as its ID, u, may be one")
+	assert.Contains(t, err.Error(), `, and such a release may have left one open, as upload a records the prefix "/p"`)
 	assert.Contains(t, err.Error(), "`cargoship delete` of it can't tell either, so first allow it "+
 		"s3:ListBucketMultipartUploads on the bucket b, and s3:ListBucket on each of the prefixes /p/uploads/u/, "+
 		"/p//uploads/u/, which it lists for what an earlier release stored of the upload")

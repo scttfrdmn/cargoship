@@ -30,7 +30,8 @@ import (
 //     last record of the billed objects under /x/uploads/<id>/.
 //
 // Each route is refused now, exit 1, before any write, by the local state's
-// prefix or the partial manifest's.
+// prefix or the partial manifest's. The v0.43.1 states carry the format
+// floor (stoppedV0431, #3166), so the prefix is what is refused.
 func TestCreateUploadResume_AStrayPrefixIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name, prefix string

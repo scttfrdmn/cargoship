@@ -259,8 +259,8 @@ func TestOldSetupDefaultStorageClasses_RefuseGlacierIR(t *testing.T) {
 	fileDefault := func(class string) string { return "storage:\n    default_storage_class: " + class + "\n" }
 	box := func(s3Line, wpLine string) string {
 		p := filepath.Join(t.TempDir(), "box.yaml")
-		require.NoError(t, os.WriteFile(p, []byte("id: box-1\nversion: 1\ns3_config:\n  bucket: bkt\n"+s3Line+
-			"watch_paths:\n  - path: "+src+"\n"+wpLine), 0o600))
+		require.NoError(t, os.WriteFile(p, []byte(floored("id: box-1\nversion: 1\ns3_config:\n  bucket: bkt\n"+s3Line+
+			"watch_paths:\n  - path: "+src+"\n"+wpLine)), 0o600))
 		return p
 	}
 	started := func(class string) string {
@@ -320,7 +320,7 @@ func TestOldSetupDefaultStorageClasses_RefuseGlacierIR(t *testing.T) {
 				if tc.file != nil {
 					text += tc.file(c.class)
 				}
-				require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+				require.NoError(t, os.WriteFile(path, []byte(floored(text)), 0o600))
 				out, err := runRoot(t, tc.args(c.class)...)
 				if !c.refused {
 					if err != nil { // past the config, at the dead endpoint
@@ -341,7 +341,7 @@ func TestOldSetupDefaultStorageClasses_RefuseGlacierIR(t *testing.T) {
 	}
 
 	t.Run("upload --auto-tier", func(t *testing.T) { // the tiers are never GLACIER_IR
-		require.NoError(t, os.WriteFile(path, []byte(oldSetupFile(oldSetupClasses...)+fileDefault("GLACIER_IR")), 0o600))
+		require.NoError(t, os.WriteFile(path, []byte(floored(oldSetupFile(oldSetupClasses...)+fileDefault("GLACIER_IR"))), 0o600))
 		out, err := runRoot(t, "upload", src, "s3://b/p", "--quiet", "--auto-tier")
 		if err != nil {
 			assert.NotEqual(t, ExitUsage, ExitCode(err), "%v\n%s", err, out)
@@ -350,13 +350,13 @@ func TestOldSetupDefaultStorageClasses_RefuseGlacierIR(t *testing.T) {
 	})
 
 	t.Run("config --validate", func(t *testing.T) {
-		require.NoError(t, os.WriteFile(path, []byte(oldSetupFile(oldSetupClasses...)), 0o600))
+		require.NoError(t, os.WriteFile(path, []byte(floored(oldSetupFile(oldSetupClasses...))), 0o600))
 		out, err := runRootAll(t, "config", "--validate")
 		require.NoError(t, err, out)
 		assert.Contains(t, out, "Warnings: 1")
 		assert.Contains(t, out, "It doesn't list GLACIER_IR, so until it is removed, a write to GLACIER_IR is refused")
 
-		require.NoError(t, os.WriteFile(path, []byte(oldSetupFile(oldSetupClasses...)+fileDefault("glacier_ir")), 0o600))
+		require.NoError(t, os.WriteFile(path, []byte(floored(oldSetupFile(oldSetupClasses...)+fileDefault("glacier_ir"))), 0o600))
 		out, err = runRootAll(t, "config", "--validate")
 		require.Error(t, err, "the writers refuse the file's own default class: %s", out)
 		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)

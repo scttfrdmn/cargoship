@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -47,11 +48,12 @@ func newTestStore(t *testing.T) *Store {
 // without going through Save.
 func writeRawEntry(t *testing.T, s *Store, k Key, mutate func(*Entry)) {
 	t.Helper()
-	raw, err := json.Marshal(testManifest())
+	raw, err := testManifest().ToCompactJSON()
 	if err != nil {
 		t.Fatalf("marshal manifest: %v", err)
 	}
 	e := Entry{
+		Floor:          floor.Mark,
 		SchemaVersion:  SchemaVersion,
 		Key:            k,
 		CachedAt:       time.Now().UTC(),

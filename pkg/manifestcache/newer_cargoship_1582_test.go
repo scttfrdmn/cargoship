@@ -44,7 +44,7 @@ func TestLoad_TellsAnEntryANewerCargoshipWrote(t *testing.T) {
 				t.Fatal(err)
 			}
 			e.Manifest, e.ManifestSHA256 = raw, sha256Hex(raw)
-		}, true, true, "written by a newer cargoship: this archive needs a newer cargoship: manifest format version 3.0 is newer than this cargoship reads (2.x)"},
+		}, true, true, "written by a newer cargoship: this archive needs a newer cargoship: manifest format version \"3.0\" is newer than this cargoship reads (2.x)"},
 		{"its schema is newer", func(e *Entry) { e.SchemaVersion = SchemaVersion + 1 }, true, true,
 			"written by a newer cargoship: its schema 3 is newer than this cargoship's 2"},
 		{"expired, and its manifest needs an unknown feature", func(e *Entry) { future(e); expired(e) }, false, true,

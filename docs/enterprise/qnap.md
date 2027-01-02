@@ -137,6 +137,7 @@ container will see them**. Synology shares live under `/volume1/…`; QNAP share
 under `/share/…` (for example `/share/Research`):
 
 ```yaml
+format_floor: v0.58   # every config for v0.58.0 and later carries this line
 id: lab-nas-1
 writer_id: lab-nas-1
 version: 1

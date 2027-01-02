@@ -491,7 +491,8 @@ func TestManifest_ToJSONCompressed(t *testing.T) {
 // TestFromJSON tests JSON deserialization
 func TestFromJSON(t *testing.T) {
 	jsonData := []byte(`{
-		"version": "1.0",
+		"version": "2.3",
+		"required_features": ["floor-v0.58"],
 		"upload_id": "test-123",
 		"created_at": "2025-12-06T12:00:00Z",
 		"source_path": "/data/test",
@@ -507,7 +508,7 @@ func TestFromJSON(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, m)
 
-	assert.Equal(t, "1.0", m.Version)
+	assert.Equal(t, "2.3", m.Version)
 	assert.Equal(t, "test-123", m.UploadID)
 	assert.Equal(t, "/data/test", m.SourcePath)
 	assert.Len(t, m.Files, 1)

@@ -5,10 +5,14 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/base64"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/kms/types"
+
+	"github.com/scttfrdmn/cargoship/internal/floor"
 )
 
 // MockKMSClient implements a mock KMS client for testing. It records the
@@ -21,6 +25,7 @@ type MockKMSClient struct {
 
 	lastGenContext     map[string]string
 	lastDecryptContext map[string]string
+	decryptCalls       int // how many times Decrypt was called
 }
 
 func (m *MockKMSClient) GenerateDataKey(ctx context.Context, params *kms.GenerateDataKeyInput, optFns ...func(*kms.Options)) (*kms.GenerateDataKeyOutput, error) {
@@ -42,6 +47,7 @@ func (m *MockKMSClient) GenerateDataKey(ctx context.Context, params *kms.Generat
 }
 
 func (m *MockKMSClient) Decrypt(ctx context.Context, params *kms.DecryptInput, optFns ...func(*kms.Options)) (*kms.DecryptOutput, error) {
+	m.decryptCalls++
 	m.lastDecryptContext = params.EncryptionContext
 	if m.decryptFunc != nil {
 		return m.decryptFunc(ctx, params, optFns...)
@@ -164,8 +170,33 @@ func TestDecryptManifestWithInvalidAlgorithm(t *testing.T) {
 	if err == nil {
 		t.Error("Expected error for invalid algorithm, got nil")
 	}
-	if err != nil && err.Error() != "unsupported encryption algorithm: INVALID-ALGORITHM (expected AES-256-GCM)" {
+	// #3166 review round 14: only a later release writes an algorithm this
+	// release doesn't know, so it is refused as a later release's.
+	if err != nil && err.Error() != `unsupported encryption algorithm "INVALID-ALGORITHM" (this release reads AES-256-GCM); `+
+		floor.NewerWayOn {
 		t.Errorf("Unexpected error message: %v", err)
+	}
+	if !errors.Is(err, floor.ErrNewer) {
+		t.Errorf("an unknown algorithm is a later release's: %v", err)
+	}
+	encrypted.Algorithm = ""
+	if _, err := encryptor.DecryptManifest(ctx, encrypted, ManifestIdentity{}); err == nil || floor.Refused(err) {
+		t.Errorf("an envelope with no algorithm is none, not a later release's: %v", err)
+	}
+	encrypted.Algorithm, encrypted.BindingVersion = "AES-256-GCM", CurrentBindingVersion+1
+	if _, err := encryptor.DecryptManifest(ctx, encrypted, ManifestIdentity{UploadID: "u"}); !errors.Is(err, floor.ErrNewer) {
+		t.Errorf("a later identity binding is a later release's: %v", err)
+	}
+	encrypted.BindingVersion = -1
+	if _, err := encryptor.DecryptManifest(ctx, encrypted, ManifestIdentity{UploadID: "u"}); err == nil ||
+		floor.Refused(err) {
+		t.Errorf("a negative identity binding is no release's, and no floor refusal: %v", err)
+	}
+	long := strings.Repeat("x", 100)
+	encrypted.Algorithm, encrypted.BindingVersion = long+"\n", CurrentBindingVersion
+	if _, err := encryptor.DecryptManifest(ctx, encrypted, ManifestIdentity{}); err == nil ||
+		strings.Contains(err.Error(), long) || strings.Contains(err.Error(), "\n") {
+		t.Errorf("an algorithm is shown quoted and cut: %v", err)
 	}
 }
 
@@ -183,33 +214,36 @@ func TestDecryptManifestWithInvalidBase64(t *testing.T) {
 		{
 			name: "Invalid EncryptedDEK",
 			encrypted: &EncryptedManifest{
-				Algorithm:     "AES-256-GCM",
-				KMSKeyID:      "test-key",
-				EncryptedDEK:  "not-valid-base64!!!",
-				IV:            "dGVzdA==",
-				EncryptedData: "dGVzdA==",
+				Algorithm:      "AES-256-GCM",
+				KMSKeyID:       "test-key",
+				EncryptedDEK:   "not-valid-base64!!!",
+				IV:             "dGVzdA==",
+				EncryptedData:  "dGVzdA==",
+				BindingVersion: 1,
 			},
 			errMsg: "failed to decode encrypted DEK",
 		},
 		{
 			name: "Invalid IV",
 			encrypted: &EncryptedManifest{
-				Algorithm:     "AES-256-GCM",
-				KMSKeyID:      "test-key",
-				EncryptedDEK:  "dGVzdA==",
-				IV:            "not-valid-base64!!!",
-				EncryptedData: "dGVzdA==",
+				Algorithm:      "AES-256-GCM",
+				KMSKeyID:       "test-key",
+				EncryptedDEK:   "dGVzdA==",
+				IV:             "not-valid-base64!!!",
+				EncryptedData:  "dGVzdA==",
+				BindingVersion: 1,
 			},
 			errMsg: "failed to decode IV",
 		},
 		{
 			name: "Invalid EncryptedData",
 			encrypted: &EncryptedManifest{
-				Algorithm:     "AES-256-GCM",
-				KMSKeyID:      "test-key",
-				EncryptedDEK:  "dGVzdA==",
-				IV:            "dGVzdA==",
-				EncryptedData: "not-valid-base64!!!",
+				Algorithm:      "AES-256-GCM",
+				KMSKeyID:       "test-key",
+				EncryptedDEK:   "dGVzdA==",
+				IV:             "dGVzdA==",
+				EncryptedData:  "not-valid-base64!!!",
+				BindingVersion: 1,
 			},
 			errMsg: "failed to decode encrypted data",
 		},
@@ -217,7 +251,7 @@ func TestDecryptManifestWithInvalidBase64(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := encryptor.DecryptManifest(ctx, tt.encrypted, ManifestIdentity{})
+			_, err := encryptor.DecryptManifest(ctx, tt.encrypted, ManifestIdentity{UploadID: "u"})
 			if err == nil {
 				t.Error("Expected error for invalid base64, got nil")
 			}
@@ -365,10 +399,12 @@ func TestDecryptManifest_FailsClosedWithoutIdentity(t *testing.T) {
 	}
 }
 
-// TestDecryptManifest_ReadsLegacyUnbound confirms backward read support: an
-// archive written before the binding scheme (BindingVersion 0, nil AAD/context)
-// still decrypts regardless of the expected identity.
-func TestDecryptManifest_ReadsLegacyUnbound(t *testing.T) {
+// TestDecryptManifest_RefusesLegacyUnbound pins #3166 (§1 #8 of #3111): an
+// archive written before the binding scheme (BindingVersion 0, nil
+// AAD/context), which only a release before v0.58.0 wrote, is refused with
+// the format floor's one message, before KMS is asked for its key, whatever
+// the expected identity. One bound to its upload still decrypts.
+func TestDecryptManifest_RefusesLegacyUnbound(t *testing.T) {
 	ctx := context.Background()
 	mockKMS := &MockKMSClient{}
 	enc := NewKMSEncryptor(mockKMS, "k")
@@ -378,13 +414,25 @@ func TestDecryptManifest_ReadsLegacyUnbound(t *testing.T) {
 	if legacy.BindingVersion != 0 {
 		t.Fatalf("fixture should be unbound, got BindingVersion=%d", legacy.BindingVersion)
 	}
-	// Even with a (non-matching) expected identity, an unbound manifest reads.
-	got, err := enc.DecryptManifest(ctx, legacy, ManifestIdentity{UploadID: "whatever"})
-	if err != nil {
-		t.Fatalf("legacy unbound manifest must still decrypt: %v", err)
+	want := "encrypted manifest with no identity binding (binding_version 0): " + floor.Message + "; " +
+		floor.ManifestWayOn // #3166 review round 6: a manifest's way on
+	for _, id := range []ManifestIdentity{{}, {UploadID: "whatever"}} {
+		mockKMS.decryptCalls = 0
+		got, err := enc.DecryptManifest(ctx, legacy, id)
+		if !errors.Is(err, floor.ErrBelow) || err.Error() != want {
+			t.Fatalf("identity %+v: DecryptManifest = %q, %v; want %q", id, got, err, want)
+		}
+		if mockKMS.decryptCalls != 0 {
+			t.Errorf("identity %+v: KMS was asked for the key of a manifest refused unread", id)
+		}
 	}
-	if string(got) != string(plaintext) {
-		t.Errorf("legacy decrypt = %q, want %q", got, plaintext)
+
+	bound, err := enc.EncryptManifest(ctx, plaintext, ManifestIdentity{UploadID: "u"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := enc.DecryptManifest(ctx, bound, ManifestIdentity{UploadID: "u"}); err != nil || string(got) != string(plaintext) {
+		t.Errorf("bound decrypt = %q, %v; want %q", got, err, plaintext)
 	}
 }
 

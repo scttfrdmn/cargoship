@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/config"
 )
 
@@ -128,6 +129,9 @@ func TestConfigShow_ShowsTheDefaultsOfAFileThatSetsNothing(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(out), &all), out)
 	walk("", all)
 	for _, k := range config.ReadKeys() {
+		if k == floor.Key {
+			continue // #3166: the format floor marks the file, and sets nothing to show
+		}
 		assert.Contains(t, shown, k, "a key the commands read isn't shown")
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/fsync"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 )
@@ -49,6 +50,10 @@ type SelectionCriteria struct {
 // Job represents a single restore operation, including its Glacier state and
 // the information needed to resume or download it later.
 type Job struct {
+	// Floor is the format floor's marker (#3166): Save writes floor.Mark,
+	// and a job without it, which a release before v0.58.0 saved, is
+	// refused.
+	Floor string `json:"format_floor"`
 	// ID is a random 8-hex-byte identifier, e.g. "a3f2c1d4e5b6a7f8".
 	ID string `json:"id"`
 	// Status is the current lifecycle state.
@@ -214,15 +219,30 @@ func (s *shownJobsError) Unwrap() error { return s.e }
 
 // text is Error's text, with each name, and each error, which may hold one,
 // as name returns it.
+//
+// #3166 review round 8, rule F: it states each way on from the format
+// floor's refusals once (floor.List), one that more than one file gives
+// after them all.
 func (e *UnreadableJobsError) text(name func(string) string) string {
-	descs := make([]string, len(e.Files))
+	errs := make([]error, len(e.Files))
+	for i, f := range e.Files {
+		errs[i] = f.Err
+	}
+	refusals, after := floor.List(errs, len(errs))
+	descs := make([]string, len(e.Files), len(e.Files)+len(after))
 	for i, f := range e.Files {
 		descs[i] = f.describe(name)
+		if floor.Refused(f.Err) {
+			descs[i] = name(refusals[i]) // #3166: it names the job and its file
+		}
+	}
+	for _, w := range after {
+		descs = append(descs, strings.ToUpper(w[:1])+w[1:])
 	}
 	if len(descs) == 1 {
 		return descs[0]
 	}
-	return fmt.Sprintf("%d restore jobs can't be read. %s", len(descs), strings.Join(descs, ". "))
+	return fmt.Sprintf("%d restore jobs can't be read. %s", len(e.Files), strings.Join(descs, ". "))
 }
 
 // describe says why f can't be read and what to do, with its ID, its path
@@ -233,6 +253,9 @@ func (e *UnreadableJobsError) text(name func(string) string) string {
 // it, and its retrieval paid for again.
 func (f UnreadableJob) describe(name func(string) string) string {
 	why := name(fmt.Sprint(f.Err))
+	if floor.Refused(f.Err) {
+		return why // #3166: it names the job and its file
+	}
 	if !f.Torn {
 		return fmt.Sprintf("restore job %s can't be read from %s: %s. Don't remove it: it may be a pending job's, "+
 			"whose Glacier retrieval was requested, and billed. Check the file's owner and permissions: a restore run "+
@@ -375,6 +398,7 @@ func isLegacyJob(p, id string) bool {
 // job file in place, so a crash or a power loss during a save could leave
 // it torn. A save now leaves the job file as it was, or as saved.
 func (s *Store) Save(job *Job) error {
+	job.Floor = floor.Mark // #3166
 	data, err := json.MarshalIndent(job, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal job %s: %w", job.ID, err)
@@ -423,8 +447,9 @@ func (s *Store) Load(id string) (*Job, error) {
 }
 
 // read reads and parses the job file of id. Bytes that aren't a job's JSON
-// are a *notAJobError. The read waits out a transient sharing error, as a
-// save's rename on Windows makes for a moment.
+// are a *notAJobError, and a job a release before v0.58.0 saved is refused
+// (floor.ErrBelow, the format floor, #3166). The read waits out a transient
+// sharing error, as a save's rename on Windows makes for a moment.
 func (s *Store) read(id string) (*Job, error) {
 	var data []byte
 	err := retryTransient(func() error {
@@ -436,10 +461,33 @@ func (s *Store) read(id string) (*Job, error) {
 		return nil, err
 	}
 	var job Job
+	what := fmt.Sprintf("restore job %s at %s", id, s.jobPath(id))
 	if err := json.Unmarshal(data, &job); err != nil {
+		if ferr := floor.CheckJSON(what, data); ferr != nil {
+			return nil, jobFloorRefusal(ferr)
+		}
 		return nil, &notAJobError{err: err}
 	}
+	if err := floor.Check(what, job.Floor); err != nil {
+		return nil, jobFloorRefusal(err)
+	}
 	return &job, nil
+}
+
+// jobWayOn is the way on from a restore job a release before v0.58.0 saved
+// (#3166 review round 6): that release's restore continues it, and its
+// `restore jobs` checks it, or the file goes. floor.ErrBelow's text, the
+// fact alone, gives none.
+const jobWayOn = "finish its restore with that release's signed binary (still downloadable), or remove the file"
+
+// jobFloorRefusal is err, the format floor's refusal of a job file, with the
+// way on from one a release before v0.58.0 saved (jobWayOn). One a later
+// release saved says to upgrade, as err does.
+func jobFloorRefusal(err error) error {
+	if errors.Is(err, floor.ErrBelow) {
+		return floor.WithWay(err, jobWayOn)
+	}
+	return err
 }
 
 // List returns all jobs, sorted by creation time (oldest first). When a job

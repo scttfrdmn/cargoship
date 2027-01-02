@@ -12,6 +12,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/launch"
@@ -144,7 +145,8 @@ func (p *configPuller) control() string { return fleet.ControlLocation(p.bucket,
 // An error means a baseline file exists but records nothing trustworthy
 // (unreadable, damaged, or for another writer): the pulled config can't be
 // checked, so the caller must refuse it rather than adopt it as on a first
-// start.
+// start. Or the format floor refused the config it holds (floorBaseline,
+// #3166), which the caller refuses the same way.
 func (p *configPuller) baseline() (ref *configReference, fallback *adoptedConfig, note string, err error) {
 	b, err := p.store.Load(p.control(), p.writerID, p.pub)
 	unverified := errors.Is(err, fleet.ErrBaselineUnverified)
@@ -159,6 +161,8 @@ func (p *configPuller) baseline() (ref *configReference, fallback *adoptedConfig
 		b.Version, p.store.Path(p.control(), p.writerID))
 	cfg, _, pErr := unmarshalGhostshipConfig(b.Config)
 	switch {
+	case floor.Refused(pErr):
+		return nil, nil, "", p.floorBaseline(what, pErr)
 	case pErr != nil:
 		return nil, nil, "", p.untrustedBaseline(fmt.Errorf("%s: %w", what, pErr))
 	case cfg.Version != b.Version:
@@ -186,6 +190,23 @@ func (p *configPuller) untrustedBaseline(err error) error {
 	return fmt.Errorf("%w; refusing the pulled config: without the last config this writer adopted it can't be checked "+
 		"for a rollback, a return to an unbound signature or a scope widening (#1337). To start over, remove %s: "+
 		"the next start then adopts the pulled config, as a first start does", err, p.store.Path(p.control(), p.writerID))
+}
+
+// floorBaseline is the refusal of the saved baseline when the format floor
+// refused the config in it, err, which what names (#3166 review round 2).
+// The baseline is local state, which the floor refuses as the rest, not one
+// that records nothing trustworthy (untrustedBaseline): after an upgrade it
+// is the config a release before v0.58.0 adopted. The way on is to remove
+// it, and the refusal says what that does. One of a later release's floor
+// says to upgrade.
+func (p *configPuller) floorBaseline(what string, err error) error {
+	if errors.Is(err, floor.ErrNewer) {
+		return fmt.Errorf("%s: %w; refusing the pulled config", what, err)
+	}
+	// #3166 review round 9: the way on through floor.WithWay.
+	return floor.WithWay(fmt.Errorf("%s: %w. Refusing the pulled config", what, err), fmt.Sprintf("to go on with "+
+		"this release, remove %s: the next pull then adopts the signed config as a first adoption does, with no check "+
+		"for a rollback against the removed one", p.store.Path(p.control(), p.writerID)))
 }
 
 // unrunnableBaselineNote explains a saved baseline that still guards but
@@ -237,7 +258,8 @@ func (p *configPuller) pull(ctx context.Context, prev *configReference) (*adopte
 // plan parses and validates verified, pulled config bytes and builds the run
 // plan.
 func (p *configPuller) plan(raw []byte, sig fleet.ConfigSignature) (*adoptedConfig, error) {
-	return p.planAs(raw, sig, fmt.Sprintf("the config from s3://%s/%s", p.bucket, fleet.ConfigKey(p.controlPrefix)))
+	next, err := p.planAs(raw, sig, fmt.Sprintf("the config from s3://%s/%s", p.bucket, fleet.ConfigKey(p.controlPrefix)))
+	return next, fleetConfigFloorRefusal(err, fleetConfigWayOn) // #3166 review round 6
 }
 
 // planAs is plan for any verified config bytes; what names the config in its

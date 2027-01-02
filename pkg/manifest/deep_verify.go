@@ -269,9 +269,9 @@ func (dv *DeepVerifier) objectBucket() string {
 // continues so the report covers every chunk rather than stopping at the first
 // failure.
 func (dv *DeepVerifier) VerifyChunks(ctx context.Context) (*DeepVerifyResult, error) {
-	// A manifest with no recorded ChecksumAlgorithm predates checksum capture;
-	// every chunk will report unverifiable (handled per-chunk in verifyChunk)
-	// rather than silently passing.
+	// A manifest whose ChecksumAlgorithm isn't sha256 has every chunk report
+	// unverifiable (handled per-chunk in verifyChunk) rather than silently
+	// passing.
 
 	// Verify in a stable chunk-ID order for deterministic reports.
 	chunks := make([]ChunkEntry, len(dv.manifest.Chunks))
@@ -580,10 +580,8 @@ type ObjectKeys struct {
 	// rootedCleaned, or under it without its leading slash, to its other
 	// spelling (rootedTwin, #2143).
 	cleanedTwin map[string]string
-	// allFull is whether every file key is a full key (fullKeys), and full
-	// holds those keys of a merged chain's files that are.
-	allFull bool
-	full    map[string]bool
+	// full holds the keys of a merged chain's files that are full keys.
+	full map[string]bool
 	// prior maps the key of each chunk that may be at its PriorObjectKey to
 	// that key.
 	prior map[string]string
@@ -622,7 +620,7 @@ type ObjectKeys struct {
 // v0.16.0 recorded one, is stripped of that version's bucket, not of the
 // newest's, which a copy of the chain to another bucket records.
 func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
-	k := &ObjectKeys{recordedPrefix: m.Prefix, readPrefix: readPrefix, bucket: m.Bucket, allFull: fullKeys(m)}
+	k := &ObjectKeys{recordedPrefix: m.Prefix, readPrefix: readPrefix, bucket: m.Bucket}
 	if IsRootedPrefix(m.Prefix) && !m.readUnrooted && NormalizePrefix(readPrefix) == NormalizePrefix(m.Prefix) {
 		k.rooted, k.rootedCleaned = m.Prefix, rootedCleanedPrefix(m.Prefix)
 	}
@@ -705,7 +703,7 @@ func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 	for i := range m.Chunks {
 		c := &m.Chunks[i]
 		rec, bucket := k.recordedAt(c.S3Key)
-		if c.S3Key == "" || !mayBeAtPriorKey(c, m.Version, rec) {
+		if c.S3Key == "" || !mayBeAtPriorKey(c, rec) {
 			continue
 		}
 		if _, ok := k.rootedKey(c.S3Key); ok {
@@ -722,31 +720,19 @@ func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 	return k
 }
 
-// fullKeys reports whether every file key m records is a full object key: m
-// is a direct upload before v0.31.0, format 2.1 and before (ObjectKeys).
-func fullKeys(m *Manifest) bool {
-	return m.IsDirectUpload() && !manifestAtLeast(m.Version, 2, 2)
-}
-
 // rebalancedChunkName is how balance --execute names the chunks it makes:
 // "chunk-rebalance-<id>.tar.zst", or ".tar" when uncompressed.
 const rebalancedChunkName = "chunk-rebalance-"
 
 // mayBeAtPriorKey reports whether a release may have stored chunk c, of a
-// manifest of format version manifestVersion that records recordedPrefix, at
-// the key the resolution before #1637 named for it (ObjectKeys): c is a chunk
-// balance made, recorded by its relative key, or a chunk at a bucket root
-// recorded by a key that isn't relative or a URL before format 2.1.
-func mayBeAtPriorKey(c *ChunkEntry, manifestVersion, recordedPrefix string) bool {
+// manifest that records recordedPrefix, at the key the resolution before
+// #1637 named for it (ObjectKeys): c is a chunk balance made, recorded by its
+// relative key.
+func mayBeAtPriorKey(c *ChunkEntry, recordedPrefix string) bool {
 	// #1966 review, N3: a chunk balance made (IsRebalanceChunkKey), recorded
 	// by its relative key, as balance records it. One recorded scoped under
 	// the prefix, as a relocated read re-roots it, is read at that key only.
-	if isRelativeChunkKey(c.S3Key) && IsRebalanceChunkKey(recordedPrefix, "", c.S3Key) {
-		return true
-	}
-	key := strings.TrimLeft(c.S3Key, "/")
-	return strings.Trim(recordedPrefix, "/") == "" && !manifestAtLeast(c.WriterVersion(manifestVersion), 2, 1) &&
-		stripURLScheme(key) == key && !isRelativeChunkKey(key)
+	return isRelativeChunkKey(c.S3Key) && IsRebalanceChunkKey(recordedPrefix, "", c.S3Key)
 }
 
 // Key returns the object key of s3Key, one of the manifest's ChunkEntry or
@@ -777,7 +763,7 @@ func (k *ObjectKeys) Key(s3Key string) string {
 		}
 		return key
 	}
-	if k.allFull || k.full[s3Key] {
+	if k.full[s3Key] {
 		return rerootKey(recorded, k.readPrefix, resolveFullKey(recorded, bucket, s3Key))
 	}
 	return ResolveObjectKeyAt(recorded, k.readPrefix, bucket, s3Key)
@@ -982,9 +968,6 @@ func (k *ObjectKeys) Alternates(key string) []string {
 // only, so a manifest written from it, as prune's compaction writes one, must
 // not record these.
 func UnrecordableFullKeys(m *Manifest) []string {
-	if fullKeys(m) {
-		return nil // read back, every file key is a full key again
-	}
 	var paths []string
 	for i := range m.Files {
 		f := &m.Files[i]
@@ -1342,12 +1325,9 @@ func (dv *DeepVerifier) getObject(ctx context.Context, s3Key string) (*s3.GetObj
 }
 
 // verifiableWithSHA256 reports whether the manifest's checksum algorithm is
-// exactly the sha256 deep-verify recomputes. Unlike the restore path
-// (canRecomputeChecksum), an empty algorithm is NOT treated as a sha256 default
-// here: it marks a pre-capture manifest whose contents are honestly
-// Unverifiable. A non-empty unknown/tampered algorithm is likewise not
-// verifiable and must be reported Unverifiable rather than a silent pass
-// (CSH-SEC-005).
+// exactly the sha256 deep-verify recomputes (canRecomputeChecksum). Any other,
+// "" included, is not verifiable and must be reported Unverifiable rather than
+// a silent pass (CSH-SEC-005).
 func (dv *DeepVerifier) verifiableWithSHA256() bool {
 	return dv.manifest.ChecksumAlgorithm == ChecksumAlgorithmSHA256
 }

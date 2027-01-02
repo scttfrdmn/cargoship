@@ -17,61 +17,30 @@ import (
 
 // TestRootedListingTrigger pins when delete's guard lists /p/uploads/ for
 // the versions a release before v0.44.0 stored there (#2141), and what it
-// says why: when the upload deleted, or a version under p, records "/p"; when
-// the upload, or a version under p that depends on it, may have been written
-// by such a release (the #2472 review); and never at a bucket root.
+// says why: when the upload deleted, or a version under p, records "/p"; and
+// never at a bucket root. No version is judged by its format (#3166): the
+// format floor refuses every manifest a release before v0.58.0 wrote.
 func TestRootedListingTrigger(t *testing.T) {
 	current := &manifest.Manifest{UploadID: "cur", Version: manifest.ManifestVersion, Prefix: "p"}
-	old := &manifest.Manifest{UploadID: "old", Version: "2.2", Prefix: "p"}
-	onTarget := &manifest.Manifest{UploadID: "dep", Version: "2.2", Prefix: "p", PreviousManifestID: "u"}
-	onDep := &manifest.Manifest{UploadID: "dep2", Version: "2.2", Prefix: "p", PreviousManifestID: "dep"}
-	newOnTarget := &manifest.Manifest{UploadID: "dep", Version: manifest.ManifestVersion, Prefix: "p", PreviousManifestID: "u"}
-	// #2472 r2, nit 3: a compacted version builds on nothing, and names the
-	// target's objects by key (manifest.ReferencingUploads, #1022).
-	const ownKey = "p/uploads/u/files/base"
-	compacted := &manifest.Manifest{UploadID: "cmp", Version: "2.2", Prefix: "p", Files: []manifest.FileEntry{
-		{Path: "base", S3Key: ownKey}, {Path: "a", S3Key: "p/uploads/cmp/files/a"}}}
-	unrelated := &manifest.Manifest{UploadID: "cmp", Version: "2.2", Prefix: "p", Files: []manifest.FileEntry{
-		{Path: "a", S3Key: "p/uploads/cmp/files/a"}}}
-	newCompacted := &manifest.Manifest{UploadID: "cmp", Version: manifest.ManifestVersion, Prefix: "p",
-		Files: compacted.Files}
+	onTarget := &manifest.Manifest{UploadID: "dep", Version: manifest.ManifestVersion, Prefix: "p", PreviousManifestID: "u"}
 	for _, tc := range []struct {
 		name   string
 		prefix string
 		target *manifest.Manifest
-		keys   []string
 		all    []*manifest.Manifest
 		want   string
 	}{
-		{name: "a dataset this build wrote", prefix: "p", target: current, all: []*manifest.Manifest{current}},
+		{name: "a dataset this build wrote", prefix: "p", target: current, all: []*manifest.Manifest{current, onTarget}},
 		{name: "no final manifest, nothing else", prefix: "p"},
 		{name: "the upload records /p", prefix: "p", target: &manifest.Manifest{Version: manifest.ManifestVersion, Prefix: "/p"},
 			want: `upload u records the prefix "/p"`},
-		{name: "the upload is format 2.2", prefix: "p", target: &manifest.Manifest{Version: "2.2", Prefix: "p"},
-			want: "upload u records manifest format 2.2, which every release before v0.51.0 wrote"},
-		{name: "the upload records no format", prefix: "p", target: &manifest.Manifest{Prefix: "p"},
-			want: "upload u records no manifest format"},
 		{name: "a version under p records /p", prefix: "p", target: current,
 			all:  []*manifest.Manifest{current, {UploadID: "r", Version: manifest.ManifestVersion, Prefix: "/p"}},
 			want: `upload r records the prefix "/p"`},
-		{name: "a version under p that builds on it is format 2.2", prefix: "p", target: current,
-			all: []*manifest.Manifest{onTarget}, want: "upload dep records manifest format 2.2"},
-		{name: "one that builds on one that builds on it", prefix: "p", target: current,
-			all: []*manifest.Manifest{newOnTarget, onDep}, want: "upload dep2 records manifest format 2.2"},
-		{name: "an older version under p it doesn't build on", prefix: "p", target: current,
-			all: []*manifest.Manifest{old, current}},
-		{name: "a version under p that names its objects is format 2.2", prefix: "p", target: current,
-			keys: []string{ownKey}, all: []*manifest.Manifest{current, compacted},
-			want: "upload cmp records manifest format 2.2"},
-		{name: "a version under p that names none of its objects is format 2.2", prefix: "p", target: current,
-			keys: []string{ownKey}, all: []*manifest.Manifest{current, unrelated}},
-		{name: "a version under p that names its objects is this build's", prefix: "p", target: current,
-			keys: []string{ownKey}, all: []*manifest.Manifest{current, newCompacted}},
-		{name: "no final manifest, an older version under p", prefix: "p", all: []*manifest.Manifest{old}},
-		{name: "at a bucket root", prefix: "", target: &manifest.Manifest{Version: "2.2"}},
+		{name: "at a bucket root", prefix: "", target: &manifest.Manifest{Version: manifest.ManifestVersion, Prefix: "/p"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := rootedListingTrigger(tc.prefix, "u", tc.target, tc.keys, tc.all)
+			got := rootedListingTrigger(tc.prefix, "u", tc.target, tc.all)
 			if tc.want == "" {
 				assert.Empty(t, got)
 				return
@@ -83,13 +52,11 @@ func TestRootedListingTrigger(t *testing.T) {
 
 // TestOlderVersionClause pins what decides a failed listing of an orphan's
 // rooted root (rootedOrphanProbe.judge, the #2472 review, I1): any version
-// under the prefix that records "/p" or may have been written by a release
-// before v0.44.0.
+// under the prefix that records "/p". None is judged by its format (#3166).
 func TestOlderVersionClause(t *testing.T) {
 	assert.Empty(t, olderVersionClause(nil))
 	assert.Empty(t, olderVersionClause([]*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion, Prefix: "p"}}))
-	assert.Contains(t, olderVersionClause([]*manifest.Manifest{{UploadID: "a", Version: "2.2", Prefix: "p"}}),
-		"upload a records manifest format 2.2")
+	assert.Empty(t, olderVersionClause([]*manifest.Manifest{{UploadID: "a", Version: "2.2", Prefix: "p"}}))
 	assert.Contains(t, olderVersionClause([]*manifest.Manifest{{UploadID: "a", Version: "2.2", Prefix: "p"},
 		{UploadID: "b", Version: manifest.ManifestVersion, Prefix: "/p"}}), `upload b records the prefix "/p"`)
 }
@@ -97,9 +64,8 @@ func TestOlderVersionClause(t *testing.T) {
 // TestRootedOrphanProbe pins the probe of an orphan's rooted roots (#2472
 // review, I1): from the prefix however it is spelled, an object there
 // refuses, and a failed listing refuses under a dataset an older release
-// wrote, and on any failure but S3's refusal, and warns otherwise. #2988
-// review, round 4: and for an upload whose ID a release before v0.51.0 may
-// have made; otherwise nothing of the upload is there, and it notes so.
+// wrote, and on any failure but S3's refusal, and notes otherwise: nothing
+// of the upload is there. #3166: an upload's ID isn't judged by its shape.
 func TestRootedOrphanProbe(t *testing.T) {
 	ctx := context.Background()
 	assert.Nil(t, rootedOrphanRoots("", "u"))
@@ -123,29 +89,26 @@ func TestRootedOrphanProbe(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, probe)
 	var w bytes.Buffer
-	// #2988 review, round 4: the upload's ID judges too. "u" may be one a
-	// release before v0.51.0 made, and only such a release stored anything
-	// of an upload there; one a release since made has nothing there.
-	err = probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "such a release may have stored some, as its ID, u, may be one a release before "+
-		"v0.51.0 made (each since makes one that ends in 16 hex digits)")
+	// #3166: the upload's ID doesn't judge: "u" is noted as one a release
+	// since v0.51.0 made is.
+	require.NoError(t, probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
+	w.Reset()
 	const modern = "20261229-0123456789abcdef"
 	require.NoError(t, probe.judge(&w, "b", "p", modern, []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
 	assert.Contains(t, w.String(), "Rooted roots:     s3://b//p/uploads/u/, where a release before v0.52.0 stored an "+
 		"upload to s3://b//p, isn't listed: S3 refused it (")
-	assert.Contains(t, w.String(), "nor does a manifest under s3://b/p record the prefix \"/p\"")
-	assert.NotContains(t, w.String(), "⚠️", "nothing of the upload is there: a note, no warning")
+	assert.Contains(t, w.String(), "). So any objects a release before v0.52.0 stored of upload "+modern+" there "+
+		"weren't looked at, and weren't deleted")
+	assert.NotContains(t, w.String(), "⚠️", "nothing says anything of the upload is there: a note, no warning")
 	// #2472 r2, nit 1: the versions it means are under p/, however p is spelled.
 	for _, p := range []string{"/p", "p/"} {
 		w.Reset()
 		require.NoError(t, probe.judge(&w, "b", p, modern, []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
-		assert.Contains(t, w.String(), "nor does a manifest under s3://b/p record the prefix \"/p\"", p)
 		assert.Contains(t, w.String(), "stored an upload to s3://b//p, isn't listed", p)
 	}
-	err = probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: "2.2"}})
+	err = probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion, Prefix: "/p"}})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "upload a records manifest format 2.2")
+	assert.Contains(t, err.Error(), `upload a records the prefix "/p"`)
 	assert.Contains(t, err.Error(), "Allow s3:ListBucket on the prefix /p/uploads/u/")
 	err = (&rootedOrphanProbe{objects: []*rootedListing{{root: "/p/uploads/u/", err: errors.New("SlowDown")}}}).judge(&w, "b",
 		"p", modern, nil)
@@ -162,12 +125,15 @@ func TestRootedOrphanProbe(t *testing.T) {
 	require.NoError(t, probe.judge(&w, "b", "p", modern, []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
 	assert.Contains(t, w.String(), "the multipart uploads open under s3://b//p/uploads/u/, where a release before v0.52.0 "+
 		"stored an upload to s3://b//p, aren't listed: S3 refused it")
-	assert.Contains(t, w.String(), "None of upload "+modern+" is open there")
+	// #3166 review round 2: the note says only what was checked.
+	assert.Contains(t, w.String(), "aren't listed: S3 refused it (api error AccessDenied: Access Denied). So any multipart uploads a release "+
+		"before v0.52.0 left open of upload "+modern+" there weren't looked at, and weren't aborted")
+	assert.NotContains(t, w.String(), "None of upload")
 	assert.NotContains(t, w.String(), "isn't listed: S3", "the objects there were listed")
-	err = probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: "2.2"}})
+	err = probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion, Prefix: "/p"}})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "whether multipart uploads of it are open under s3://b//p/uploads/u/ too")
-	assert.Contains(t, err.Error(), "such a release may have left one open, as upload a records manifest format 2.2")
+	assert.Contains(t, err.Error(), `such a release may have left one open, as upload a records the prefix "/p"`)
 	assert.Contains(t, err.Error(), "Allow s3:ListBucketMultipartUploads on the bucket b")
 	err = (&rootedOrphanProbe{open: []*rootedListing{{root: "/p/uploads/u/", err: errors.New("SlowDown")}}}).judge(&w, "b",
 		"p", modern, nil)
@@ -177,10 +143,15 @@ func TestRootedOrphanProbe(t *testing.T) {
 	w.Reset()
 	require.NoError(t, probe.judge(&w, "b", "p", modern, nil))
 	assert.Contains(t, w.String(), "Rooted roots:     s3://b//p/uploads/u/, where a release before v0.52.0 stored an "+
-		"upload to s3://b//p, isn't listed: S3 refused it")
+		"upload to s3://b//p, isn't listed: S3 refused it (list s3://b//p/uploads/u/: api error AccessDenied: Access "+
+		"Denied). So any objects a release before v0.52.0 stored of upload "+modern+" there weren't looked at, and "+
+		"weren't deleted")
 	assert.Contains(t, w.String(), "the multipart uploads open under s3://b//p/uploads/u/, where a release before v0.52.0 "+
 		"stored an upload to s3://b//p, aren't listed: S3 refused it")
-	require.Error(t, probe.judge(&w, "b", "p", "u", nil), "u may be an ID a release before v0.51.0 made")
+	for _, claim := range []string{"Nothing of upload", "None of upload", "has the shape", "given by hand"} {
+		assert.NotContains(t, w.String(), claim, "#3166 review round 2: the note says only what was checked")
+	}
+	require.NoError(t, probe.judge(&w, "b", "p", "u", nil), "#3166: u isn't judged by its shape")
 }
 
 // TestFinalManifestRoot pins the check of where a final manifest of an
@@ -454,8 +425,10 @@ func TestRootedReadRefusals_SayADryRunFirst(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, unseen)
 	var w bytes.Buffer
-	why := rootedEvidence("u", nil)
-	require.NotEmpty(t, why, "u may be an ID a release before v0.51.0 made")
+	// No ID is judged by its shape any more (#3166): the evidence is a
+	// version that records the rooted prefix.
+	why := rootedEvidence("u", []*manifest.Manifest{{UploadID: "v", Prefix: "/p"}})
+	require.NotEmpty(t, why, "a version records the prefix /p")
 
 	for name, err := range map[string]error{
 		"unseen": unseen.judge(&w, "b", "p", "u", why),

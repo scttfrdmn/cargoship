@@ -26,6 +26,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
@@ -331,8 +332,8 @@ func newDatasetPruneCmd() *cobra.Command {
 			// CargoShip writes in an upload's root, in a dry run too, unless
 			// --allow-nested-uploads: another upload may be stored there,
 			// which a release before v0.56.0 deleted with them (#2877).
-			nested, err := lookForPrunedNested(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, datasetID, plan,
-				deletionKeys, allowNested, dryRun)
+			nested, err := lookForPrunedNested(ctx, cmd.ErrOrStderr(), s3Client, newNestedFloor(s3Client, kmsClient, bucket),
+				bucket, prefix, datasetID, plan, deletionKeys, allowNested, dryRun)
 			if err != nil {
 				return err
 			}
@@ -632,7 +633,7 @@ func newDatasetPruneCmd() *cobra.Command {
 			"has uploads/<segment>/ in it: a direct upload's file under a source directory named uploads, and under "+
 			"the prefix \"uploads\" a balance's chunk. Each may be another dataset's: check who wrote the versions "+
 			"that name one before you remove it by hand")
-	cmd.Flags().BoolVar(&allowNested, allowNestedUploadsFlag, false, allowNestedUploadsUsage("the versions", false)) // #2935
+	cmd.Flags().BoolVar(&allowNested, allowNestedUploadsFlag, false, allowNestedUploadsUsage("the versions", false, false)) // #2935
 	cmd.Flags().BoolVar(&acceptUnresolved, "accept-unresolved", false,
 		"Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be "+
 			"told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, "+
@@ -1219,7 +1220,7 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 		return false, nil
 	}
 	// The manifest as read, to store again if the compaction is undone:
-	// MergeChain and recordRealChunkSizes may change target.
+	// MergeChain may change target.
 	original, err := target.ToJSON()
 	if err != nil {
 		return false, fmt.Errorf("compaction of %s: %w", uploadID, err)
@@ -1237,9 +1238,6 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	merged := manifest.MergeView(chain) // #2728 review round 6, #2747
 	if err := unrecordableCompaction(merged, uploadID); err != nil {
 		return false, err
-	}
-	if err := recordRealChunkSizes(ctx, s3Client, bucket, prefix, merged); err != nil {
-		return false, fmt.Errorf("compaction of %s: %w", uploadID, err)
 	}
 	asCompaction(merged, chain, notBefore, bucket, prefix, uploadID, datasetID)
 	merged.RebalanceCheck = manifest.CompactionRebalanceCheck(merged, checks, time.Now(), versionpkg.Version)
@@ -3618,10 +3616,17 @@ func unreadableDuringPruneError(unreadable []unreadableManifest, step string) er
 // listDatasetsUnreadableError is dataset list's refusal when manifests,
 // unreadable, can't be read (#1428): any of them could be a dataset's newest
 // version, or a dataset of its own.
+//
+// #3166 review round 7: the way on from those the format floor refused is
+// their refusals', a manifest's, not to fix access (fixAccessWay).
 func listDatasetsUnreadableError(unreadable []unreadableManifest) error {
+	way := ""
+	if fix := fixAccessWay(unreadable); fix != "" {
+		way = "; " + fix
+	}
 	return fmt.Errorf("refusing to list datasets: %d upload manifest(s) under this prefix could not be read, "+
-		"and any of them could be a dataset's newest version (%s); fix access and retry",
-		len(unreadable), unreadableSummaryFor(termsafe.Stderr(), unreadable))
+		"and any of them could be a dataset's newest version (%s)%s",
+		len(unreadable), unreadableSummaryFor(termsafe.Stderr(), unreadable), way)
 }
 
 // warnVersionsUnreadable says on w, stderr, that manifests, unreadable,
@@ -3820,9 +3825,12 @@ func checkUnreadableSelection(w io.Writer, unreadable []unreadableManifest, data
 		return nil, fmt.Errorf("%w; %d upload manifest(s) under this prefix could not be read, and it may be one of them (%s)",
 			selErr, len(unreadable), summary)
 	}
+	way := "name a version that can be read " + naming // #3166 review round 7: fixAccessWay
+	if fix := fixAccessWay(unreadable); fix != "" {
+		way = fix + ", or " + way
+	}
 	return nil, fmt.Errorf("refusing to pick a version of dataset %s: %d upload manifest(s) under this prefix could not be read, "+
-		"and any of them could be its newest version (%s); fix access and retry, or name a version that can be read %s",
-		datasetID, len(unreadable), summary, naming)
+		"and any of them could be its newest version (%s); %s", datasetID, len(unreadable), summary, way)
 }
 
 // selectDatasetVersion picks the manifest for a version selector within `all`
@@ -4020,6 +4028,18 @@ func selectOrdinal(members []*manifest.Manifest, datasetID string, n int) (*mani
 		datasetID, n, len(cands), head.VersionOrdinal, head.UploadID, strings.Join(ids, ", "))
 }
 
+// unreadableSelected is dataset diff's refusal of a selector that names
+// upload id, whose manifest couldn't be read, err. #3166 review round 7:
+// the way on from one the format floor refused is its refusal's, a
+// manifest's, not to fix access (fixAccessWay). Round 10, rule H: and from
+// one a later release wrote (floor.Refused), whose refusal says to upgrade.
+func unreadableSelected(id string, err error) error {
+	if floor.Refused(err) {
+		return fmt.Errorf("upload %s's manifest could not be read: %w", id, err)
+	}
+	return fmt.Errorf("upload %s's manifest could not be read (%v); fix access and retry", id, err)
+}
+
 func newDatasetDiffCmd() *cobra.Command {
 	var region, datasetID, fromSel, toSel string
 	var asJSON bool
@@ -4070,8 +4090,7 @@ func newDatasetDiffCmd() *cobra.Command {
 					if i < 0 {
 						return nil, err // read, and in another dataset; or no upload at all
 					}
-					return nil, fmt.Errorf("upload %s's manifest could not be read (%v); fix access and retry",
-						id, unreadable[i].Err)
+					return nil, unreadableSelected(id, unreadable[i].Err)
 				}
 				return checkUnreadableSelection(cmd.ErrOrStderr(), unreadable, datasetID, byID || selectorOrdinal(sel) > 0,
 					"by its number or its upload ID", m, err)
@@ -4727,9 +4746,6 @@ unreadable manifests names it with its error.`,
 					ver = "—" // legacy upload without a recorded ordinal
 				}
 				st := v.SyncType
-				if st == "" {
-					st = "full"
-				}
 				files, size, created := strconv.FormatInt(v.Files, 10), humanize.Bytes(uint64(v.Bytes)), humanize.Time(v.CreatedAt)
 				if !v.Readable {
 					ver, st, files, size, created = "—", "—", "—", "—", "—" // #1937: not known

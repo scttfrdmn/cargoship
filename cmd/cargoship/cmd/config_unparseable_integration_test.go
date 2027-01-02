@@ -25,7 +25,7 @@ func TestUnparseableConfig_UploadWithoutAKMSKeyIsRefused(t *testing.T) {
 	t.Setenv("CARGOSHIP_BUDGET_STORE", filepath.Join(home, "budgets.json"))
 	t.Chdir(t.TempDir())
 	path := filepath.Join(home, ".cargoship.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(brokenConfig), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored(brokenConfig)), 0o600))
 	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test unparseable config\n"})
 	prefix := fmt.Sprintf("broken-config-%d", time.Now().UnixNano())
 

@@ -221,9 +221,39 @@ A section knows a key it reads, or documents in its table below (for
 
 ## Schema
 
-The file has nine top-level sections. Defaults below are what the commands
-use when a key is omitted. `config --show` prints the keys marked **Yes**, with
-those defaults for the ones the file doesn't set, and no others.
+The file has the format floor line and nine top-level sections. Defaults below
+are what the commands use when a key is omitted. `config --show` prints the keys
+marked **Yes**, with those defaults for the ones the file doesn't set, and no
+others.
+
+### `format_floor`
+
+```yaml
+format_floor: v0.58
+```
+
+The top-level line `format_floor: v0.58` marks the file as one for v0.58.0 and
+later: the [format floor](/reference/format/#format-floor-since-v0-58-0)
+([#3166](https://github.com/scttfrdmn/cargoship/issues/3166)). It sets nothing
+else. A file that sets any key needs it, as every example on this site carries
+it. A file that sets no key, such as an empty or comments-only one, needs none.
+
+Without it, every command that reads the file refuses to run, exit `1`, naming
+the file, with the floor's fact and the way on from it:
+``refusing to run: <file>: written by a release before v0.58.0; add the
+top-level line `format_floor: v0.58` to it``. `config --validate` and `config --show`
+report it the same way, exit `1`: it is a file an older release read, not the
+mistake in a file that exits `2`. Add the line at the top of the file
+(`cargoship config --edit` opens it). `cargoship setup` refuses such a file,
+as it refuses any configuration it can't read, so add the line before you run
+it. Any value but `v0.58` is a later release's floor, refused,
+exit `1`, with `written by a later release than this one; upgrade cargoship to
+read it`.
+
+`config --generate`, `config --edit` on a new file, `setup` and `ghostship init`
+write the line. A [fleet config](/enterprise/ghost-ship) carries the same line,
+and `ghostship validate-config`, `sign-config`, `run --config` and a pulled
+config refuse one without it.
 
 ### `aws`
 
@@ -397,6 +427,7 @@ budgets are enforced on net. The rules, with examples, are on
 [How CargoShip prices](/guides/cost/pricing#contract-pricing).
 
 ```yaml
+format_floor: v0.58
 cost_control:
   pricing:
     discounts:
@@ -494,8 +525,9 @@ the defaults nothing reads were ticked
 ([#1630](https://github.com/scttfrdmn/cargoship/issues/1630)).
 
 ::: tip
-`cargoship config --generate` prints every key CargoShip reads, commented out, so
-you can start from a working file rather than build one by hand. Write it to a new
+`cargoship config --generate` prints the [format floor line](#format-floor) and
+every key CargoShip reads, commented out, so you can start from a working file
+rather than build one by hand. Write it to a new
 file; don't redirect it over an existing config. It reads no file, so `--file`,
 `--validate`, `--validate-detailed`, `--show`, `--edit` or `--format` with it is a
 usage error (exit `2`); before v0.52.0 they were dropped.

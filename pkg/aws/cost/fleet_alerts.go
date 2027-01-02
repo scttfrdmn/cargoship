@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	smithy "github.com/aws/smithy-go"
+
+	"github.com/scttfrdmn/cargoship/internal/floor"
 )
 
 // NotifyUnhealthyWriter sends a stale-writer alert for a ghostship fleet
@@ -70,23 +73,39 @@ func (m *Manager) NotifyWarnedWriter(ctx context.Context, writerID, detail strin
 // advice is given only when it is a refusal (deniedAccess). It is delivered
 // like NotifyStaleWriter's alerts, with a cooldown of its own (#1605).
 // StaleSeconds is threshold: the writer's age isn't known.
+//
+// #3166 review round 7: a heartbeat the format floor refused was read, and
+// is refused for what wrote it, so its advice is the way on from it: to
+// upgrade the writer's agent, for one an agent before v0.58.0 wrote, or
+// the monitor's cargoship, for a later release's. It was to check S3's
+// health and the monitor's network. Round 8, rule F: the way on is the
+// refusal's (floor.WayOn), stated once, in the Recommendation; the
+// Description gives the refusal without it (floor.Fact).
 func (m *Manager) NotifyUnreadableWriter(ctx context.Context, writerID string, readErr error, threshold time.Duration) error {
+	what := fmt.Sprintf("writer %q's heartbeat could not be read, so it can't be checked against the %s threshold: %v",
+		writerID, threshold, readErr)
 	advice := "Give the monitor's identity s3:GetObject on writers/<id>/status.json and, for a fleet with a KMS key, " +
 		"kms:Decrypt on that key."
-	if !deniedAccess(readErr) {
+	if floor.Refused(readErr) { // #3166 review round 10, rule H: no access advice for it
+		what = fmt.Sprintf("the format floor refused writer %q's heartbeat, so it can't be checked against the %s "+
+			"threshold: %s", writerID, threshold, floor.Fact(readErr))
+		advice = "" // each heartbeat refusal gives its way on (fleet's heartbeatFloorRefusal)
+		if way := floor.WayOn(readErr); way != "" {
+			advice = strings.ToUpper(way[:1]) + way[1:] + "."
+		}
+	} else if !deniedAccess(readErr) {
 		advice = fmt.Sprintf("The read failed with %v, which isn't a permission refusal: check S3's health and the "+
 			"monitor's network, and whether it persists across passes.", readErr)
 	}
 	alert := &BudgetAlert{
-		ID:        fmt.Sprintf("unreadable-%s-%d", writerID, time.Now().Unix()),
-		Timestamp: time.Now(),
-		Type:      AlertTypeStaleWriter,
-		Severity:  SeverityCritical,
-		ProjectID: writerID,
-		Description: fmt.Sprintf("writer %q's heartbeat could not be read, so it can't be checked against the %s threshold: %v",
-			writerID, threshold, readErr),
+		ID:             fmt.Sprintf("unreadable-%s-%d", writerID, time.Now().Unix()),
+		Timestamp:      time.Now(),
+		Type:           AlertTypeStaleWriter,
+		Severity:       SeverityCritical,
+		ProjectID:      writerID,
+		Description:    what,
 		StaleSeconds:   threshold.Seconds(),
-		Recommendation: advice + " Until it can read the heartbeat, a writer that stops isn't noticed.",
+		Recommendation: strings.TrimSpace(advice + " Until it can read the heartbeat, a writer that stops isn't noticed."),
 		ActionRequired: true,
 		condition:      conditionUnreadableWriter,
 	}

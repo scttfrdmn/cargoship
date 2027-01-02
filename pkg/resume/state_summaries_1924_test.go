@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/internal/floor"
 )
 
 // TestListStateSummaries pins what a ghostship agent lists of the states
@@ -33,7 +35,7 @@ func TestListStateSummaries(t *testing.T) {
 	}
 	dir, err := GetStateDir()
 	require.NoError(t, err)
-	other, err := json.Marshal(&UploadState{UploadID: "summary-elsewhere-" + tag, StartTime: start})
+	other, err := json.Marshal(&UploadState{Floor: floor.Mark, UploadID: "summary-elsewhere-" + tag, StartTime: start})
 	require.NoError(t, err)
 	for name, data := range map[string][]byte{
 		"summary-broken-" + tag + StateFileExtension:  []byte("{cargoship-test 1924"),

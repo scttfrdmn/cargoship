@@ -10,6 +10,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -39,6 +40,10 @@ type deleteDrops struct {
 	// version's chain runs through (--allow-unreadable), so what it drops
 	// can't be told (#1891 review round 2), or "".
 	unreadable string
+	// unreadableRefused is whether the format floor refused that manifest
+	// (floor.Refused), whose way on is its refusal's, not to fix the
+	// access (#3166 review round 10, rule H).
+	unreadableRefused bool
 	// unreadKept are the kept versions of the dataset whose chains run
 	// through a manifest that couldn't be read (--allow-unreadable). Each is
 	// counted as holding none of the files, so files it may hold are among
@@ -102,7 +107,7 @@ func planDeleteDrops(ctx context.Context, m *manifest.Manifest, uploadID string,
 	fetch := inMemoryFetch(g.finals)
 	if _, err := manifest.ResolveChain(ctx, m, fetch); err != nil {
 		if id := unreadableAncestor(m, g); id != "" {
-			return &deleteDrops{uploadID: uploadID, unreadable: id}, nil
+			return &deleteDrops{uploadID: uploadID, unreadable: id, unreadableRefused: g.refusedByFloor(id)}, nil
 		}
 		return nil, nil
 	}
@@ -160,6 +165,17 @@ func planDeleteDrops(ctx context.Context, m *manifest.Manifest, uploadID string,
 	}
 	return &deleteDrops{dataset: dataset, uploadID: uploadID, files: files, promised: promised,
 		keepLast: keepLast, pinsUnread: pinsUnread, unreadKept: unread}, nil
+}
+
+// refusedByFloor reports whether the format floor refused the manifest of
+// upload id, one of g's unreadable ones (floor.Refused).
+func (g *deleteGuard) refusedByFloor(id string) bool {
+	for _, u := range g.unreadable {
+		if u.UploadID == id {
+			return floor.Refused(u.Err)
+		}
+	}
+	return false
 }
 
 // unreadableAncestor returns the upload among g's unreadable manifests that
@@ -264,9 +280,13 @@ func (d *deleteDrops) report(w io.Writer, allow bool) {
 		return
 	}
 	if d.unreadable != "" {
+		fix := ", or fix access to that manifest and retry"
+		if d.unreadableRefused { // #3166 review round 10, rule H: its refusal, in the guard's, gives the way on
+			fix = ""
+		}
 		_, _ = fmt.Fprintf(w, "\n⚠️  Which files deleting upload %s takes out of its dataset can't be told: its version chain "+
 			"runs through upload %s, whose manifest couldn't be read (--allow-unreadable). Restore what you need from "+
-			"upload %s first, or fix access to that manifest and retry.\n", d.uploadID, printable(d.unreadable), d.uploadID)
+			"upload %s first%s.\n", d.uploadID, printable(d.unreadable), d.uploadID, fix)
 		return
 	}
 	_, _ = fmt.Fprintf(w, "\n⚠️  Upload %s is the last version of dataset %s that holds %d file(s) no other version holds without it, "+

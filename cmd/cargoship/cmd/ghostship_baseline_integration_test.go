@@ -42,13 +42,14 @@ func newFleetPull(t *testing.T) *fleetPull {
 		pub: filepath.Join(dir, "config-signing-public.pem"), base: "nas", baselineDir: t.TempDir()}
 }
 
-// publish signs cfgYAML as the operator would for writer signedFor, and
-// uploads it to the control prefix of writer publishedAs. The two differ only
-// when a test replays one writer's config to another.
+// publish signs cfgYAML, with its format floor (#3166), as the operator
+// would for writer signedFor, and uploads it to the control prefix of writer
+// publishedAs. The two differ only when a test replays one writer's config to
+// another.
 func (f *fleetPull) publish(t *testing.T, signedFor, publishedAs, cfgYAML string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(cfgYAML), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored(cfgYAML)), 0o600))
 	out, err := runGhostship(t, "sign-config", path, "--key", f.priv,
 		"--config-url", "s3://"+f.e.bucket+"/"+f.base, "--writer-id", signedFor)
 	require.NoError(t, err, out)
@@ -62,10 +63,12 @@ func (f *fleetPull) publish(t *testing.T, signedFor, publishedAs, cfgYAML string
 	}
 }
 
-// publishUnbound uploads cfgYAML for writer with an old-format signature, over
-// the bytes alone, as sign-config wrote before #1027.
+// publishUnbound uploads cfgYAML, with its format floor (#3166), for writer
+// with an old-format signature, over the bytes alone, as sign-config wrote
+// before #1027.
 func (f *fleetPull) publishUnbound(t *testing.T, writer, cfgYAML string) {
 	t.Helper()
+	cfgYAML = floored(cfgYAML)
 	privPEM, err := os.ReadFile(f.priv)
 	require.NoError(t, err)
 	priv, err := fleet.LoadConfigPrivateKey(privPEM)
@@ -354,7 +357,7 @@ func TestGhostshipRun_RefusesADifferentConfigAtTheSameVersion(t *testing.T) {
 	st := f.status(t, "w1")
 	assert.Equal(t, 4, st.ConfigVersion)
 	for _, cfg := range []string{v4, edited} {
-		sum := sha256.Sum256([]byte(cfg))
+		sum := sha256.Sum256([]byte(floored(cfg))) // as publish uploads it
 		assert.Contains(t, st.ConfigError, hex.EncodeToString(sum[:]), "the error names both digests")
 	}
 

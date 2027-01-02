@@ -27,6 +27,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -1322,6 +1323,11 @@ Examples:
 				datasetID, versionOrdinal, heads = versionFromHead(ctx, cmd.ErrOrStderr(), plan, func(lctx context.Context) ([]*manifest.Manifest, error) {
 					return manifest.ListAllManifestsWithDecryption(lctx, guarded.s3, guarded.kmsClient(), guarded.bucket, guarded.prefix)
 				})
+				// #3166 review round 10: nor past a manifest the format floor
+				// refuses, which may be one, as sync is refused on it.
+				if err := refuseFloorUnread(heads.unread, way); err != nil {
+					return err
+				}
 				// #1652 review: and so no weaker than any version it follows as
 				// HEAD, nor than a manifest that can't be read, which may be one.
 				if resumed == nil {
@@ -3168,12 +3174,16 @@ func versionFromHead(ctx context.Context, warn io.Writer, plan *incrementalPlan,
 	switch {
 	case errors.As(err, &unreadable):
 		// The rest were read; one of these could be a newer version.
-		_, _ = fmt.Fprintf(warn, "⚠️  %d manifest(s) under the destination can't be read, so this version's number "+
-			"may repeat one of theirs: %v\n", len(unreadable.Manifests), err)
 		for _, u := range unreadable.Manifests {
 			if u.UploadID != plan.prevUploadID {
 				heads.unread = append(heads.unread, u)
 			}
+		}
+		// #3166 review round 10: one the format floor refuses is
+		// refuseFloorUnread's refusal, not a warning.
+		if !slices.ContainsFunc(heads.unread, func(u manifest.UnreadableManifest) bool { return floor.Refused(u.Err) }) {
+			_, _ = fmt.Fprintf(warn, "⚠️  %d manifest(s) under the destination can't be read, so this version's number "+
+				"may repeat one of theirs: %v\n", len(unreadable.Manifests), err)
 		}
 	case err != nil:
 		_, _ = fmt.Fprintf(warn, "⚠️  the destination's versions can't be listed (%v), so this upload is numbered %d, "+
@@ -4180,6 +4190,56 @@ func refuseHeadDowngrade(heads []*manifest.Manifest, prevUploadID, kmsKeyID stri
 	return nil
 }
 
+// refuseFloorUnread is `upload --incremental`'s refusal of the manifests
+// under the destination, unread, that the format floor refuses (#3166
+// review round 10): any may be a version of this dataset that the upload
+// would follow as its newest, and sync is refused on them
+// (unreadableManifestsWay). versionFromHead warned of them, and the upload
+// went on, or refuseUnreadHeadDowngrade refused it as a usage error, exit 2,
+// saying to make the manifest readable. Each refusal gives its way on, once
+// (floor.Join); this adds the step before the next run (way.next), as
+// sync's does. Round 11: every resume of an interrupted incremental upload
+// refuses them too (judgeResumedVersion), where `upload --resume` alone did.
+func refuseFloorUnread(unread []manifest.UnreadableManifest, way incrementalWay) error {
+	return floorUnreadRefusal(func(n int) string {
+		return fmt.Sprintf("upload refused: %d manifest(s) under the destination can't be read, and any of them may "+
+			"be a version of this dataset that this upload would follow as its newest", n)
+	}, unread, way.next())
+}
+
+// floorUnreadRefusal is the refusal, headed by head of their count, of the
+// manifests of unread the format floor refuses, or nil when
+// it refuses none: each with its refusal, each way on once (floor.Join),
+// and, for those a release before v0.58.0 wrote, the step before next, the
+// run that follows: to remove each such upload with that release's
+// `cargoship delete`. The others are left to the caller's checks.
+func floorUnreadRefusal(head func(n int) string, unread []manifest.UnreadableManifest, next string) error {
+	var refused []error
+	var below []string
+	for _, u := range unread {
+		if !floor.Refused(u.Err) {
+			continue
+		}
+		refused = append(refused, fmt.Errorf("upload %s: %w", u.UploadID, u.Err))
+		if errors.Is(u.Err, floor.ErrBelow) {
+			below = append(below, u.UploadID)
+		}
+	}
+	if len(refused) == 0 {
+		return nil
+	}
+	step := ""
+	if len(below) > 0 {
+		what := "the upload"
+		if len(below) > 1 {
+			what = "each such upload"
+		}
+		step = fmt.Sprintf("\nA release before %s wrote the manifest of %s: before %s, also remove %s with that "+
+			"release's `cargoship delete`", floor.Release, uploadsNamed(below), next, what)
+	}
+	return fmt.Errorf("%s:\n%w%s", head(len(refused)), floor.Join(refused...), step)
+}
+
 // refuseUnreadHeadDowngrade is refuseHeadDowngrade for the manifests under
 // the destination that couldn't be read (datasetHeads.unread, #1652 review):
 // any may be a version the new one follows as HEAD, an encrypted manifest
@@ -4340,6 +4400,16 @@ func (w incrementalWay) unread(pass string) string {
 		"with %s to keep its encryption, or without --incremental to store a full version", w.resumed, w.restart(), pass)
 }
 
+// next names the run that follows a refusal, for a step to take before it:
+// the next `upload --incremental` to the destination, or, of a resumed
+// upload, the command that resumes it, run again (#3166 review round 11).
+func (w incrementalWay) next() string {
+	if w.resumed == "" {
+		return "the next `cargoship upload --incremental` to this destination"
+	}
+	return "you run " + w.again(w.resumed) + " again"
+}
+
 // restart is how a resume's refusal says to start a new upload instead:
 // upload's --force-restart, named as a command by the resumes that take none
 // of upload's flags (#1795 review round 2).
@@ -4431,8 +4501,14 @@ func judgeIncrementalParentRead(ctx context.Context, store syncManifestStore, pr
 		return nil, fmt.Errorf("upload refused: %w. %s; or, to back up this source now, %s", err, rootedReadWays(rr),
 			rootedFullNow)
 	}
+	// #3166 review round 10, rule H: fixing it is no way on from a version
+	// the format floor refuses, whose refusal gives its own.
+	fix := "fix it and retry, or "
+	if floor.Refused(err) {
+		fix = ""
+	}
 	return nil, fmt.Errorf("upload refused: %w. Until that is fixed, a version built on it might not restore the files it "+
-		"doesn't change; fix it and retry, or %s", err, way.full())
+		"doesn't change; %s%s", err, fix, way.full())
 }
 
 // uploadManifestExists reports whether upload uploadID has a final manifest,
@@ -4762,28 +4838,100 @@ func skippedStatePath(s resume.SkippedState) string {
 // anything is stored, naming each file; the warnings before it say why each
 // was skipped. So a broken file of another upload blocks a --resume only
 // while it may be this one's, until it is moved aside.
+//
+// #3166 review round 4: one the format floor refused is named by the floor
+// (skippedStatesError).
 func resumeSkippedError(source, bucket, prefix string, found *resume.UploadState, skipped []resume.SkippedState) error {
-	files := make([]string, 0, len(skipped))
+	e := &skippedStatesError{}
 	for _, s := range skipped {
-		files = append(files, skippedStatePath(s))
+		if refused := resume.FloorRefusal(s.UploadID, s.Err); refused != nil {
+			e.refused = append(e.refused, refused)
+			continue
+		}
+		e.files = append(e.files, skippedStatePath(s))
 	}
-	what := fmt.Sprintf("no readable resume state of an upload of %s to s3://%s/%s was found, and these resume "+
-		"states can't be read, so any of them may be it", source, bucket, prefix)
+	e.what = fmt.Sprintf("no readable resume state of an upload of %s to s3://%s/%s was found, and %s, so any of "+
+		"them may be it", source, bucket, prefix, e.these())
 	switch {
 	case found == nil:
 	case found.IsComplete():
-		what = fmt.Sprintf("the readable resume state of an upload of %s to s3://%s/%s is of upload %s, which "+
-			"completed, and these resume states can't be read, so any of them may be a later upload of it to resume",
-			source, bucket, prefix, found.UploadID)
+		e.what = fmt.Sprintf("the readable resume state of an upload of %s to s3://%s/%s is of upload %s, which "+
+			"completed, and %s, so any of them may be a later upload of it to resume", source, bucket, prefix,
+			found.UploadID, e.these())
 	default:
-		what = fmt.Sprintf("the readable resume state of an upload of %s to s3://%s/%s is of upload %s, last saved "+
-			"%s, and these resume states can't be read and may have been saved since, so any of them may be a later "+
-			"upload of it to resume", source, bucket, prefix, found.UploadID, found.LastSave.Format(time.RFC3339))
+		e.what = fmt.Sprintf("the readable resume state of an upload of %s to s3://%s/%s is of upload %s, last saved "+
+			"%s, and %s, so any of them may be a later upload of it to resume", source, bucket, prefix, found.UploadID,
+			found.LastSave.Format(time.RFC3339), e.since())
 	}
-	return fmt.Errorf("--resume: %s: %s. Nothing was uploaded. Fix each, move it aside, or remove it with "+
-		"`cargoship resume clean <upload-id>`, and run it again; without --resume the run starts a new upload",
-		what, strings.Join(files, ", "))
+	return e
 }
+
+// skippedStatesError is resumeSkippedError's refusal. #3166 review round 4:
+// it named each state it skipped as one that can't be read, to fix, move
+// aside or remove with `cargoship resume clean <upload-id>`, the ones the
+// format floor refused included: so one a later release saved, which that
+// release reads and `resume clean` keeps, was to be removed. Those are
+// named by the floor now (resume.FloorRefusal), each with the way on from
+// it, which for a later release's is to upgrade, and errors.Is finds the
+// floor's error in it. The fix, move or removal is of the files that can't
+// be read alone.
+type skippedStatesError struct {
+	what    string   // what the look found, and of the skipped states
+	files   []string // the state files that can't be read
+	refused []error  // the format floor's refusals of the rest
+}
+
+// these names the skipped states, by why each was skipped.
+func (e *skippedStatesError) these() string {
+	switch {
+	case len(e.refused) == 0:
+		return "these resume states can't be read"
+	case len(e.files) == 0:
+		return "the format floor refused these resume states"
+	}
+	return "these resume states can't be read, or the format floor refused them"
+}
+
+// since is these, of states that may have been saved since the one found.
+func (e *skippedStatesError) since() string {
+	switch {
+	case len(e.refused) == 0:
+		return "these resume states can't be read and may have been saved since"
+	case len(e.files) == 0:
+		return "the format floor refused these resume states, which may have been saved since"
+	}
+	return "these resume states can't be read, or the format floor refused them, and may have been saved since"
+}
+
+// Error names each skipped state, and the way on from it.
+//
+// #3166 review round 8, rule F: it states each way on from the format
+// floor's refusals once (floor.List), which a way on shared by more than
+// one of them follows, so the way says "as stated here", not "as its
+// refusal says".
+func (e *skippedStatesError) Error() string {
+	refusals, after := floor.List(e.refused, len(e.refused))
+	named := strings.Join(e.files, ", ")
+	for _, r := range append(refusals, after...) {
+		if named != "" {
+			named += "; "
+		}
+		named += r
+	}
+	way := "Fix each, move it aside, or remove it with `cargoship resume clean <upload-id>`, and run it again"
+	switch {
+	case len(e.files) == 0:
+		way = "Go on from each as stated here, and run it again"
+	case len(e.refused) > 0:
+		way = "Fix each that can't be read, move it aside, or remove it with `cargoship resume clean <upload-id>`; go " +
+			"on from each the format floor refused as stated here; and run it again"
+	}
+	return fmt.Sprintf("--resume: %s: %s. Nothing was uploaded. %s; without --resume the run starts a new upload",
+		e.what, named, way)
+}
+
+// Unwrap returns the format floor's refusals.
+func (e *skippedStatesError) Unwrap() []error { return e.refused }
 
 // resumeEncryption returns the KMS key and manifest encryption a resuming
 // `upload` uses: the ones the interrupted upload started with (#913, #1527).

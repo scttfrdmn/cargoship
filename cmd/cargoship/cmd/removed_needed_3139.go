@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -534,20 +535,68 @@ func (r removal) unjudgedRefusal(deleted int, unjudged []unjudgedUpload) error {
 	}
 	w := termsafe.Stderr()
 	var b strings.Builder
+	// #3166 review round 10: each way on from the format floor's refusals
+	// once (floor.List, rule F), and the advice to fix the read only for
+	// the others (rule H): what another release wrote that release reads.
+	errs := make([]error, len(unjudged))
+	refused := 0
+	var belowPartial, later bool
+	for i, u := range unjudged {
+		errs[i] = u.err
+		if floor.Refused(u.err) {
+			refused++
+		}
+		later = later || errors.Is(u.err, floor.ErrNewer)
+		if !u.partial {
+			continue
+		}
+		// Round 11: this message's own step, not to resume an interrupted
+		// upload named here, supersedes a partial manifest's way on, to
+		// finish the upload with its release: such an item shows its fact
+		// alone (floor.Fact). A later release's keeps its way on, to
+		// upgrade, which the step doesn't supersede.
+		if floor.WayOn(u.err) == floor.PartialManifestWayOn {
+			errs[i] = errors.New(floor.Fact(u.err))
+		}
+		belowPartial = belowPartial || errors.Is(u.err, floor.ErrBelow)
+	}
+	named, after := floor.List(errs, len(errs))
 	then := "Fix what stops each read (s3:GetObject, or kms:Decrypt on its key), then run `cargoship verify --deep` " +
 		"on each version named here."
-	for _, u := range unjudged {
+	switch {
+	case refused == len(unjudged):
+		then = "Then run `cargoship verify --deep` on each version named here, with a release that reads it."
+	case refused > 0:
+		then = "Fix what stops the read of each one the format floor didn't refuse (s3:GetObject, or kms:Decrypt on its " +
+			"key); then run `cargoship verify --deep` on each version named here, with a release that reads it."
+	}
+	for i, u := range unjudged {
 		kind := ""
 		if u.partial {
 			kind = ", an interrupted upload"
 		}
 		_, _ = fmt.Fprintf(&b, "\n  - %s (%s)%s: %s", termsafe.LineFor(w, u.id),
-			termsafe.LineFor(w, uploadURL(r.bucket, r.prefix, u.id)), kind, termsafe.LineFor(w, fmt.Sprint(u.err)))
+			termsafe.LineFor(w, uploadURL(r.bucket, r.prefix, u.id)), kind, termsafe.LineFor(w, named[i]))
+	}
+	for _, a := range after {
+		_, _ = fmt.Fprintf(&b, "\n  %s.", strings.ToUpper(a[:1])+a[1:])
 	}
 	if slices.ContainsFunc(unjudged, func(u unjudgedUpload) bool {
 		return u.partial && !errors.Is(u.err, errPartialGone)
 	}) {
 		then += " Don't resume an interrupted upload named here: it may need what was removed. " + interruptedRemedy()
+		// And what that delete takes here: while a later release's manifest
+		// is under the prefix, this release's delete refuses every upload
+		// there (laterReleaseRefusal); otherwise, --allow-unreadable, for one
+		// whose partial manifest a release before v0.58.0 wrote.
+		switch {
+		case later:
+			then += " Run that delete with the upgraded cargoship: while a manifest a later release wrote is under " +
+				"the prefix, this release's delete refuses every upload there."
+		case belowPartial:
+			then += " That delete takes --allow-unreadable for one a release before " + floor.Release + " wrote, as " +
+				"this release can't read its partial manifest."
+		}
 	}
 	if slices.ContainsFunc(unjudged, func(u unjudgedUpload) bool { return errors.Is(u.err, errPartialGone) }) {
 		then += " " + goneRemedy()

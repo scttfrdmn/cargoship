@@ -2,10 +2,7 @@ package manifest
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -14,47 +11,6 @@ import (
 // The third review of #1637: an object's key follows from the entry that
 // records it and the writer that recorded it, rather than from probing every
 // key an earlier release might have named.
-
-// TestDirectBefore031_FullKeys: a direct upload before v0.31.0 (format 2.1
-// and before) recorded each file's full object key, "<prefix>/<path>". Under
-// the prefix "uploads" the key of a file at "d/shard-0/chunk-7.bin" has the
-// shape of a relative chunk key, and #1637 joined it with the prefix, which
-// named the object of the upload's file at "uploads/d/shard-0/chunk-7.bin": a
-// restore of the first wrote the second's bytes, or failed their checksum.
-func TestDirectBefore031_FullKeys(t *testing.T) {
-	a := []byte("cargoship-test 1637 the chunk-shaped file\n")
-	b := []byte("cargoship-test 1637 the file at its resolution\n")
-	const keyA, keyB = "uploads/d/shard-0/chunk-7.bin", "uploads/uploads/d/shard-0/chunk-7.bin"
-	now := time.Now()
-	m := &Manifest{
-		Version: "2.1", UploadID: "20260101-direct", Bucket: "b", Prefix: "uploads",
-		ChecksumAlgorithm: ChecksumAlgorithmSHA256, TotalFiles: 2,
-		Files: []FileEntry{
-			{Path: "d/shard-0/chunk-7.bin", Size: int64(len(a)), ModTime: now, S3Key: keyA, Checksum: sha256hex(a)},
-			{Path: "uploads/d/shard-0/chunk-7.bin", Size: int64(len(b)), ModTime: now, S3Key: keyB, Checksum: sha256hex(b)},
-		},
-	}
-	store := &s3Store{objects: map[string][]byte{keyA: a, keyB: b}}
-
-	dest := t.TempDir()
-	stats, err := NewSelectiveExtractor(m, store, 0).BatchRestore(restoreCtx(t),
-		[]string{m.Files[0].Path, m.Files[1].Path}, dest)
-	require.NoError(t, err)
-	require.Equal(t, int64(0), stats.Failed, "errors: %v", stats.Errors)
-	for path, want := range map[string][]byte{m.Files[0].Path: a, m.Files[1].Path: b} {
-		got, err := os.ReadFile(filepath.Join(dest, filepath.FromSlash(path)))
-		require.NoError(t, err)
-		assert.Equal(t, string(want), string(got), "%s restores its own bytes", path)
-	}
-	assert.ElementsMatch(t, []string{keyA, keyB}, store.askedFor(), "each file is read at its key, and only there")
-
-	files, err := NewDeepVerifier(m, store).VerifyFiles(context.Background())
-	require.NoError(t, err)
-	assert.True(t, files.Passed(), "files: %+v", files.Files)
-
-	assert.Equal(t, []string{keyA, keyB}, OwnObjectKeys(m, m.Prefix), "delete")
-	assert.Equal(t, []string{keyA, keyB}, objectKeysOf(m), "prune")
-}
 
 // TestRestoreVerify_PriorKeyOnlyForBalanceChunks: only balance --execute from
 // v0.42.0 until #1637 wrote a chunk where the resolution before #1637 named

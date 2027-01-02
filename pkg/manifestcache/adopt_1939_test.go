@@ -98,7 +98,8 @@ func TestAdopt_RefusesAFileThatIsntTheEntry(t *testing.T) {
 			}
 		}},
 		{"no key", func(t *testing.T, s *Store, from Key) {
-			if err := os.WriteFile(s.EntryPath(from), []byte(`{"schema_version":2}`), 0o600); err != nil {
+			// #3166: with the format floor, so Adopt reads it as far as its key.
+			if err := os.WriteFile(s.EntryPath(from), []byte(`{"format_floor":"v0.58","schema_version":2}`), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}},

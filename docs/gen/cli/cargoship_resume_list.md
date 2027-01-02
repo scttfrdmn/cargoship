@@ -13,6 +13,11 @@ Displays:
 - Time since upload started
 - Estimated completion (if applicable)
 
+A state a release before v0.58.0 saved is refused (the format floor): the
+list names it after the rest, with cargoship resume clean &lt;id&gt;, which
+removes it, and fails (exit 1). So is one a later release saved, which the
+list names with the way on: upgrade cargoship, which reads it.
+
 State files are read from ~/.cargoship/state/
 
 

@@ -154,6 +154,7 @@ To have the gate refuse instead, set `cost_control.require_live_pricing` in the
 [config file](/guides/config/files):
 
 ```yaml
+format_floor: v0.58
 cost_control:
   require_live_pricing: true
 ```
@@ -1183,6 +1184,7 @@ location, name the store in one of two places:
    overrides it.
 
 ```yaml
+format_floor: v0.58
 cost_control:
   budget_store_location: s3://research-data/budgets
 ```

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -46,10 +47,11 @@ func TestStore_AnEntryOfABuildBeforeViewStatesIsntTrustedWithADuplicateToBind(t 
 		t.Run(tc.name, func(t *testing.T) {
 			s := newTestStore(t)
 			k := testKey()
-			raw, err := json.Marshal(tc.view)
+			raw, err := tc.view.ToCompactJSON()
 			require.NoError(t, err)
-			// As v0.54.0 writes one: schema 2, and no view or its digest.
-			e := Entry{SchemaVersion: 2, Key: k, CachedAt: time.Now().UTC(), CargoshipVersion: "0.54.0",
+			// As v0.54.0 wrote one: schema 2, and no view or its digest. #3166:
+			// with the format floor, which v0.54.0's lacks and is refused for.
+			e := Entry{Floor: floor.Mark, SchemaVersion: 2, Key: k, CachedAt: time.Now().UTC(), CargoshipVersion: "0.54.0",
 				UploadID: tc.view.UploadID, ManifestSHA256: sha256Hex(raw), Manifest: raw, Chain: []string{tc.view.UploadID}}
 			data, err := json.Marshal(e)
 			require.NoError(t, err)

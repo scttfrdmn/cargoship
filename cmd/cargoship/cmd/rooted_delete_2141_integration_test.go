@@ -61,17 +61,6 @@ func (e *uploadEmulator) strays2141(t *testing.T, prefix, id string) []string {
 	return keys
 }
 
-// formatBefore2141 rewrites upload id's manifest under prefix as format 2.2,
-// which every release before v0.51.0 wrote, those before v0.44.0 among them.
-func (e *uploadEmulator) formatBefore2141(t *testing.T, prefix, id string) {
-	t.Helper()
-	ctx := context.Background()
-	m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, id)
-	require.NoError(t, err)
-	m.Version = "2.2"
-	require.NoError(t, m.UploadToS3(ctx, e.s3, true))
-}
-
 // rootedListEndpoint2141 points the CLI at a proxy in front of the emulator
 // that answers each ListObjectsV2 of a prefix that starts with "/" with
 // AccessDenied, as S3 answers a role whose policy covers only p/*, and
@@ -192,18 +181,10 @@ func TestDelete_ARootedDirectUploadWhoseFilesPathJoinStoredApartIsDeleted(t *tes
 // The newest version, which nothing builds on, is deleted, and its parent
 // still restores.
 //
-// The second case is a parent written before v0.44.0 for s3://b/x, with no
-// leading slash, and a version such a release built on it for s3://b//x, as
-// `upload --incremental --prev-manifest` builds one on any parent. The
-// parent records "x", so it says nothing of /x/, and no version under
-// x/uploads/ records "/x"; but it is format 2.2, as every release before
-// v0.51.0 wrote, so the guard lists /x/uploads/ too.
+// A second case, a parent written for s3://b/x that records "x", told apart
+// only by its format 2.2, is below the format floor (#3166).
 func TestDelete_AVersionARootedVersionBuildsOnIsRefused(t *testing.T) {
-	for _, parentRooted := range []bool{true, false} {
-		name := "both stored for s3://b//x"
-		if !parentRooted {
-			name = "the parent stored for s3://b/x before v0.51.0"
-		}
+	for _, name := range []string{"both stored for s3://b//x"} {
 		t.Run(name, func(t *testing.T) {
 			e := newVersionedUploadEmulator(t)
 			want := map[string]string{"old.txt": "cargoship-test 2141 old\n"}
@@ -216,12 +197,8 @@ func TestDelete_AVersionARootedVersionBuildsOnIsRefused(t *testing.T) {
 			_, err = e.upload(t, src, "x", append(args, "--incremental", "--prev-manifest", e.prevManifestFile(t, "x", v1))...)
 			require.NoError(t, err)
 			v2 := e.newUploadID(t, "x", v1)
-			if parentRooted {
-				e.rootUpload(t, "x", v1)
-				e.rootManifest2141(t, "x", v1)
-			} else {
-				e.formatBefore2141(t, "x", v1)
-			}
+			e.rootUpload(t, "x", v1)
+			e.rootManifest2141(t, "x", v1)
 			e.rootUpload(t, "x", v2)
 			e.rootManifest2141(t, "x", v2)
 			before := e.bucketState(t, "x")
@@ -297,8 +274,9 @@ func TestDelete_ARootedUploadStoredTwiceIsRefused(t *testing.T) {
 // /x/uploads/<id>/, for an upload that records "/x" (a moved one, whose
 // objects may yet be there), or of /x/uploads/, for the versions there that
 // could build on the one deleted, when a version under x/uploads/ records
-// "/x" or was written before v0.51.0. It refuses, naming the prefix and the
-// permission, and deletes nothing. It never goes on without the listing.
+// "/x". It refuses, naming the prefix and the permission, and deletes
+// nothing. It never goes on without the listing. (A version written before
+// v0.51.0, format 2.2, is below the format floor, #3166.)
 func TestDelete_RefusesWhenItCantListTheRootedPrefix(t *testing.T) {
 	for _, tc := range []struct {
 		name, layout, listed, why string
@@ -306,8 +284,6 @@ func TestDelete_RefusesWhenItCantListTheRootedPrefix(t *testing.T) {
 		{name: "an upload that records /x, moved", layout: "moved", listed: "/x/uploads/<id>/"},
 		{name: "a version built on one that records /x", layout: "child", listed: "/x/uploads/",
 			why: `records the prefix "/x"`},
-		{name: "an upload written before v0.51.0", layout: "old", listed: "/x/uploads/",
-			why: "upload <id> records manifest format 2.2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newVersionedUploadEmulator(t)
@@ -325,8 +301,6 @@ func TestDelete_RefusesWhenItCantListTheRootedPrefix(t *testing.T) {
 				child := e.newUploadID(t, "x", id)
 				e.unrootUpload(t, "x", id)
 				id = child
-			case "old":
-				e.formatBefore2141(t, "x", id)
 			}
 			before := e.bucketState(t, "x")
 			denied := rootedListEndpoint2141(t)
@@ -375,37 +349,4 @@ func TestDelete_ADatasetThisBuildWroteDoesntListTheRootedPrefix(t *testing.T) {
 		assert.Empty(t, e.keys(t, "x/uploads/"+id))
 	}
 	assert.Zero(t, denied.Load(), "a delete listed under /x/")
-}
-
-// TestDelete_AVersionAnInterruptedRootedRunBuildsOnIsRefused is
-// TestDelete_AVersionARootedVersionBuildsOnIsRefused for a run of a release
-// before v0.44.0 for s3://b//x that was interrupted: only its partial
-// manifest is under /x/uploads/<id>/. It records its parent, and a resume
-// finishes it on the parent's objects, so it is a dependent (#1625), and the
-// delete of its parent is refused.
-func TestDelete_AVersionAnInterruptedRootedRunBuildsOnIsRefused(t *testing.T) {
-	e := newVersionedUploadEmulator(t)
-	src := writeSourceTree(t, map[string]string{"old.txt": "cargoship-test 2141 old\n"})
-	args := []string{"--direct-upload=false"}
-	_, err := e.upload(t, src, "x", args...)
-	require.NoError(t, err)
-	v1 := e.newUploadID(t, "x")
-	touchFile(t, src, "new.txt", "cargoship-test 2141 new\n", time.Now().Add(-time.Hour))
-	_, err = e.upload(t, src, "x", append(args, "--incremental", "--prev-manifest", e.prevManifestFile(t, "x", v1))...)
-	require.NoError(t, err)
-	v2 := e.newUploadID(t, "x", v1)
-	e.formatBefore2141(t, "x", v1)
-	e.rootUpload(t, "x", v2)
-	e.rootManifest2141(t, "x", v2)
-	final := "/x/uploads/" + v2 + "/" + manifest.ManifestFileNameGZ
-	e.put2141(t, "/x/uploads/"+v2+"/"+manifest.PartialManifestFileNameGZ, e.objectBody(t, final))
-	e.deleteKeys(t, final)
-	before := e.bucketState(t, "x")
-
-	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/x/uploads/"+v1, "--region", testRegion, "--yes")
-	require.Error(t, err, "the delete of the version an interrupted run built on:\n%s", out)
-	t.Log(err)
-	assert.Contains(t, err.Error(), "refusing to delete "+v1+": 1 dependent upload(s) ("+v2+") would be stranded "+
-		"(interrupted, with a partial manifest only: "+v2+")")
-	assert.Equal(t, before, e.bucketState(t, "x"), "nothing was deleted")
 }

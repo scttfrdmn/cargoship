@@ -125,8 +125,10 @@ This is enforced, not just claimed:
   standard-library tooling (`gzip`, `json`, `tar`) plus `zstd` — none of
   CargoShip's own code — proving the spec is sufficient for a third party to
   recover data in any language.
-- **Version fixtures** (`v2.0`, `v2.1`, `v2.2`, `v2.3`) are checked in and must keep parsing and
-  validating, so a format-version bump can't silently orphan older archives.
+- **Version fixtures** are checked in: the manifest this release writes must keep parsing and
+  validating, so a change to the structs or schema can't silently orphan what it wrote, and the
+  `v2.0` to `v2.3` manifests earlier releases wrote must keep being refused with the
+  [format floor](/reference/format/#format-floor-since-v0-58-0)'s one message (since v0.58.0).
 
 If CargoShip disappeared tomorrow, an upload with an unencrypted manifest
 would still come back with common tools, given access to its objects and keys:

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/fsync"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
@@ -72,6 +73,7 @@ func saveState(state *UploadState, modes fileModes) error {
 
 	// Update last save time
 	state.LastSave = time.Now()
+	state.Floor = floor.Mark // #3166
 
 	// Marshal state to JSON. #1851: compact, as a run saves it every 30 s and
 	// the access records of a large source take a line each indented.
@@ -181,6 +183,8 @@ const ParentSnapshotExtension = ".parent"
 // so a delete or a rewrite of the version between the interruption and the
 // resume is seen.
 type ParentSnapshot struct {
+	// Floor is the format floor's marker (#3166), as UploadState's.
+	Floor    string            `json:"format_floor"`
 	UploadID string            `json:"upload_id"`
 	Objects  map[string]string `json:"objects"`
 	// TakenByResume is set on a snapshot a resume took, of an upload that had
@@ -234,6 +238,7 @@ func saveParentSnapshot(uploadID string, snap *ParentSnapshot, modes fileModes) 
 	}
 	modes.dir, modes.upload, modes.warned = stateDir, uploadID, new(bool)
 	dirErr := modes.chmod(stateDir, 0o700)
+	snap.Floor = floor.Mark // #3166
 	data, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal parent snapshot to JSON: %w", err)
@@ -261,8 +266,15 @@ func LoadParentSnapshot(uploadID string) (*ParentSnapshot, error) {
 		return nil, fmt.Errorf("failed to read parent snapshot: %w", err)
 	}
 	var snap ParentSnapshot
+	what := fmt.Sprintf("the parent snapshot of upload %s", uploadID)
 	if err := json.Unmarshal(data, &snap); err != nil {
+		if ferr := floor.CheckJSON(what, data); ferr != nil {
+			return nil, floorRefusalAt(uploadID, ferr, path, snapshotWith) // #3166 review round 6
+		}
 		return nil, fmt.Errorf("failed to parse parent snapshot (may be corrupted): %w", err)
+	}
+	if err := floor.Check(what, snap.Floor); err != nil {
+		return nil, floorRefusalAt(uploadID, err, path, snapshotWith)
 	}
 	return &snap, nil
 }
@@ -333,10 +345,18 @@ func LoadState(uploadID string) (*UploadState, error) {
 		return nil, fmt.Errorf("failed to read state file: %w", err)
 	}
 
-	// Unmarshal JSON
+	// Unmarshal JSON. #3166: a state a release before v0.58.0 saved is
+	// refused, before anything in it is trusted (the format floor).
 	var state UploadState
+	what := stateWhat(uploadID)
 	if err := json.Unmarshal(data, &state); err != nil {
+		if ferr := floor.CheckJSON(what, data); ferr != nil {
+			return nil, floorRefusalAt(uploadID, ferr, stateFile, "") // #3166 review round 6
+		}
 		return nil, fmt.Errorf("failed to parse state file (may be corrupted): %w", err)
+	}
+	if err := floor.Check(what, state.Floor); err != nil {
+		return nil, floorRefusalAt(uploadID, err, stateFile, "")
 	}
 
 	// Validate basic fields
@@ -345,6 +365,81 @@ func LoadState(uploadID string) (*UploadState, error) {
 	}
 
 	return &state, nil
+}
+
+// FloorRefusal is err, a read of upload uploadID's local resume state, when
+// the format floor refused that state (#3166), with its file and the way on
+// from it; nil when the floor didn't refuse it. One a release before v0.58.0
+// saved (floor.ErrBelow) `cargoship resume clean <id>` removes. One a later
+// release saved (floor.ErrNewer) that release reads: #3166 review round 3,
+// the way on from it is to upgrade, as err says, and nothing removes it.
+// Every command that names such a state names it so.
+//
+// #3166 review round 6: LoadState and the reads of the state summaries
+// return their refusal so, as floor.ErrBelow's text is the fact alone, and
+// gives no way on; FloorRefusal of one returns it as it is, so the way on
+// is given once.
+func FloorRefusal(uploadID string, err error) error {
+	return floorRefusalOf(uploadID, err, StateFileExtension, statePath, "")
+}
+
+// ParentSnapshotFloorRefusal is FloorRefusal of err, a read of the parent
+// snapshot beside upload uploadID's local resume state (#3166 review round
+// 4): a resume took one the format floor refused for one it couldn't read,
+// said so in a warning, and saved a new one over it, one a later release
+// saved included. `cargoship resume clean <id>` removes one a release before
+// v0.58.0 saved, with the state. LoadParentSnapshot returns its refusal so
+// (#3166 review round 6).
+func ParentSnapshotFloorRefusal(uploadID string, err error) error {
+	return floorRefusalOf(uploadID, err, ParentSnapshotExtension, parentSnapshotPath, snapshotWith)
+}
+
+// snapshotWith is what the clean of a parent snapshot a release before
+// v0.58.0 saved removes with it.
+const snapshotWith = ", with the upload's state"
+
+// floorRefusalOf is FloorRefusal of the file of upload uploadID that path
+// names in the state directory, ext its extension, with is what else the
+// clean of one a release before v0.58.0 saved removes.
+func floorRefusalOf(uploadID string, err error, ext string, path func(string, string) (string, error),
+	with string) error {
+	file := uploadID + ext
+	if dir, derr := GetStateDir(); derr == nil {
+		if p, perr := path(dir, uploadID); perr == nil {
+			file = p
+		}
+	}
+	return floorRefusalAt(uploadID, err, file, with)
+}
+
+// floorWayError is the format floor's refusal of a local file of an
+// upload's, with the file and the way on from it (floorRefusalAt, #3166
+// review round 6), which floorRefusalAt returns as it is: the way on is
+// given once.
+type floorWayError struct{ error }
+
+// Unwrap returns the refusal.
+func (e floorWayError) Unwrap() error { return e.error }
+
+// floorRefusalAt is floorRefusalOf of file, the file of upload uploadID
+// that err, its read, refused; nil when err isn't the floor's refusal.
+func floorRefusalAt(uploadID string, err error, file, with string) error {
+	if !floor.Refused(err) {
+		return nil
+	}
+	if errors.As(err, new(floorWayError)) {
+		return err
+	}
+	if errors.Is(err, floor.ErrNewer) {
+		return floorWayError{fmt.Errorf("%w; its file, %s, is kept as it is", err, file)}
+	}
+	return floorWayError{floor.WithWay(err, fmt.Sprintf("its file is %s, which `cargoship resume clean %s` removes%s",
+		file, shellarg.Quote(uploadID), with))}
+}
+
+// stateWhat names the resume state of upload uploadID in a refusal of it.
+func stateWhat(uploadID string) string {
+	return fmt.Sprintf("the resume state of upload %s", uploadID)
 }
 
 // SkippedState is a state file ListStates or ListStateSummaries skipped:
@@ -358,7 +453,12 @@ type SkippedState struct {
 // how to be rid of it (#2211): `cargoship resume clean <id>` removes a state
 // file that can't be read, which nothing else does. A file whose name can't
 // be an upload ID (ValidateUploadID) is named in the state directory instead.
+// One the format floor refused is named by FloorRefusal (#3166 review round
+// 3), which gives the way on from it.
 func (s SkippedState) String() string {
+	if refused := FloorRefusal(s.UploadID, s.Err); refused != nil {
+		return fmt.Sprintf("the format floor refused a local resume state, so it is skipped: %v", refused)
+	}
 	way := fmt.Sprintf("`cargoship resume clean %s` removes it", shellarg.Quote(s.UploadID))
 	if ValidateUploadID(s.UploadID) != nil {
 		way = fmt.Sprintf("remove %s%s from the state directory", s.UploadID, StateFileExtension)
@@ -509,14 +609,22 @@ func loadStateSummary(stateDir, uploadID string) (StateSummary, error) {
 		return StateSummary{}, fmt.Errorf("failed to read state file: %w", err)
 	}
 	var s struct {
+		Floor string `json:"format_floor"`
 		StateSummary
 		Settings *struct {
 			Cycle    string `json:"cycle,omitempty"`
 			WriterID string `json:"writer_id,omitempty"`
 		} `json:"settings,omitempty"`
 	}
+	what := stateWhat(uploadID)
 	if err := json.Unmarshal(data, &s); err != nil {
+		if ferr := floor.CheckJSON(what, data); ferr != nil {
+			return StateSummary{}, floorRefusalAt(uploadID, ferr, path, "") // #3166 review round 6
+		}
 		return StateSummary{}, fmt.Errorf("failed to parse state file (may be corrupted): %w", err)
+	}
+	if err := floor.Check(what, s.Floor); err != nil {
+		return StateSummary{}, floorRefusalAt(uploadID, err, path, "")
 	}
 	if s.UploadID != uploadID {
 		return StateSummary{}, fmt.Errorf("upload ID mismatch: file says %s, expected %s", s.UploadID, uploadID)
@@ -527,7 +635,11 @@ func loadStateSummary(stateDir, uploadID string) (StateSummary, error) {
 	return s.StateSummary, nil
 }
 
-// DeleteState removes a state file from disk
+// DeleteState removes a state file from disk, and the parent snapshot beside
+// it, unread. #3166 review round 5: the two are one unit, judged by the
+// state file's floor, which each caller that removes a state judged first:
+// a later release's state keeps both; one this release removes goes with its
+// snapshot, whichever release saved the snapshot.
 func DeleteState(uploadID string) error {
 	if uploadID == "" {
 		return fmt.Errorf("upload ID cannot be empty")
@@ -596,6 +708,10 @@ func MarkRefused(uploadID, parent, what, checkErr string) error {
 // #1786 review round 2: the files named are the state file and the parent
 // snapshot beside it (ParentSnapshotExtension), which an incremental upload
 // saves; deleting the state file alone left that.
+//
+// #3166 review round 4: a state the format floor refuses is named by the
+// floor (FloorRefusal), with the way on from it: it said to delete the
+// files, one a later release saved, which that release reads, included.
 func MarkFoundCompleted(uploadID string) (string, error) {
 	err := MarkCompleted(uploadID)
 	switch {
@@ -604,6 +720,9 @@ func MarkFoundCompleted(uploadID string) (string, error) {
 			"`cargoship resume clean --completed` removes it", nil
 	case errors.Is(err, ErrStateNotFound):
 		return "", nil
+	}
+	if refused := FloorRefusal(uploadID, err); refused != nil {
+		return "", fmt.Errorf("the local resume state of upload %s couldn't be marked completed: %w", uploadID, refused)
 	}
 	where := "its state file, and the parent snapshot beside it if there is one"
 	if dir, derr := GetStateDir(); derr == nil {
@@ -654,8 +773,13 @@ func CleanupOldStates(maxAge time.Duration, warn io.Writer) (int, error) {
 // the ids once, and removes exactly those (#3046 review, round 3), and
 // takes as gone exactly the ones returned (round 4): a state directory
 // that can't be searched fails both a removal and a look for the file.
+//
+// #3166 review round 4: an orphaned parent snapshot a later release saved,
+// which CleanupOrphanedParentSnapshots keeps, is no warning: the error
+// names it with the floor's refusal.
 func RemoveStates(ids []string, maxAge time.Duration, warn io.Writer) ([]string, error) {
 	var removed []string
+	var refused []error
 	failed := 0
 	for _, id := range ids {
 		if err := DeleteState(id); err != nil {
@@ -673,12 +797,16 @@ func RemoveStates(ids []string, maxAge time.Duration, warn io.Writer) ([]string,
 			errs = j.Unwrap()
 		}
 		for _, e := range errs {
+			if errors.Is(e, floor.ErrNewer) {
+				refused = append(refused, e)
+				continue
+			}
 			_, _ = fmt.Fprintf(warn, "⚠️  Warning: %v\n", e)
+			failed++
 		}
-		failed += len(errs)
 	}
 
-	return removed, NotRemovedError(failed)
+	return removed, floor.Join(append([]error{NotRemovedError(failed)}, refused...)...) // #3166 review round 8
 }
 
 // ErrNotRemoved marks a cleanup that removed what it could, but not every
@@ -708,6 +836,11 @@ func NotRemovedError(n int) error {
 // otherwise names each snapshot that couldn't be removed; the rest are
 // removed and counted. #1906: those were printed on os.Stderr, and the error
 // was nil, so an agent's log never had them.
+//
+// #3166 review round 4: one a later release saved (floor.ErrNewer) it
+// keeps, as nothing removes what a later release wrote, and names in the
+// error with the floor's refusal (ParentSnapshotFloorRefusal): it removed
+// it unread. That release's clean removes it.
 func CleanupOrphanedParentSnapshots(olderThan time.Duration) (int, error) {
 	stateDir, err := GetStateDir()
 	if err != nil {
@@ -730,6 +863,10 @@ func CleanupOrphanedParentSnapshots(olderThan time.Duration) (int, error) {
 		}
 		info, err := entry.Info()
 		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if _, err := LoadParentSnapshot(uploadID); errors.Is(err, floor.ErrNewer) {
+			failed = append(failed, ParentSnapshotFloorRefusal(uploadID, err))
 			continue
 		}
 		if err := DeleteParentSnapshot(uploadID); err != nil {

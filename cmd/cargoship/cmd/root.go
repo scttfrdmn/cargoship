@@ -25,6 +25,7 @@ import (
 
 	"github.com/spf13/viper"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/config"
 	contextpkg "github.com/scttfrdmn/cargoship/pkg/context"
@@ -289,6 +290,10 @@ func initConfig() {
 		return
 	}
 	if err := cf.ReadInto(viper.GetViper()); err != nil {
+		if floor.Refused(err) { // #3166: the refusal names the file itself
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: could not read config file %v\n", err)
+			return
+		}
 		_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: could not read config file %s: %v\n", cf.Path, err)
 		return
 	}
@@ -412,6 +417,9 @@ func refuseUnreadableConfig(cmd *cobra.Command) error {
 		return nil
 	}
 	if err := config.CheckConfigFile(cfgFile); err != nil {
+		if floor.Refused(err) {
+			return fmt.Errorf("refusing to run: %w", err) // #3166: exit 1, the format floor's refusal alone
+		}
 		return fmt.Errorf("%w: refusing to run: %w. Every setting in it would be ignored, security.require_encryption "+
 			"and the budget store included; fix it ('cargoship config --validate' shows the problem, 'config --edit' opens it) "+
 			"or move it aside", ErrUsage, err)

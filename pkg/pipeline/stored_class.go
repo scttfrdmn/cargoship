@@ -249,7 +249,7 @@ func (p *Pipeline) resumedChunkBytes(ctx context.Context, job *Job, cfg *S3Uploa
 			if n, ok := p.resumedSize(ctx, objectKeyFor(cfg.Prefix, chunk.S3Key)); ok {
 				return n, false
 			}
-			if n := manifest.StoredChunkSize(&chunk, p.resumeIdx.version); n > 0 {
+			if n := manifest.StoredChunkSize(&chunk); n > 0 {
 				return n, false
 			}
 		}

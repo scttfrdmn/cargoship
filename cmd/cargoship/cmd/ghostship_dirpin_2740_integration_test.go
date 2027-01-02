@@ -304,7 +304,7 @@ func TestGhostshipRun_ASupersededBaselineRefusesTheSelfPin(t *testing.T) {
 	store, err := fleet.NewBaselineStore(f.baselineDir)
 	require.NoError(t, err)
 	control := fleet.ControlLocation(f.e.bucket, fleet.ControlPrefix(f.base, "w1"))
-	raw := []byte(f.linkConfig("w1", 2, "", data, true))
+	raw := []byte(floored(f.linkConfig("w1", 2, "", data, true)))
 	var saveErr error
 	selfPinning = func(string) {
 		saveErr = store.Save(fleet.Baseline{Control: control, WriterID: "w1", Version: 2, Config: raw,

@@ -60,8 +60,6 @@ func TestObjectKeys_ADirectFileStoredBeforeTheFix(t *testing.T) {
 			want: "x//y/x/y/a.txt"},
 		{name: "a prefix that cleans to the bucket root", prefix: "x/..", path: "/src/a.txt", key: "uploads/u/files/a.txt",
 			want: "x/../uploads/u/files/a.txt"},
-		{name: "format 2.1, before v0.31.0", prefix: "x//y", path: "/src/a.txt", key: "x/y/uploads/u/files/a.txt",
-			want: "x//y/x/y/uploads/u/files/a.txt", m: func(m *Manifest) { m.Version = "2.1" }},
 		// #2088 review, H1: crafted, naming another dataset's objects.
 		{name: "crafted: another upload's file", prefix: "x//y", path: "/src/a.txt", key: "x/y/uploads/v/files/a.txt",
 			want: "x//y/x/y/uploads/v/files/a.txt"},

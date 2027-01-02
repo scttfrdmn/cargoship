@@ -24,7 +24,6 @@ func TestDeleteReplaced_BooksWhatS3StoresOfEach(t *testing.T) {
 		"p/" + replacedChunk3: types.ObjectStorageClassGlacierIr, "p/" + replacedChunk4: types.ObjectStorageClassStandardIa,
 		file: types.ObjectStorageClassDeepArchive}}
 	p := replacedPipeline(t, store, "p", "GLACIER_IR", map[string]int64{replacedChunk3: 4096, replacedChunk4: 512})
-	p.resumeIdx.version = manifest.ManifestVersion
 	p.replacedChunks[0].CompressedSize, p.replacedChunks[0].Checksum = 200, "sha256:0" // chunk-3's entry proves its size
 	p.replacedFiles = []manifest.FileEntry{{Path: "gone.txt", S3Key: file, Size: 30}}
 	_ = captureStderr(t, func() { _ = captureStdout2004(t, func() { p.deleteReplaced(context.Background()) }) })
@@ -51,7 +50,6 @@ func TestDeleteReplaced_BooksTheSizeItsHEADReads(t *testing.T) {
 		refused: []string{"p/" + replacedChunk4},
 	}
 	p := replacedPipeline(t, store, "p", "GLACIER_IR", map[string]int64{replacedChunk3: 4096, replacedChunk4: 512})
-	p.resumeIdx.version = manifest.ManifestVersion
 	p.replacedChunks[0].CompressedSize, p.replacedChunks[0].Checksum = 200, "sha256:0" // its entry records 200 B
 	p.replacedFiles = []manifest.FileEntry{{Path: "gone.txt", S3Key: file, Size: 30}}
 	_ = captureStderr(t, func() { _ = captureStdout2004(t, func() { p.deleteReplaced(context.Background()) }) })

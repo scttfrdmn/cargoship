@@ -76,14 +76,6 @@ func putTestObject(t *testing.T, c *s3.Client, bucket, key string, body []byte) 
 	require.NoError(t, err)
 }
 
-// chainFetchFrom reads each version from bucket under prefix, as the readers
-// do.
-func chainFetchFrom(c *s3.Client, bucket, prefix string) ChainFetcher {
-	return func(ctx context.Context, id string) (*Manifest, error) {
-		return DownloadFromS3(ctx, c, bucket, prefix, id)
-	}
-}
-
 // fileNamed returns the entry of m whose path ends in /name.
 func fileNamed(t *testing.T, m *Manifest, name string) FileEntry {
 	t.Helper()
@@ -103,49 +95,26 @@ func headsAt(t *testing.T, c *s3.Client, bucket, key string) bool {
 	return err == nil
 }
 
-// TestCompactedVersion_ReadsItsRootsFilesWhereTheRootStoredThem pins #2689.
-// A direct upload before #2052 to s3://b/x//y stored each file under the
-// prefix as path.Join cleaned it, x/y/uploads/<id>/files/…, and recorded
-// that key. #2088 (v0.52.0) reads such a key only for the manifest's own
-// upload ID, and a prune before v0.52.0 compacted a later version by merging
-// the root's entries into it, keys and all: so the compacted version, and
-// every version built on it, read the root's files under x//y, where nothing
-// was stored, and couldn't be restored. v0.51.1 itself couldn't restore any
-// of it either: it scoped every such key under the prefix again.
-//
-// The compacted version records the root as its dataset, and the cleaned
-// prefix holds no upload's manifest, so no dataset stored there can own the
-// key: the root's file is read where the root stored it, through the
-// compacted version and through the head built on it.
+// TestCompactedVersion_ReadsItsRootsFilesWhereTheRootStoredThem pinned
+// #2689 against the v0.51.1 fixture: a direct upload before #2052 to
+// s3://b/x//y stored each file under the prefix as path.Join cleaned it, and
+// a prune before v0.52.0 compacted a later version by merging the root's
+// entries into it, keys and all. Every manifest of that fixture was written
+// by a release before the format floor (#3166), so the compacted version
+// and the head built on it are refused, with the one message, before any
+// key of theirs is read.
 func TestCompactedVersion_ReadsItsRootsFilesWhereTheRootStoredThem(t *testing.T) {
 	bucket, c, fx := replayCleanedCompacted(t)
 	ctx := context.Background()
-	root, compacted, head := fx.UploadIDs[0], fx.UploadIDs[1], fx.UploadIDs[2]
+	root := fx.UploadIDs[0]
 	want := fx.CleanedKeyPrefix + "uploads/" + root + "/files/data.bin"
 	require.True(t, headsAt(t, c, bucket, want), "the fixture stores the root's data.bin at %s", want)
 
-	m2, err := DownloadFromS3(ctx, c, bucket, fx.Prefix, compacted)
-	require.NoError(t, err)
-	require.Equal(t, root, m2.DatasetID)
-	k2 := NewObjectKeys(m2, fx.Prefix)
-	got := k2.Key(fileNamed(t, m2, "data.bin").S3Key)
-	assert.Equal(t, want, got, "the compacted version reads the root's file where the root stored it")
-	assert.True(t, k2.InCleanedPrefix(got), "and it is outside the prefix the manifest is read from")
-
-	m3, err := DownloadFromS3(ctx, c, bucket, fx.Prefix, head)
-	require.NoError(t, err)
-	chain, err := ResolveChain(ctx, m3, chainFetchFrom(c, bucket, fx.Prefix))
-	require.NoError(t, err)
-	merged := MergeChain(chain)
-	k3 := NewObjectKeys(merged, fx.Prefix)
-	for _, name := range []string{"data.bin", "notes.txt", "more.txt"} {
-		key := k3.Key(fileNamed(t, merged, name).S3Key)
-		assert.True(t, headsAt(t, c, bucket, key), "the head reads %s at %s, where nothing is stored", name, key)
+	for _, id := range fx.UploadIDs[1:] {
+		m, err := DownloadFromS3(ctx, c, bucket, fx.Prefix, id)
+		assert.Nil(t, m, id)
+		requireFloorRefusal(t, err, "")
 	}
-	// A compaction of the head can record the root's key, which it reads by
-	// the same root. The compacted version's own notes.txt it can't, as
-	// #2088 review Q3 has it.
-	assert.Equal(t, []string{fileNamed(t, merged, "notes.txt").Path}, UnrecordableCleanedKeys(merged))
 }
 
 // plantedAtTypedPrefix stores, at prefix as typed, the manifest of a direct

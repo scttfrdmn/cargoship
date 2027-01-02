@@ -27,7 +27,7 @@ func TestConfigValidate_CountsASkippedConfigWhenTheFileReadIsRefused(t *testing.
 	require.NoError(t, os.Chmod(skipped, 0o666))
 	read, err := filepath.Abs(".cargoship.yml")
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(read, []byte("magika:\n  timeout: 0s\n"), 0o600))
+	require.NoError(t, os.WriteFile(read, []byte(floored("magika:\n  timeout: 0s\n")), 0o600))
 
 	out, stderr, err := runConfigValidate(t, "config", "--validate")
 	require.Error(t, err, "the file read is refused:\n%s\n%s", out, stderr)

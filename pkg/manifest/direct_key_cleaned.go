@@ -153,9 +153,8 @@ func cleanedFileKey(m *Manifest, f *FileEntry) bool {
 // direct uploader before #2052 stored a file of upload id at under m's
 // prefix as path.Join cleaned it (cleanedFileKey, for m's own upload ID).
 func cleanedFileKeyOf(m *Manifest, f *FileEntry, id string) bool {
-	// Before v0.31.0 (format 2.1) the key was "<cleaned>/<path>" (fullKeys).
 	c := cleanedPrefix(m.Prefix)
-	if c == "" || f.S3Key == "" || !m.IsDirectUpload() || fullKeys(m) || !IsUploadIDSegment(id) {
+	if c == "" || f.S3Key == "" || !m.IsDirectUpload() || !IsUploadIDSegment(id) {
 		return false
 	}
 	rel, ok := uploaderPath(m.SourcePath, f.Path)
@@ -204,9 +203,10 @@ func ownDuplicateKey(m *Manifest, f *FileEntry) bool {
 // v0.51.0 packs a run given --enable-dedup into chunks (#1461), but its
 // resume of a stopped direct run takes the setting from the run's state
 // (UploadState.EnableDeduplication), so it may write a 2.3 manifest whose
-// duplicates record files/ keys. So a key directly in the root is one of
-// format 2.2 alone, and one in files/ of 2.2 or 2.3. A format after 2.3 was
-// never written by a release that stored a file there.
+// duplicates record files/ keys. Every manifest read is format 2.3, or a
+// later minor (the format floor, #3166), so a key in files/ of 2.3 is read
+// there, and one directly in the root isn't. A format after 2.3 was never
+// written by a release that stored a file there.
 //
 // Nor is a key shaped like an object an upload stores of its own read there
 // (storedObjectShaped), a chunk's, a manifest's or a control object's, in
@@ -227,8 +227,7 @@ type dupRecord struct {
 // upload and format d, recorded under prefix.
 func duplicateKeyIn(prefix string, d dupRecord, f *FileEntry) bool {
 	c := cleanedPrefix(prefix)
-	if c == "" || f.S3Key == "" || !IsUploadIDSegment(d.uploadID) || !manifestAtLeast(d.format, 2, 2) ||
-		manifestAtLeast(d.format, 2, 4) {
+	if c == "" || f.S3Key == "" || !IsUploadIDSegment(d.uploadID) || d.format != ManifestVersion {
 		return false
 	}
 	root := c + "/" + uploadsDir + d.uploadID + "/"
@@ -237,7 +236,7 @@ func duplicateKeyIn(prefix string, d dupRecord, f *FileEntry) bool {
 	if !ok || !plainPath(rel) || storedObjectShaped(root, key) {
 		return false
 	}
-	return strings.HasPrefix(rel, directFilesDir) || !manifestAtLeast(d.format, 2, 3)
+	return strings.HasPrefix(rel, directFilesDir)
 }
 
 // stateDupKey reports whether f, an entry of m, a view read back from its
@@ -458,7 +457,7 @@ func mergedFileKeyOf(m *Manifest, f *FileEntry, id string) bool {
 		return true
 	}
 	c := cleanedPrefix(m.Prefix)
-	if c == "" || f.S3Key == "" || !m.IsDirectUpload() || fullKeys(m) || !IsUploadIDSegment(id) {
+	if c == "" || f.S3Key == "" || !m.IsDirectUpload() || !IsUploadIDSegment(id) {
 		return false
 	}
 	root := c + "/" + uploadsDir + id + "/"

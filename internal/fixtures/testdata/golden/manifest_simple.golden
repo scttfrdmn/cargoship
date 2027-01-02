@@ -16,10 +16,12 @@
   "compression_level": 0,
   "compression_ratio": 0,
   "format_features": [
-    "direct"
+    "direct",
+    "floor-v0.58"
   ],
   "required_features": [
-    "direct"
+    "direct",
+    "floor-v0.58"
   ],
   "files": [
     {

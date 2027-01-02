@@ -16,11 +16,12 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 )
 
-// publishSignedBeforeStrictKeys uploads cfgYAML for writer with a bound
-// signature made directly, as sign-config did before it refused unknown keys
-// (#1306), so the config can carry one.
+// publishSignedBeforeStrictKeys uploads cfgYAML, with its format floor
+// (#3166), for writer with a bound signature made directly, as sign-config did
+// before it refused unknown keys (#1306), so the config can carry one.
 func (f *fleetPull) publishSignedBeforeStrictKeys(t *testing.T, writer, cfgYAML string) {
 	t.Helper()
+	cfgYAML = floored(cfgYAML)
 	privPEM, err := os.ReadFile(f.priv)
 	require.NoError(t, err)
 	priv, err := fleet.LoadConfigPrivateKey(privPEM)

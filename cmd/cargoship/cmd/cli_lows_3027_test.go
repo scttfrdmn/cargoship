@@ -107,7 +107,7 @@ func TestConfig_AFileFlagIsConfigsAlone_3027(t *testing.T) {
 	const bad = "magika:\n  timeout: 0s\n"
 	home := unparseableConfigHome(t, "aws:\n  region: us-east-1\n")
 	other := filepath.Join(t.TempDir(), "other.yaml")
-	require.NoError(t, os.WriteFile(other, []byte(bad), 0o600))
+	require.NoError(t, os.WriteFile(other, []byte(floored(bad)), 0o600))
 	missing := filepath.Join(t.TempDir(), "nonexist.yaml")
 	for _, file := range []string{other, missing} {
 		for _, mode := range []string{"--show", "--validate"} {

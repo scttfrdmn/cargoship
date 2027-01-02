@@ -47,18 +47,21 @@ independent of the CargoShip product version. The current format version is
 **2.3**.
 
 The format is **additive**: every field is either part of the core or an
-optional (`omitempty`) block, and the reader is version-tolerant — it parses
-older manifests transparently and ignores fields it does not recognize. There is
-one format, not a family of parsers; the `version` string records which optional
-capabilities a given manifest may use, and would only change its major digit for
-a genuinely breaking change.
+optional (`omitempty`) block, and the reader ignores fields it does not
+recognize. There is one format, not a family of parsers; the `version` string
+records which optional capabilities a given manifest may use, and would only
+change its major digit for a genuinely breaking change.
+
+Since v0.58.0, CargoShip reads only what v0.58.0 and later releases write: the
+[format floor](#format-floor-since-v0-58-0). A manifest of any version that an
+earlier release wrote is refused.
 
 | Format version | Status | Notes |
 |----------------|--------|-------|
-| `2.3` | **Current** — written since v0.51.0 | Adds `required_features`, the [format features](#format-features) a reader must understand, and the `direct` and `encrypted-manifest` feature names. |
-| `2.2` | Readable | Added optional dataset-versioning identity (`dataset_id`, `version_ordinal`; `versioning` feature) on top of 2.1, and the optional `writer_id` (`writers` feature). |
-| `2.1` | Readable | Added the optional random-access frame index (`format_features`, `ChunkEntry.frames`, `FileEntry.archive_offset`) on top of 2.0. |
-| `2.0` | Readable | Core format. |
+| `2.3` | **Current** — written since v0.51.0; read since v0.58.0 only with the format floor's marker | Adds `required_features`, the [format features](#format-features) a reader must understand, and the `direct` and `encrypted-manifest` feature names. |
+| `2.2` | Refused since v0.58.0 | Added optional dataset-versioning identity (`dataset_id`, `version_ordinal`; `versioning` feature) on top of 2.1, and the optional `writer_id` (`writers` feature). |
+| `2.1` | Refused since v0.58.0 | Added the optional random-access frame index (`format_features`, `ChunkEntry.frames`, `FileEntry.archive_offset`) on top of 2.0. |
+| `2.0` | Refused since v0.58.0 | Core format. |
 
 The version constant is defined in the source as:
 
@@ -78,6 +81,10 @@ const (
 	// FormatFeatureEncryptedManifest marks a manifest stored
 	// KMS-envelope-encrypted (--encrypt-manifest; #163). Must-understand.
 	FormatFeatureEncryptedManifest = "encrypted-manifest"
+
+	// FormatFeatureFloor is the format floor's marker (#3166): every
+	// manifest v0.58.0 and later write. Must-understand.
+	FormatFeatureFloor = "floor-v0.58"
 
 	// FormatFeatureVersioning marks a manifest carrying dataset-versioning
 	// identity (dataset_id, version_ordinal; #521). May be ignored.
@@ -101,6 +108,7 @@ manifest. Every name in `required_features` is also in `format_features`.
 | `frames` | At least one chunk carries a random-access frame index (`chunks[].frames`, `files[].archive_offset`). | **Must refuse** the manifest. |
 | `direct` | A direct upload: each file is its own object under `files/`, and the manifest records no chunks. | **Must refuse** the manifest. |
 | `encrypted-manifest` | The manifest was stored KMS-envelope-encrypted. The marker is inside the envelope, in the decrypted manifest. | **Must refuse** the manifest. |
+| `floor-v0.58` | The [format floor](#format-floor-since-v0-58-0): v0.58.0 or later wrote the manifest. Every manifest since v0.58.0 lists it. | **Must refuse** the manifest. v0.51.0 to v0.57.x refuse it with "this archive needs a newer cargoship". |
 | `versioning` | Dataset-versioning identity (`dataset_id`, `version_ordinal`). | May ignore it. |
 | `writers` | A writer-isolated upload (`writer_id`, keys under `writers/<id>/`). | May ignore it. |
 
@@ -110,9 +118,9 @@ A reader:
   doesn't know. CargoShip fails with "this archive needs a newer cargoship" (exit
   1) and names the feature.
 - **Ignores** a name in `format_features` that it doesn't know.
-- Reads a manifest without `required_features` (one written before 2.3) as
-  before. The fields themselves still say which features it uses: `frames` on a
-  chunk, no chunks for a direct upload, `encryption.manifest_encrypted`.
+- **Refuses** a manifest whose `required_features` doesn't list `floor-v0.58`,
+  as one a release before v0.58.0 wrote (see
+  [Format floor](#format-floor-since-v0-58-0)).
 
 A new feature that changes how a manifest must be read goes in both lists, with a
 minor version bump. One that only adds information goes in `format_features`
@@ -123,6 +131,84 @@ Readers up to v0.50 check only the major version and ignore both lists, so they
 read a manifest that needs a feature they don't know. A future feature that
 those readers would misread still needs a major version bump.
 :::
+
+### Format floor (since v0.58.0)
+
+CargoShip is alpha. v0.58.0, the alpha reset
+([#3111](https://github.com/scttfrdmn/cargoship/issues/3111)), dropped the code
+that read what earlier releases wrote. So v0.58.0 and every later release write a
+marker, the format floor, in their data, state and config, and refuse anything
+without it, everywhere they read it, with one fact:
+
+```text
+written by a release before v0.58.0
+```
+
+The fact follows the name of what was refused, and then the way on from that
+kind, once; a refused read exits 1. A message that lists several refusals
+states each way on once: one that more than one of them gives, or one that
+a refusal it only counts gives, comes once after the list, as "for each one
+a release before v0.58.0 wrote:" and the way on. Only a final manifest's way on is to restore the
+data with that release and upload it again: "restore it with that release's
+signed binary (still downloadable), then upload it again". The release that
+wrote the data still reads it: its signed binary stays downloadable from the
+[releases page](https://github.com/scttfrdmn/cargoship/releases). Each other
+kind's way on is in the table below.
+
+| What | The marker | Refused without it |
+|------|------------|--------------------|
+| A manifest: final, and encrypted, once decrypted | `floor-v0.58` in `required_features` (and so in `format_features`) | Every read of it: restore, verify, info, sync's previous version and the versions `sync --force` numbers after, an incremental upload's newest version, a resume's too (`upload --resume`, `resume`, `create upload --resume`), delete, prune, balance. A resume that reads the others under its prefix only for what they name, and removes none of it, warns of it, naming the object. The way on: restore it with that release's signed binary, then upload it again; before the next sync or agent cycle over its prefix, also remove its upload with that release's `cargoship delete` |
+| An interrupted upload's partial manifest, encrypted too | `floor-v0.58` in `required_features`, as a final manifest | Every read of it: `upload --resume`, `resume`, delete, prune. The upload has no final manifest to restore, so the way on: "finish the upload with that release's signed binary (still downloadable), with `cargoship upload --resume` or `cargoship resume <upload-id>`, or delete it with that release's `cargoship delete`". `cargoship delete --allow-unreadable` deletes every object under its `uploads/<id>/` too |
+| An encrypted manifest's envelope | `binding_version` 1 or later (identity binding, [#1426](https://github.com/scttfrdmn/cargoship/issues/1426)) | Before it is decrypted. The way on is a manifest's |
+| Resume state, the parent snapshot beside it | `"format_floor": "v0.58"` | `resume`, an upload that resumes, and `resume list` and `resume clean` (but `clean <id>`, which removes it), which list or clean the rest first, and a `resume clean` that reads it again under the upload's lock. Each names the state file. `upload` and `create`, which pass over it, warn of it. The way on: `cargoship resume clean <id>` removes it |
+| A restore job | `"format_floor": "v0.58"` | `restore jobs`, and a restore that continues a job. The way on: finish its restore with that release's signed binary, or remove the file |
+| The manifest cache: an entry, a pending version, a last scan, a rewrites record | `"format_floor": "v0.58"` | Every sync cycle, `--force` too, before it uploads or writes anything, the entry an agent before v0.52.0 kept under the watch path as written included, which the cycle no longer moves. For one a later release wrote, upgrade cargoship: until then it refuses every cycle, `--force` too. Then move each file the refusal names as written by a release before v0.58.0 out of the cache directory. If the prefix still holds uploads a release before v0.58.0 stored, remove each with that release's `cargoship delete` too, after restoring what you need from it with that release: a cycle that may list the manifests there is refused while one can't be read, and a `--force` while the floor refuses one. Then run the `cargoship sync --force` the refusal gives |
+| A fleet heartbeat (`writers/<id>/status.json`) | `"format_floor": "v0.58"` | `fleet status`, `fleet monitor` and its alert, and the dashboard's Fleet view. `delete`'s live-writer check, which only warns, warns of it. Each names the heartbeat, with the way on: upgrade the writer's agent, or, for a later release's, cargoship. The Fleet view names five, by writer ID, and counts the rest, which `fleet status` names |
+| A config file (`.cargoship.yaml`) and a fleet config | the top-level line `format_floor: v0.58` | Every command that reads it. A config file that sets no key, as an empty one, needs none. The way on: add the line to it, a fleet config file given to `ghostship validate-config`, `sign-config` or `run --config` included. The signed config an agent pulls needs the line added, then to be signed again with `ghostship sign-config`, and published |
+| The fleet config an agent last adopted, saved in its baseline (`~/.cargoship/fleet-baseline/`) | the config's `format_floor: v0.58` | `ghostship run`, which names the baseline file: remove it, and the next pull adopts the signed config as a first adoption, with no rollback check against the removed one. `ghostship validate-config --baseline FILE` too: add the line to that local copy |
+
+A marker other than this release's is a later release's floor, refused with
+"written by a later release than this one; upgrade cargoship to read it". So
+is a manifest that needs a format feature this release doesn't know, or is a
+newer major format version ("this archive needs a newer cargoship: …; upgrade
+cargoship to read it"). No refusal of what a later release wrote says to
+remove, move or clean it, or to fix access: the way on is to upgrade. No
+delete or prune deletes an upload, whatever its flags, while a later
+release's manifest is involved: the upload's own, final or partial, one in
+the chain it builds on, one under its prefix, which may build on it, or one
+in an upload root nested in its own, which `--allow-nested-uploads` deletes
+with it. `--allow-unreadable`, `--allow-dependents` and
+`--allow-nested-uploads` don't get past it. Nor does `--allow-nested-uploads`
+get past a nested root it can't list, or, without delete's `--allow-unreadable`,
+one whose manifest it doesn't read whole, marked with this release's floor:
+either may hold a later release's upload. One a release before v0.58.0
+wrote is known only by the marker it lacks, which a later format may lack
+too, so it is one of these. Past a nested object it doesn't judge, prune
+names no command that deletes or removes it: after the upgrade, it says
+this release's prune can't go past it, as the nested root may sit beside
+files a kept version or another dataset reads, and no CargoShip command of
+this release gets past a final manifest it can't read yet
+([#3226](https://github.com/scttfrdmn/cargoship/issues/3226),
+[#3227](https://github.com/scttfrdmn/cargoship/issues/3227)).
+A resume state and the parent snapshot beside it are
+one unit, judged by the state file's floor. `resume clean`, an upload ID's
+included, keeps a later release's state with its parent snapshot, its lock
+file and its budget reservation, and fails; a state it removes goes with
+the snapshot beside it, whichever release saved that. A parent snapshot a
+later release saved that no state is left for is kept, and a `resume clean`
+that finds it fails. A resume refuses a parent snapshot the floor refuses
+before it writes anything. A resume of a version that follows another in
+its dataset, and `sync --force`, refuses a manifest under its prefix the
+floor refuses before it stores anything: it could be the newest version the
+upload follows, or hold the number it takes.
+
+Why a `required_features` entry rather than a format version bump: the field
+exists since 2.3, so the schema doesn't change, and the next version number is
+left to the manifest's redesign. A v0.51.0 to v0.57.x reader refuses the marker
+as a feature it doesn't know, so the refusal is loud both ways. A minor bump to
+2.4 would be read by those releases as compatible. A release before v0.51.0
+knows neither `required_features` nor a reason to refuse a later 2.x minor, so
+no marker would stop it: don't read data of v0.58.0 or later with one.
 
 ### Optional blocks
 
@@ -136,7 +222,7 @@ blocks are:
   understand (2.3)
 - `encryption` — [`EncryptionMetadata`](/reference/format/encryption)
 - `deduplication` — `ManifestDeduplication`
-- `version_info`, `git_metadata`, `dvc_compatibility`, `dvc_pipeline` — dataset and pipeline provenance
+- `version_info`, `git_metadata`, `dvc_pipeline` — dataset and pipeline provenance
 - `previous_manifest_id`, `sync_type`, `deleted_paths` — incremental sync chaining
 - `track_deletes` — whether the sync records deletions (since v0.52.0; `dataset prune` reads it)
 - `replaces_manifest_id` — the version a full version continues, when it is known (since v0.52.0; `dataset prune` reads it)
@@ -146,7 +232,7 @@ blocks are:
 - `compaction` — that `dataset prune` stored the manifest as a compaction of its version (since v0.55.0; `balance` reads it, see [`compaction`](/reference/format/manifest#compaction-since-v0-55-0))
 - `dataset_id`, `version_ordinal` — dataset versioning (2.2; see [dataset versioning](/guides/inspecting))
 - `writer_id` — writer isolation (the `writers` feature; see [Writer segment](/reference/format/archive-layout#writer-segment))
-- `checksum_algorithm` — the hash used for chunk and per-file checksums (`sha256`)
+- `checksum_algorithm` — the hash used for chunk and per-file checksums (`sha256`; since v0.58.0 a manifest without it has no checksum CargoShip can verify)
 - Per-file split fields (`offset`, `length`, `part_index`, `total_parts`) and DVC/dedup fields
 
 ### Compatibility rules for readers
@@ -156,8 +242,10 @@ A conformant reader **must** follow these rules to remain forward-compatible.
 :::
 
 1. **Ignore unknown fields.** New optional fields may be added within a major
-   version. A `2.x` reader must not fail on fields it does not recognize, and
-   must still parse an older manifest (e.g. one without `format_features`).
+   version. A `2.x` reader must not fail on fields it does not recognize. A
+   reader other than CargoShip may still parse an older manifest (e.g. one
+   without `format_features`); CargoShip refuses one below the
+   [format floor](#format-floor-since-v0-58-0) since v0.58.0.
 2. **Treat absent optional blocks as "feature not used."** `encryption`,
    `deduplication`, and the DVC/Git blocks are pointers that are omitted when
    unused. Their absence is normal, not an error.
@@ -194,8 +282,12 @@ follows holds for the format as it stands today.
   [Keys written by earlier releases](/reference/format/archive-layout#keys-written-by-earlier-releases)).
 - The `version` field governs format compatibility; new minor additions are
   backward compatible and clients ignore unknown fields.
-- This release **reads** manifest versions `2.0` to `2.3` and **writes** the
-  current one (`2.3`).
+- CargoShip **writes** the current version (`2.3`), with the
+  [format floor](#format-floor-since-v0-58-0)'s marker `floor-v0.58`. Since
+  v0.58.0 it **reads** only what carries the floor: manifests, resume state,
+  restore jobs, manifest cache files, fleet heartbeats and config files that a
+  release before v0.58.0 wrote are **refused** with the one message above. The
+  releases that wrote them still read them with their signed binaries.
 
 ## Next
 

@@ -38,7 +38,7 @@ func TestSetup_WritesTheActiveConfigFile(t *testing.T) {
 			home := isolatedHome(t)
 			active := filepath.Join(home, rel)
 			require.NoError(t, os.MkdirAll(filepath.Dir(active), 0o700))
-			require.NoError(t, os.WriteFile(active, []byte(userConfig), 0o600))
+			require.NoError(t, os.WriteFile(active, []byte(floored(userConfig)), 0o600))
 
 			require.NoError(t, runSetupWith(strings.NewReader(""), true, true, ""))
 
@@ -72,7 +72,7 @@ func TestSetup_KeepsASymlinkedConfig(t *testing.T) {
 	home := isolatedHome(t)
 	real := filepath.Join(t.TempDir(), "dotfiles", "cargoship.yaml")
 	require.NoError(t, os.MkdirAll(filepath.Dir(real), 0o700))
-	require.NoError(t, os.WriteFile(real, []byte(userConfig), 0o600))
+	require.NoError(t, os.WriteFile(real, []byte(floored(userConfig)), 0o600))
 	link := filepath.Join(home, ".cargoship.yaml")
 	if err := os.Symlink(real, link); err != nil {
 		t.Skipf("symlinks unavailable here: %v", err)
@@ -107,7 +107,7 @@ func writeRecordingEditor(t *testing.T, record string) string {
 func TestEditConfig_OpensTheActiveConfigFile(t *testing.T) {
 	home := isolatedHome(t)
 	active := filepath.Join(home, ".cargoship.yml")
-	require.NoError(t, os.WriteFile(active, []byte(userConfig), 0o600))
+	require.NoError(t, os.WriteFile(active, []byte(floored(userConfig)), 0o600))
 
 	// The "editor" records the file it was given.
 	got := filepath.Join(t.TempDir(), "edited")

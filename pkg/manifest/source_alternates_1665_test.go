@@ -40,10 +40,6 @@ func TestManifestStorageGuard_FindsDataWhereAReadDoes(t *testing.T) {
 			&Manifest{UploadID: id, Prefix: prefix, Version: "2.3",
 				Chunks: []ChunkEntry{{S3Key: "uploads/" + id + "/shard-0/chunk-rebalance-0.tar.zst"}}},
 			"uploads/" + id + "/shard-0/chunk-rebalance-0.tar.zst", 4}, // its key, its legacy twin, its prior key
-		{"a direct upload's file before v0.31.0 at its full key",
-			&Manifest{UploadID: id, Prefix: prefix, Version: "2.1",
-				Files: []FileEntry{{Path: "x1/shard-0/chunk-a.txt", S3Key: "uploads/x1/shard-0/chunk-a.txt"}}},
-			"uploads/x1/shard-0/chunk-a.txt", 2},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

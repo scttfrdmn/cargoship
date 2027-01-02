@@ -43,7 +43,7 @@ func TestReadFileSettings_OldDefaultStorageClasses(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "c.yaml")
-			require.NoError(t, os.WriteFile(path, []byte(tc.yaml), 0o600))
+			require.NoError(t, os.WriteFile(path, []byte(floored(tc.yaml)), 0o600))
 			s, err := ReadFileSettings(path)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, s.OldDefaultStorageClasses)
@@ -90,7 +90,7 @@ func TestReadFileSettings_PolicyKeyAnchorAliasedByAReadKey(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "c.yaml")
-			require.NoError(t, os.WriteFile(path, []byte(tc.yaml), 0o600))
+			require.NoError(t, os.WriteFile(path, []byte(floored(tc.yaml)), 0o600))
 			s, err := ReadFileSettings(path)
 			require.NoError(t, err)
 			assert.Equal(t, []string{tc.key}, s.Unread)
@@ -101,7 +101,7 @@ func TestReadFileSettings_PolicyKeyAnchorAliasedByAReadKey(t *testing.T) {
 
 	t.Run("a key that isn't a policy key", func(t *testing.T) { // #1644, as before
 		path := filepath.Join(t.TempDir(), "c.yaml")
-		require.NoError(t, os.WriteFile(path, []byte("x-region: &r us-east-1\naws:\n  region: *r\n"), 0o600))
+		require.NoError(t, os.WriteFile(path, []byte(floored("x-region: &r us-east-1\naws:\n  region: *r\n")), 0o600))
 		s, err := ReadFileSettings(path)
 		require.NoError(t, err)
 		assert.Empty(t, s.Unread)
@@ -151,7 +151,7 @@ func TestReadFileSettings_InertPolicyKeys(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "c.yaml")
-			require.NoError(t, os.WriteFile(path, []byte(tc.yaml), 0o600))
+			require.NoError(t, os.WriteFile(path, []byte(floored(tc.yaml)), 0o600))
 			s, err := ReadFileSettings(path)
 			require.NoError(t, err)
 			assert.Equal(t, tc.inert, s.InertPolicyKeys)

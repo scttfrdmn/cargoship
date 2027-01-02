@@ -164,7 +164,7 @@ func TestGhostshipRunConfig_InertWatchPathKeys(t *testing.T) {
 func TestConfigPullerPlan_InertWatchPathKeys(t *testing.T) {
 	p := &configPuller{bucket: "my-bucket", controlPrefix: fleet.ControlPrefix("nas", "box-1"), writerID: "box-1",
 		defaults: runDefaults{storageClass: "STANDARD", shardCount: 10, shardStrategy: "round-robin"}}
-	a, err := p.plan([]byte(inertBox), fleet.ConfigSignature{})
+	a, err := p.plan([]byte(floored(inertBox)), fleet.ConfigSignature{})
 	if err != nil {
 		t.Fatalf("plan refused a verified config with unimplemented watch-path keys: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestConfigPullerPlan_InertWatchPathKeys(t *testing.T) {
 	}
 
 	p.strict = true
-	_, err = p.plan([]byte(inertBox), fleet.ConfigSignature{})
+	_, err = p.plan([]byte(floored(inertBox)), fleet.ConfigSignature{})
 	if err == nil {
 		t.Fatal("plan under --strict adopted a config with unimplemented watch-path keys")
 	}
@@ -186,7 +186,7 @@ func TestConfigPullerPlan_InertWatchPathKeys(t *testing.T) {
 			t.Errorf("error does not name %q: %v", want, err)
 		}
 	}
-	if _, err := p.plan([]byte(inertBoxFixed), fleet.ConfigSignature{}); err != nil {
+	if _, err := p.plan([]byte(floored(inertBoxFixed)), fleet.ConfigSignature{}); err != nil {
 		t.Errorf("plan under --strict refused the fixed config: %v", err)
 	}
 }

@@ -39,7 +39,7 @@ func writeSpendDays(t *testing.T, def, project string, n int) {
 func pricingOff(t *testing.T) {
 	t.Helper()
 	yaml := "cost_control:\n  pricing:\n    use_aws_pricing_api: false\n"
-	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("HOME"), ".cargoship.yaml"), []byte(yaml), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("HOME"), ".cargoship.yaml"), []byte(floored(yaml)), 0o600))
 }
 
 // TestCostJSON_ShortHistories pins #1364: `cost burnrate P --json` failed with

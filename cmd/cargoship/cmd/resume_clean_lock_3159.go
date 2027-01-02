@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -23,9 +24,10 @@ import (
 // holds it.
 // No run of an upload starts while the clean holds its lock.
 type cleanLocks struct {
-	lock   cleanLocker
-	held   map[string]*resume.UploadLock
-	failed int // the locks it couldn't take, other than ones a run holds
+	lock    cleanLocker
+	held    map[string]*resume.UploadLock
+	failed  int     // the locks it couldn't take, other than ones a run holds
+	refused []error // the states the format floor refused on the read again (fresh)
 }
 
 // cleanLocker takes the lock of upload id's runs for a clean of its state:
@@ -62,21 +64,32 @@ func (c *cleanLocks) take(warn io.Writer, id string) bool {
 // state again, in between was judged on what it no longer was. A state
 // gone by then, or one that no longer qualifies, it skips silently,
 // releasing the lock; one it can't read again it keeps, and says so on
-// warn, as the listing skips one it can't read.
+// warn, as the listing skips one it can't read. #3166 review round 3: but
+// one the format floor refuses it keeps, and refusals names, as the
+// listing's refusal of one names it, so the clean fails: it said so on warn
+// alone, and the clean could exit 0. Round 4: and of one a later release
+// saved it keeps the lock file too (UploadLock.Unlock); releasing the lock
+// removed it.
 func (c *cleanLocks) fresh(warn io.Writer, id string, qualifies func(*resume.UploadState) bool) *resume.UploadState {
 	if !c.take(warn, id) {
 		return nil
 	}
 	s, err := resume.LoadState(id)
+	release := (*resume.UploadLock).Release
 	switch {
 	case err == nil && qualifies(s):
 		return s
+	case floor.Refused(err):
+		c.refused = append(c.refused, resume.FloorRefusal(id, err))
+		if errors.Is(err, floor.ErrNewer) {
+			release = (*resume.UploadLock).Unlock
+		}
 	case err != nil && !errors.Is(err, resume.ErrStateNotFound):
 		_, _ = fmt.Fprintf(warn, "⚠️  Kept the resume state of upload %s: it can't be read again under the lock of its "+
 			"runs: %s\n", termsafe.Line(id), termsafe.Line(err.Error()))
 	}
 	if l, ok := c.held[id]; ok {
-		_ = l.Release()
+		_ = release(l)
 		delete(c.held, id)
 	}
 	return nil
@@ -89,6 +102,11 @@ func (c *cleanLocks) release() {
 	}
 	c.held = nil
 }
+
+// refusals is the refusal of the states the format floor refused on the
+// read again (fresh), each named with its file and the way on from it, or
+// nil for none (#3166 review round 3).
+func (c *cleanLocks) refusals() error { return floor.Join(c.refused...) }
 
 // err is the error of the locks it couldn't take: one that matches
 // resume.ErrNotRemoved, as for a state it couldn't remove (#2319), or nil.

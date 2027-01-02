@@ -48,7 +48,7 @@ func stubSetupAWS(t *testing.T) {
 func writeUserConfig(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), ".cargoship.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(userConfig), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored(userConfig)), 0o600))
 	return path
 }
 
@@ -80,7 +80,7 @@ func TestSetup_NonInteractiveRefusesExistingConfig(t *testing.T) {
 	assert.Contains(t, err.Error(), "--force")
 	got, rerr := os.ReadFile(path)
 	require.NoError(t, rerr)
-	assert.Equal(t, userConfig, string(got))
+	assert.Equal(t, floored(userConfig), string(got))
 }
 
 // TestSetup_EndOfInputDoesNotConfirm: interactively, end of input used to count
@@ -94,7 +94,7 @@ func TestSetup_EndOfInputDoesNotConfirm(t *testing.T) {
 	assert.Contains(t, err.Error(), "unchanged")
 	got, rerr := os.ReadFile(path)
 	require.NoError(t, rerr)
-	assert.Equal(t, userConfig, string(got))
+	assert.Equal(t, floored(userConfig), string(got))
 }
 
 // TestSetup_ForceKeepsEverySettingItDidNotChange: accepting every default on an
@@ -126,7 +126,7 @@ func TestSetup_ForceKeepsEverySettingItDidNotChange(t *testing.T) {
 
 	bak, err := os.ReadFile(path + ".bak")
 	require.NoError(t, err)
-	assert.Equal(t, userConfig, string(bak))
+	assert.Equal(t, floored(userConfig), string(bak))
 	if runtime.GOOS != "windows" {
 		fi, err := os.Stat(path)
 		require.NoError(t, err)

@@ -2,12 +2,14 @@ package config
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	awsconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
 
@@ -143,10 +145,25 @@ func TestReadFileSettings_TheOldDocsBudgetStays_3048(t *testing.T) {
 
 // TestReadFileSettings_TheCostToolsExampleStays_3048: examples/cost-config.yaml,
 // cargoship-cost's config, copied into ~/.cargoship.yaml is warned about as
-// before, not refused for a key of its cost_control.
+// before, not refused for a key of its cost_control. #3166: it isn't a CLI
+// config, so it has no format floor, and is refused as it is; copied with
+// the floor line added, its cost_control is warned about.
 func TestReadFileSettings_TheCostToolsExampleStays_3048(t *testing.T) {
-	_, err := ReadFileSettings(filepath.Join("..", "..", "examples", "cost-config.yaml"))
-	if err != nil && strings.Contains(err.Error(), "is not a key CargoShip reads") {
-		t.Errorf("ReadFileSettings(examples/cost-config.yaml) = %v, want its cost_control warned about", err)
+	path := filepath.Join("..", "..", "examples", "cost-config.yaml")
+	_, err := ReadFileSettings(path)
+	if !errors.Is(err, floor.ErrBelow) || err.Error() != path+": "+floor.Message+"; add the top-level line `"+
+		FloorLine+"` to it" {
+		t.Errorf("ReadFileSettings(examples/cost-config.yaml) = %v, want the format floor's refusal", err)
+	}
+	data, err := os.ReadFile(path) // #nosec G304 -- the repository's own example
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := readSettingsFromText(t, string(data))
+	if err != nil {
+		t.Fatalf("ReadFileSettings(examples/cost-config.yaml, with the floor) = %v, want its cost_control warned about", err)
+	}
+	if len(s.CostControl) == 0 {
+		t.Error("its cost_control keys aren't warned about")
 	}
 }

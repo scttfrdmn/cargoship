@@ -14,6 +14,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+
+	"github.com/scttfrdmn/cargoship/internal/floor"
 )
 
 // fakePutAPI captures the last PutObject call.
@@ -145,8 +147,10 @@ func (f *fakeReadAPI) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...f
 	return &s3.GetObjectOutput{Body: io.NopCloser(bytes.NewReader(body)), LastModified: aws.Time(mod)}, nil
 }
 
+// mustJSON is st as WriteStatus writes it: with the format floor (#3166).
 func mustJSON(t *testing.T, st WriterStatus) []byte {
 	t.Helper()
+	st.Floor = floor.Mark
 	b, err := json.Marshal(st)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)

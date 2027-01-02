@@ -265,7 +265,7 @@ func chunksByKey(m *manifest.Manifest) map[string]*manifest.ChunkEntry {
 // builds, which then vouches for them. An entry with no checksum, or one in
 // an algorithm that can't be recomputed here, is not checked.
 func checkRecordedChecksum(m *manifest.Manifest, key string, ef extractedFile) error {
-	if ef.Entry.Checksum == "" || (m.ChecksumAlgorithm != "" && m.ChecksumAlgorithm != manifest.ChecksumAlgorithmSHA256) {
+	if ef.Entry.Checksum == "" || m.ChecksumAlgorithm != manifest.ChecksumAlgorithmSHA256 {
 		return nil
 	}
 	sum := sha256.Sum256(ef.Data)

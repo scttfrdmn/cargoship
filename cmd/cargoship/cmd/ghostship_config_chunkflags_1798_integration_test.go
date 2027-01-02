@@ -28,14 +28,14 @@ func TestGhostshipRun_ConfigModeChunkFlagsPackIntoChunks(t *testing.T) {
 	run := func(t *testing.T, writer string, args ...string) (prefix, out string) {
 		t.Helper()
 		cfgPath := filepath.Join(t.TempDir(), "box.yaml")
-		require.NoError(t, os.WriteFile(cfgPath, []byte(fmt.Sprintf(`id: box
+		require.NoError(t, os.WriteFile(cfgPath, []byte(floored(fmt.Sprintf(`id: box
 writer_id: %s
 version: 1
 s3_config:
   bucket: %s
 watch_paths:
   - path: %s
-`, writer, e.bucket, abs)), 0o600))
+`, writer, e.bucket, abs))), 0o600))
 		var buf bytes.Buffer
 		c := NewGhostshipCmd()
 		c.SetArgs(append([]string{"run", "--config", cfgPath, "--once", "--ignore-budget", "--region", testRegion,

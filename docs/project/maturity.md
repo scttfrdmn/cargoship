@@ -64,7 +64,7 @@ it (and CI enforces those citations resolve) on the
 
 | Capability | Status | What that means |
 |-----------|--------|-----------------|
-| **Archive & manifest format** | **Alpha** until the [format freeze](#format-freeze) | Documented in the [format spec](/reference/format/). Manifest is `v2.3`; this release reads `v2.2`/`v2.1`/`v2.0` too. Until the freeze, a release may refuse data written by an older one. |
+| **Archive & manifest format** | **Alpha** until the [format freeze](#format-freeze) | Documented in the [format spec](/reference/format/). Manifest is `v2.3`. Until the freeze, a release may refuse data written by an older one: v0.58.0, the alpha reset, set a [format floor](/reference/format/#format-floor-since-v0-58-0) and reads only what v0.58.0 or a later release wrote. The signed binary of the release that wrote an older archive still restores it. |
 | **Core upload / verify / restore** | **Stable** | The canonical `cargoship upload`, `verify`, `download`, and `restore` paths are covered by integration + regression tests. On-disk format: see the format row. |
 | **Cost, budget & lifecycle** | **Stable** | Estimation, budgets/quotas, and lifecycle commands are established. |
 | **Pricing: contract pricing, GDEW, net enforcement** | **Beta** | New in v0.49.0: discounts, price overrides and the GDEW egress waiver under `cost_control.pricing`, with budgets enforced on net. `cost benchmark-compare` has applied the contract to storage and PUT requests since v0.51.0 ([#1449](https://github.com/scttfrdmn/cargoship/issues/1449)). The keys may change between minor releases. See [How CargoShip prices](/guides/cost/pricing). |
@@ -82,7 +82,10 @@ it (and CI enforces those citations resolve) on the
 - **Archive compatibility** — held from the [format freeze](#format-freeze) on;
   until then a release may refuse data written by an older one. This is the
   guarantee that matters most for archival software, and it's the one we will
-  hold most firmly.
+  hold most firmly. v0.58.0, the alpha reset, set a
+  [format floor](/reference/format/#format-floor-since-v0-58-0): it refuses the archives, local
+  state and config files that earlier releases wrote, which the release that
+  wrote them still restores.
 - **Versioning** — while pre-1.0, a minor release (`0.Y.0`) may change behaviour;
   each change is listed under "Behaviour changes" in the changelog and on the
   [upgrading page](/start/upgrading). A patch release (`0.Y.Z`) carries fixes, but

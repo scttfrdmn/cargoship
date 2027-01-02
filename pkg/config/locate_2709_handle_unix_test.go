@@ -14,10 +14,11 @@ import (
 )
 
 // Two config files the handle tests put at ./.cargoship.yaml: one the
-// working directory's config may be, and one others can write to.
+// working directory's config may be, and one others can write to, both for
+// this release (FloorLine, #3166).
 const (
-	checkedConfig   = "aws:\n  region: us-east-1\n"
-	writableConfig  = "aws:\n  region: eu-north-1\n"
+	checkedConfig   = "aws:\n  region: us-east-1\n" + FloorLine + "\n"
+	writableConfig  = "aws:\n  region: eu-north-1\n" + FloorLine + "\n"
 	cwdConfigSuffix = ".cargoship.yaml"
 )
 
@@ -189,7 +190,7 @@ func writeFIFOLater(p, text string, delay time.Duration) error {
 // aside and back. The handle is compared with the file the path reaches
 // now, and the candidate is skipped.
 func TestLoadConfigFile_TheHandleIsTheFileThePathReaches(t *testing.T) {
-	const victimConfig = "aws:\n  region: ap-south-1\n"
+	const victimConfig = "aws:\n  region: ap-south-1\n" + FloorLine + "\n"
 	// swapAround is the search of the working directory, with an open that
 	// renames what is at the path aside, puts a link to victim there, opens
 	// it with flag less O_NOFOLLOW, as on Windows, and puts back what was

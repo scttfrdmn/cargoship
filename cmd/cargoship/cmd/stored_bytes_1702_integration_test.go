@@ -157,7 +157,7 @@ func (e *uploadEmulator) stripChunkProofs(t *testing.T, prefix, id string) {
 	require.NotEmpty(t, m.Chunks, "the interrupted run stored a chunk")
 	for i := range m.Chunks {
 		c := &m.Chunks[i]
-		require.Positive(t, manifest.StoredChunkSize(c, m.Version), "chunk %s's entry proves its size to begin with", c.S3Key)
+		require.Positive(t, manifest.StoredChunkSize(c), "chunk %s's entry proves its size to begin with", c.S3Key)
 		c.Checksum, c.Frames = "", nil
 	}
 	data, err := m.ToJSONCompressed()

@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -150,158 +149,6 @@ func mintedReads2988(t *testing.T, bucket string) {
 	})
 }
 
-// legacyUploadID2988 is an upload ID as every release before v0.51.0 made
-// one, with 8 hex digits, dated before v0.44.0.
-const legacyUploadID2988 = "20261120-0a1b2c3d"
-
-// legacyRootedUpload2988 stores what a completed upload a release before
-// v0.44.0 stored for s3://b//x, with ID legacyUploadID2988, leaves when a
-// v0.44.0–v0.51.1 resume of it stored objects under x/uploads/<id>/: its
-// final manifest under /x/uploads/<id>/, and its objects under
-// x/uploads/<id>/; and with partial, a partial manifest of it there too, as
-// a resume saves one. Nothing else is stored under x/uploads/.
-func legacyRootedUpload2988(t *testing.T, e *uploadEmulator, partial bool) {
-	t.Helper()
-	legacyRootedUploadAt2988(t, e, partial, "/"+manifest.UploadKey("x", legacyUploadID2988, manifest.ManifestFileNameGZ), "/x")
-}
-
-// legacyRootedUploadAt2988 is legacyRootedUpload2988 with the final manifest
-// at key, recording the prefix recorded.
-func legacyRootedUploadAt2988(t *testing.T, e *uploadEmulator, partial bool, key, recorded string) {
-	t.Helper()
-	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2988 a\n", "b.txt": "cargoship-test 2988 b\n"})
-	_, err := e.upload(t, src, "x", "--direct-upload=true")
-	require.NoError(t, err)
-	id := e.newUploadID(t, "x")
-	m := e.manifestOf(t, "x", id)
-	e.copyUploadAs(t, "x", id, legacyUploadID2988)
-	e.removeManifest(t, "x", legacyUploadID2988)
-	e.deleteKeys(t, e.keys(t, "x/uploads/"+id)...)
-	m.UploadID = legacyUploadID2988
-	if partial {
-		body, err := m.ToJSONCompressed()
-		require.NoError(t, err)
-		e.put2141(t, manifest.UploadKey("x", legacyUploadID2988, manifest.PartialManifestFileNameGZ), body)
-	}
-	m.Prefix = recorded
-	body, err := m.ToJSONCompressed()
-	require.NoError(t, err)
-	e.put2141(t, key, body)
-	require.NotEmpty(t, e.keys(t, "x/uploads/"+legacyUploadID2988), "objects of it are under the prefix")
-}
-
-// TestDelete_AnUploadWhoseRootedManifestCantBeSeenRefuses pins #2988 review,
-// round 3. A completed upload a release before v0.44.0 stored for s3://b//x
-// has its final manifest under /x/uploads/<id>/, and a v0.44.0–v0.51.1
-// resume left objects of it under x/uploads/<id>/. To a role whose policy
-// covers only x/*, S3 refuses the read of that manifest, which is the
-// not-found it wraps (manifest.RootedReadRefusedError), and the listing of
-// /x/ too. Delete took the upload for one with no manifest, or an interrupted
-// one, warned that it couldn't list /x/uploads/<id>/, and deleted what was
-// under x/uploads/<id>/: a completed upload's data. Its dry run said "Will
-// delete upload with no manifest", which the budget gate's advice took for
-// an upload that didn't complete. It refuses, naming where the manifest may
-// be and the grants that read it.
-//
-// Round 4: on what says it may be there. No version under x/uploads/ says
-// so, as the upload is the dataset's only one; its ID does, as only a
-// release before v0.51.0 made one that ends in 8 hex digits, and only such a
-// release began an upload that stored anything under /x/uploads/<id>/.
-func TestDelete_AnUploadWhoseRootedManifestCantBeSeenRefuses(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		partial bool // a partial manifest of it under x/uploads/<id>/ too
-	}{
-		{name: "no manifest under the prefix"},
-		{name: "a partial manifest under the prefix", partial: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			e := newVersionedUploadEmulator(t)
-			legacyRootedUpload2988(t, e, tc.partial)
-			id := legacyUploadID2988
-			before, rooted := e.bucketState(t, "x"), e.keys(t, "/x/uploads/"+id)
-			var granted atomic.Bool // #2994: the grants the refusal names
-			denyReadsBy2988(t, func(path string) bool {
-				return !granted.Load() && (strings.Contains(path, "//x/") || strings.Contains(path, "/%2Fx/"))
-			}, func(prefix string) bool { return !granted.Load() && strings.HasPrefix(prefix, "/") })
-
-			for _, args := range [][]string{{"--dry-run"}, {"--yes"}} {
-				out, err := runOut(t, NewDeleteCmd(), append([]string{"s3://" + e.bucket + "/x/uploads/" + id, "--region",
-					testRegion}, args...)...)
-				t.Log(out)
-				require.Error(t, err, "%v: the delete of a completed upload went on:\n%s", args, out)
-				t.Log(err)
-				assert.Equal(t, ExitError, ExitCode(err), "%v", err)
-				// The plan's lines, which the refusal quotes since #2994.
-				assert.NotContains(t, out, "⚠️  Will delete upload with no manifest", "%v", args)
-				assert.NotContains(t, out, "⚠️  Will delete interrupted upload", "%v", args)
-				assert.NotContains(t, out, "Deletion complete!", "%v", args)
-				assert.Equal(t, before, e.bucketState(t, "x"), "%v: nothing was deleted", args)
-				assert.Equal(t, rooted, e.keys(t, "/x/uploads/"+id), "%v", args)
-				msg := err.Error()
-				assert.Contains(t, msg, "refusing to delete upload "+id+": no final manifest of it is under s3://"+e.bucket+
-					"/x, but one may be under s3://"+e.bucket+"//x/uploads/"+id+"/, where a release before v0.44.0 stored an "+
-					"upload to s3://"+e.bucket+"//x: S3 refused delete's read there (", "%v", args)
-				assert.Contains(t, msg, "and the listing there that would tell failed (", "%v", args)
-				assert.Contains(t, msg, "It may be there, as its ID, "+id+", may be one a release before v0.51.0 made "+
-					"(each since makes one that ends in 16 hex digits); if it is, the upload is complete, and a version "+
-					"built on it may be there too. Nothing was deleted. Run delete with a role that may read there: "+
-					"s3:GetObject on arn:aws:s3:::"+e.bucket+"//x/uploads/*, and s3:ListBucket on the prefix /x/uploads/"+
-					id+"/. Run it as a dry run first (--dry-run). If it says `Will delete upload: "+id+"`, it read the "+
-					"upload's final manifest there: the upload is complete", "%v", args)
-				assert.False(t, manifest.IsNotFound(err), "%v: it is no not-found: %v", args, err)
-			}
-
-			// #2994: with those grants, a delete reads the upload's final
-			// manifest there, and plans the delete of the completed upload,
-			// which nothing refuses. The dry run the refusal says to run
-			// first says so, as the refusal says it will, and deletes nothing.
-			granted.Store(true)
-			out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/x/uploads/"+id, "--region", testRegion, "--dry-run")
-			t.Log(out)
-			require.NoError(t, err, "with the read granted, the dry run plans the delete")
-			assert.Contains(t, out, "\n⚠️  Will delete upload: "+id+"\n")
-			assert.NotContains(t, out, "Will delete upload with no manifest")
-			assert.NotContains(t, out, "Will delete interrupted upload")
-			assert.Equal(t, before, e.bucketState(t, "x"), "the dry run deleted nothing")
-			assert.Equal(t, rooted, e.keys(t, "/x/uploads/"+id))
-		})
-	}
-}
-
-// TestDelete_ARootedManifestUnderTheSlashRootThatCantBeSeenRefuses pins the
-// case the #2988 review, round 3, left open. A sync before v0.44.0 to
-// s3://b//x/ stored the upload's final manifest under /x//uploads/<id>/. S3
-// refuses the read under /x/uploads/, which the read looks under first, so
-// it doesn't take the one under /x//uploads/ that S3 let it read
-// (manifest.RootedReadRefusedError); the listing of /x/uploads/<id>/ shows
-// none there, and the listing of /x//uploads/<id>/, which would show the
-// one there, fails. Its ID says it may be there, as the ID of every upload
-// such a release began does.
-func TestDelete_ARootedManifestUnderTheSlashRootThatCantBeSeenRefuses(t *testing.T) {
-	e := newVersionedUploadEmulator(t)
-	id := legacyUploadID2988
-	legacyRootedUploadAt2988(t, e, false, "/x//uploads/"+id+"/"+manifest.ManifestFileNameGZ, "/x/")
-	before := e.bucketState(t, "x")
-	denyReadsBy2988(t, func(path string) bool {
-		return strings.Contains(path, "//x/uploads/") || strings.Contains(path, "/%2Fx/uploads/")
-	}, func(prefix string) bool { return strings.HasPrefix(prefix, "/x//") })
-
-	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/x/uploads/"+id, "--region", testRegion, "--dry-run")
-	t.Log(out)
-	require.Error(t, err, "the delete of a completed upload went on:\n%s", out)
-	t.Log(err)
-	assert.NotContains(t, out, "⚠️  Will delete upload with no manifest")
-	assert.Equal(t, before, e.bucketState(t, "x"))
-	assert.Contains(t, err.Error(), "refusing to delete upload "+id+": no final manifest of it is under s3://"+e.bucket+
-		"/x, but one may be under s3://"+e.bucket+"//x//uploads/"+id+"/, where a sync before v0.44.0 stored one to s3://"+
-		e.bucket+"//x/: S3 refused delete's read of s3://"+e.bucket+"//x/uploads/"+id+"/, which it reads first, so it "+
-		"didn't take the one there (")
-	assert.Contains(t, err.Error(), "It may be there, as its ID, "+id+", may be one a release before v0.51.0 made")
-	assert.Contains(t, err.Error(), "s3:GetObject on arn:aws:s3:::"+e.bucket+"//x/uploads/* and arn:aws:s3:::"+e.bucket+
-		"//x//uploads/*, and s3:ListBucket on the prefix /x//uploads/"+id+"/")
-}
-
 // TestDelete_AModernUploadUnderARoleScopedToItsPrefixDeletesAsBefore pins
 // the #2988 review, round 4, 1. Round 3 refused the delete of every
 // interrupted upload, and every one with no manifest, by a role whose
@@ -345,7 +192,6 @@ func TestDelete_AModernUploadUnderARoleScopedToItsPrefixDeletesAsBefore(t *testi
 				_, err := e.upload(t, src, "x", "--direct-upload=true")
 				require.NoError(t, err)
 				id := e.newUploadID(t, "x")
-				require.False(t, manifest.MayPredateV051UploadID(id), id)
 				final := manifest.UploadKey("x", id, manifest.ManifestFileNameGZ)
 				body := e.objectBody(t, final)
 				e.removeManifest(t, "x", id)
@@ -363,11 +209,7 @@ func TestDelete_AModernUploadUnderARoleScopedToItsPrefixDeletesAsBefore(t *testi
 				if !r.wantNote {
 					assert.NotContains(t, out, "Rooted roots:", "the listing there shows nothing of it")
 				} else {
-					assert.Contains(t, out, "   Rooted roots:     s3://"+e.bucket+"//x/uploads/"+id+"/, where a release "+
-						"before v0.52.0 stored an upload to s3://"+e.bucket+"//x")
-					assert.Contains(t, out, "its ID has the shape each release since v0.51.0 makes (16 hex digits after its "+
-						"date), and none stores anything of an upload there; nor does a manifest under s3://"+e.bucket+"/x "+
-						"record the prefix \"/x\" or a format a release before v0.51.0 wrote")
+					assertRootedNote2988(t, out, e.bucket, id, tc.partial)
 				}
 
 				out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
@@ -375,8 +217,43 @@ func TestDelete_AModernUploadUnderARoleScopedToItsPrefixDeletesAsBefore(t *testi
 				require.NoError(t, err, out)
 				assert.Contains(t, out, "Deletion complete!")
 				assert.Empty(t, e.keys(t, "x/uploads/"+id))
+				if r.wantNote {
+					assertRootedNote2988(t, out, e.bucket, id, tc.partial)
+					if !tc.partial {
+						result := out[strings.Index(out, "Deletion complete!"):]
+						assert.Contains(t, result, "   Rooted roots:     s3://"+e.bucket+"//x/uploads/"+id+"/ isn't listed, as "+
+							"S3 refused it; so any objects a release before v0.52.0 stored of the upload there weren't looked "+
+							"at, and weren't deleted", "beside the result")
+					}
+				}
 			})
 		}
+	}
+}
+
+// assertRootedNote2988 checks the note a delete of upload id, in bucket,
+// with its rooted listing refused, printed in out: where it couldn't look,
+// and, #3166 review round 2, only what was checked. With MayPredateV051UploadID
+// gone, it said "Nothing of upload X is there", for the ID's shape, which
+// nothing checked any more. partial is an interrupted upload's, whose note is
+// of the read of a final manifest there.
+func assertRootedNote2988(t *testing.T, out, bucket, id string, partial bool) {
+	t.Helper()
+	at := "   Rooted roots:     s3://" + bucket + "//x/uploads/" + id + "/, where a release before v0.52.0 stored an upload " +
+		"to s3://" + bucket + "//x"
+	assert.Contains(t, out, at)
+	if partial {
+		assert.Contains(t, out, at+": S3 refused delete's read of a final manifest of upload "+id+" there, and the "+
+			"listing there (")
+		assert.Contains(t, out, "). So whether a final manifest of it is there isn't known, and nothing there was deleted")
+	} else {
+		assert.Contains(t, out, at+", isn't listed: S3 refused it (")
+		assert.Contains(t, out, "). So any objects a release before v0.52.0 stored of upload "+id+" there weren't "+
+			"looked at, and weren't deleted")
+	}
+	for _, claim := range []string{"Nothing of upload", "None is there", "nothing of the upload is there", "has the shape",
+		"given by hand", "none stores anything"} {
+		assert.NotContains(t, out, claim, "the note says only what was checked")
 	}
 }
 

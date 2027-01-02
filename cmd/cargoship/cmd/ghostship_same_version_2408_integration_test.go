@@ -3,7 +3,6 @@
 package cmd
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"os"
 	"path/filepath"
@@ -18,11 +17,12 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 )
 
-// saveBaselineAsAnotherProcess saves raw, signed bound, as writerID's
-// baseline, as another agent for the writer (one the lock didn't stop)
-// would.
+// saveBaselineAsAnotherProcess saves raw, with its format floor (#3166), as
+// publish uploads it, signed bound, as writerID's baseline, as another agent
+// for the writer (one the lock didn't stop) would.
 func (f *fleetPull) saveBaselineAsAnotherProcess(t *testing.T, writerID string, version int, raw []byte) {
 	t.Helper()
+	raw = []byte(floored(string(raw)))
 	privPEM, err := os.ReadFile(f.priv)
 	require.NoError(t, err)
 	priv, err := fleet.LoadConfigPrivateKey(privPEM)
@@ -69,7 +69,7 @@ func TestGhostshipRun_ASameVersionConfigDoesntReplaceTheSavedOne(t *testing.T) {
 	t.Run("after a refused reloaded baseline", func(t *testing.T) {
 		path := unparseableConfigHome(t, "")
 		f := newFleetPull(t)
-		require.NoError(t, os.WriteFile(path, []byte(oldSetupFile(oldSetupClasses...)), 0o600))
+		require.NoError(t, os.WriteFile(path, []byte(floored(oldSetupFile(oldSetupClasses...))), 0o600))
 		src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2408\n"})
 		f.publish(t, "w1", "w1", f.config("w1", 1, "", src))
 
@@ -111,7 +111,7 @@ func TestGhostshipRun_ASameVersionConfigDoesntReplaceTheSavedOne(t *testing.T) {
 		}
 		stop()
 
-		assert.True(t, bytes.Equal(v3, f.savedConfig(t, "w1")), "the saved version 3 is kept")
+		assert.Equal(t, floored(string(v3)), string(f.savedConfig(t, "w1")), "the saved version 3 is kept")
 		hb := f.rawStatus(t, "w1")
 		assert.EqualValues(t, 1, hb["config_version"], "the agent keeps running version 1")
 		assert.Contains(t, hb["config_error"], "refusing config version 3", "the heartbeat says why")
@@ -153,7 +153,7 @@ func TestGhostshipRun_ASameVersionConfigDoesntReplaceTheSavedOne(t *testing.T) {
 		assert.Contains(t, logs, "the saved one is another config of version 3", "and what the agent does next")
 		assert.Contains(t, logs, "publish the change with a version above 3")
 		assert.Contains(t, logs, "already adopted a different config at version 3", "the pull is refused against the saved one")
-		assert.True(t, bytes.Equal(v3, f.savedConfig(t, "w1")), "the saved version 3 is kept")
+		assert.Equal(t, floored(string(v3)), string(f.savedConfig(t, "w1")), "the saved version 3 is kept")
 		hb := f.rawStatus(t, "w1")
 		assert.Contains(t, hb["config_error"], "already adopted a different config at version 3")
 	})
@@ -202,7 +202,7 @@ func TestGhostshipRun_ASameVersionConfigDoesntReplaceTheSavedOne(t *testing.T) {
 		b, err := store.Load(fleet.ControlLocation(f.e.bucket, fleet.ControlPrefix(f.base, "w1")), "w1", f.publicKey(t))
 		require.NoError(t, err)
 		assert.True(t, b.Bound(), "the saved baseline stays bound")
-		assert.Equal(t, v3, string(b.Config))
+		assert.Equal(t, floored(v3), string(b.Config))
 	})
 }
 
@@ -297,7 +297,7 @@ func TestGhostshipRun_APinSaveAnotherProcessTookReloads(t *testing.T) {
 			b, err := store.Load(fleet.ControlLocation(f.e.bucket, fleet.ControlPrefix(f.base, "w1")), "w1", f.publicKey(t))
 			require.NoError(t, err)
 			assert.Equal(t, version, b.Version, "the other process's baseline is kept")
-			assert.Equal(t, raw, string(b.Config))
+			assert.Equal(t, floored(raw), string(b.Config))
 			assert.True(t, b.Bound(), "and stays bound")
 		})
 	}

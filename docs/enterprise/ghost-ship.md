@@ -53,6 +53,7 @@ write-only and delete-free.
 ```yaml
 # box.yaml — a ghostship sync config. Sign it and upload to <base>/fleet/<id>/; the
 # agent pulls + verifies it. See the fleet tutorial for the full flow.
+format_floor: v0.58   # every config for v0.58.0 and later carries this line
 id: lab-nas-1
 writer_id: lab-nas-1          # this box writes under writers/lab-nas-1/ (bucket root)
 version: 1                    # bump on every change; reported in the heartbeat
@@ -303,6 +304,7 @@ So:
   reloads that baseline first.
 
 ```yaml
+format_floor: v0.58
 watch_paths:
   - path: /volume1/latest          # a link to the current run's directory
     follow_root_symlink: true
@@ -432,6 +434,7 @@ exclusion. Patterns like `erebus-work/**/*.log` are tracked in
 [#710](https://github.com/scttfrdmn/cargoship/issues/710).
 
 ```yaml
+format_floor: v0.58
 watch_paths:
   - path: /volume1/homes/alice
     exclude_patterns:
@@ -1463,6 +1466,7 @@ implement them (see the [`watch_paths` reference](#watch-paths-reference)).
 Fleet data is encrypted under a customer-managed KMS key only when the config names one:
 
 ```yaml
+format_floor: v0.58
 encrypt_manifest: true      # optional; needs kms_key_id
 s3_config:
   bucket: backups
@@ -1642,6 +1646,7 @@ show which key an alias names: list the key ARN the baseline's alias named, unle
 the new key.
 
 ```yaml
+format_floor: v0.58
 version: 8                  # bumped, as on every change
 encrypt_manifest: true
 trust_manifest_keys:        # the fleet's key before this config

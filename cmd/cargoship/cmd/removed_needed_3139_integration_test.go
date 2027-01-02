@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1009,119 +1008,6 @@ func TestDelete_AnInterruptedUploadWhosePartialIsGoneOnceItChecks(t *testing.T) 
 				"went past:\n%s", out)
 		})
 	}
-}
-
-// listings3139 answers each listing as S3 does to a role whose policy covers
-// only under/*, and what grant adds, and records the prefix of each it
-// refuses.
-type listings3139 struct {
-	under    string
-	mu       sync.Mutex
-	prefixes []string // s3:ListBucket on each, and under it
-	mpus     bool     // s3:ListBucketMultipartUploads on the bucket
-	refused  []string
-}
-
-// refuses reports whether r is a listing the role may not make, and records
-// its prefix when it is.
-func (l *listings3139) refuses(r *http.Request) bool {
-	q := r.URL.Query()
-	objects, mpus := q.Has("list-type"), r.Method == http.MethodGet && q.Has("uploads")
-	if !objects && !mpus {
-		return false
-	}
-	p := q.Get("prefix")
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	granted := slices.ContainsFunc(l.prefixes, func(g string) bool { return strings.HasPrefix(p, g) })
-	if strings.HasPrefix(p, l.under) || mpus && l.mpus || objects && granted {
-		return false
-	}
-	l.refused = append(l.refused, p)
-	return true
-}
-
-// grant adds s3:ListBucketMultipartUploads on the bucket, when mpus, and
-// s3:ListBucket on each of prefixes, and forgets what it refused.
-func (l *listings3139) grant(mpus bool, prefixes []string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.mpus, l.prefixes, l.refused = mpus, prefixes, nil
-}
-
-// refusedAt returns the prefix of each listing it refused.
-func (l *listings3139) refusedAt() []string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Clone(l.refused)
-}
-
-// TestDelete_WhatItSaysToAllowLetsTheDeleteItSaysToRunList pins #3147 review
-// round 8. S3 refuses a listing of the rooted roots of an interrupted upload
-// whose partial manifest is gone to a role whose policy covers only the
-// prefix, and the upload's ID may be one a release before v0.51.0 made, so
-// delete stops there, and the check names what to allow first. It named the
-// rooted roots only, but under a prefix path.Join changes, delete lists the
-// root the prefix cleans to as well (notStoredRoots), so a role granted what
-// it named was still told "can't be told". Granted exactly what it names,
-// the delete it says to run gets past every listing.
-//
-// p, of such an ID, saves its partial manifest at the delete of v1's first
-// DeleteObjects; at the first read of it after, all of p is deleted.
-func TestDelete_WhatItSaysToAllowLetsTheDeleteItSaysToRunList(t *testing.T) {
-	e := newUploadEmulator(t)
-	const prefix, p = "f4-3139//old", "f4-3139-old-upload"
-	require.True(t, manifest.MayPredateV051UploadID(p))
-	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3139 a\n"})
-	require.NoError(t, e.sync(t, src, prefix))
-	vs := deletionTestVersions(t, e, prefix)
-	require.Len(t, vs, 1)
-	b, err := manifest.NewBuilder(p, "/src", e.bucket, prefix, testRegion)
-	require.NoError(t, err)
-	body, err := b.Finalize().ToJSONCompressed()
-	require.NoError(t, err)
-	partialKey := manifest.UploadKey(prefix, p, manifest.PartialManifestFileNameGZ)
-
-	var published, gone atomic.Bool
-	ls := &listings3139{under: prefix + "/"}
-	frontEmulator(t, func(w http.ResponseWriter, r *http.Request, forward http.Handler) {
-		switch {
-		case ls.refuses(r):
-			answerS3Error3139(w, http.StatusForbidden, "AccessDenied")
-			return
-		case isDeleteObjects(r) && !published.Swap(true):
-			_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
-				Key: aws.String(partialKey), Body: bytes.NewReader(body)})
-			assert.NoError(t, err)
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/"+partialKey) && published.Load() &&
-			!gone.Swap(true):
-			deleteUnder(e, t, prefix+"/uploads/"+p+"/")
-		}
-		forward.ServeHTTP(w, r)
-	})
-	out, err := runOut(t, NewDeleteCmd(), uploadURL(e.bucket, prefix, vs[0].UploadID), "--yes", "--region", testRegion)
-	require.True(t, gone.Load(), "p's partial manifest is gone by its read after the deletes:\n%s", out)
-	require.Error(t, err, out)
-	msg := err.Error()
-	assert.True(t, slices.ContainsFunc(ls.refusedAt(), func(at string) bool { return strings.HasPrefix(at, "/") }),
-		"S3 refused a listing of p's rooted roots: %v", ls.refusedAt())
-	assert.Contains(t, msg, p+" ("+uploadURL(e.bucket, prefix, p)+"), an interrupted upload: its partial manifest "+
-		"is gone, and no final manifest is stored")
-	grants := regexp.MustCompile("`cargoship delete` of it can't tell either, so first allow it " +
-		`s3:ListBucketMultipartUploads on the bucket (\S+), and s3:ListBucket on each of the prefixes (.+?), which ` +
-		"it lists").FindStringSubmatch(msg)
-	require.Len(t, grants, 3, msg)
-	require.Equal(t, e.bucket, grants[1])
-	assert.Contains(t, msg, "`cargoship delete` of its URL removes what is left of it")
-
-	// Granted exactly what it names, the delete it says to run lists every
-	// root it lists, and finds nothing of p.
-	ls.grant(true, strings.Split(grants[2], ", "))
-	out, err = runOut(t, NewDeleteCmd(), uploadURL(e.bucket, prefix, p), "--yes", "--region", testRegion)
-	assert.Empty(t, ls.refusedAt(), "every listing of the delete is one the grants named:\n%s", out)
-	require.Error(t, err, "nothing of p is stored:\n%s", out)
-	assert.Contains(t, err.Error(), "nothing else is stored under its uploads/"+p+"/; check the upload ID and the prefix")
-	assert.NotContains(t, err.Error(), "can't be told")
 }
 
 // TestDelete_ADependentItWasAllowedToStrandIsntNamedOnceItChanges pins #3147

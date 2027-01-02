@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -77,28 +77,23 @@ func TestTagDataObject_NeverTagsACompactedRootFile(t *testing.T) {
 	assert.NotContains(t, err.Error(), "shaped like an upload's chunk")
 }
 
-// TestBudgetReconcile_CountsACompactedVersionAsV054Did pins #2689 review
-// round 4, item 2. Reconcile reads each listed manifest on its own, and
-// lists none of the cleaned prefix's trees for it (markCompactedAncestors
-// runs on the readers' loads alone), so a compacted version's entries of the
-// uploads a prune before v0.52.0 merged into it resolve under the prefix as
-// typed, as v0.54.0 resolved them. The version is refused, as v0.54.0
-// refused it: none of its data counted, its entry left unmeasured, with the
-// warning that the key is in neither of its roots, not that it is shaped
-// like an upload's own object, as OwnObjectInCleanedPrefix reports such a
-// file for the readers. Each of v0.51.1's two prunes: the one that kept two
-// versions, whose head, built on the compacted one, is counted, and the one
-// that kept the head alone, which it compacted.
+// TestBudgetReconcile_CountsACompactedVersionAsV054Did pinned #2689 review
+// round 4, item 2, against v0.51.1's two prunes of a direct dataset stored
+// at archives//dataset: the one that kept two versions, the compacted one
+// and the head built on it, and the one that kept the head alone, which it
+// compacted. Every manifest of those fixtures was written by a release
+// before the format floor (#3166): reconcile reads each listed manifest on
+// its own, and each is refused, with the one message, so it counts none of
+// that upload's data and leaves its entry unmeasured, as it does for any
+// manifest it can't read.
 func TestBudgetReconcile_CountsACompactedVersionAsV054Did(t *testing.T) {
 	const fixtures = "../../../tests/e2e/testdata/archives/v0.51.1/"
 	for _, tc := range []struct {
 		set    string
-		merged int // the upload whose merged entry the warning names
-		counts map[int]map[string]cost.ListedClass
+		listed []int // the uploads whose manifests the fixture stores, by their index in upload_ids
 	}{
-		{set: "cleaned-direct-compacted", counts: map[int]map[string]cost.ListedClass{2: {"STANDARD": {Bytes: 47, Objects: 1,
-			Oldest: cleanedAt, Newest: cleanedAt}}}},
-		{set: "cleaned-direct-compacted-head"},
+		{set: "cleaned-direct-compacted", listed: []int{1, 2}},
+		{set: "cleaned-direct-compacted-head", listed: []int{2}},
 	} {
 		t.Run(tc.set, func(t *testing.T) {
 			dir := filepath.Join(fixtures, tc.set)
@@ -130,30 +125,25 @@ func TestBudgetReconcile_CountsACompactedVersionAsV054Did(t *testing.T) {
 					return nil
 				}))
 			}
-			ids := fx.UploadIDs
-			compacted := ids[1]
-			if tc.counts == nil {
-				compacted = ids[2]
-			}
 
 			var warned bytes.Buffer
 			got, missing, err := listReconcileLocation(context.Background(), f, "b", fx.Prefix, &warned)
 			require.NoError(t, err)
 			require.False(t, missing)
-			assert.Equal(t, `warning: the manifest "s3://b/archives//dataset/uploads/`+compacted+`/manifest.json.gz" records a `+
-				`file at "archives//dataset/archives/dataset/uploads/`+ids[tc.merged]+`/files/data.bin", which is in neither of `+
-				`the upload's roots, "archives//dataset/uploads/`+compacted+`/" and "archives/dataset/uploads/`+compacted+`/", so `+
-				`reconcile counts none of upload "`+compacted+`"'s data, and leaves any entry of it unmeasured (manifest_only): a `+
-				`direct upload before v0.52.0 may have stored files of it under "archives/dataset", and a count without them would `+
-				`book them as deleted`+"\n", warned.String())
-			// Other is its .pre-compact.bak, the prune's backup.
-			want := map[string]cost.ListedUpload{compacted: {Manifest: true, Other: 1, Newest: cleanedAt, Unmeasured: `a direct upload ` +
-				`before v0.52.0 may have stored files of it under "archives/dataset", which reconcile can't count (a warning says ` +
-				`why), so it counts none of its data: a count without them would book them as deleted`}}
-			for i, data := range tc.counts {
-				want[ids[i]] = cost.ListedUpload{Manifest: true, Newest: cleanedAt, Data: data}
+			got = withoutSmall(t, got)
+			require.Len(t, got, len(tc.listed), "%v", got)
+			for _, i := range tc.listed {
+				id := fx.UploadIDs[i]
+				assert.Contains(t, warned.String(), `warning: the manifest "s3://b/archives//dataset/uploads/`+id+
+					`/manifest.json.gz" can't be read: `+floor.ManifestRefusal("manifest").Error()+`, so reconcile counts none of upload "`+id+
+					`"'s data, and leaves any entry of it unmeasured (manifest_only)`)
+				u, ok := got[id]
+				require.True(t, ok, "upload %s is listed", id)
+				assert.True(t, u.Manifest, id)
+				assert.Empty(t, u.Data, "%s: none of its data is counted", id)
+				assert.NotEmpty(t, u.Unmeasured, "%s: its entry is left unmeasured", id)
 			}
-			assert.Equal(t, want, withoutSmall(t, got))
+			assert.Equal(t, len(tc.listed), bytes.Count(warned.Bytes(), []byte(floor.Message)), "one refusal for each manifest")
 		})
 	}
 }

@@ -43,7 +43,7 @@ func TestMagikaConfig_ReadsBooleansAsTheOtherKeys(t *testing.T) {
 			t.Setenv("XDG_CONFIG_HOME", "")
 			t.Chdir(t.TempDir())
 			p := filepath.Join(home, ".cargoship.yaml")
-			require.NoError(t, os.WriteFile(p, []byte(tc.yaml), 0o600))
+			require.NoError(t, os.WriteFile(p, []byte(floored(tc.yaml)), 0o600))
 			viper.Reset()
 			t.Cleanup(viper.Reset)
 

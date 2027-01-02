@@ -650,8 +650,8 @@ it, the error says which case you're in:
   v0.43.0 this case was reported as `NoSuchKey`
   ([#912](https://github.com/scttfrdmn/cargoship/issues/912),
   [#919](https://github.com/scttfrdmn/cargoship/issues/919)).
-- **"this archive needs a newer cargoship: manifest format version 3.x is newer
-  than this cargoship reads".** The manifest has a newer major format version.
+- **`this archive needs a newer cargoship: manifest format version "3.x" is newer
+  than this cargoship reads`.** The manifest has a newer major format version.
   Install a newer CargoShip. Before v0.51.0 this message began
   `manifest format version …`
   ([#1582](https://github.com/scttfrdmn/cargoship/issues/1582)). Since v0.52.0

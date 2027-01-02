@@ -18,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 )
 
@@ -27,9 +28,16 @@ const (
 	// 2.2 added dataset versioning (Manifest.DatasetID, VersionOrdinal; #521).
 	// 2.1 added the optional random-access frame index (ChunkEntry.Frames,
 	// FileEntry.ArchiveOffset, Manifest.FormatFeatures; #436). The schema is
-	// additive: the reader is version-tolerant and still parses older
-	// (2.0–2.2) manifests, ignoring fields it does not recognize.
+	// additive, but a manifest a release before v0.58.0 wrote, of whatever
+	// version, lacks FormatFeatureFloor and is refused (#3166).
 	ManifestVersion = "2.3"
+
+	// FormatFeatureFloor is the format floor's marker (#3166): every manifest
+	// this release writes lists it in Manifest.RequiredFeatures, and a reader
+	// refuses one that doesn't, as a release before v0.58.0 wrote it
+	// (floor.ManifestRefusal). A release from v0.51.0 to v0.57.x refuses a manifest
+	// that lists it, as a feature it doesn't know.
+	FormatFeatureFloor = floor.Feature
 
 	// ChecksumAlgorithmSHA256 is the hash algorithm recorded in
 	// Manifest.ChecksumAlgorithm for chunk (and per-file) checksums. It matches
@@ -69,16 +77,17 @@ const (
 )
 
 // canRecomputeChecksum reports whether algo names a hash this build can
-// actually recompute to verify content: sha256, or "" which legacy manifests
-// (pre-#271) used to mean sha256 by default. Any other value is a hash we do not
-// implement — a future format we cannot yet read, or a tampered manifest.
+// actually recompute to verify content: sha256, which every manifest this
+// build reads records (the format floor, #3166). Any other value, "" included,
+// is a hash we do not implement — a future format we cannot yet read, or a
+// tampered manifest.
 //
 // Callers on the restore/verify paths use this to fail CLOSED (CSH-SEC-005): a
 // recorded checksum we cannot recompute is treated as unverifiable, never as a
 // silent pass, so a manifest declaring an unknown algorithm can no longer switch
 // off integrity checking while still presenting legitimate-looking checksums.
 func canRecomputeChecksum(algo string) bool {
-	return algo == "" || algo == ChecksumAlgorithmSHA256
+	return algo == ChecksumAlgorithmSHA256
 }
 
 // Builder helps construct a manifest incrementally during upload
@@ -142,6 +151,7 @@ func NewBuilder(uploadID, sourcePath, bucket, prefix, region string) (*Builder, 
 			Prefix:            prefix,
 			Region:            region,
 			ChecksumAlgorithm: ChecksumAlgorithmSHA256,
+			SyncType:          SyncTypeFull, // SetSyncInfo records an incremental one
 			Files:             make([]FileEntry, 0),
 			Chunks:            make([]ChunkEntry, 0),
 			Shards:            make([]ShardEntry, 0),
@@ -185,7 +195,6 @@ func NewBuilderFromExisting(existing *Manifest) (*Builder, error) {
 		Shards:            append([]ShardEntry(nil), existing.Shards...),
 		VersionInfo:       existing.VersionInfo,
 		GitMetadata:       existing.GitMetadata,
-		DVCCompatibility:  existing.DVCCompatibility,
 		DVCPipeline:       existing.DVCPipeline,
 		// #913: these were dropped, so a resumed upload lost its encryption
 		// settings (and wrote a plaintext manifest for an --encrypt-manifest
@@ -226,8 +235,8 @@ func NewBuilderFromExisting(existing *Manifest) (*Builder, error) {
 	}
 	b.reindexFiles()
 	// #1447: the interrupted run's compressed chunks count at the level its
-	// manifest records, which a writer before v0.51.0 left a placeholder.
-	if existing.CompressionLevel > 0 && !existing.PlaceholderCompression() {
+	// manifest records.
+	if existing.CompressionLevel > 0 {
 		n := 0
 		for _, c := range cloned.Chunks {
 			if strings.HasSuffix(c.S3Key, ".tar.zst") {
@@ -683,34 +692,6 @@ func (m *Manifest) recordAchievedCompression(levels map[int]int) {
 	if len(levels) > 0 {
 		m.CompressionLevel = mostCommonLevel(levels)
 	}
-}
-
-// PlaceholderCompression reports whether m's compression_level and
-// compression_ratio are the placeholders every writer before v0.51.0 recorded,
-// 3 and 1.0, rather than what the upload achieved (#1447). A reader treats
-// them as unknown; AchievedCompressionRatio gives the ratio from the chunks.
-func (m *Manifest) PlaceholderCompression() bool {
-	return m.CompressionLevel == 3 && m.CompressionRatio == 1.0
-}
-
-// AchievedCompressionRatio returns m's stored bytes over its files' bytes: the
-// compression_ratio it records, or, for a manifest with the placeholders of a
-// writer before v0.51.0 (PlaceholderCompression), the ratio its chunks' sizes
-// give (#1447). ok is false when m records placeholders and has no chunk sizes
-// to compute it from.
-func (m *Manifest) AchievedCompressionRatio() (ratio float64, ok bool) {
-	if !m.PlaceholderCompression() {
-		return m.CompressionRatio, true
-	}
-	var stored, original int64
-	for _, c := range m.Chunks {
-		stored += c.CompressedSize
-		original += c.UncompressedSize
-	}
-	if original <= 0 {
-		return 0, false
-	}
-	return float64(stored) / float64(original), true
 }
 
 // SetShardCount sets the number of shards (thread-safe)
@@ -1273,8 +1254,7 @@ func (b *Builder) Build() *Manifest {
 // format_features and required_features (see featuresInUse), so every writer
 // records them, whichever path built or rewrote the manifest. m is not changed.
 func (m *Manifest) ToJSON() ([]byte, error) {
-	out := *m
-	out.FormatFeatures, out.RequiredFeatures = m.featuresInUse()
+	out := m.written()
 	if out.Files == nil {
 		out.Files = []FileEntry{}
 	}
@@ -1285,6 +1265,29 @@ func (m *Manifest) ToJSON() ([]byte, error) {
 		out.Shards = []ShardEntry{}
 	}
 	return json.MarshalIndent(&out, "", "  ")
+}
+
+// ToCompactJSON is ToJSON without the indent, for a store of the manifest
+// that keeps it on disk, as the manifest cache does: it records the format
+// features, as ToJSON does, so FromJSON reads it back, the format floor
+// with them (#3166).
+func (m *Manifest) ToCompactJSON() ([]byte, error) {
+	out := m.written()
+	return json.Marshal(&out)
+}
+
+// written is m as this build writes it: with the format features it uses,
+// the format floor's marker among them, and the format version
+// ManifestVersion, which the marker comes with (#3166), unless m records a
+// later one. A version before it, or none, would be refused beside the
+// marker (checkCurrentVersion).
+func (m *Manifest) written() Manifest {
+	out := *m
+	out.FormatFeatures, out.RequiredFeatures = m.featuresInUse()
+	if checkMajorVersion(out.Version) == nil && checkCurrentVersion(out.Version) != nil {
+		out.Version = ManifestVersion
+	}
+	return out
 }
 
 // ToJSONCompressed serializes the manifest to gzip-compressed JSON
@@ -1340,10 +1343,7 @@ func FromJSON(data []byte) (*Manifest, error) {
 		}
 		return nil, fmt.Errorf("failed to unmarshal JSON: %w", err)
 	}
-	if err := checkMajorVersion(m.Version); err != nil {
-		return nil, err
-	}
-	if err := checkRequiredFeatures(m.RequiredFeatures); err != nil {
+	if err := checkFormat(m.Version, m.RequiredFeatures); err != nil {
 		return nil, err
 	}
 	// CSH-SEC-003: reject a manifest whose entry counts exceed finite safety
@@ -1401,11 +1401,13 @@ type formatHeader struct {
 	RequiredFeatures json.RawMessage `json:"required_features"`
 }
 
-// checkFormatHeader returns the ErrNeedsNewerCargoship refusal of a manifest
-// that doesn't decode as this build's format, when its header shows that a
-// newer cargoship wrote it: a newer major version, written as a string or a
-// number, or a required feature this build doesn't know. It returns nil when
-// the header shows no such thing, or can't be read: the manifest is damaged.
+// checkFormatHeader returns the refusal of a manifest that doesn't decode as
+// this build's format, when its header shows why: the ErrNeedsNewerCargoship
+// one when a newer cargoship wrote it, a newer major version, written as a
+// string or a number, or a required feature this build doesn't know; and the
+// format floor's (floor.ErrBelow, #3166) when it lacks FormatFeatureFloor, as
+// a release before v0.58.0 wrote it. It returns nil when the header shows no
+// such thing, or can't be read: the manifest is damaged.
 func checkFormatHeader(data []byte) error {
 	var h formatHeader
 	if json.Unmarshal(data, &h) != nil {
@@ -1420,19 +1422,86 @@ func checkFormatHeader(data []byte) error {
 		return err
 	}
 	var features []string
-	if len(h.RequiredFeatures) == 0 || json.Unmarshal(h.RequiredFeatures, &features) != nil {
+	if len(h.RequiredFeatures) > 0 && json.Unmarshal(h.RequiredFeatures, &features) != nil {
 		return nil
 	}
-	return checkRequiredFeatures(features)
+	if err := checkRequiredFeatures(features); err != nil {
+		return err
+	}
+	return checkFloor(features)
+}
+
+// checkFormat refuses a manifest this build doesn't read, by its format
+// version and its required_features, before anything else of it is trusted.
+// In order: a newer major version, or a required feature this build
+// doesn't know (ErrNeedsNewerCargoship, #921, #1504), then no
+// FormatFeatureFloor, as a release before v0.58.0 wrote it, and then a
+// version before the current one beside it (checkCurrentVersion, #3166).
+func checkFormat(version string, features []string) error {
+	if err := checkMajorVersion(version); err != nil {
+		return err
+	}
+	if err := checkRequiredFeatures(features); err != nil {
+		return err
+	}
+	if err := checkFloor(features); err != nil {
+		return err
+	}
+	return checkCurrentVersion(version)
+}
+
+// checkFloor returns the format floor's refusal (floor.ErrBelow, #3166) of
+// a manifest whose required_features, features, lack FormatFeatureFloor: a
+// release before v0.58.0 wrote it, and this build reads nothing such a
+// release wrote. The signed binary of that release still does: the
+// refusal's way on, a manifest's (floor.ManifestRefusal, #3166 review
+// round 6).
+func checkFloor(features []string) error {
+	if slices.Contains(features, FormatFeatureFloor) {
+		return nil
+	}
+	return floor.ManifestRefusal("manifest")
+}
+
+// checkCurrentVersion accepts, beside the format floor's marker, only the
+// current format (#3166): ManifestVersion, or a later minor version of its
+// major, which only adds what a reader may ignore, as before. Any other,
+// none included, is damaged: every release that writes the marker writes
+// ManifestVersion or later, so no reader is left that reads an older one.
+func checkCurrentVersion(v string) error {
+	if v == ManifestVersion {
+		return nil
+	}
+	major, minor, ok := strings.Cut(v, ".")
+	maj, merr := strconv.Atoi(major)
+	mnr, nerr := strconv.Atoi(minor)
+	if ok && merr == nil && nerr == nil && maj == supportedMajorVersion && mnr > currentMinorVersion {
+		return nil
+	}
+	return fmt.Errorf("manifest records format version %s beside the format floor's marker %q, which only format %s "+
+		"and later carry: it is damaged", shownVersion(v), FormatFeatureFloor, ManifestVersion)
+}
+
+// shownVersion is v, a format version a manifest records, as an error shows
+// it: cut to maxFeatureNameBytes and quoted, as nothing authenticates it
+// (#3166 review round 15: a later release's refusal showed it as it is, so
+// a terminal acted on it).
+func shownVersion(v string) string {
+	if len(v) > maxFeatureNameBytes {
+		v = v[:maxFeatureNameBytes] + "…"
+	}
+	return strconv.Quote(v)
 }
 
 // ErrNeedsNewerCargoship is returned, wrapped, for a manifest that requires a
 // format feature this build doesn't know (#1504), or that is a newer major
-// format version than it reads (#921, #1582).
+// format version than it reads (#921, #1582). #3166 review round 10, rule G:
+// the refusal is a later release's, floor.ErrNewer, as well (floor.Later).
 var ErrNeedsNewerCargoship = errors.New("this archive needs a newer cargoship")
 
 // knownFeature reports whether this build reads manifests that use the format
-// feature name: the must-understand ones, and the ones a reader may ignore.
+// feature name: the must-understand ones, FormatFeatureFloor included, and the
+// ones a reader may ignore.
 func knownFeature(name string) bool {
 	return mustUnderstand(name) || name == FormatFeatureVersioning || name == FormatFeatureWriters
 }
@@ -1442,7 +1511,7 @@ func knownFeature(name string) bool {
 // Manifest.RequiredFeatures (#1504). The others only add information.
 func mustUnderstand(name string) bool {
 	switch name {
-	case FormatFeatureFrames, FormatFeatureDirect, FormatFeatureEncryptedManifest:
+	case FormatFeatureFrames, FormatFeatureDirect, FormatFeatureEncryptedManifest, FormatFeatureFloor:
 		return true
 	}
 	return false
@@ -1483,15 +1552,19 @@ func checkRequiredFeatures(names []string) error {
 		}
 		quoted = append(quoted, strconv.Quote(name))
 	}
-	return fmt.Errorf("%w: its manifest requires the format feature(s) %s, which this version doesn't understand; upgrade cargoship to read it",
-		ErrNeedsNewerCargoship, strings.Join(quoted, ", "))
+	// #3166 review round 9: the way on through floor.WithWay, so a list of
+	// such refusals states it once (floor.List). Round 10, rule G: a later
+	// release's refusal, floor.ErrNewer, as well (floor.Later).
+	return floor.Later(fmt.Errorf("%w: its manifest requires the format feature(s) %s, which this version doesn't "+
+		"understand", ErrNeedsNewerCargoship, strings.Join(quoted, ", ")))
 }
 
 // featuresInUse returns the format_features and required_features ToJSON
 // writes for m (#1504): the lists m carries, with each must-understand feature
 // m uses added to both, read from m the way a reader reads it. Frames: a chunk
 // carries a frame index. Direct: IsDirectUpload. Encrypted manifest:
-// Encryption.ManifestEncrypted. Every required feature is a format feature too.
+// Encryption.ManifestEncrypted. The format floor's marker (FormatFeatureFloor,
+// #3166): every manifest. Every required feature is a format feature too.
 func (m *Manifest) featuresInUse() (format, required []string) {
 	format = append([]string(nil), m.FormatFeatures...)
 	required = append([]string(nil), m.RequiredFeatures...)
@@ -1533,11 +1606,16 @@ func (m *Manifest) featuresInUse() (format, required []string) {
 	if m.Encryption != nil && m.Encryption.ManifestEncrypted {
 		add(FormatFeatureEncryptedManifest, true)
 	}
+	add(FormatFeatureFloor, true)
 	return format, required
 }
 
-// supportedMajorVersion is the manifest format major version this build reads.
-const supportedMajorVersion = 2
+// supportedMajorVersion is the manifest format major version this build
+// reads, and currentMinorVersion ManifestVersion's minor version.
+const (
+	supportedMajorVersion = 2
+	currentMinorVersion   = 3
+)
 
 // checkMajorVersion refuses a manifest from a newer major format version
 // (#921). Per the reader contract, a major bump is a breaking change, and
@@ -1553,8 +1631,8 @@ func checkMajorVersion(v string) error {
 		return nil
 	}
 	if major > supportedMajorVersion {
-		return fmt.Errorf("%w: manifest format version %s is newer than this cargoship reads (%d.x); upgrade cargoship to read it",
-			ErrNeedsNewerCargoship, v, supportedMajorVersion)
+		return floor.Later(fmt.Errorf("%w: manifest format version %s is newer than this cargoship reads (%d.x)",
+			ErrNeedsNewerCargoship, shownVersion(v), supportedMajorVersion)) // #3166 review rounds 9, 10 and 15
 	}
 	return nil
 }
@@ -2041,6 +2119,13 @@ func downloadManifestWithSource(ctx context.Context, s3Client *s3.Client, kmsCli
 				return nil, ManifestSource{}, err
 			}
 			m, keyID, err := openEncryptedManifest(ctx, kmsClient, data, strings.HasSuffix(name, ".gz"), expected)
+			if floor.Refused(err) {
+				// #3166: decrypted, or refused before, as the format floor
+				// refuses it: the key and the access to it are not at fault.
+				// Round 10, rule G: a later release's format feature or
+				// major version too (floor.Later), which got this KMS advice.
+				return nil, ManifestSource{}, fmt.Errorf("encrypted manifest s3://%s/%s: %w", bucket, key, err)
+			}
 			if err != nil {
 				err = fmt.Errorf("encrypted manifest s3://%s/%s exists but could not be read (the archive is not "+
 					"missing; check the KMS key and your access to it): %w", bucket, key, err)
@@ -2127,7 +2212,7 @@ func DownloadPartialManifestFromS3(ctx context.Context, s3Client *s3.Client, buc
 		return nil, fmt.Errorf("failed to download partial manifest from S3: %w", err)
 	}
 
-	m, err := FromJSONCompressed(data)
+	m, err := parsePartialCompressed(data)
 	if err != nil {
 		return nil, err
 	}

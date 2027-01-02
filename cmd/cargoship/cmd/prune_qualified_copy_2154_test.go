@@ -2,15 +2,14 @@ package cmd
 
 import (
 	"context"
-	"encoding/json"
 	"os"
-	"path"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -82,17 +81,11 @@ func TestRefuseQualifiedCompaction(t *testing.T) {
 	}
 }
 
-// TestKeyNamingRecordedBucket_TheReleasedFixtures: of what the released
-// binaries stored (tests/e2e/testdata/archives, #322), only the chunked
-// uploads of v0.14.0 and v0.15.0 record keys that name their bucket, so only
-// a copy of one of them into another bucket is refused; every other
-// fixture, chunked or direct, is pruned in the bucket it is copied to, as
-// #2090 lets it (TestPrune_CompactsAnOldRootChainRestorably prunes v0.16.1's
-// there). Each manifest a fixture stores is checked, every version of a
-// chain's too, and each records a bucket, so the check of its keys is one
-// (the #2437 review, N3). An encrypted fixture's manifest is sealed, so it
-// reads as one that records no bucket, and prune refuses an encrypted
-// dataset before it asks (encryptedPruneRefusal).
+// TestKeyNamingRecordedBucket_TheReleasedFixtures: no manifest the released
+// binaries stored (tests/e2e/testdata/archives, #322) reaches prune's check
+// of its keys: each, plain or sealed, every version of a chain's too, was
+// written by a release before the format floor (#3166), and is refused, with
+// the one message, when it is read.
 func TestKeyNamingRecordedBucket_TheReleasedFixtures(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "tests", "e2e", "testdata", "archives")
 	fixtures, err := filepath.Glob(filepath.Join(root, "v*", "*", "fixture.json"))
@@ -102,35 +95,21 @@ func TestKeyNamingRecordedBucket_TheReleasedFixtures(t *testing.T) {
 		dir := filepath.Dir(fixture)
 		version, layout := filepath.Base(filepath.Dir(dir)), filepath.Base(dir)
 		t.Run(version+"/"+layout, func(t *testing.T) {
-			data, err := os.ReadFile(fixture)
-			require.NoError(t, err)
-			var f struct {
-				ManifestKey string `json:"manifest_key"`
-			}
-			require.NoError(t, json.Unmarshal(data, &f))
-			if path.Base(f.ManifestKey) == manifest.EncryptedManifestFileNameGZ {
-				m, err := manifest.LoadManifestFromFile(filepath.Join(dir, "objects", filepath.FromSlash(f.ManifestKey)))
-				require.NoError(t, err)
-				assert.Empty(t, m.Bucket, "sealed: no bucket to check")
-				assert.Empty(t, keyNamingRecordedBucket(m, "another-bucket"))
-				return
-			}
 			var paths []string
 			require.NoError(t, filepath.WalkDir(filepath.Join(dir, "objects"), func(p string, d os.DirEntry, err error) error {
-				if err == nil && !d.IsDir() && (d.Name() == manifest.ManifestFileNameGZ || d.Name() == "manifest.json") {
+				if err == nil && !d.IsDir() && (d.Name() == manifest.ManifestFileNameGZ || d.Name() == "manifest.json" ||
+					d.Name() == manifest.EncryptedManifestFileNameGZ) {
 					paths = append(paths, p)
 				}
 				return err
 			}))
 			require.NotEmpty(t, paths)
-			names := (version == "v0.14.0" || version == "v0.15.0") && layout == "chunked"
 			for _, p := range paths {
 				m, err := manifest.LoadManifestFromFile(p)
-				require.NoError(t, err)
-				require.NotEmpty(t, m.Bucket, "%s records the bucket it was stored in, or the check of its keys tests nothing", p)
-				key := keyNamingRecordedBucket(m, "another-bucket")
-				assert.Equal(t, names, key != "", "%s: the key %q", p, key)
-				assert.Empty(t, keyNamingRecordedBucket(m, m.Bucket), "%s, in the bucket it records", p)
+				assert.Nil(t, m, p)
+				require.Error(t, err, p)
+				assert.ErrorIs(t, err, floor.ErrBelow, p)
+				assert.Equal(t, floor.ManifestRefusal("manifest").Error(), err.Error(), p)
 			}
 		})
 	}

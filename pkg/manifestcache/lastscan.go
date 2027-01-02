@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/scttfrdmn/cargoship/internal/floor"
 )
 
 // LastScan is a writer's record of how many files its cycles of a source
@@ -44,6 +46,7 @@ type LastScan struct {
 // lastScanFile is LastScan as stored. A count is a pointer, so a record
 // without it reads as no count rather than as a count of 0.
 type lastScanFile struct {
+	Floor    string    `json:"format_floor"` // floor.Mark (#3166)
 	Key      Key       `json:"key"`
 	Files    *int      `json:"files"`
 	At       time.Time `json:"at"`
@@ -171,6 +174,9 @@ func (s *Store) LoadLastScan(k Key) (LastScan, bool, error) {
 	if err != nil {
 		return LastScan{}, false, fmt.Errorf("manifestcache: read last scan %s: %w", path, err)
 	}
+	if err := floor.CheckJSON("manifestcache: last scan "+path, data); err != nil { // #3166
+		return LastScan{}, false, err
+	}
 	var f lastScanFile
 	if err := json.Unmarshal(data, &f); err != nil {
 		return LastScan{}, false, fmt.Errorf("manifestcache: last scan %s is corrupt: %w", path, err)
@@ -193,7 +199,9 @@ func (s *Store) LoadLastScan(k Key) (LastScan, bool, error) {
 // when there is none or it can't be used (the cycle reported that when it
 // loaded it), and returns the record to write and whether to write it. Once
 // the record is saved, it marks the lock file, which marks that a record was
-// written (LastScanWritten); the lock alone doesn't.
+// written (LastScanWritten); the lock alone doesn't. A record the format
+// floor refuses (#3166) is the error, and update isn't called: #3166 review
+// round 2, it was taken for none, and written over.
 func (s *Store) UpdateLastScan(k Key, update func(cur LastScan, ok bool) (LastScan, bool)) (err error) {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return fmt.Errorf("manifestcache: create cache dir: %w", err)
@@ -208,7 +216,10 @@ func (s *Store) UpdateLastScan(k Key, update func(cur LastScan, ok bool) (LastSc
 		}
 	}()
 	cur, ok, lerr := s.LoadLastScan(k)
-	if lerr != nil {
+	switch {
+	case floor.Refused(lerr):
+		return lerr
+	case lerr != nil:
 		cur, ok = LastScan{}, false
 	}
 	next, write := update(cur, ok)
@@ -237,7 +248,7 @@ var ErrLastScanNotMarked = errors.New("manifestcache: the last scan is saved, bu
 // record before it, and a link at the record's name is replaced, never
 // written through: the agent runs as root.
 func (s *Store) SaveLastScan(ls LastScan) error {
-	data, err := json.Marshal(lastScanFile{Key: ls.Key, Files: &ls.Files, At: ls.At.UTC(), Anchor: &ls.Anchor, AnchorAt: ls.AnchorAt.UTC()})
+	data, err := json.Marshal(lastScanFile{Floor: floor.Mark, Key: ls.Key, Files: &ls.Files, At: ls.At.UTC(), Anchor: &ls.Anchor, AnchorAt: ls.AnchorAt.UTC()})
 	if err != nil {
 		return fmt.Errorf("manifestcache: marshal last scan: %w", err)
 	}

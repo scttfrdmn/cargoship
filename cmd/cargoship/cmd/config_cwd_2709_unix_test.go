@@ -22,7 +22,7 @@ func TestInitConfig_SkipsAWorkingDirConfigOthersCanWrite(t *testing.T) {
 	isolatedHome(t)
 	p, err := filepath.Abs(".cargoship.yaml")
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(p, []byte("aws:\n  region: eu-west-9\n"), 0o600))
+	require.NoError(t, os.WriteFile(p, []byte(floored("aws:\n  region: eu-west-9\n")), 0o600))
 	require.NoError(t, os.Chmod(p, 0o666))
 	viper.Reset()
 	t.Cleanup(viper.Reset)

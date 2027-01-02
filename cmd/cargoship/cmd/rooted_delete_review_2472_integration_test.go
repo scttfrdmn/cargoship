@@ -134,37 +134,24 @@ func TestDelete_AnUploadWithNoManifestAndObjectsUnderTheRootedRootIsRefused(t *t
 // side of TestDelete_AnUploadWithNoManifestAndObjectsUnderTheRootedRootIsRefused:
 // for a dataset whose versions record no "/x" and are format 2.3, a role
 // whose policy covers only x/* deletes an upload with no manifest as before,
-// and is told what it couldn't look at. Under a dataset with an older
-// version, it is refused, naming the prefix and the permission.
+// and is told what it couldn't look at. (A dataset with a version before
+// format 2.3 is below the format floor, #3166.)
 func TestDelete_AnUploadWithNoManifestOfADatasetThisBuildWrote(t *testing.T) {
-	for _, old := range []bool{false, true} {
-		t.Run(map[bool]string{false: "every version format 2.3", true: "a version before format 2.3"}[old], func(t *testing.T) {
+	for _, name := range []string{"every version format 2.3"} {
+		t.Run(name, func(t *testing.T) {
 			e := newVersionedUploadEmulator(t)
 			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2472 a\n"})
 			_, err := e.upload(t, src, "x", "--direct-upload=false")
 			require.NoError(t, err)
 			v1 := e.newUploadID(t, "x")
-			if old {
-				e.formatBefore2141(t, "x", v1)
-			}
 			touchFile(t, src, "b.txt", "cargoship-test 2472 b\n", time.Now().Add(-time.Hour))
 			_, err = e.upload(t, src, "x", "--direct-upload=false")
 			require.NoError(t, err)
 			id := e.newUploadID(t, "x", v1)
 			e.orphanUpload(t, "x", id)
 			denied := agedRootedListEndpoint2472(t, true)
-			before := e.bucketState(t, "x")
 
 			out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/x/uploads/"+id, "--region", testRegion, "--yes")
-			if old {
-				require.Error(t, err, "it went on without looking under /x/uploads/%s/:\n%s", id, out)
-				t.Log(err)
-				assert.Contains(t, err.Error(), "s3://"+e.bucket+"//x/uploads/"+id+"/")
-				assert.Contains(t, err.Error(), "s3:ListBucket")
-				assert.Contains(t, err.Error(), "Nothing was deleted")
-				assert.Equal(t, before, e.bucketState(t, "x"))
-				return
-			}
 			require.NoError(t, err, out)
 			assert.Contains(t, out, "Deletion complete!")
 			assert.Empty(t, e.keys(t, "x/uploads/"+id))
@@ -172,40 +159,6 @@ func TestDelete_AnUploadWithNoManifestOfADatasetThisBuildWrote(t *testing.T) {
 			assert.Positive(t, denied.Load())
 		})
 	}
-}
-
-// TestDelete_TheNewestVersionOfADatasetWithAnOlderParent pins the rule the
-// #2472 review narrowed. A delete's guard lists /x/uploads/ for a version
-// written before format 2.3 only when it is the upload deleted or one that
-// depends on it: a version a release before v0.44.0 stored there that would
-// be stranded builds on one of those. Deleting the newest version of a
-// dataset whose parent is format 2.2 listed /x/uploads/ too, and a role
-// whose policy covers only x/* was refused.
-func TestDelete_TheNewestVersionOfADatasetWithAnOlderParent(t *testing.T) {
-	e := newVersionedUploadEmulator(t)
-	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2472 a\n"})
-	_, err := e.upload(t, src, "x", "--direct-upload=false")
-	require.NoError(t, err)
-	v1 := e.newUploadID(t, "x")
-	touchFile(t, src, "b.txt", "cargoship-test 2472 b\n", time.Now().Add(-time.Hour))
-	_, err = e.upload(t, src, "x", "--direct-upload=false", "--incremental", "--prev-manifest", e.prevManifestFile(t, "x", v1))
-	require.NoError(t, err)
-	v2 := e.newUploadID(t, "x", v1)
-	e.formatBefore2141(t, "x", v1)
-	denied := rootedListEndpoint2141(t)
-
-	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/x/uploads/"+v2, "--region", testRegion, "--yes")
-	require.NoError(t, err, out)
-	assert.Contains(t, out, "Deletion complete!")
-	assert.Empty(t, e.keys(t, "x/uploads/"+v2))
-	assert.Zero(t, denied.Load(), "it listed under /x/")
-
-	// The parent, format 2.2, still lists it, and is refused, naming why.
-	out, err = runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/x/uploads/"+v1, "--region", testRegion, "--yes")
-	require.Error(t, err, out)
-	t.Log(err)
-	assert.Contains(t, err.Error(), "upload "+v1+" records manifest format 2.2", "it names the version and why")
-	assert.Contains(t, err.Error(), "s3:ListBucket")
 }
 
 // v043DirectResumed2472 lays direct upload id, which this build stored under

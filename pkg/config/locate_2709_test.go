@@ -149,7 +149,7 @@ func TestConfigFile_ReadsItsBytesNotThePath(t *testing.T) {
 	_, cwd := isolate(t)
 	p := filepath.Join(cwd, ".cargoship.yaml")
 	touch(t, p)
-	cf := &ConfigFile{Path: p, Data: []byte("aws:\n  region: eu-north-1\n")}
+	cf := &ConfigFile{Path: p, Data: []byte(floored("aws:\n  region: eu-north-1\n"))}
 	v := viper.New()
 	require.NoError(t, cf.ReadInto(v))
 	assert.Equal(t, "eu-north-1", v.GetString("aws.region"), "viper read the path")

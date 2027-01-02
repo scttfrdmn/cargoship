@@ -381,39 +381,16 @@ func finalManifestRoot(ctx context.Context, c s3.ListObjectsV2APIClient, bucket 
 // stored for s3://b//p that may build on upload uploadID, which it deletes
 // (#2141), and "" when it doesn't. It does when target, the upload's final
 // manifest, or a version the listing under p found, in all, records the
-// prefix "/p"; or when target, or a version in all that depends on it
-// (manifest.DependentUploads, transitively) or names its objects (keys,
-// manifest.ReferencingUploads), may have been written by such a release
-// (manifest.MayPredateV044). target is nil for an upload with no final
-// manifest, which no version builds on.
-//
-// A version such a release stored under /p/uploads/ that builds on the
-// upload, directly or through others, has one such a release, or a release
-// before v0.51.0, wrote between them and the upload, or is built on the
-// upload itself, which one wrote. So the format is judged only on the upload
-// and those that depend on it (the #2472 review): a dataset whose newest
-// version a release since v0.51.0 wrote is deleted from the newest down, by
-// a role whose policy covers only p/*, as before, whatever its older
-// versions' formats. The residual is a version a release before v0.44.0
-// stored under /p/uploads/ on one a release since v0.51.0 wrote: a binary of
-// such a release run on the dataset after v0.51.0. Its delete lists nothing
-// under /p/, and strands it.
-func rootedListingTrigger(prefix, uploadID string, target *manifest.Manifest, keys []string, all []*manifest.Manifest) string {
+// prefix "/p". target is nil for an upload with no final manifest, which no
+// version builds on. No manifest a release before v0.58.0 wrote is read (the
+// format floor, #3166), so none is judged by its format.
+func rootedListingTrigger(prefix, uploadID string, target *manifest.Manifest, all []*manifest.Manifest) string {
 	if manifest.RootedUploadsPrefix(prefix) == "" {
 		return ""
 	}
 	for _, m := range append([]*manifest.Manifest{target}, all...) {
 		if m != nil && manifest.IsRootedPrefix(m.Prefix) {
 			return fmt.Sprintf("upload %s records the prefix %q", recordedOrRead(m, target, uploadID), m.Prefix)
-		}
-	}
-	if manifest.MayPredateV044(target) {
-		return formatClause(uploadID, target)
-	}
-	deps := unionIDs(manifest.DependentUploads(uploadID, all), manifest.ReferencingUploads(keys, all, prefix, uploadID))
-	for _, m := range all {
-		if m.UploadID != uploadID && slices.Contains(deps, m.UploadID) && manifest.MayPredateV044(m) {
-			return formatClause(m.UploadID, m)
 		}
 	}
 	return ""
@@ -428,27 +405,13 @@ func recordedOrRead(m, target *manifest.Manifest, uploadID string) string {
 	return m.UploadID
 }
 
-// formatClause says why upload id, of manifest m, may have been written by
-// a release before v0.44.0 (manifest.MayPredateV044).
-func formatClause(id string, m *manifest.Manifest) string {
-	if m.Version == "" {
-		return fmt.Sprintf("upload %s records no manifest format, as a release before v0.51.0 may have written it", id)
-	}
-	return fmt.Sprintf("upload %s records manifest format %s, which every release before v0.51.0 wrote", id, m.Version)
-}
-
 // olderVersionClause returns why one of all, the versions under a prefix,
-// may have been written by a release before v0.44.0, or records the prefix
-// "/p" such a release saved, and "" when none does.
+// records the prefix "/p" a release before v0.44.0 saved, and "" when none
+// does.
 func olderVersionClause(all []*manifest.Manifest) string {
 	for _, m := range all {
 		if manifest.IsRootedPrefix(m.Prefix) {
 			return fmt.Sprintf("upload %s records the prefix %q", m.UploadID, m.Prefix)
-		}
-	}
-	for _, m := range all {
-		if manifest.MayPredateV044(m) {
-			return formatClause(m.UploadID, m)
 		}
 	}
 	return ""
@@ -722,23 +685,18 @@ func probeRootedOrphan(ctx context.Context, c s3.ListObjectsV2APIClient, bucket,
 // release before v0.44.0 (olderVersionClause), as the guard refuses when it
 // can't list /p/uploads/: what such a release stored of the upload there
 // can't be told. It refuses on any failure but S3's refusal too. Otherwise
-// it notes on w, naming the root, and the delete goes on: an upload a
-// release since v0.51.0 began, in a dataset every version of which such a
-// release wrote, is deleted by a role whose policy covers only p/*, as
-// before. A nil p judges nothing.
+// it notes on w, naming the root, that what is there wasn't looked at, or
+// deleted, and the delete goes on: a role whose policy covers only p/*
+// deletes an upload with no manifest in a dataset no version of which
+// records "/p", as before. A nil p judges nothing. #3166 review round 2: the
+// note says only that; the upload's ID isn't judged by its shape.
 //
 // #2484: each listing is judged so, the objects' and the multipart
 // uploads'.
 //
-// #2988 review, round 4: it refuses too when the upload's ID is one a
-// release before v0.51.0 may have made (rootedEvidence), as only such a
-// release began an upload that stored anything there. So when it goes on,
-// no release stored anything of the upload there, but one before v0.51.0
-// given the ID by hand in the shape since (MayPredateV051UploadID, round 5),
-// and what it prints is a note: it warned that anything there wasn't
-// deleted, and an open multipart upload not aborted, and the advice on a
-// left reservation stops at any warning. The upload a release before v0.51.0
-// was given such an ID is deleted, as v0.55.0 deleted it.
+// When it goes on, what it prints is a note: it warned that anything there
+// wasn't deleted, and an open multipart upload not aborted, and the advice
+// on a left reservation stops at any warning.
 func (p *rootedOrphanProbe) judge(w io.Writer, bucket, prefix, uploadID string, all []*manifest.Manifest) error {
 	if p == nil {
 		return nil
@@ -755,18 +713,20 @@ func (p *rootedOrphanProbe) judge(w io.Writer, bucket, prefix, uploadID string, 
 			"again", head, f.l.err)
 	}
 	// #2988 review, round 5, nit: the bucket, the prefix and the error, which
-	// may quote a key, are written as terminalSafe writes them.
+	// may quote a key, are written as terminalSafe writes them. #3166 review
+	// round 2: the note says what was checked, the listing S3 refused, and
+	// so what wasn't looked at, or deleted. It said nothing of the upload
+	// was there, for its ID's shape, which nothing checks any more.
 	for _, l := range p.objects {
 		_, _ = fmt.Fprintln(w, terminalSafe(fmt.Sprintf("   Rooted roots:     s3://%s/%s, where %s, isn't listed: S3 "+
-			"refused it (%v). Nothing of upload %s is there, unless it was put there by hand, or the upload's ID was "+
-			"given by hand to a release before v0.51.0: %s", bucket, l.root, rootedStoredAt(bucket, prefix, l.root), l.err,
-			uploadID, noneRootedClause(bucket, prefix))))
+			"refused it (%v). So any objects a release before v0.52.0 stored of upload %s there weren't looked at, and "+
+			"weren't deleted", bucket, l.root, rootedStoredAt(bucket, prefix, l.root), l.err, uploadID)))
 	}
 	for _, l := range p.open {
 		_, _ = fmt.Fprintln(w, terminalSafe(fmt.Sprintf("   Rooted roots:     the multipart uploads open under s3://%s/%s, "+
-			"where %s, aren't listed: S3 refused it (%v). None of upload %s is open there, unless one was opened by "+
-			"hand, or the upload's ID was given by hand to a release before v0.51.0: %s", bucket, l.root,
-			rootedStoredAt(bucket, prefix, l.root), l.err, uploadID, noneRootedClause(bucket, prefix))))
+			"where %s, aren't listed: S3 refused it (%v). So any multipart uploads a release before v0.52.0 left open of "+
+			"upload %s there weren't looked at, and weren't aborted", bucket, l.root, rootedStoredAt(bucket, prefix, l.root),
+			l.err, uploadID)))
 	}
 	return nil
 }
@@ -813,7 +773,7 @@ func (p *rootedOrphanProbe) stop(bucket, uploadID string, all []*manifest.Manife
 // with no manifest the delete couldn't look at under its rooted root, which
 // the notes judge printed before the summary said (#2511 review, N5). A
 // delete goes on past a listing there only when S3 refused it, and, #2988
-// review, round 4, nothing says anything of the upload is there
+// review, round 4, nothing checked says the upload is there
 // (rootedEvidence), so these are notes too. A nil p prints nothing.
 func (p *rootedOrphanProbe) notLookedAt(w io.Writer, bucket string) {
 	if p == nil {
@@ -821,14 +781,13 @@ func (p *rootedOrphanProbe) notLookedAt(w io.Writer, bucket string) {
 	}
 	for _, l := range p.objects {
 		_, _ = fmt.Fprintln(w, terminalSafe(fmt.Sprintf("   Rooted roots:     s3://%s/%s isn't listed, as S3 refused it; "+
-			"nothing of the upload is there, as its ID has the shape each release since v0.51.0 makes, unless it was put "+
-			"there by hand, or the ID was given by hand to a release before v0.51.0", bucket, l.root)))
+			"so any objects a release before v0.52.0 stored of the upload there weren't looked at, and weren't deleted",
+			bucket, l.root)))
 	}
 	for _, l := range p.open {
 		_, _ = fmt.Fprintln(w, terminalSafe(fmt.Sprintf("   Rooted roots:     the multipart uploads open under s3://%s/%s "+
-			"aren't listed, as S3 refused it; none of the upload is open there, as its ID has the shape each release "+
-			"since v0.51.0 makes, unless one was opened by hand, or the ID was given by hand to a release before "+
-			"v0.51.0", bucket, l.root)))
+			"aren't listed, as S3 refused it; so any multipart uploads a release before v0.52.0 left open of the upload "+
+			"there weren't looked at, and weren't aborted", bucket, l.root)))
 	}
 }
 
@@ -951,14 +910,13 @@ func probeUnseenRootedManifest(ctx context.Context, c s3.ListObjectsV2APIClient,
 // rootedEvidence says, as the delete of an upload with no manifest is judged
 // when the listing of its objects there fails (rootedOrphanProbe.judge). It
 // refuses on any failure of the listing but S3's refusal too. Otherwise it
-// notes on w where it couldn't look, and that none is there, and the delete
-// goes on: a role whose policy covers only p/* deletes, as before, an upload
-// a release since v0.51.0 began, in a dataset only such releases wrote (the
+// notes on w where it couldn't look, and that nothing there was deleted,
+// and the delete goes on: a role whose policy covers only p/* deletes, as
+// before, an upload in a dataset no version of which records "/p" (the
 // #2988 review, round 4). Round 3 refused that delete too, and so every
 // such role's delete of an interrupted upload, or one with no manifest. The
-// note isn't a warning, as no release stored a manifest of the upload there,
-// but one before v0.51.0 given its ID by hand (round 5). A nil u judges
-// nothing.
+// note isn't a warning, as nothing checked says a release stored a manifest
+// of the upload there (round 5). A nil u judges nothing.
 func (u *unseenRootedManifest) judge(w io.Writer, bucket, prefix, uploadID, why string) error {
 	if u == nil {
 		return nil
@@ -976,42 +934,26 @@ func (u *unseenRootedManifest) judge(w io.Writer, bucket, prefix, uploadID, why 
 	case !isAccessDenied(u.err):
 		return fmt.Errorf("%s. Nothing was deleted. Fix the listing (permissions, throttling), and run delete again", head)
 	}
-	// #2988 review, round 5, nit: written as terminalSafe writes it.
+	// #2988 review, round 5, nit: written as terminalSafe writes it. #3166
+	// review round 2: it says only what was checked, as rootedOrphanProbe's
+	// notes do.
 	_, _ = fmt.Fprintln(w, terminalSafe(fmt.Sprintf("   Rooted roots:     s3://%s/%s, where %s: S3 refused delete's read "+
-		"of a final manifest of upload %s there, and the listing there (%v). None is there, unless one was put there "+
-		"by hand, or the upload's ID was given by hand to a release before v0.51.0: %s", bucket, u.root,
-		rootedStoredAt(bucket, prefix, u.root), uploadID, u.err, noneRootedClause(bucket, prefix))))
+		"of a final manifest of upload %s there, and the listing there (%v). So whether a final manifest of it is there "+
+		"isn't known, and nothing there was deleted", bucket, u.root, rootedStoredAt(bucket, prefix, u.root), uploadID,
+		u.err)))
 	return nil
 }
 
 // rootedEvidence says why what is under the rooted roots of upload
 // uploadID may be the upload's (#2988 review, round 4): a version of all,
 // the versions under the prefix and, for an interrupted upload, its partial
-// manifest, that records the prefix "/p" or may have been written by a
-// release before v0.44.0 (olderVersionClause), or the upload's ID, which a
-// release before v0.51.0 may have made (manifest.MayPredateV051UploadID).
-// Only such a release began an upload that stored anything there. "" says
-// nothing of the upload is there, unless a release before v0.51.0 was given
-// its ID by hand in the shape each since makes (round 5).
-func rootedEvidence(uploadID string, all []*manifest.Manifest) string {
-	if why := olderVersionClause(all); why != "" {
-		return why
-	}
-	if manifest.MayPredateV051UploadID(uploadID) {
-		return fmt.Sprintf("its ID, %s, may be one a release before v0.51.0 made (each since makes one that ends in 16 "+
-			"hex digits)", uploadID)
-	}
-	return ""
-}
-
-// noneRootedClause says why nothing of an upload is under its rooted roots,
-// read under prefix in bucket, when rootedEvidence says nothing (#2988
-// review, round 4).
-func noneRootedClause(bucket, prefix string) string {
-	p := manifest.NormalizePrefix(prefix)
-	return fmt.Sprintf("its ID has the shape each release since v0.51.0 makes (16 hex digits after its date), and none "+
-		"stores anything of an upload there; nor does a manifest under s3://%s/%s record the prefix \"/%s\" or a format a "+
-		"release before v0.51.0 wrote", bucket, p, p)
+// manifest, that records the prefix "/p" (olderVersionClause). Only a
+// release before v0.44.0 stored anything there. "" is none: nothing
+// checked says the upload may be there. Neither a manifest nor a resume
+// state a release before v0.58.0 wrote is read (the format floor, #3166),
+// so an upload's ID isn't judged by its shape.
+func rootedEvidence(_ string, all []*manifest.Manifest) string {
+	return olderVersionClause(all)
 }
 
 // rootedReadRefusal says which roots S3 refused rr, the read of a manifest

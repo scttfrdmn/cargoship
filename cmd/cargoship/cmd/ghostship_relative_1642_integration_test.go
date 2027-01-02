@@ -31,8 +31,8 @@ func TestGhostshipRun_RelativeWatchPathIsAbsolute(t *testing.T) {
 	require.NoError(t, os.MkdirAll(src, 0o750))
 	require.NoError(t, os.WriteFile(filepath.Join(src, "a.txt"), []byte("cargoship-test 1642\n"), 0o600))
 	cfg := filepath.Join(t.TempDir(), "box.yaml")
-	require.NoError(t, os.WriteFile(cfg, []byte("id: w1\nversion: 1\ns3_config:\n  bucket: "+e.bucket+
-		"\nwatch_paths:\n  - path: data\n"), 0o600))
+	require.NoError(t, os.WriteFile(cfg, []byte(floored("id: w1\nversion: 1\ns3_config:\n  bucket: "+e.bucket+
+		"\nwatch_paths:\n  - path: data\n")), 0o600))
 	t.Chdir(parent)
 
 	for _, tc := range []struct {

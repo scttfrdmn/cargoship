@@ -16,8 +16,8 @@ const brokenConfig = "security:\n  require_encryption: true\nstorage:\n  kms_key
 
 // unparseableConfigHome isolates HOME, the working directory, the budget store
 // and AWS for a test of what a command does with the config file (#1349), and
-// writes ~/.cargoship.yaml with text ("" writes none). It returns the file's
-// path.
+// writes ~/.cargoship.yaml with text ("" writes none), with the format
+// floor's line (floored, #3166). It returns the file's path.
 func unparseableConfigHome(t *testing.T, text string) string {
 	t.Helper()
 	home := t.TempDir()
@@ -32,7 +32,7 @@ func unparseableConfigHome(t *testing.T, text string) string {
 	t.Chdir(t.TempDir())
 	path := filepath.Join(home, ".cargoship.yaml")
 	if text != "" {
-		require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+		require.NoError(t, os.WriteFile(path, []byte(floored(text)), 0o600))
 	}
 	return path
 }

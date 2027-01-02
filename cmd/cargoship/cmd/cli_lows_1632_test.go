@@ -71,10 +71,11 @@ func TestGhostshipRun_DeletionGuardFlags(t *testing.T) {
 	}
 }
 
-// writeConfigFile writes body to a config file and returns its path.
+// writeConfigFile writes body, a fleet config, with its format floor (#3166)
+// to a config file and returns its path.
 func writeConfigFile(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "box.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored(body)), 0o600))
 	return path
 }

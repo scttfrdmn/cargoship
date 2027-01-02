@@ -145,6 +145,7 @@ its own prefix), emit the non-strict policy with
 Edit `./lab-nas-1/config.yaml` — set `watch_paths` to what this box backs up:
 
 ```yaml
+format_floor: v0.58   # every config for v0.58.0 and later carries this line
 id: lab-nas-1
 writer_id: lab-nas-1
 version: 1

@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/launch"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
@@ -230,7 +231,7 @@ Examples:
 		RunE: func(cmd *cobra.Command, args []string) error {
 			raw, cfg, unknown, err := readGhostshipConfig(args[0])
 			if err != nil {
-				return err
+				return fleetConfigFloorRefusal(err, fleetConfigFileWayOn)
 			}
 			inert, err := inertKeys(raw, args[0])
 			if err != nil {
@@ -282,7 +283,7 @@ Examples:
 			if baseline != "" {
 				baseRaw, base, _, err := readGhostshipConfig(baseline) // the deployed config's unknown keys don't matter here
 				if err != nil {
-					return fmt.Errorf("baseline: %w", err)
+					return baselineReadError(baseline, args[0], err)
 				}
 				widenings = launch.WatchScopeWidenings(base, cfg)
 				for _, wd := range widenings {
@@ -401,6 +402,20 @@ func readSignatureSidecar(path string) (sig fleet.ConfigSignature, signed bool, 
 		return fleet.ConfigSignature{}, false, fmt.Errorf("%s: %w", path, err)
 	}
 	return sig, true, nil
+}
+
+// baselineReadError is validate-config's refusal of --baseline FILE,
+// baseline, which it couldn't read as a fleet config, err, to compare
+// config with. #3166 review round 2: a FILE without the format floor is a
+// local copy of a config a release before v0.58.0 deployed, which the floor
+// refuses as every fleet config: the refusal says to add the floor line to
+// that copy before comparing.
+func baselineReadError(baseline, config string, err error) error {
+	if errors.Is(err, floor.ErrBelow) { // #3166 review round 9: the way on through floor.WithWay
+		return floor.WithWay(fmt.Errorf("baseline: %w", err), fmt.Sprintf("to compare %s with it, add the top-level "+
+			"line `%s: %s` to that local copy, %s, first", config, floor.Key, floor.Mark, baseline))
+	}
+	return fmt.Errorf("baseline: %w", err)
 }
 
 // baselineRefusals returns why an agent that adopted the baseline ref would
@@ -525,7 +540,7 @@ Example:
 		RunE: func(cmd *cobra.Command, args []string) error {
 			raw, cfg, unknown, err := readGhostshipConfig(args[0])
 			if err != nil {
-				return err
+				return fleetConfigFloorRefusal(err, fleetConfigFileWayOn)
 			}
 			if configURL == "" {
 				return fmt.Errorf("%w: --config-url is required: the signature binds the config to its writer and to "+
@@ -667,6 +682,36 @@ func readGhostshipConfig(path string) ([]byte, *launch.GhostShipConfig, []fleet.
 	return data, cfg, unknown, nil
 }
 
+// fleetConfigWayOn is the way on from the signed fleet config an agent
+// pulls, which a release before v0.58.0 wrote (#3166 review round 6):
+// floor.ErrBelow's text, the fact alone, gives none, and the one it gave, a
+// manifest's, to restore and upload again, doesn't work for a config. The
+// baseline an agent saved, and validate-config's --baseline FILE, have
+// their own (floorBaseline, baselineReadError).
+const fleetConfigWayOn = "add the top-level line `" + floor.Key + ": " + floor.Mark + "` to the config, sign it " +
+	"again with `cargoship ghostship sign-config`, and publish it"
+
+// fleetConfigFileWayOn is the way on from a fleet config file a release
+// before v0.58.0 wrote, given to validate-config, sign-config or run
+// --config (#3166 review round 7): to add the line to it. The command then
+// reads it, and sign-config signs it. It was fleetConfigWayOn, a pulled
+// config's, whose signing and publishing do nothing for a file that
+// validate-config checks as a draft, or that run --config runs with no
+// signature and no pull.
+const fleetConfigFileWayOn = "add the top-level line `" + floor.Key + ": " + floor.Mark + "` to it"
+
+// fleetConfigFloorRefusal is err, a read of a fleet config, with way, the
+// way on from one the format floor refused as for a release before v0.58.0:
+// fleetConfigFileWayOn for the file validate-config, sign-config and run
+// --config are given, fleetConfigWayOn for a pull's. One of a later
+// release's says to upgrade, as err does.
+func fleetConfigFloorRefusal(err error, way string) error {
+	if errors.Is(err, floor.ErrBelow) {
+		return floor.WithWay(err, way)
+	}
+	return err
+}
+
 // unmarshalGhostshipConfig YAML-decodes raw config bytes (from a file or an S3
 // pull) and returns the keys in them that no config field reads. yaml.v3
 // drops those silently, so a misspelled key was ignored without a word: an
@@ -677,6 +722,11 @@ func unmarshalGhostshipConfig(raw []byte) (*launch.GhostShipConfig, []fleet.Unkn
 	var cfg launch.GhostShipConfig
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
 		return nil, nil, fmt.Errorf("parse config: %w", err)
+	}
+	// #3166: one for a release before v0.58.0, which carries no format floor,
+	// is refused, wherever it is read: a file, a pull, a baseline.
+	if err := floor.Check("fleet config", cfg.FormatFloor); err != nil {
+		return nil, nil, err
 	}
 	unknown, err := fleet.UnknownKeys(raw, &cfg)
 	if err != nil {

@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
+	"github.com/scttfrdmn/cargoship/internal/floor/floortest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
 
@@ -70,11 +73,14 @@ func TestResolvePreviousManifest_NewerCargoshipEntryFailsTheCycle(t *testing.T) 
 		{"its manifest needs a feature this cargoship doesn't know", func(t *testing.T) syncRunParams {
 			_, p := seed(t, "2.3", "cargoship-test-future-layout-1582")
 			return p
-		}, []string{"newer cargoship", `"cargoship-test-future-layout-1582"`, "s3://fleet-bucket/base/writers/lab-nas-1", onPlatform("docker compose exec ghostship rm", "Remove-Item -LiteralPath")}},
+			// #3166 review round 10, rule G: a later release's refusal,
+			// whose way on is to upgrade, and not to remove the entry,
+			// which the #1582 way on said to start a new dataset.
+		}, []string{"newer cargoship", `"cargoship-test-future-layout-1582"`, "s3://fleet-bucket/base/writers/lab-nas-1", floor.NewerWayOn}},
 		{"its manifest is a newer major format version", func(t *testing.T) syncRunParams {
 			_, p := seed(t, "3.0")
 			return p
-		}, []string{"newer cargoship", "manifest format version 3.0 is newer than this cargoship reads", onPlatform("docker compose exec ghostship rm", "Remove-Item -LiteralPath")}},
+		}, []string{"newer cargoship", "manifest format version \"3.0\" is newer than this cargoship reads", floor.NewerWayOn}},
 		{"its schema is newer than this cargoship's", func(t *testing.T) syncRunParams {
 			store, p := seed(t, "2.3")
 			rewriteCacheEntryField(t, store, "schema_version", manifestcache.SchemaVersion+1)
@@ -114,6 +120,14 @@ func TestResolvePreviousManifest_NewerCargoshipEntryFailsTheCycle(t *testing.T) 
 				if !strings.Contains(got.err.Error(), w) {
 					t.Errorf("error %q doesn't say %q", got.err, w)
 				}
+			}
+			if slices.Contains(tc.want, floor.NewerWayOn) { // rule A: nothing says to remove it
+				for _, rm := range []string{"docker compose exec ghostship rm", "Remove-Item", "remove"} {
+					if strings.Contains(got.err.Error(), rm) {
+						t.Errorf("error %q says %q of a later release's entry", got.err, rm)
+					}
+				}
+				floortest.AssertEachWayOnOnce(t, got.err.Error(), floor.NewerWayOn)
 			}
 		})
 	}

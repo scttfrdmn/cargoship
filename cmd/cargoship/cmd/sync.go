@@ -21,6 +21,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -450,12 +451,11 @@ version instead.
 					termsafe.Println("⚠️  Force mode: uploading every file as a full version")
 				}
 				syncType, fullReason = manifest.SyncTypeFull, "--force"
-				replaced, stored = forcedPredecessor(ctx, store, root)
-				listed = stored // #1890 review round 4: every manifest, for manifest.OnlyHead
 				var fdErr error
-				if replacedDataset, fdErr = forcedDataset(ctx, replaced, stored, maxDeletePercent >= 100); fdErr != nil { // #1639
+				if replaced, stored, replacedDataset, fdErr = forcedReplacement(ctx, store, root, maxDeletePercent >= 100); fdErr != nil {
 					return fdErr
 				}
+				listed = stored // #1890 review round 4: every manifest, for manifest.OnlyHead
 			}
 
 			// Step 2: Scan local filesystem
@@ -3443,13 +3443,41 @@ func findSyncVersions(ctx context.Context, s syncManifestStore, root manifest.So
 // full version continues that dataset (#1454). latest is nil when nothing is
 // stored for root, and when the manifests can't be listed or read; the sync
 // then starts a new dataset, as --force always did, and says why on stderr.
-func forcedPredecessor(ctx context.Context, s syncManifestStore, root manifest.SourceRoot) (latest *manifest.Manifest, all []*manifest.Manifest) {
-	all, err := manifest.ListAllManifestsWithDecryption(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix)
+//
+// #3166 review round 11: but not past a manifest the format floor refuses,
+// which may be the dataset's newest version: a floor refusal is a refusal,
+// and no "start afresh". It refuses the sync, before it stores anything,
+// with the way on from it (unreadableManifestsWay), as every sync and cycle
+// that lists the manifests is refused.
+func forcedPredecessor(ctx context.Context, s syncManifestStore, root manifest.SourceRoot) (latest *manifest.Manifest,
+	all []*manifest.Manifest, err error) {
+	all, err = manifest.ListAllManifestsWithDecryption(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix)
+	if u := (*manifest.UnreadableManifestsError)(nil); errors.As(err, &u) &&
+		slices.ContainsFunc(u.Manifests, func(m manifest.UnreadableManifest) bool { return floor.Refused(m.Err) }) {
+		return nil, nil, fmt.Errorf("sync --force refused, so nothing was stored: the versions under s3://%s/%s it would "+
+			"number this full version after can't all be read: %w. %s", s.bucket, s.prefix, err,
+			unreadableManifestsWay(u, "sync to this prefix"))
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  --force: the previous versions can't be read (%v), so this full version starts a new dataset\n", err)
-		return nil, nil
+		return nil, nil, nil
 	}
-	return manifest.LatestForRoot(all, root).Latest, all
+	return manifest.LatestForRoot(all, root).Latest, all, nil
+}
+
+// forcedReplacement is what a --force sync of root replaces: the latest
+// version of root among all the manifests stored (forcedPredecessor), and
+// the dataset as of it (forcedDataset, #1639), which guardOff
+// (--max-delete-percent 100) lets go uncounted.
+func forcedReplacement(ctx context.Context, s syncManifestStore, root manifest.SourceRoot,
+	guardOff bool) (latest *manifest.Manifest, all []*manifest.Manifest, dataset *manifest.Manifest, err error) {
+	if latest, all, err = forcedPredecessor(ctx, s, root); err != nil {
+		return nil, nil, nil, err
+	}
+	if dataset, err = forcedDataset(ctx, latest, all, guardOff); err != nil {
+		return nil, nil, nil, err
+	}
+	return latest, all, dataset, nil
 }
 
 // forcedDataset returns the dataset as of latest, the HEAD a --force sync
@@ -4030,12 +4058,16 @@ func previousManifestReadError(bucket, prefix string, err error) error {
 		return fmt.Errorf("sync refused: %w. Rerun with --force to upload every file as a full version that doesn't "+
 			"build on it", err)
 	}
-	way := "Fix the access or the damaged manifest, or rerun with --force to upload everything as a new full version"
+	way := " Fix the access or the damaged manifest, or rerun with --force to upload everything as a new full version"
 	if u := (*manifest.UnreadableManifestsError)(nil); errors.As(err, &u) { // #1849
-		way = unreadableManifestsWay(u, "sync to this prefix")
+		way = " " + unreadableManifestsWay(u, "sync to this prefix")
+	} else if floor.Refused(err) {
+		// #3166 review round 10, rule H: the format floor's refusal gives
+		// its way on, and the access is not at fault.
+		way = ""
 	}
 	return fmt.Errorf("cannot read the previous sync state under s3://%s/%s: %w. "+
-		"Refusing to treat it as a first sync: that would re-upload everything as a new chain and hide the problem. %s",
+		"Refusing to treat it as a first sync: that would re-upload everything as a new chain and hide the problem.%s",
 		bucket, prefix, err, way)
 }
 
@@ -4047,7 +4079,8 @@ func previousManifestReadError(bucket, prefix string, err error) error {
 // Both sync and a ghostship cycle named that full version.
 //
 // The way is to make each manifest readable. One a newer cargoship wrote
-// (manifest.ErrNeedsNewerCargoship) isn't damaged, so its way is that
+// (floor.ErrNewer, a later format's included since #3166 review round 10,
+// rule G) isn't damaged, so its way is that
 // cargoship, not its removal (#1849 review). One that can't be repaired can
 // be removed by hand. That gives up its version and, as the review found,
 // every later version that builds on it, since none of them restores
@@ -4073,12 +4106,16 @@ func previousManifestReadError(bucket, prefix string, err error) error {
 // manifest.MaxNamedSkipped uploads a way, and five ways. It builds only
 // what it names now, and counts the rest.
 func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) string {
-	var newer []string
+	var newer, below []string
 	var others int
 	var givesUp, mayGiveUp waysNamed
 	for _, m := range u.Manifests {
-		if errors.Is(m.Err, manifest.ErrNeedsNewerCargoship) {
+		if errors.Is(m.Err, floor.ErrNewer) {
 			newer = append(newer, m.UploadID)
+			continue
+		}
+		if errors.Is(m.Err, floor.ErrBelow) { // #3166: not damaged, but no longer read
+			below = append(below, m.UploadID)
 			continue
 		}
 		others++
@@ -4098,29 +4135,44 @@ func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) 
 	fmt.Fprintf(&b, "A full version doesn't get past this: every %s lists the manifests under s3://%s/%s and is "+
 		"refused while one can't be read, since it may be the newest version.", every, u.Bucket, u.ListPrefix)
 	if len(newer) > 0 {
+		// #3166 review round 9, rule F: the way on from such a manifest,
+		// to upgrade cargoship, is its refusal's, which the listing states
+		// once; this said it again, as "run that cargoship, or a later one",
+		// and pointed to "the error above" for it. It gives sync's steps
+		// alone: don't remove it, and remove a damaged one only after.
 		it, its, isnt := "it", "manifest", "it isn't"
 		if len(newer) > 1 {
 			it, its, isnt = "them", "manifests", "they aren't"
 		}
-		fmt.Fprintf(&b, " A newer cargoship wrote the %s of %s, as the error above says: run that cargoship, or a "+
-			"later one, to read %s. %s damaged, so don't remove %s.", its, uploadsNamed(newer), it,
-			strings.ToUpper(isnt[:1])+isnt[1:], it)
+		fmt.Fprintf(&b, " A newer cargoship wrote the %s of %s. %s damaged, so don't remove %s.", its,
+			uploadsNamed(newer), strings.ToUpper(isnt[:1])+isnt[1:], it)
 		switch {
 		case others == 1:
-			b.WriteString(" Run it first, before removing the damaged manifest here: it reads the whole chain, so it " +
-				"names every version the removal gives up.")
+			b.WriteString(" Remove the damaged manifest here only after upgrading: the upgraded cargoship reads the " +
+				"whole chain, so its refusal names every version the removal gives up.")
 		case others > 1:
 			// Round 4: it can't read the other damaged ones either.
-			b.WriteString(" Run it first, before removing a damaged manifest here: it reads the rest of the chain, so " +
-				"it names more of the versions the removal gives up, and, while another damaged manifest can't be " +
-				"read, those it may also give up.")
+			b.WriteString(" Remove a damaged manifest here only after upgrading: the upgraded cargoship reads the rest " +
+				"of the chain, so its refusal names more of the versions the removal gives up, and, while another " +
+				"damaged manifest can't be read, those it may also give up.")
 		}
+	}
+	if len(below) > 0 {
+		// #3166 review round 8, rule F: the way on from such a manifest is
+		// its refusal's, which the error above states, once; the next sync
+		// or cycle needs one step more, which no refusal states.
+		its, upload := "manifest", "the upload"
+		if len(below) > 1 {
+			its, upload = "manifests", "each such upload"
+		}
+		fmt.Fprintf(&b, " A release before %s wrote the %s of %s: before the next %s, also remove %s with that "+
+			"release's `cargoship delete`.", floor.Release, its, uploadsNamed(below), every, upload)
 	}
 	if others == 0 {
 		return strings.TrimSuffix(b.String(), ".")
 	}
 	each := "each one"
-	if len(newer) > 0 {
+	if len(newer) > 0 || len(below) > 0 {
 		each = "each of the others"
 	}
 	fmt.Fprintf(&b, " Make %s readable: fix what refuses the read, as the error above says, or put back a readable "+

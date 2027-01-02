@@ -24,7 +24,7 @@ func TestExitCode_1309UsageErrors(t *testing.T) {
 	key := filepath.Join(src, "k.pem")
 	// A fleet config that parses but fails validation: no bucket, no watch paths.
 	badFleetConfig := filepath.Join(t.TempDir(), "fleet.yaml")
-	require.NoError(t, os.WriteFile(badFleetConfig, []byte("id: w1\n"), 0o600))
+	require.NoError(t, os.WriteFile(badFleetConfig, []byte(floored("id: w1\n")), 0o600))
 
 	tests := []struct {
 		name string

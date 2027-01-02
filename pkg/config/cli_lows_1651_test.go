@@ -28,7 +28,7 @@ func TestLoadConfig_StorageClassAsTheWritersRead(t *testing.T) {
 	} {
 		t.Run(tc.class, func(t *testing.T) {
 			p := filepath.Join(t.TempDir(), "c.yaml")
-			if err := os.WriteFile(p, []byte("storage:\n  default_storage_class: \""+tc.class+"\"\n"), 0o600); err != nil {
+			if err := os.WriteFile(p, []byte(floored("storage:\n  default_storage_class: \""+tc.class+"\"\n")), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			err := NewManager().LoadConfig(p)
@@ -52,7 +52,7 @@ func TestReadFileSettings_MagikaKeysAnyCase(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "c.yaml")
 	text := "Magika:\n  Enabled: true\n  Batch_Size: 10\n  TIMEOUT: 5s\n  Typo: 1\n" +
 		"aws:\n  Region: eu-west-1\n"
-	if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+	if err := os.WriteFile(p, []byte(floored(text)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s, err := ReadFileSettings(p)

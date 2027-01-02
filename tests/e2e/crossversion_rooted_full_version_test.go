@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,26 +16,17 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
-
-	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
-// TestCrossVersionRootedChain_BuildsAFullVersion pins option (c) of #2141 on
-// what v0.43.1 stored for s3://b//archives: an upload, or a chain of two,
+// TestCrossVersionRootedChain_UploadIsRefused pins the format floor (#3166)
+// on what v0.43.1 stored for s3://b//archives: an upload, or a chain of two,
 // every object under /archives/uploads/<id>/, with each manifest moved to
 // archives/uploads/<id>/, as a v0.44.0–v0.51.1 resume of such an upload left
-// it. A version built on it wouldn't restore its files, so `upload
-// --incremental` on it stores a full version instead. That version builds on
-// nothing, continues the dataset, names no key of the versions v0.43.1
-// stored, and passes verify --deep and a restore --all; the next version
-// builds on it.
-//
-// #2486: the same resume of a v0.43.1 child moved only the child's manifest,
-// so its parent's is still under /archives/uploads/<id>/. sync and upload read
-// a chain only at archives/uploads/, so upload refused with NoSuchKey and
-// advised a new dataset; it reads the parent there now, and stores the full
-// version.
-func TestCrossVersionRootedChain_BuildsAFullVersion(t *testing.T) {
+// it, or only the head's (#2486). Option (c) of #2141 stored a full version
+// on it for `upload --incremental`; that upload is refused now with the one
+// message, as one on any upload a release before v0.58.0 wrote is, and
+// nothing is stored.
+func TestCrossVersionRootedChain_UploadIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		set      string
 		onlyHead bool // only the head's manifest is moved (#2486)
@@ -79,115 +69,20 @@ func TestCrossVersionRootedChain_BuildsAFullVersion(t *testing.T) {
 			if set == "rooted-chain" && len(stored) < 2 {
 				t.Fatalf("the fixture's head %s builds on no version", fm.UploadID)
 			}
-			head, err := manifest.DownloadFromS3(ctx, c, bucket, fixturePrefix, fm.UploadID)
-			if err != nil {
-				t.Fatalf("read the head: %v", err)
-			}
-			dataset := head.DatasetID
-			if dataset == "" {
-				dataset = stored[len(stored)-1]
-			}
 
 			src := t.TempDir()
 			writeFile(t, filepath.Join(src, "a.txt"), "cargoship-test 2141 a\n")
-			if err := os.MkdirAll(filepath.Join(src, "d"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			writeFile(t, filepath.Join(src, "d", "b.txt"), "cargoship-test 2141 b\n")
-			// #2483 review, I1: and the dataset's files, as a run on the same
-			// tree finds them. The full version builds on nothing, so one
-			// that leaves out most of them is refused, as sync's is (#1639).
-			for _, id := range stored {
-				v, _, err := manifest.DownloadFromS3WithOptions(ctx, c, nil, bucket, fixturePrefix, id,
-					manifest.DownloadOptions{RootedLocation: true})
-				if err != nil {
-					t.Fatalf("read upload %s: %v", id, err)
-				}
-				for _, f := range v.Files {
-					rel, ok := strings.CutPrefix(f.Path, v.SourcePath+"/")
-					if !ok {
-						t.Fatalf("file %s of upload %s is outside its source %s", f.Path, id, v.SourcePath)
-					}
-					if err := os.MkdirAll(filepath.Join(src, filepath.Dir(filepath.FromSlash(rel))), 0o755); err != nil {
-						t.Fatal(err)
-					}
-					writeFile(t, filepath.Join(src, filepath.FromSlash(rel)), "cargoship-test 2141 "+rel+"\n")
-				}
-			}
 			prev := filepath.Join(dir, "objects", filepath.FromSlash(strings.TrimPrefix(fm.ManifestKey, "/")))
 			dest := fmt.Sprintf("s3://%s/%s", bucket, fixturePrefix)
-			before := listKeys(t, bucket, fixturePrefix+"/uploads/")
+			before := listKeys(t, bucket, "")
 			// #1713: src isn't the directory the fixture was uploaded from.
-			out := runCargoship(t, "upload", src, dest, "--incremental", "--prev-manifest", prev, "--allow-mixed-roots",
+			runRefused(t, "upload", src, dest, "--incremental", "--prev-manifest", prev, "--allow-mixed-roots",
 				"--region", "us-east-1")
-			if !strings.Contains(out, "#2141") || !strings.Contains(out, "full version") {
-				t.Errorf("upload doesn't say why it stores a full version:\n%s", out)
-			}
-			if strings.Contains(out, "NoSuchKey") {
-				t.Errorf("upload says a manifest of the chain wasn't found:\n%s", out)
-			}
-			full := newUploadID2141(t, bucket, before)
-			m, err := manifest.DownloadFromS3(ctx, c, bucket, fixturePrefix, full)
-			if err != nil {
-				t.Fatalf("read the full version: %v", err)
-			}
-			if m.PreviousManifestID != "" || m.SyncType != manifest.SyncTypeFull {
-				t.Errorf("upload %s builds on %q, as a %q version: want a full one", full, m.PreviousManifestID, m.SyncType)
-			}
-			if m.DatasetID != dataset {
-				t.Errorf("upload %s is of dataset %q, want %q, the one it continues", full, m.DatasetID, dataset)
-			}
-			own := fixturePrefix + "/uploads/" + full + "/"
-			at := manifest.NewObjectKeys(m, fixturePrefix) // a chunked version's keys are relative to its prefix
-			for _, f := range m.Files {
-				if k := at.Key(f.S3Key); !strings.HasPrefix(k, own) {
-					t.Errorf("file %s is at %s, not under %s", f.Path, k, own)
-				}
-				for _, id := range stored {
-					if strings.Contains(f.S3Key, id) {
-						t.Errorf("file %s names %s, a key of upload %s that v0.43.1 stored", f.Path, f.S3Key, id)
-					}
-				}
-			}
-			for _, ch := range m.Chunks {
-				if k := at.Key(ch.S3Key); !strings.HasPrefix(k, own) {
-					t.Errorf("chunk %s is not under %s", k, own)
-				}
-			}
-			url := dest + "/uploads/" + full
-			runCargoship(t, "verify", url, "--deep", "--region", "us-east-1")
-			restoreDir := t.TempDir()
-			runCargoship(t, "restore", url, restoreDir, "--all", "--region", "us-east-1")
-			for base, body := range map[string]string{"a.txt": "cargoship-test 2141 a\n", "b.txt": "cargoship-test 2141 b\n"} {
-				got, err := os.ReadFile(findFileByBase(t, restoreDir, base))
-				if err != nil || string(got) != body {
-					t.Errorf("restore of the full version: %s: %q, %v", base, got, err)
-				}
+			if after := listKeys(t, bucket, ""); strings.Join(after, "\n") != strings.Join(before, "\n") {
+				t.Errorf("the refused upload changed the bucket:\nbefore %q\nafter  %q", before, after)
 			}
 		})
 	}
-}
-
-// newUploadID2141 returns the one upload ID with a key under
-// archives/uploads/ in bucket that no key of before names.
-func newUploadID2141(t *testing.T, bucket string, before []string) string {
-	t.Helper()
-	seen := map[string]bool{}
-	for _, k := range before {
-		seen[strings.SplitN(strings.TrimPrefix(k, fixturePrefix+"/uploads/"), "/", 2)[0]] = true
-	}
-	var found []string
-	for _, k := range listKeys(t, bucket, fixturePrefix+"/uploads/") {
-		id := strings.SplitN(strings.TrimPrefix(k, fixturePrefix+"/uploads/"), "/", 2)[0]
-		if !seen[id] {
-			seen[id] = true
-			found = append(found, id)
-		}
-	}
-	if len(found) != 1 {
-		t.Fatalf("want one new upload under %s/uploads/, found %q", fixturePrefix, found)
-	}
-	return found[0]
 }
 
 // moveManifest2141 moves the gzip-compressed manifest at from to to in

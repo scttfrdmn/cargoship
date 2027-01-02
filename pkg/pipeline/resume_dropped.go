@@ -70,12 +70,11 @@ func (p *Pipeline) replacedObjects() map[string]replacedObject {
 	for _, c := range p.replacedChunks {
 		key := objectKeyFor(p.config.S3Prefix, c.S3Key)
 		var bytes int64
-		var version string
 		if p.resumeIdx != nil {
-			bytes, version = p.resumeIdx.perChunkBytes[c.S3Key], p.resumeIdx.version
+			bytes = p.resumeIdx.perChunkBytes[c.S3Key]
 		}
 		o := replacedObject{key: key, what: "a stored chunk this resume left out of the manifest", bytes: bytes,
-			stored: manifest.StoredChunkSize(&c, version), chunk: true}
+			stored: manifest.StoredChunkSize(&c), chunk: true}
 		if o.stored <= 0 {
 			o.stored, o.estimated = bytes, true
 		}

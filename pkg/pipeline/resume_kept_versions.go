@@ -14,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
@@ -123,7 +124,9 @@ func readDatasetNames(ctx context.Context, client *s3.Client, kmsClient encrypti
 			continue
 		}
 		var m *manifest.Manifest
+		name := manifest.PartialManifestFileNameGZ
 		if pm.encrypted {
+			name = manifest.PartialEncryptedManifestFileNameGZ
 			m, err = manifest.DownloadPartialManifestFromS3WithDecryption(ctx, client, kmsClient, bucket, prefix, pm.id)
 		} else {
 			m, err = manifest.DownloadPartialManifestFromS3(ctx, client, bucket, prefix, pm.id)
@@ -132,7 +135,11 @@ func readDatasetNames(ctx context.Context, client *s3.Client, kmsClient encrypti
 		case manifest.IsNotFound(err):
 			continue
 		case err != nil:
-			return nil, fmt.Errorf("read the partial manifest of upload %s: %w", pm.id, err)
+			// #3166 review round 11: naming the object, as a final
+			// manifest's read names it: the partial manifest's reader
+			// names none, and a resume only warns of one it can't read.
+			return nil, fmt.Errorf("read the partial manifest of upload %s, s3://%s/%s: %w", pm.id, bucket,
+				manifest.UploadKey(prefix, pm.id, name), err)
 		case m.UploadID != pm.id:
 			return nil, fmt.Errorf("read the partial manifest of upload %s: %w", pm.id,
 				&manifest.UploadIDMismatchError{Requested: pm.id, Recorded: m.UploadID})
@@ -297,11 +304,17 @@ func refuseNamedResume(ctx context.Context, config *PipelineConfig, names otherN
 				"versions it removed; if one names this upload's, %s\n", b, manifest.UploadsPrefix(prefix), id, err, then)
 			return nil
 		}
+		// #3166 review round 10, rule H: fixing the access is no way on from
+		// a manifest the format floor refuses, whose refusal gives its own.
+		fix := "fix the access and retry, or "
+		if floor.Refused(err) {
+			fix = ""
+		}
 		return fmt.Errorf("refusing to resume upload %s: %s, and the manifests stored there couldn't all be read to "+
 			"check that none names an object stored under its ID, as a version `cargoship dataset prune` compacted "+
 			"names the objects of the versions it removed (%w). A run under its ID would store its files over such an "+
-			"object, and remove those its own manifest doesn't name. Nothing was stored; fix the access and retry, or "+
-			"%s", id, stored, err, namedRemedy(config))
+			"object, and remove those its own manifest doesn't name. Nothing was stored; %s%s", id, stored, err, fix,
+			namedRemedy(config))
 	}
 	roots := resumeRoots(prefix, id)
 	var keys, by []string

@@ -433,6 +433,9 @@ func (m *Manager) SaveConfig(path string) error {
 	if err != nil {
 		return fmt.Errorf("failed to marshal config: %w", err)
 	}
+	// The format floor first, as every writer of a config file writes it
+	// (#3166): Config has no field of its own for it.
+	data = append([]byte(FloorLine+"\n"), data...)
 
 	// Write to file
 	if err := os.WriteFile(path, data, 0644); err != nil {
@@ -512,11 +515,16 @@ func parseBytes(s string) (int64, error) {
 
 // exampleConfig is the config `config --generate` prints and `config --edit`
 // starts a missing file from (#989). It names only the keys CargoShip reads
-// (readKeys), each commented out, so saving it as-is changes nothing: a
-// region, profile, storage class or key the user never chose can't take
-// effect, and no run warns about keys that have no effect.
+// (readKeys), each commented out but the format floor (FloorLine, #3166),
+// which sets nothing, so saving it as-is changes nothing: a region,
+// profile, storage class or key the user never chose can't take effect, and
+// no run warns about keys that have no effect.
 const exampleConfig = `# CargoShip configuration. CargoShip reads only the keys below; a flag on the
 # command line beats each one. Uncomment and set the ones you want.
+#
+# Every config file for v0.58.0 and later carries this line; one without it
+# is refused, as a file a release before v0.58.0 read.
+` + FloorLine + `
 #
 # aws:
 #   # Used when --region, AWS_REGION, AWS_DEFAULT_REGION and the AWS profile

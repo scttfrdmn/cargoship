@@ -51,6 +51,11 @@ type GhostShip struct {
 
 // GhostShipConfig defines the configuration for an autonomous ghost ship
 type GhostShipConfig struct {
+	// FormatFloor is the format floor the config meets (#3166): "v0.58",
+	// the line format_floor: v0.58, which ghostship init writes. The agent
+	// refuses a config without it, as one for a release before v0.58.0.
+	FormatFloor string `json:"format_floor,omitempty" yaml:"format_floor,omitempty"`
+
 	// Ghost ship identification
 	ID          string `json:"id" yaml:"id"`
 	Name        string `json:"name" yaml:"name"`

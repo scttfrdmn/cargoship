@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
@@ -493,7 +494,7 @@ Examples:
 				}
 				raw, cfg, unknown, lerr := readGhostshipConfig(configPath)
 				if lerr != nil {
-					return lerr
+					return fleetConfigFloorRefusal(lerr, fleetConfigFileWayOn)
 				}
 				if err := checkUnknownKeys(cmd.ErrOrStderr(), "config "+configPath, unknown, strict); err != nil {
 					return err
@@ -1121,7 +1122,7 @@ Examples:
 					logger.Warn("failed cycle state", "err", lerr)
 				} else {
 					for _, s := range skipped {
-						logger.Warn("a local resume state can't be read, so it is skipped", "upload_id", s.UploadID, "err", s.Err)
+						logSkippedState(logger, s)
 					}
 					retireFailedCycles(ctx, logger, runs, states, unfinished)
 					n := states.held(writerID)
@@ -1878,8 +1879,19 @@ func (s *orphanSnapshotSweep) due(now time.Time) bool {
 // the agent's log. The ones it removed are logged too.
 func sweepOrphanedSnapshots(logger *slog.Logger) {
 	n, err := resume.CleanupOrphanedParentSnapshots(orphanSnapshotAge)
-	if err != nil {
-		logger.Warn("parent snapshots: couldn't remove those no resume state is left for", "err", err)
+	var failed []error
+	for _, e := range joinedErrors(err) {
+		if e == nil {
+			continue
+		}
+		if floor.Refused(e) { // #3166 review round 4: kept, and named by the floor
+			logger.Warn("the format floor refused a parent snapshot no resume state is left for, so it is kept", "err", e)
+			continue
+		}
+		failed = append(failed, e)
+	}
+	if len(failed) > 0 {
+		logger.Warn("parent snapshots: couldn't remove those no resume state is left for", "err", errors.Join(failed...))
 	}
 	if n > 0 {
 		logger.Info("removed the parent snapshots no resume state is left for", "removed", n,

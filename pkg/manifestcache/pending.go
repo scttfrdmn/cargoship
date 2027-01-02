@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -45,6 +46,7 @@ func (p Pending) Stored(listed manifest.ObjectStamp) bool {
 
 // pendingFile is a source's Pending as stored, with the version's manifest.
 type pendingFile struct {
+	Floor          string          `json:"format_floor"` // floor.Mark (#3166)
 	Key            Key             `json:"key"`
 	Pending        Pending         `json:"pending"`
 	ManifestSHA256 string          `json:"manifest_sha256"`
@@ -67,11 +69,11 @@ func (s *Store) SavePending(k Key, p Pending, m *manifest.Manifest) error {
 	if m == nil || p.Sent.Key == "" {
 		return errors.New("manifestcache: save pending: no manifest, or no key it was sent to")
 	}
-	raw, err := json.Marshal(m)
+	raw, err := m.ToCompactJSON() // #3166: with the format floor
 	if err != nil {
 		return fmt.Errorf("manifestcache: marshal pending manifest: %w", err)
 	}
-	data, err := json.Marshal(pendingFile{Key: k, Pending: p, ManifestSHA256: sha256Hex(raw), Manifest: raw})
+	data, err := json.Marshal(pendingFile{Floor: floor.Mark, Key: k, Pending: p, ManifestSHA256: sha256Hex(raw), Manifest: raw})
 	if err != nil {
 		return fmt.Errorf("manifestcache: marshal pending: %w", err)
 	}
@@ -131,6 +133,9 @@ func (s *Store) LoadPending(k Key) (p Pending, m *manifest.Manifest, ok bool, er
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return Pending{}, nil, false, fmt.Errorf("manifestcache: read pending %s: %w", path, err)
+	}
+	if err := floor.CheckJSON("manifestcache: pending "+path, data); err != nil { // #3166
+		return Pending{}, nil, false, err
 	}
 	var f pendingFile
 	switch err := json.Unmarshal(data, &f); {

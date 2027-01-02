@@ -40,38 +40,15 @@ func TestFinalize_RecordsTheCompressionAchieved(t *testing.T) {
 			if m.CompressionRatio != tc.wantRatio || m.CompressionLevel != tc.wantLevel {
 				t.Errorf("ratio %v level %d, want %v and %d", m.CompressionRatio, m.CompressionLevel, tc.wantRatio, tc.wantLevel)
 			}
-			if m.PlaceholderCompression() {
-				t.Error("a measured result must not read as the old placeholders")
-			}
 		})
-	}
-}
-
-// TestAchievedCompressionRatio_OldManifest: a manifest written before v0.51.0
-// records the placeholders 3 and 1.0 (#1447). It still reads, and its ratio
-// comes from its chunk sizes; one with no chunks has no ratio to give.
-func TestAchievedCompressionRatio_OldManifest(t *testing.T) {
-	old := &Manifest{CompressionLevel: 3, CompressionRatio: 1.0, Chunks: []ChunkEntry{
-		{UncompressedSize: 9_700_000, CompressedSize: 2_700},
-	}}
-	if !old.PlaceholderCompression() {
-		t.Fatal("3 and 1.0 are the placeholders")
-	}
-	if r, ok := old.AchievedCompressionRatio(); !ok || r != 2_700.0/9_700_000 {
-		t.Errorf("ratio %v ok %v, want the chunks' %v", r, ok, 2_700.0/9_700_000)
-	}
-	if _, ok := (&Manifest{CompressionLevel: 3, CompressionRatio: 1.0}).AchievedCompressionRatio(); ok {
-		t.Error("an old manifest with no chunks has no ratio to give")
-	}
-	if r, ok := (&Manifest{CompressionLevel: 6, CompressionRatio: 0.4}).AchievedCompressionRatio(); !ok || r != 0.4 {
-		t.Errorf("a recorded ratio is used as is: %v %v", r, ok)
 	}
 }
 
 // TestNewBuilderFromExisting_KeepsTheResumedLevel: a resume counts the
 // interrupted run's compressed chunks at the level its partial manifest
 // records, so a resume that compresses fewer chunks keeps the upload's
-// level. A pre-v0.51.0 partial's placeholder level counts for nothing.
+// level. The level 3 and ratio 1.0 a writer before v0.51.0 left as
+// placeholders count as measured (#3166): no such partial is read.
 func TestNewBuilderFromExisting_KeepsTheResumedLevel(t *testing.T) {
 	chunks := []ChunkEntry{
 		{S3Key: "uploads/u/shard-0/chunk-0.tar.zst", UncompressedSize: 100, CompressedSize: 10},
@@ -86,7 +63,7 @@ func TestNewBuilderFromExisting_KeepsTheResumedLevel(t *testing.T) {
 		want         int
 	}{
 		{"partial from v0.51.0 or later", 6, 0, 9, 6},
-		{"partial with the old placeholders", 3, 1.0, 9, 9},
+		{"partial that measured level 3 and ratio 1.0", 3, 1.0, 9, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, err := NewBuilderFromExisting(&Manifest{UploadID: "u", CompressionLevel: tc.level, CompressionRatio: tc.ratio,

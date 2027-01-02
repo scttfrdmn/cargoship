@@ -30,8 +30,8 @@ func TestProbeRootedOrphan_EachFailedListingIsJudged(t *testing.T) {
 	require.NotNil(t, probe)
 	require.Len(t, probe.objects, 2, "both roots' listings failed")
 	var w bytes.Buffer
-	// #2988 review, round 4: for an upload a release since v0.51.0 began,
-	// whose ID "u" isn't, it notes each.
+	// #2988 review, round 4: for an upload no version of which records the
+	// rooted prefix, it notes each.
 	require.NoError(t, probe.judge(&w, "b", "p", "20261229-0123456789abcdef",
 		[]*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
 	assert.Contains(t, w.String(), "the multipart uploads open under s3://b/"+r1+", where a release before v0.52.0 "+
@@ -42,7 +42,9 @@ func TestProbeRootedOrphan_EachFailedListingIsJudged(t *testing.T) {
 	probe.notLookedAt(&w, "b")
 	assert.Equal(t, 4, strings.Count(w.String(), "Rooted roots:"), "beside the result, each:\n%s", w.String())
 
-	err = probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: "2.2"}})
+	// One that does is refused (no ID is judged by its shape, nor a format,
+	// any more, #3166).
+	err = probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion, Prefix: "/p"}})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "whether objects of it are under s3://b/"+r1+" too")
 	err = (&rootedOrphanProbe{open: []*rootedListing{{root: r1, err: denied}, {root: r2, err: errors.New("SlowDown")}}}).

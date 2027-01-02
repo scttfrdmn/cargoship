@@ -20,7 +20,7 @@ func TestInitConfig_EnvironmentSetsNoKey(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Chdir(t.TempDir())
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".cargoship.yaml"),
-		[]byte("magika:\n  enabled: true\n  batch_size: 7\n"), 0o600))
+		[]byte(floored("magika:\n  enabled: true\n  batch_size: 7\n")), 0o600))
 	t.Setenv("MAGIKA", "off")
 	viper.Reset()
 	t.Cleanup(viper.Reset)

@@ -30,7 +30,7 @@ func TestSecurityPolicyKeys_WritersRefuseAndReadersRun(t *testing.T) {
 	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test policy 2318\n", "b/c.exe": "cargoship-test 2318\n"})
 	stored := fmt.Sprintf("policy-2318-%d", time.Now().UnixNano())
 	id := e.uploadedIDWith(t, src, stored)
-	require.NoError(t, os.WriteFile(path, []byte("security:\n  blocked_extensions: [.exe]\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored("security:\n  blocked_extensions: [.exe]\n")), 0o600))
 
 	for _, ignore := range []bool{false, true} {
 		prefix := fmt.Sprintf("policy-2318-w-%d", time.Now().UnixNano())
@@ -67,14 +67,14 @@ func TestOldSetupDefaultStorageClasses_UploadRuns(t *testing.T) {
 	e := newUploadEmulator(t)
 	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test old setup 2318\n"})
 
-	require.NoError(t, os.WriteFile(path, []byte(oldSetupFile("INTELLIGENT_TIERING", "STANDARD", "DEEP_ARCHIVE",
-		"STANDARD_IA", "GLACIER", "ONEZONE_IA")), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored(oldSetupFile("INTELLIGENT_TIERING", "STANDARD", "DEEP_ARCHIVE",
+		"STANDARD_IA", "GLACIER", "ONEZONE_IA"))), 0o600))
 	prefix := fmt.Sprintf("old-setup-2318-%d", time.Now().UnixNano())
 	out, err := runRootAll(t, "upload", src, "s3://"+e.bucket+"/"+prefix, "--region", testRegion, "--quiet")
 	require.NoError(t, err, "the default an older setup wrote isn't a policy: %s", out)
 	assert.NotEmpty(t, e.keys(t, prefix), "the upload is stored")
 
-	require.NoError(t, os.WriteFile(path, []byte(oldSetupFile(oldSetupClasses[:5]...)), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored(oldSetupFile(oldSetupClasses[:5]...))), 0o600))
 	prefix = fmt.Sprintf("old-setup-less-2318-%d", time.Now().UnixNano())
 	out, err = runRootAll(t, "upload", src, "s3://"+e.bucket+"/"+prefix, "--region", testRegion, "--quiet")
 	require.Error(t, err, "a list someone chose is refused: %s", out)
@@ -90,7 +90,7 @@ func TestOldSetupDefaultStorageClasses_UploadRuns(t *testing.T) {
 func TestOldSetupDefaultStorageClasses_RefreshRefusesGlacierIR(t *testing.T) {
 	path := unparseableConfigHome(t, "")
 	f := newFleetPull(t)
-	require.NoError(t, os.WriteFile(path, []byte(oldSetupFile(oldSetupClasses...)), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored(oldSetupFile(oldSetupClasses...))), 0o600))
 	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test refresh 2318\n"})
 	f.publishSignedBeforeStrictKeys(t, "w1", scanIntervalConfig(1, f.e.bucket, src, "300ms"))
 
@@ -122,7 +122,7 @@ func TestOldSetupDefaultStorageClasses_RefreshRefusesGlacierIR(t *testing.T) {
 func TestOldSetupDefaultStorageClasses_StartupFallsBackToLastGood(t *testing.T) {
 	path := unparseableConfigHome(t, "")
 	f := newFleetPull(t)
-	require.NoError(t, os.WriteFile(path, []byte(oldSetupFile(oldSetupClasses...)), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored(oldSetupFile(oldSetupClasses...))), 0o600))
 	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test startup 2318\n"})
 
 	f.publish(t, "w1", "w1", f.config("w1", 1, "", src))
@@ -187,7 +187,7 @@ func TestOldSetupDefaultStorageClasses_ResumeChecksTheClassItKeeps(t *testing.T)
 				if tc.fileDefault != "" {
 					text += "storage:\n    default_storage_class: " + tc.fileDefault + "\n"
 				}
-				require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+				require.NoError(t, os.WriteFile(path, []byte(floored(text)), 0o600))
 				prefix := fmt.Sprintf("kept-class-2318-%d-%t-%d", i, create, time.Now().UnixNano())
 				id := fmt.Sprintf("20261214-kept%d%t", i, create)
 				abs, err := filepath.Abs(src)
@@ -234,7 +234,7 @@ func TestOldSetupDefaultStorageClasses_ResumeChecksTheClassItKeeps(t *testing.T)
 func TestOldSetupDefaultStorageClasses_RefreshChecksAReloadedBaseline(t *testing.T) {
 	path := unparseableConfigHome(t, "")
 	f := newFleetPull(t)
-	require.NoError(t, os.WriteFile(path, []byte(oldSetupFile(oldSetupClasses...)), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored(oldSetupFile(oldSetupClasses...))), 0o600))
 	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test reload 2318\n"})
 	f.publish(t, "w1", "w1", f.config("w1", 1, "", src))
 
@@ -252,7 +252,7 @@ func TestOldSetupDefaultStorageClasses_RefreshChecksAReloadedBaseline(t *testing
 	pub, err := fleet.LoadConfigPublicKey(pubPEM)
 	require.NoError(t, err)
 	control := fleet.ControlLocation(f.e.bucket, fleet.ControlPrefix(f.base, "w1"))
-	v3 := []byte(strings.Replace(f.config("w1", 3, "", src), "s3_config:\n", "s3_config:\n  storage_class: GLACIER_IR\n", 1))
+	v3 := []byte(floored(strings.Replace(f.config("w1", 3, "", src), "s3_config:\n", "s3_config:\n  storage_class: GLACIER_IR\n", 1)))
 	require.Contains(t, string(v3), "storage_class: GLACIER_IR")
 	store, err := fleet.NewBaselineStore(f.baselineDir)
 	require.NoError(t, err)
@@ -306,7 +306,7 @@ func TestOldSetupDefaultStorageClasses_ANewUploadInsteadOfAResume(t *testing.T) 
 	}
 
 	t.Run("upload, its resume declined", func(t *testing.T) {
-		require.NoError(t, os.WriteFile(path, []byte(refuseAll), 0o600))
+		require.NoError(t, os.WriteFile(path, []byte(floored(refuseAll)), 0o600))
 		src := smallTree(t)
 		abs, err := filepath.Abs(src)
 		require.NoError(t, err)
@@ -335,7 +335,7 @@ func TestOldSetupDefaultStorageClasses_ANewUploadInsteadOfAResume(t *testing.T) 
 			t.Cleanup(func() { _ = resume.DeleteState(id) })
 			newTonight(t, src)
 			before := e.keys(t, prefix)
-			require.NoError(t, os.WriteFile(path, []byte(refuseAll), 0o600))
+			require.NoError(t, os.WriteFile(path, []byte(floored(refuseAll)), 0o600))
 
 			var out string
 			var err error
@@ -368,7 +368,7 @@ func TestOldSetupDefaultStorageClasses_StartupWithNoRunnableBaseline(t *testing.
 	require.NoError(t, err, "run 1, on v1: %s", out)
 	saved := f.savedBaseline(t, "w1")
 
-	require.NoError(t, os.WriteFile(path, []byte(oldSetupFile(oldSetupClasses...)), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored(oldSetupFile(oldSetupClasses...))), 0o600))
 	f.publish(t, "w1", "w1", glacierIR(2))
 	out, err = f.runOnce(t, "w1")
 	require.Error(t, err, out)

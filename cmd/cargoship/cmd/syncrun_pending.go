@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go/middleware"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -174,6 +175,19 @@ type pendingSettle struct {
 	held bool
 }
 
+// unreadPending is settlePendingVersion's answer when p's pending version
+// can't be read, err: a warning, and the cycle goes on, and the record stays
+// (#1952 review G5). #3166 review round 2: not for a record the format floor
+// refuses, which fails the cycle, as refusedCacheRecords fails it first.
+func unreadPending(p syncRunParams, prev previousManifestResolution, err error) (
+	previousManifestResolution, pendingSettle, error) {
+	if floor.Refused(err) {
+		return prev, pendingSettle{}, cacheFloorRefusal(p, err)
+	}
+	return prev, pendingSettle{warning: fmt.Sprintf("%v. Remove it: until then, a version a cycle couldn't confirm "+
+		"it stored isn't looked for, and if one is stored, the next version with its changes is a second one", err)}, nil
+}
+
 // settlePendingVersion settles the version the last cycle recorded as one it
 // couldn't confirm it stored (recordPending, #1952), before this cycle
 // builds on prev. The record is settled only against the entry it was
@@ -208,8 +222,7 @@ func settlePendingVersion(ctx context.Context, p syncRunParams, prev previousMan
 	k := cacheKeyFor(p)
 	pend, m, ok, err := p.manifestCache.LoadPending(k)
 	if err != nil {
-		return prev, pendingSettle{warning: fmt.Sprintf("%v. Remove it: until then, a version a cycle couldn't confirm "+
-			"it stored isn't looked for, and if one is stored, the next version with its changes is a second one", err)}, nil
+		return unreadPending(p, prev, err)
 	}
 	if !ok {
 		return prev, pendingSettle{}, nil

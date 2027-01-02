@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
 	pricingpkg "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
@@ -231,10 +233,32 @@ func (d dashFleet) ListWriters(ctx context.Context) ([]tui.WriterSummary, error)
 	// #1212: a writer whose heartbeat can't be read is shown, unhealthy.
 	if unreadable != nil {
 		for id, rerr := range unreadable.Writers {
-			out = append(out, tui.WriterSummary{WriterID: id, LastError: "heartbeat unreadable: " + rerr.Error()})
+			out = append(out, unreadableWriterSummary(id, rerr))
 		}
 	}
+	// #3166 review round 8: by writer ID, so the rows, and the refusals
+	// under them, keep their order from one refresh to the next; those of
+	// unreadable came in a map's order.
+	slices.SortStableFunc(out, func(a, b tui.WriterSummary) int { return strings.Compare(a.WriterID, b.WriterID) })
 	return out, nil
+}
+
+// unreadableWriterSummary is the dashboard's row of writer id, whose
+// heartbeat couldn't be read, rerr. #3166 review round 7: one the format
+// floor refused was read, and is refused for what wrote it, so its Status
+// says so, with the way on, in the width of the column, and the refusal,
+// which names the heartbeat and the floor, is shown under the table
+// (tui.WriterSummary.Refusal). The cell cut "heartbeat unreadable: " and
+// the refusal to the column's width, which left out the floor and the way
+// on.
+func unreadableWriterSummary(id string, rerr error) tui.WriterSummary {
+	switch {
+	case errors.Is(rerr, floor.ErrNewer):
+		return tui.WriterSummary{WriterID: id, LastError: "floor: upgrade cargoship", Refusal: rerr}
+	case errors.Is(rerr, floor.ErrBelow):
+		return tui.WriterSummary{WriterID: id, LastError: "floor: upgrade its agent", Refusal: rerr}
+	}
+	return tui.WriterSummary{WriterID: id, LastError: "heartbeat unreadable: " + rerr.Error()}
 }
 
 // dashLastError is the dashboard's last error for a writer whose heartbeat

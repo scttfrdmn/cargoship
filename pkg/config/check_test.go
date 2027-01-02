@@ -53,7 +53,7 @@ func TestCheckConfigFile(t *testing.T) {
 			t.Skip("needs Unix permissions and a non-root user")
 		}
 		p := filepath.Join(t.TempDir(), ".cargoship.yaml")
-		if err := os.WriteFile(p, []byte("aws:\n  region: eu-west-1\n"), 0o000); err != nil {
+		if err := os.WriteFile(p, []byte(floored("aws:\n  region: eu-west-1\n")), 0o000); err != nil {
 			t.Fatal(err)
 		}
 		if err := CheckConfigFile(p); !errors.Is(err, ErrUnreadableConfig) {

@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/yamlkeys"
 	awsconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
@@ -24,6 +25,7 @@ import (
 // covers every key under it. Every other key a file sets is reported by
 // FileSettings.Unread, because setting it has no effect.
 var readKeys = []string{
+	floor.Key,                       // the format floor (#3166): a file without it is refused (checkFloor)
 	"aws.region",                    // the region, after --region (cmd/region.go)
 	"aws.profile",                   // the AWS profile, after --profile
 	"storage.kms_key_id",            // default for upload/sync/create upload/migrate/ghostship run --kms-key-id (#1459)
@@ -416,8 +418,8 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 	if doc.Kind == 0 || (doc.Kind == yaml.DocumentNode && len(doc.Content) == 0) {
 		return s, nil // empty, or only comments
 	}
-	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
-		return s, fmt.Errorf("%s is not a YAML mapping", path)
+	if err := checkTop(path, &doc); err != nil {
+		return s, err
 	}
 	// Keys are read whatever their case, as viper reads them (#1614).
 	if err := foldKeyCase(doc.Content[0]); err != nil {
@@ -724,6 +726,15 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 	sort.Strings(s.Unread)
 	sort.Strings(s.CostControl)
 	return s, nil
+}
+
+// checkTop refuses doc, the YAML config file at path, unless it is one
+// mapping, with the format floor (#3166), checked before any key is read.
+func checkTop(path string, doc *yaml.Node) error {
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return fmt.Errorf("%s is not a YAML mapping", path)
+	}
+	return checkFloor(path, doc.Content[0])
 }
 
 // decodeBool decodes a boolean key's value node. Anything but a YAML boolean

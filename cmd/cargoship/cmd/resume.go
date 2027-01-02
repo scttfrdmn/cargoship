@@ -18,6 +18,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
@@ -92,7 +93,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			// Load state
 			state, err := resume.LoadState(uploadID)
 			if err != nil {
-				return fmt.Errorf("failed to load upload state: %w", err)
+				return loadStateError(uploadID, err)
 			}
 			if err := resumeTrustApplies(cmd, state); err != nil {
 				return err
@@ -368,6 +369,11 @@ Displays:
 - Time since upload started
 - Estimated completion (if applicable)
 
+A state a release before v0.58.0 saved is refused (the format floor): the
+list names it after the rest, with cargoship resume clean <id>, which
+removes it, and fails (exit 1). So is one a later release saved, which the
+list names with the way on: upgrade cargoship, which reads it.
+
 State files are read from ~/.cargoship/state/
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -375,9 +381,12 @@ State files are read from ~/.cargoship/state/
 			if err != nil {
 				return fmt.Errorf("failed to list upload states: %w", err)
 			}
-			warnSkippedStates(cmd.ErrOrStderr(), skipped) // #1906
+			refused := refuseFloorStates(cmd.ErrOrStderr(), skipped) // #1906, #3166
 
 			if len(states) == 0 {
+				if refused != nil {
+					return refused
+				}
 				termsafe.Println("No resumable uploads found")
 				termsafe.Println("\nState files are stored in ~/.cargoship/state/")
 				return nil
@@ -391,7 +400,7 @@ State files are read from ~/.cargoship/state/
 				termsafe.Println()
 			}
 
-			return nil
+			return refused
 		},
 	}
 
@@ -416,7 +425,15 @@ Use --completed to remove only fully completed uploads, whatever their age.
 Use --older-than to specify a custom age threshold. Give one or the other.
 Give an upload ID to remove that upload's state alone, whatever its age, as
 a refused resume says to. It removes a state file that can't be read too,
-which the other forms skip, and warns that it couldn't be read.
+which the other forms skip, and warns that it couldn't be read. One a
+release before v0.58.0 saved, which the format floor refuses, the other
+forms leave: they clean the rest, then name it, and fail (exit 1). One a
+later release saved, which the floor refuses too, no form removes, an
+upload ID's included: each keeps it, its lock file and its budget
+reservation, names it, says to upgrade cargoship, and fails (exit 1). A
+state and the parent snapshot beside it, whichever release saved that, are
+kept or removed as one. A later release's snapshot no state is left for,
+the forms without an upload ID keep, name, and fail (exit 1).
 
 A run that stopped after it stored data leaves a budget reservation, which
 says to resume its upload. Removing an unfinished upload's state first marks
@@ -483,9 +500,6 @@ It removes an upload's lock file with its state, under its lock, and keeps both 
 			}
 			termsafe.Println()
 
-			// #2319: one it couldn't remove (ErrNotRemoved) is warned of, and
-			// fails the clean, exit 1, after the count of those it removed.
-			// The clean said it succeeded, and exited 0.
 			kind := "old"
 			var count int
 			if cleanCompleted {
@@ -498,15 +512,7 @@ It removes an upload's lock file with its state, under its lock, and keeps both 
 					return err
 				}
 			}
-			switch {
-			case errors.Is(err, resume.ErrNotRemoved):
-				termsafe.Printf("⚠️  Removed %d %s upload state(s), but not all\n", count, kind)
-				return fmt.Errorf("resume clean: %w", err)
-			case err != nil:
-				return fmt.Errorf("failed to clean %s states: %w", kind, err)
-			}
-			termsafe.Printf("✅ Removed %d %s upload state(s)\n", count, kind)
-			return nil
+			return cleanedStatesResult(count, kind, err)
 		},
 	}
 
@@ -514,6 +520,28 @@ It removes an upload's lock file with its state, under its lock, and keeps both 
 	cmd.Flags().BoolVar(&cleanCompleted, "completed", false, "Clean only completed uploads")
 
 	return cmd
+}
+
+// cleanedStatesResult says how many states of kind, "old" or "completed",
+// a `resume clean` removed, count, and returns its error, err's. #2319: one
+// it couldn't remove (ErrNotRemoved) is warned of, and fails the clean, exit
+// 1, after the count of those it removed. The clean said it succeeded, and
+// exited 0. #3166 review round 2: so does one the format floor refused,
+// which it leaves as it is, and the error names.
+func cleanedStatesResult(count int, kind string, err error) error {
+	switch {
+	case errors.Is(err, resume.ErrNotRemoved):
+		termsafe.Printf("⚠️  Removed %d %s upload state(s), but not all\n", count, kind)
+		return fmt.Errorf("resume clean: %w", err)
+	case floor.Refused(err):
+		termsafe.Printf("⚠️  Removed %d %s upload state(s), and left each state and parent snapshot the format floor "+
+			"refused\n", count, kind)
+		return fmt.Errorf("resume clean: %w", err)
+	case err != nil:
+		return fmt.Errorf("failed to clean %s states: %w", kind, err)
+	}
+	termsafe.Printf("✅ Removed %d %s upload state(s)\n", count, kind)
+	return nil
 }
 
 // cleanUploadState is `resume clean UPLOAD_ID`: it removes upload id's local
@@ -553,8 +581,12 @@ func cleanUploadState(ctx context.Context, w, warn io.Writer, hostname func() (s
 	if err := resume.ValidateUploadID(id); err != nil {
 		return fmt.Errorf("%w: %w", ErrUsage, err)
 	}
-	if _, err := resume.LoadState(id); errors.Is(err, resume.ErrStateNotFound) {
+	_, err := resume.LoadState(id)
+	if errors.Is(err, resume.ErrStateNotFound) {
 		return fmt.Errorf("remove the resume state of upload %s: %w", id, err)
+	}
+	if err := keptNewerState(id, err); err != nil {
+		return err // before the lock, whose file it would remove
 	}
 	// #3159: and its lock file, under its lock, which a run that holds it
 	// keeps, as one it can't take does.
@@ -562,11 +594,16 @@ func cleanUploadState(ctx context.Context, w, warn io.Writer, hostname func() (s
 	if err != nil {
 		return fmt.Errorf("kept the resume state of upload %s: %w", id, err)
 	}
-	defer func() { _ = l.Release() }()
+	release := l.Release
+	defer func() { _ = release() }()
 	state, err := resume.LoadState(id)
 	if err != nil {
 		if errors.Is(err, resume.ErrStateNotFound) {
 			return fmt.Errorf("remove the resume state of upload %s: it was removed meanwhile: %w", id, err)
+		}
+		if err := keptNewerState(id, err); err != nil {
+			release = l.Unlock // #3166 review round 4: and its lock file, which Release removes
+			return err
 		}
 		_, _ = fmt.Fprintf(warn, "⚠️  The local resume state of upload %s can't be read (%v); removing it anyway\n", id, err)
 	}
@@ -591,6 +628,30 @@ func cleanUploadState(ctx context.Context, w, warn io.Writer, hostname func() (s
 	}
 	_, _ = fmt.Fprintf(w, "✅ Removed the resume state of upload %s\n", id)
 	return nil
+}
+
+// loadStateError is `cargoship resume <id>`'s error when upload id's local
+// resume state can't be loaded, err. #3166 review round 4: the format
+// floor's refusal of it names its file and the way on from it
+// (resume.FloorRefusal), as every other command's does.
+func loadStateError(id string, err error) error {
+	if refused := resume.FloorRefusal(id, err); refused != nil {
+		return fmt.Errorf("can't resume upload %s: %w", id, refused)
+	}
+	return fmt.Errorf("failed to load upload state: %w", err)
+}
+
+// keptNewerState is the refusal of `resume clean <id>` of upload id's
+// local resume state, which read, err, says a later release saved
+// (floor.ErrNewer), or nil when it doesn't. #3166 review round 3: the clean
+// took it for a file it couldn't read, and removed it, a state that release
+// reads, with its lock file, and marked its reservation as one no resume can
+// finish. It keeps all three now, and fails, exit 1, saying to upgrade.
+func keptNewerState(id string, err error) error {
+	if !errors.Is(err, floor.ErrNewer) {
+		return nil
+	}
+	return fmt.Errorf("kept the resume state of upload %s: %w", id, resume.FloorRefusal(id, err))
 }
 
 // removedStateOf is upload id's resume state, state, as markRemovedStates
@@ -626,7 +687,9 @@ func removedStateOf(id string, state *resume.UploadState) cost.RemovedResumeStat
 // later one, a state that came of age between the two was removed without
 // its reservation marked. One a reservation a run on this machine holds or
 // stopped renewing says to resume is kept, and warn says so; and the mark
-// of each state it couldn't remove is cleared (stateMarks.settle).
+// of each state it couldn't remove is cleared (stateMarks.settle). A state
+// the format floor refused is left, and named in the error
+// (refuseFloorStates, #3166).
 //
 // #3159: it takes the lock of the runs of each upload whose state it would
 // remove, before the marks, and holds it until the states are removed;
@@ -643,9 +706,7 @@ func cleanOldStates(ctx context.Context, warn io.Writer, hostname func() (string
 	if err != nil {
 		return 0, fmt.Errorf("failed to list states: %w", err)
 	}
-	for _, s := range skipped {
-		_, _ = fmt.Fprintf(warn, "⚠️  Warning: %s\n", s)
-	}
+	refused := refuseFloorStates(warn, skipped) // #3166 review round 2
 	cutoff := time.Now().Add(-maxAge)
 	chosen := func(s *resume.UploadState) bool { return s.IsComplete() || s.StartTime.Before(cutoff) }
 	var remove []string
@@ -667,7 +728,8 @@ func cleanOldStates(ctx context.Context, warn io.Writer, hostname func() (string
 	}
 	marks, err := markRemovedStates(ctx, hostname, unfinished)
 	if err != nil {
-		return 0, &keptStatesError{fmt.Errorf("kept every resume state, removing none: %w", err)}
+		return 0, &keptStatesError{floor.Join(fmt.Errorf("kept every resume state, removing none: %w", err), refused,
+			locks.refusals())}
 	}
 	for _, s := range unfinished {
 		if held := marks.held(s.UploadID); held != nil {
@@ -678,7 +740,7 @@ func cleanOldStates(ctx context.Context, warn io.Writer, hostname func() (string
 		remove = append(remove, s.UploadID)
 	}
 	removed, err := resume.RemoveStates(remove, maxAge, warn)
-	return len(removed), errors.Join(err, marks.settle(warn, removed), locks.err())
+	return len(removed), floor.Join(err, marks.settle(warn, removed), locks.err(), refused, locks.refusals())
 }
 
 // keptStatesError is the error of a clean that removed no state.
@@ -1085,7 +1147,7 @@ func refuseCompletedResume(ctx context.Context, client manifest.S3ObjectReader, 
 		_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(state.Bucket), Key: aws.String(key)})
 		switch {
 		case err == nil:
-			return pipeline.FoundCompleted(state.UploadID, state.Bucket, key, state.IsComplete())
+			return pipeline.FoundCompleted(state.UploadID, state.Bucket, key, state.IsComplete()).OrRefusal() // #3166
 		case !manifest.IsNotFound(err):
 			return fmt.Errorf("check whether upload %s already completed (s3://%s/%s; HeadObject on a missing key "+
 				"returns 403 without s3:ListBucket): %w", state.UploadID, state.Bucket, key, err)
@@ -1339,9 +1401,15 @@ func judgeResumedVersion(ctx context.Context, warn io.Writer, client *s3.Client,
 				"this upload's\n", id, role.name, err)
 			return judgedVersion{}, nil
 		case err != nil:
+			// #3166 review round 10, rule H: fixing it is no way on from a
+			// manifest the format floor refuses, whose refusal gives its own.
+			fix := "fix it and retry, or "
+			if floor.Refused(err) {
+				fix = ""
+			}
 			return judgedVersion{}, fmt.Errorf("upload refused: read the manifest of upload %s, %s: %w. Until it can be "+
-				"read, a version built on it might not restore the files it doesn't change; fix it and retry, or %s", id,
-				role.name, err, way.full())
+				"read, a version built on it might not restore the files it doesn't change; %s%s", id, role.name, err,
+				fix, way.full())
 		}
 	}
 	if err := refuseIncrementalDowngrade(prev, state.KMSKeyID, state.EncryptManifest, way); err != nil {
@@ -1366,6 +1434,14 @@ func judgeResumedVersion(ctx context.Context, warn io.Writer, client *s3.Client,
 		return judgedVersion{}, fmt.Errorf("upload refused: %w", err)
 	}
 	heads := resumedHeads(ctx, warn, store, prev, state)
+	// #3166 review round 11: nor past a manifest the format floor refuses,
+	// which may be one, as `upload --incremental` is refused on it. Only
+	// `upload --resume` was, by upload's own check, so `cargoship resume`
+	// and `create upload --resume` went on, or refused it as a usage error
+	// that said to make it readable (refuseUnreadHeadDowngrade).
+	if err := refuseFloorUnread(heads.unread, way); err != nil {
+		return judgedVersion{}, err
+	}
 	if err := refuseHeadDowngrade(heads.versions, id, state.KMSKeyID, state.EncryptManifest, way); err != nil {
 		return judgedVersion{}, err
 	}
@@ -1439,6 +1515,8 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 	saved, err := resume.LoadParentSnapshot(state.UploadID)
 	var why string
 	switch {
+	case floor.Refused(err): // #3166 review round 4: a refusal, as keepResumedState's, not one to take anew
+		return nil, fmt.Errorf("can't resume upload %s: %w", state.UploadID, resume.ParentSnapshotFloorRefusal(state.UploadID, err))
 	case err != nil:
 		// #1625 review: it failed every resume of the upload the same way.
 		why = fmt.Sprintf("upload %s's snapshot of the version it builds on (upload %s), as it was when the upload "+
@@ -1717,7 +1795,9 @@ type versionCheck struct {
 
 // before is the check before the resume uploads anything. Versions that
 // can't be read, or a listing that fails, get a warning, and the resume goes
-// on: the check at the manifest's write runs again. #1759 review round 4: a
+// on: the check at the manifest's write runs again. A version the format
+// floor refuses refuses the resume (floorRefusal, #3166 review round 11).
+// #1759 review round 4: a
 // listing that is denied refuses the resume with a *versionUnlistedError,
 // before it uploads anything. It was a warning, and the check at the write,
 // denied too, refused the version after the rest was uploaded, on every run.
@@ -1744,6 +1824,12 @@ func (c *versionCheck) run(ctx context.Context, atWrite bool) error {
 	var unreadable *manifest.UnreadableManifestsError
 	switch {
 	case errors.As(err, &unreadable):
+		// #3166 review round 11: one the format floor refuses refuses the
+		// resume, before it uploads anything, as a floor refusal is; it was
+		// a warning, and the check at the write passed it as warned of.
+		if err := c.floorRefusal(unreadable.Manifests); err != nil && !atWrite {
+			return err
+		}
 		// The rest were read; one of these could hold the number.
 		if !atWrite {
 			for _, u := range unreadable.Manifests {
@@ -1780,6 +1866,23 @@ func (c *versionCheck) run(ctx context.Context, atWrite bool) error {
 		}
 	}
 	return nil
+}
+
+// floorRefusal is the refusal of the resume when a manifest of unread, those
+// under the destination that couldn't be read, is one the format floor
+// refuses, other than the resumed upload's own and the version it builds
+// on, which its own checks judge (#3166 review round 11): it could already
+// be the version the upload resumes as. nil when none is.
+func (c *versionCheck) floorRefusal(unread []manifest.UnreadableManifest) error {
+	s := c.state.Settings
+	others := slices.DeleteFunc(slices.Clone(unread), func(u manifest.UnreadableManifest) bool {
+		return u.UploadID == c.state.UploadID || u.UploadID == s.PreviousUploadID
+	})
+	return floorUnreadRefusal(func(n int) string {
+		return fmt.Sprintf("resume refused: %d manifest(s) under the destination can't be read, so one of them could "+
+			"already be version %d of dataset %s, the number upload %s resumes as. Nothing was stored", n,
+			s.VersionOrdinal, s.DatasetID, c.state.UploadID)
+	}, others, "you resume upload "+c.state.UploadID+" again")
 }
 
 // unchecked is the refusal of the manifest's write when the number couldn't
@@ -2077,6 +2180,16 @@ func keepResumedState(w io.Writer, st *resume.UploadState) error {
 			"watch path completes (#1907). Resuming it would save the state again without that snapshot. Stop the "+
 			"agent, and start the upload again", st.UploadID)
 	}
+	// #3166 review round 4: nor one the format floor refuses by now, nor one
+	// whose parent snapshot it refuses, which the resume reads
+	// (resumedParent), before this, its first write: the resume warned of
+	// the snapshot as one it couldn't read, and saved a new one over it.
+	if _, err := resume.LoadState(st.UploadID); floor.Refused(err) {
+		return fmt.Errorf("can't resume upload %s: %w", st.UploadID, resume.FloorRefusal(st.UploadID, err))
+	}
+	if _, err := resume.LoadParentSnapshot(st.UploadID); floor.Refused(err) {
+		return fmt.Errorf("can't resume upload %s: %w", st.UploadID, resume.ParentSnapshotFloorRefusal(st.UploadID, err))
+	}
 	if err := resume.SaveState(st); err != nil {
 		_, _ = fmt.Fprintf(w, "⚠️  Warning: could not save upload %s's resume state as the resume starts: %v\n",
 			st.UploadID, err)
@@ -2358,6 +2471,8 @@ func makeProgressBar(percent float64, width int) string {
 // a warning on warn for each it skipped or couldn't remove (#1906: on
 // os.Stderr, and on stdout). When it couldn't remove one, it returns the
 // number it removed and an error that matches resume.ErrNotRemoved (#2319).
+// A state the format floor refused is left, and named in the error
+// (refuseFloorStates, #3166).
 //
 // #3159: each under the lock of its upload's runs, which it releases once
 // done, which removes the lock file; one a run under this state directory holds keeps
@@ -2370,9 +2485,10 @@ func cleanCompletedStates(warn io.Writer, lock cleanLocker) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	warnSkippedStates(warn, skipped)
+	refused := refuseFloorStates(warn, skipped) // #3166 review round 2
 
 	count, failed := 0, 0
+	var kept []error // #3166 review round 4: a later release's orphaned snapshot, which the clean keeps, and names
 	locks := cleanLocks{lock: lock}
 	defer locks.release()
 	for _, state := range states {
@@ -2390,12 +2506,17 @@ func cleanCompletedStates(warn io.Writer, lock cleanLocker) (int, error) {
 	if _, err := resume.CleanupOrphanedParentSnapshots(24 * time.Hour); err != nil {
 		// #1936 review: a line for each snapshot it couldn't remove.
 		for _, e := range joinedErrors(err) {
+			if errors.Is(e, floor.ErrNewer) {
+				kept = append(kept, e)
+				continue
+			}
 			_, _ = fmt.Fprintf(warn, "⚠️  Warning: %v\n", e)
 			failed++
 		}
 	}
 
-	return count, resume.NotRemovedError(failed + locks.failed) // #2319
+	return count, floor.Join(resume.NotRemovedError(failed+locks.failed), refused, locks.refusals(),
+		floor.Join(kept...)) // #2319; #3166 review round 8: each way on once
 }
 
 // warnSkippedStates writes a warning line on w for each state file
@@ -2404,6 +2525,24 @@ func warnSkippedStates(w io.Writer, skipped []resume.SkippedState) {
 	for _, s := range skipped {
 		_, _ = fmt.Fprintf(w, "⚠️  Warning: %s\n", s)
 	}
+}
+
+// refuseFloorStates is warnSkippedStates of the states in skipped but the
+// ones the format floor refused (#3166), and returns the refusal of those,
+// each named with its file and the way on from it (resume.FloorRefusal), or
+// nil for none. #3166 review round 2: `resume list` and the `resume clean`
+// forms but `clean <id>` warned of those too, and exited 0. Round 3: the way
+// on from one a later release saved is to upgrade, not to remove it.
+func refuseFloorStates(w io.Writer, skipped []resume.SkippedState) error {
+	var refused []error
+	for _, s := range skipped {
+		if r := resume.FloorRefusal(s.UploadID, s.Err); r != nil {
+			refused = append(refused, r)
+			continue
+		}
+		_, _ = fmt.Fprintf(w, "⚠️  Warning: %s\n", s)
+	}
+	return floor.Join(refused...) // #3166 review round 8: each way on once
 }
 
 // joinedErrors returns the errors err joins (errors.Join), or err alone.

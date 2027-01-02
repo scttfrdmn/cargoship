@@ -24,7 +24,7 @@ func TestLoadConfigFile_AWorkingDirConfigOfYoursThatCantBeOpened(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root opens a file whatever its mode")
 	}
-	const encrypted = "security:\n  require_encryption: true\n"
+	const encrypted = "security:\n  require_encryption: true\n" + FloorLine + "\n"
 
 	// requireUnreadable checks that the search finds p, and every reader
 	// fails on it.

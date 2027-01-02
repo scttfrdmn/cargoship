@@ -74,16 +74,12 @@ func (e *uploadEmulator) rootSlashUpload2545(t *testing.T, prefix, id string) {
 // newest version, which nothing builds on, is deleted whole, and its parent
 // still restores.
 //
-// The first case is a parent that sync stored there too, which delete
-// couldn't read at all: it said no manifest of it was stored. The second is
-// a parent stored for s3://b/x before v0.51.0, format 2.2, as #2141's guard
-// pin has it.
+// The case is a parent that sync stored there too, which delete couldn't
+// read at all: it said no manifest of it was stored. A second, a parent
+// stored for s3://b/x before v0.51.0, told apart only by its format 2.2, is
+// below the format floor (#3166).
 func TestDelete_AVersionStoredForTheTrailingSlashThatBuildsOnTheUploadIsRefused(t *testing.T) {
-	for _, parentSlashed := range []bool{true, false} {
-		name := "both stored for s3://b//x/"
-		if !parentSlashed {
-			name = "the parent stored for s3://b/x before v0.51.0"
-		}
+	for _, name := range []string{"both stored for s3://b//x/"} {
 		t.Run(name, func(t *testing.T) {
 			e := newVersionedUploadEmulator(t)
 			want := map[string]string{"old.txt": "cargoship-test 2545 old\n"}
@@ -96,11 +92,7 @@ func TestDelete_AVersionStoredForTheTrailingSlashThatBuildsOnTheUploadIsRefused(
 			_, err = e.upload(t, src, "x", append(args, "--incremental", "--prev-manifest", e.prevManifestFile(t, "x", v1))...)
 			require.NoError(t, err)
 			v2 := e.newUploadID(t, "x", v1)
-			if parentSlashed {
-				e.rootSlashUpload2545(t, "x", v1)
-			} else {
-				e.formatBefore2141(t, "x", v1)
-			}
+			e.rootSlashUpload2545(t, "x", v1)
 			e.rootSlashUpload2545(t, "x", v2)
 			before := e.bucketState(t, "x")
 
@@ -157,7 +149,7 @@ func TestDelete_AnUploadWithNoManifestStoredForTheTrailingSlashIsRefused(t *test
 // one. It does now, and it lists each root on its own: a refused listing
 // under /x//uploads/<id>/ doesn't keep one under /x/uploads/<id>/ from being
 // aborted, nor go unnamed beside the result (#2988 review, round 4: as a
-// note, as the upload's ID has the shape each release since v0.51.0 makes).
+// note, as nothing says a release that stored anything there stored it).
 func TestDelete_AbortsAMultipartUploadOpenUnderTheSlashRoot(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
