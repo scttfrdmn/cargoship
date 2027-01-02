@@ -1103,6 +1103,9 @@ func RemoveStates(ids []string, maxAge time.Duration, warn io.Writer) ([]string,
 		}
 	}
 
+	// #3170 review, round 7, finding 6: and the lock files no state is left
+	// for, a crashed run's, each under its lock.
+	SweepOrphanedLocks(warn)
 	return removed, floor.Join(append([]error{NotRemovedError(failed)}, refused...)...) // #3166 review round 8
 }
 

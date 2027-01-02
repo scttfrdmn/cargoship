@@ -2504,6 +2504,10 @@ func cleanCompletedStates(warn io.Writer, lock cleanLocker) (int, error) {
 			failed++
 		}
 	}
+	// #3170 review, round 7, finding 6: and the lock files no state is left
+	// for, a crashed run's, each under its lock. Each lock this clean still
+	// holds is beside a state it kept, which the sweep leaves.
+	resume.SweepOrphanedLocks(warn)
 
 	return count, floor.Join(resume.NotRemovedError(failed+locks.failed), refused, locks.refusals(),
 		floor.Join(kept...)) // #2319; #3166 review round 8: each way on once

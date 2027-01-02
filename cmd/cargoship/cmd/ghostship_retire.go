@@ -465,7 +465,9 @@ func (f *failedCycleStates) forget(id string) {
 // #1924 review round 2: the upload is listed and saved first, and the state
 // removed after. The state went first, so an agent stopped between the two
 // lost the record of the upload, and a list it couldn't save dropped it. An
-// upload whose list can't be saved keeps its state.
+// upload whose list can't be saved keeps its state. #3170 review, round 7,
+// finding 6: each is removed holding the lock of its upload's runs
+// (retireState).
 func retireCycleStates(ctx context.Context, r cycleRun, states *failedCycleStates, unfinished *unfinishedUploads,
 	now time.Time, deleteState func(string) error) (retired []unfinishedUpload, errs []error) {
 	if r.p.dryRun {
@@ -500,12 +502,9 @@ func retireCycleStates(ctx context.Context, r cycleRun, states *failedCycleState
 				continue
 			}
 		}
-		if kept, why, err := keptSince(s.UploadID, now); kept {
-			errs = appendNonNil(errs, err, unrecordKept(unfinished, up, added, why))
-			continue
-		}
-		if err := deleteState(s.UploadID); err != nil {
-			errs = append(errs, notRetired(unfinished, up, added, err)...)
+		removed, rerrs := retireState(s.UploadID, now, deleteState, unfinished, up, added)
+		errs = append(errs, rerrs...)
+		if !removed {
 			continue
 		}
 		states.forget(s.UploadID)
@@ -514,6 +513,60 @@ func retireCycleStates(ctx context.Context, r cycleRun, states *failedCycleState
 		}
 	}
 	return retired, errs
+}
+
+// retireState removes the state of failed cycle id with deleteState, and
+// the parent snapshot beside it, holding the lock of its runs (#3170
+// review, round 7, finding 6). The retire removed it with no lock, so a
+// `cargoship resume` of it that was going lost its state, and a crashed
+// cycle's lock file was left for good. One a run holds is a run's that is
+// going: it is kept, and the error says a later cycle retires it. One whose
+// lock it can't take is kept, as whether a run holds it can't be told, and
+// so is one keptSince keeps, read again holding the lock; for each, up, its
+// upload, is dropped from unfinished when the retire recorded it (added).
+// The lock file goes only with a state confirmed removed: every other way
+// out unlocks it, and keeps the file. It reports whether it removed the
+// state, and the errors of what it kept.
+func retireState(id string, now time.Time, deleteState func(string) error, unfinished *unfinishedUploads,
+	up unfinishedUpload, added bool) (removed bool, errs []error) {
+	l, why, err := lockFailedState(id)
+	if why != "" {
+		return false, appendNonNil(nil, err, unrecordKept(unfinished, up, added, why))
+	}
+	release := l.Unlock // nil-safe: no state directory, so no lock file to take
+	defer func() { _ = release() }()
+	if kept, why, err := keptSince(id, now); kept {
+		return false, appendNonNil(nil, err, unrecordKept(unfinished, up, added, why))
+	}
+	if err := deleteState(id); err != nil {
+		return false, notRetired(unfinished, up, added, err)
+	}
+	release = l.Release // the state is gone, and its lock file goes with it
+	return true, nil
+}
+
+// lockFailedState takes the lock of failed cycle id's runs, as a run takes
+// it, making no state directory (resume.LockUploadExisting). why is "" when
+// the retire may remove the state: the lock taken, or none to take, there
+// being no state directory. Otherwise it is why the state is kept, and err
+// names it.
+func lockFailedState(id string) (l *resume.UploadLock, why string, err error) {
+	l, err = resume.LockUploadExisting(id)
+	var locked *resume.UploadLockedError
+	var noDir *resume.NoStateDirError
+	switch {
+	case err == nil:
+		return l, "", nil
+	case errors.As(err, &noDir):
+		return nil, "", nil
+	case errors.As(err, &locked):
+		return nil, "whose state a run holds", fmt.Errorf("keep the resume state of failed cycle %s: a run of it %s "+
+			"is going, as %s holds the lock of its runs, %s; a later cycle retires it once that run is over", id,
+			locked.StateDir(), locked.Holder(), locked.Path)
+	}
+	return nil, "whose state's lock can't be taken", fmt.Errorf("keep the resume state of failed cycle %s: the lock "+
+		"of its runs %s can't be taken, so whether a run of it is going can't be told: %w", id,
+		resume.UnderThisStateDir(), err)
 }
 
 // keptSince reads the state of failed cycle id again just before its

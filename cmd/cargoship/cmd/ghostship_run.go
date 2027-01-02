@@ -1859,6 +1859,21 @@ func sweepOrphanedSnapshots(logger *slog.Logger) {
 		logger.Info("removed the parent snapshots no resume state is left for", "removed", n,
 			"older_than", orphanSnapshotAge.String())
 	}
+	sweepOrphanedLocks(logger)
+}
+
+// sweepOrphanedLocks removes the lock files of the uploads' runs no resume
+// state is left for, a crashed cycle's, each under its lock, and logs what
+// it did (#3170 review, round 7, finding 6): what it kept, at warn, and how
+// many it removed.
+func sweepOrphanedLocks(logger *slog.Logger) {
+	n, err := resume.CleanupOrphanedLocks()
+	if err != nil {
+		logger.Warn("lock files: kept some no resume state is left for", "err", err)
+	}
+	if n > 0 {
+		logger.Info("removed the lock files no resume state is left for", "removed", n)
+	}
 }
 
 func displayWriterID(id string) string {
