@@ -402,7 +402,7 @@ func TestEditConfigWithEditor(t *testing.T) {
 	initialConfig := `aws:
   region: us-west-2
 storage:
-  default_bucket: test
+  default_storage_class: STANDARD
 `
 	err := os.WriteFile(testConfig, []byte(floored(initialConfig)), 0644)
 	require.NoError(t, err)
@@ -680,7 +680,7 @@ func TestRunConfigWithEdit(t *testing.T) {
 	initialConfig := `aws:
   region: us-west-2
 storage:
-  default_bucket: test
+  default_storage_class: STANDARD
 `
 	err := os.WriteFile(testConfig, []byte(floored(initialConfig)), 0644)
 	require.NoError(t, err)
