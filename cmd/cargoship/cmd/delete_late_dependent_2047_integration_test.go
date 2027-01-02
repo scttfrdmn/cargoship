@@ -27,17 +27,13 @@ import (
 // upload's own re-checks, just before the stale multipart uploads are
 // aborted and the objects deleted.
 //
-// v2 builds on v1, whose first chunk a balance before #1637 stored at its
-// prior key. v2's manifest is set aside before the delete, so v1 has no
-// dependent when delete first looks, and it is put back at the re-check's
+// v2 builds on v1. v2's manifest is set aside before the delete, so v1 has
+// no dependent when delete first looks, and it is put back at the re-check's
 // first listing of v1's multipart uploads (delete lists them once per upload
-// root before its prompt, and again after it). It was put back at the
-// re-check's first look at the prior key after that too, in the bucket
-// root's uploads/<id>/: #2781 keeps every object at a prior key in an
-// upload root other than the upload's own at the plan, so the re-check asks
-// no root about one, and the multipart re-listing is the last of the
-// upload's own re-checks.
+// root before its prompt, and again after it): the multipart re-listing is
+// the last of the upload's own re-checks.
 func TestDelete_ADependentWrittenDuringItsLastListingsIsRefused(t *testing.T) {
+	const prefix = "p2047"
 	isUploadsListing := func(r *http.Request) bool {
 		return r.Method == http.MethodGet && r.URL.Query().Has("uploads")
 	}
@@ -56,21 +52,20 @@ func TestDelete_ADependentWrittenDuringItsLastListingsIsRefused(t *testing.T) {
 			e := newUploadEmulator(t)
 			const line = "cargoship-test 2047 late dependent ..............................\n"
 			src := writeSourceTree(t, map[string]string{"a.bin": bigFile(line, 6)})
-			require.NoError(t, e.sync(t, src, prior1637))
-			vs := deletionTestVersions(t, e, prior1637)
+			require.NoError(t, e.sync(t, src, prefix))
+			vs := deletionTestVersions(t, e, prefix)
 			require.Len(t, vs, 1)
 			require.NotEmpty(t, vs[0].Chunks, "v1 must be chunked")
-			e.rebalanced1637(t, vs[0])
 			touchFile(t, src, "b.txt", "keep b\n", time.Now().Add(-time.Hour))
-			require.NoError(t, e.sync(t, src, prior1637))
-			vs = deletionTestVersions(t, e, prior1637)
+			require.NoError(t, e.sync(t, src, prefix))
+			vs = deletionTestVersions(t, e, prefix)
 			require.Len(t, vs, 2)
 			v1, v2 := vs[0].UploadID, vs[1].UploadID
 			require.Equal(t, v1, vs[1].PreviousManifestID, "v2 builds on v1")
 
 			ctx := context.Background()
 			saved := map[string][]byte{}
-			for _, k := range e.keysUnder(t, prior1637, v2) {
+			for _, k := range e.keysUnder(t, prefix, v2) {
 				if !strings.Contains(k[strings.LastIndex(k, "/")+1:], "manifest") {
 					continue
 				}
@@ -84,9 +79,9 @@ func TestDelete_ADependentWrittenDuringItsLastListingsIsRefused(t *testing.T) {
 				require.NoError(t, err)
 			}
 			require.NotEmpty(t, saved, "v2's manifest set aside")
-			require.Len(t, deletionTestVersions(t, e, prior1637), 1, "v1 has no dependent when delete first looks")
+			require.Len(t, deletionTestVersions(t, e, prefix), 1, "v1 has no dependent when delete first looks")
 
-			before := int32(len(uploadRoots(prior1637, v1)))
+			before := int32(len(uploadRoots(prefix, v1)))
 			var listings atomic.Int32
 			at := func(r *http.Request) bool {
 				n := listings.Load()
@@ -104,16 +99,14 @@ func TestDelete_ADependentWrittenDuringItsLastListingsIsRefused(t *testing.T) {
 				putBack.Store(true)
 			})
 
-			// #2663 review round 4, finding 5: the prior key is outside every
-			// root of the prefix, so deleting the object there takes consent.
-			out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prior1637+"/uploads/"+v1, "--yes",
-				"--allow-outside-objects", "--region", testRegion)
+			out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+v1, "--yes",
+				"--region", testRegion)
 			require.True(t, putBack.Load(), "v2's manifest was put back during the delete:\n%s", out)
 			require.Error(t, err, "v2, written during the delete, builds on v1:\n%s", out)
 			assert.Contains(t, err.Error(), "found re-checking just before the delete")
 			assert.Contains(t, err.Error(), v2)
 			assert.NotContains(t, out, "Deletion complete")
-			assert.Len(t, deletionTestVersions(t, e, prior1637), 2, "nothing was deleted: v1 is still there for v2")
+			assert.Len(t, deletionTestVersions(t, e, prefix), 2, "nothing was deleted: v1 is still there for v2")
 		})
 	}
 }

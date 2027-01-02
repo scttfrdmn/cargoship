@@ -163,7 +163,7 @@ func TestDownloadPartialManifestSealedUnder(t *testing.T) {
 	)
 	k := &keyedKMS{}
 	m := &Manifest{Version: ManifestVersion, UploadID: "u1", SourcePath: "/src",
-		Files: []FileEntry{{Path: "a.txt", Size: 3, S3Key: "uploads/u1/c"}}}
+		Files: []FileEntry{{Path: "a.txt", Size: 3, S3Key: "uploads/u1/shard-0/chunk-0.tar.zst"}}}
 	sealedUnder := func(key string) []byte {
 		t.Helper()
 		data, err := m.EncryptedPartialBytes(ctx, k, key)

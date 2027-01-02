@@ -15,14 +15,14 @@ import (
 func TestDroppedPaths_UnstoredEntries(t *testing.T) {
 	unstored := func(path string) FileEntry { return FileEntry{Path: path, Size: 1} }
 
-	v1 := datasetVersion(1, "", tracked(false), []FileEntry{fileEntry("a", "d1a", 1), fileEntry("b", "d1b", 1)})
-	v2 := datasetVersion(2, "", tracked(false), []FileEntry{fileEntry("a", "d2a", 2), unstored("b")})
+	v1 := datasetVersion(1, "", tracked(false), []FileEntry{fileEntry("a", "uploads/u1/files/d1a", 1), fileEntry("b", "uploads/u1/files/d1b", 1)})
+	v2 := datasetVersion(2, "", tracked(false), []FileEntry{fileEntry("a", "uploads/u2/files/d2a", 2), unstored("b")})
 	plan, dropped := planOf(t, []*Manifest{v1, v2}, 1)
 	assert.Equal(t, []string{"b"}, dropped, "v1 holds the only stored b")
 	assert.Equal(t, []string{"b"}, plan.UnrecordedDrops(dropped))
 
-	v1 = datasetVersion(1, "", tracked(false), []FileEntry{fileEntry("a", "d1a", 1), unstored("c")})
-	v2 = datasetVersion(2, "", tracked(false), []FileEntry{fileEntry("a", "d2a", 2)})
+	v1 = datasetVersion(1, "", tracked(false), []FileEntry{fileEntry("a", "uploads/u1/files/d1a", 1), unstored("c")})
+	v2 = datasetVersion(2, "", tracked(false), []FileEntry{fileEntry("a", "uploads/u2/files/d2a", 2)})
 	_, dropped = planOf(t, []*Manifest{v1, v2}, 1)
 	assert.Empty(t, dropped, "v1 never stored c, so the prune deletes no copy of it")
 }
@@ -33,7 +33,7 @@ func TestDroppedPaths_UnstoredEntries(t *testing.T) {
 // (#1757 review). It is one only while the tombstone is the file's newest
 // mention.
 func TestUnrecordedDrops(t *testing.T) {
-	ab := []FileEntry{fileEntry("a", "d1a", 1), fileEntry("b", "d1b", 1)}
+	ab := []FileEntry{fileEntry("a", "uploads/u1/files/d1a", 1), fileEntry("b", "uploads/u1/files/d1b", 1)}
 	native := filepath.FromSlash("d/a")
 	for _, c := range []struct {
 		name       string
@@ -47,8 +47,8 @@ func TestUnrecordedDrops(t *testing.T) {
 			vs: []*Manifest{
 				datasetVersion(1, "", tracked(true), ab),
 				datasetVersion(2, "u1", tracked(true), nil, "b"),
-				datasetVersion(3, "u2", tracked(false), []FileEntry{fileEntry("c", "d3c", 3)}),
-				datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("e", "d4e", 4)}),
+				datasetVersion(3, "u2", tracked(false), []FileEntry{fileEntry("c", "uploads/u3/files/d3c", 3)}),
+				datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("e", "uploads/u4/files/d4e", 4)}),
 			},
 			keep: 2, dropped: []string{"b"},
 		},
@@ -57,18 +57,18 @@ func TestUnrecordedDrops(t *testing.T) {
 			vs: []*Manifest{
 				datasetVersion(1, "", nil, ab),
 				datasetVersion(2, "u1", nil, nil, "b"),
-				datasetVersion(3, "u2", tracked(false), []FileEntry{fileEntry("c", "d3c", 3)}),
-				datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("e", "d4e", 4)}),
+				datasetVersion(3, "u2", tracked(false), []FileEntry{fileEntry("c", "uploads/u3/files/d3c", 3)}),
+				datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("e", "uploads/u4/files/d4e", 4)}),
 			},
 			keep: 2, dropped: []string{"b"},
 		},
 		{
 			name: "a tombstone spelled with slashes, of a file spelled with the OS separator (#1004)",
 			vs: []*Manifest{
-				datasetVersion(1, "", tracked(true), []FileEntry{fileEntry(native, "d1a", 1), fileEntry("b", "d1b", 1)}),
+				datasetVersion(1, "", tracked(true), []FileEntry{fileEntry(native, "uploads/u1/files/d1a", 1), fileEntry("b", "uploads/u1/files/d1b", 1)}),
 				datasetVersion(2, "u1", tracked(true), nil, "d/a"),
-				datasetVersion(3, "u2", tracked(false), []FileEntry{fileEntry("c", "d3c", 3)}),
-				datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("e", "d4e", 4)}),
+				datasetVersion(3, "u2", tracked(false), []FileEntry{fileEntry("c", "uploads/u3/files/d3c", 3)}),
+				datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("e", "uploads/u4/files/d4e", 4)}),
 			},
 			keep: 2, dropped: []string{native},
 		},
@@ -85,9 +85,9 @@ func TestUnrecordedDrops(t *testing.T) {
 			vs: []*Manifest{
 				datasetVersion(1, "", tracked(true), ab),
 				datasetVersion(2, "u1", tracked(true), nil, "b"),
-				datasetVersion(3, "u2", tracked(false), []FileEntry{fileEntry("b", "d3b", 3)}),
-				datasetVersion(4, "", tracked(false), []FileEntry{fileEntry("a", "d4a", 4)}),
-				datasetVersion(5, "u4", tracked(false), []FileEntry{fileEntry("e", "d5e", 5)}),
+				datasetVersion(3, "u2", tracked(false), []FileEntry{fileEntry("b", "uploads/u3/files/d3b", 3)}),
+				datasetVersion(4, "", tracked(false), []FileEntry{fileEntry("a", "uploads/u4/files/d4a", 4)}),
+				datasetVersion(5, "u4", tracked(false), []FileEntry{fileEntry("e", "uploads/u5/files/d5e", 5)}),
 			},
 			keep: 2, dropped: []string{"b"}, unrecorded: []string{"b"},
 		},
@@ -96,8 +96,8 @@ func TestUnrecordedDrops(t *testing.T) {
 			vs: []*Manifest{
 				datasetVersion(1, "", tracked(false), ab),
 				datasetVersion(2, "u1", tracked(false), nil, "b"),
-				datasetVersion(3, "u2", tracked(false), []FileEntry{fileEntry("c", "d3c", 3)}),
-				datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("e", "d4e", 4)}),
+				datasetVersion(3, "u2", tracked(false), []FileEntry{fileEntry("c", "uploads/u3/files/d3c", 3)}),
+				datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("e", "uploads/u4/files/d4e", 4)}),
 			},
 			keep: 2, dropped: []string{"b"}, unrecorded: []string{"b"},
 		},
@@ -105,9 +105,9 @@ func TestUnrecordedDrops(t *testing.T) {
 			name: "a tombstone beside a stored entry of the path decides nothing (#1004)",
 			vs: []*Manifest{
 				datasetVersion(1, "", tracked(true), ab),
-				datasetVersion(2, "u1", tracked(true), []FileEntry{fileEntry("b", "d2b", 2)}, "b"),
-				datasetVersion(3, "", tracked(false), []FileEntry{fileEntry("a", "d3a", 3)}),
-				datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("e", "d4e", 4)}),
+				datasetVersion(2, "u1", tracked(true), []FileEntry{fileEntry("b", "uploads/u2/files/d2b", 2)}, "b"),
+				datasetVersion(3, "", tracked(false), []FileEntry{fileEntry("a", "uploads/u3/files/d3a", 3)}),
+				datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("e", "uploads/u4/files/d4e", 4)}),
 			},
 			keep: 2, dropped: []string{"b"}, unrecorded: []string{"b"},
 		},
@@ -116,8 +116,8 @@ func TestUnrecordedDrops(t *testing.T) {
 			vs: []*Manifest{
 				datasetVersion(1, "", tracked(true), ab),
 				datasetVersion(2, "u1", tracked(true), nil, "b"),
-				datasetVersion(3, "u2", tracked(false), []FileEntry{{Path: "b", Size: 3}, fileEntry("c", "d3c", 3)}),
-				datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("e", "d4e", 4)}),
+				datasetVersion(3, "u2", tracked(false), []FileEntry{{Path: "b", Size: 3}, fileEntry("c", "uploads/u3/files/d3c", 3)}),
+				datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("e", "uploads/u4/files/d4e", 4)}),
 			},
 			keep: 2, dropped: []string{"b"},
 		},
@@ -125,7 +125,7 @@ func TestUnrecordedDrops(t *testing.T) {
 			name: "a full version left it out, and no version recorded it deleted",
 			vs: []*Manifest{
 				datasetVersion(1, "", tracked(false), ab),
-				datasetVersion(2, "", tracked(false), []FileEntry{fileEntry("a", "d2a", 2)}),
+				datasetVersion(2, "", tracked(false), []FileEntry{fileEntry("a", "uploads/u2/files/d2a", 2)}),
 			},
 			keep: 1, dropped: []string{"b"}, unrecorded: []string{"b"},
 		},

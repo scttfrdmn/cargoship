@@ -606,13 +606,7 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 				continue
 			}
 			decided[k], won[k], taken[part] = true, true, true
-			f.chainDepth = depth                                            // #1043
-			f.cleanedKey = f.cleanedKey || cleanedFileKey(mm, &mm.Files[i]) // #2052
-			// #2745, and the #2775 review, round 5: with the upload and format
-			// of the version that recorded it, which a view's state keeps.
-			if !f.dupKey && ownDuplicateKey(mm, &mm.Files[i]) {
-				f.dupKey, f.dupOf = true, dupRecord{uploadID: mm.UploadID, format: mm.Version}
-			}
+			f.chainDepth = depth // #1043
 			// #2151: its key is resolved against its own version's prefix
 			// and bucket, which the merged view, taking the newest's, would
 			// drop.
@@ -648,10 +642,8 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 		}
 	}
 
-	eff := *newest // copy top-level metadata from the newest manifest
-	// The review of #2665, round 3: a view that holds an older version's
-	// entry lists another upload's entries (EntryOwners).
-	eff.merged = slices.Contains(holds[1:], true)
+	eff := *newest             // copy top-level metadata from the newest manifest
+	eff.chain = chainOf(chain) // #3168: the prefixes its entries may be recorded in
 	// #2297 review round 3: so does the newest's record that its source
 	// ignores case. The view compares names without case only when no
 	// version it holds an entry of records that its source keeps case: a

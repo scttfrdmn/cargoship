@@ -120,8 +120,8 @@ func TestBatchRestore_DirectObjectMode0000(t *testing.T) {
 	raw := fmt.Sprintf(`{"version":%q,"bucket":"b","prefix":"p","source_path":"/src","checksum_algorithm":"sha256","total_files":3,`+
 		`"files":[%s,%s,%s],"chunks":[],"shards":[]}`,
 		ManifestVersion, entryJSON("shadow", `,"mode":0`), entryJSON("old.txt", ""), entryJSON("kept.pem", ""))
-	var m Manifest
-	require.NoError(t, json.Unmarshal([]byte(raw), &m))
+	var m Manifest // a fixture of the fields alone, as no release writes one
+	require.NoError(t, json.Unmarshal([]byte(raw), (*rawManifest)(&m)))
 
 	client := &mockS3Client{chunks: map[string][]byte{}}
 	for _, f := range m.Files {
@@ -155,8 +155,8 @@ func TestBatchRestore_DirectDuplicatesOfMode0000File(t *testing.T) {
 	}
 	raw := fmt.Sprintf(`{"version":%q,"bucket":"b","prefix":"p","source_path":"/src","checksum_algorithm":"sha256","total_files":2,`+
 		`"files":[%s,%s],"chunks":[],"shards":[]}`, ManifestVersion, entryJSON("shadow"), entryJSON("shadow-"))
-	var m Manifest
-	require.NoError(t, json.Unmarshal([]byte(raw), &m))
+	var m Manifest // a fixture of the fields alone, as no release writes one
+	require.NoError(t, json.Unmarshal([]byte(raw), (*rawManifest)(&m)))
 
 	client := &mockS3Client{chunks: map[string][]byte{"p/files/shadow": content}}
 	dest := t.TempDir()

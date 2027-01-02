@@ -14,9 +14,8 @@ import (
 )
 
 // TestSweepNamed_KeepsANestedOrSharedObjectAnotherUploadNames pins #2422.
-// Two of the sweep's lines call an object deletable: keptNested's, for one
-// in an upload root below this upload's that holds no manifest, and
-// cleanedLeft's, for a second copy under the prefix cleaned. Both printed
+// One of the sweep's lines calls an object deletable: keptNested's, for one
+// in an upload root below this upload's that holds no manifest. It printed
 // before keptNamed (#2381) ran, which ran only on what the sweep would
 // delete. So an object another upload's manifest names, as a version
 // `cargoship dataset prune` compacted names the objects of the versions it
@@ -35,19 +34,9 @@ func TestSweepNamed_KeepsANestedOrSharedObjectAnotherUploadNames(t *testing.T) {
 		under        string // where keptNamed's line says it is
 	}{
 		{
-			name: "a second copy under the prefix cleaned", prefix: "x//y",
-			m: &manifest.Manifest{Files: []manifest.FileEntry{
-				{Path: "/src/b.txt", S3Key: "x//y/uploads/u/files/b.txt"}}},
-			key: "x/y/uploads/u/files/b.txt", under: "s3://b/x/y/uploads/u/files/",
-		},
-		{
 			// The round-6 review of #2359's reproduction.
 			name: "in a root below the upload's own", prefix: "p", m: &manifest.Manifest{},
 			key: "p/uploads/u/files/wp/uploads/2025/y.jpg", under: "s3://b/p/uploads/u/",
-		},
-		{
-			name: "in a root below, under the prefix cleaned", prefix: "x//y", m: &manifest.Manifest{},
-			key: "x/y/uploads/u/files/wp/uploads/2025/y.jpg", under: "s3://b/x/y/uploads/u/files/",
 		},
 	} {
 		for _, cycle := range []bool{false, true} {
@@ -55,13 +44,13 @@ func TestSweepNamed_KeepsANestedOrSharedObjectAnotherUploadNames(t *testing.T) {
 			if cycle {
 				who = "a cycle"
 			}
-			sweep := func(t *testing.T, names otherNames) (*Pipeline, *legacySweep, string) {
+			sweep := func(t *testing.T, names otherNames) (*Pipeline, *prefixSweep, string) {
 				t.Helper()
 				objects := []types.Object{object(tc.key, 3, before)}
 				for _, e := range tc.m.Files {
 					objects = append(objects, object(e.S3Key, 1, before))
 				}
-				f := &legacySweep{prefixSweep: &prefixSweep{fakeSweep: &fakeSweep{objects: objects}}}
+				f := &prefixSweep{fakeSweep: &fakeSweep{objects: objects}}
 				p := sweepPipeline(started)
 				p.config.S3Prefix = tc.prefix
 				p.directUploader = &DirectUploaderStage{}

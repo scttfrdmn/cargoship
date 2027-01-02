@@ -89,13 +89,6 @@ type RestoreStats struct {
 	// --skip-existing kept when the objects the restore reads were judged
 	// (SetKeptTargets), and that had gone since (#2475).
 	KeptGone int64
-	// MergedRefused is how many of Failed failed, unread, as files a prune
-	// before v0.52.0 merged into the version whose read couldn't tell they
-	// are the dataset's (CompactedRootRefused, #2689 review round 12, 2):
-	// the write's own count of them, which a list made before it can't give
-	// (#3185 round 7), as the write asks the destination again, and the
-	// destination can change in between.
-	MergedRefused int64
 	// Canceled is how many of Failed a restore's cancellation stopped, as a
 	// signal stops restore and download (#2619): those that failed, once
 	// the restore's context was cancelled (canceled), because their S3 read
@@ -584,42 +577,14 @@ func (se *SelectiveExtractor) checksumMismatch(entry *FileEntry, content []byte)
 // digestMismatch is checksumMismatch for content already hashed: sum is its
 // SHA-256. The streaming paths hash bytes on their way to disk and decide with
 // this before committing the file (#1034).
-//
-// #2689 review round 5: a file of an upload a prune before v0.52.0 merged
-// into the version, read where a direct upload before v0.52.0 stored it
-// (FileEntry.ancestorKey), is checked with verification off too. Its SHA-256
-// is what binds it to the dataset (markCompactedAncestors). #2745: so is a
-// --enable-dedup duplicate read by the key of another file of its upload
-// there (FileEntry.dupKey).
-//
-// #2775 review, round 5: such a bound entry is checked against its SHA-256
-// whatever algorithm the manifest read records. Its binding was judged by
-// the SHA-256 the version that recorded it records, and a merged view takes
-// the newest version's algorithm: under another, the entry's own bytes were
-// refused as unverifiable.
 func (se *SelectiveExtractor) digestMismatch(entry *FileEntry, sum []byte) bool {
-	bound := boundBySHA256(se.manifest, entry)
-	if (!se.verify && !bound) || entry.Checksum == "" {
+	if !se.verify || entry.Checksum == "" {
 		return false
 	}
-	if !bound && !canRecomputeChecksum(se.manifest.ChecksumAlgorithm) {
+	if !canRecomputeChecksum(se.manifest.ChecksumAlgorithm) {
 		return true // unverifiable algorithm: fail closed
 	}
 	return hex.EncodeToString(sum) != entry.Checksum
-}
-
-// boundBySHA256 reports whether f, a file of m, is bound to its key by its
-// SHA-256: a merged file of a compacted version read where a direct upload
-// before v0.52.0 stored it (FileEntry.ancestorKey), or an --enable-dedup
-// duplicate read by the key of another file of its upload (FileEntry.dupKey,
-// ownDuplicateKey). Its binding was judged by the SHA-256 the version that
-// recorded it records, so every reader checks it against that SHA-256
-// whatever algorithm m records (#2775 review, rounds 5 and 6): restore
-// (digestMismatch) and verify --deep (DeepVerifier.verifyStandaloneObject).
-// Such a file is a direct object read whole, never a chunk's member, so no
-// frame or chunk check reads one.
-func boundBySHA256(m *Manifest, f *FileEntry) bool {
-	return f.ancestorKey || f.dupKey || ownDuplicateKey(m, f)
 }
 
 // restorePath maps a manifest FileEntry.Path to a destination path under
@@ -1686,22 +1651,13 @@ func (se *SelectiveExtractor) unwritableOf(targets []string, destDir string, all
 // destination can't create fails, with the reason, and isn't fetched. Found
 // as a chunk's stream wrote it, it stopped the stream, and failed the files
 // after it too. Then aliased, its refusal as a name Windows opens as
-// another's (#2071 step 3), and merged, a merged file's whose read couldn't
-// tell it is the dataset's (CompactedRootRefused), which stats counts
-// (MergedRefused, #3185 round 7).
-func (se *SelectiveExtractor) refusedUnfetched(stats *RestoreStats, destDir string, entry *FileEntry, aliased,
-	merged error) error {
+// another's (#2071 step 3).
+func (se *SelectiveExtractor) refusedUnfetched(destDir string, entry *FileEntry, aliased error) error {
 	var unwritable *unwritableError
 	if _, err := se.restorePath(destDir, entry.Path); errors.As(err, &unwritable) {
 		return err
 	}
-	if aliased != nil {
-		return aliased
-	}
-	if merged != nil {
-		stats.MergedRefused++
-	}
-	return merged
+	return aliased
 }
 
 // notStored refuses e when the manifest records no object for it: its S3Key
@@ -1952,25 +1908,15 @@ func (se *SelectiveExtractor) readPrefix() string {
 	return se.manifest.Prefix
 }
 
-// AlternateObjectKeys returns the other locations of the object at key, a key
-// from ChunkKeysForPaths or AllChunkKeys, in the order the downloads try them
-// (ObjectKeys.Alternates), for a caller that must find it with another S3
-// call: the Glacier pre-flight's HeadObject (#1105, #1637). The download paths
-// try them all themselves (getStoredObject).
-func (se *SelectiveExtractor) AlternateObjectKeys(key string) []string {
-	return se.objectKeys().Alternates(key)
-}
-
 // getObject fetches the object the manifest key s3Key names, or the byte range
-// rng of it when rng is non-nil, at a legacy location if need be
-// (getStoredObject). An archived object that isn't restored fails with what
-// to do (archivedReads, #2047).
+// rng of it when rng is non-nil (getStoredObject). An archived object that
+// isn't restored fails with what to do (archivedReads, #2047).
 func (se *SelectiveExtractor) getObject(ctx context.Context, s3Key string, rng *string) (*s3.GetObjectOutput, error) {
 	return getStoredObject(ctx, archivedReads{se.s3Client}, &s3.GetObjectInput{
 		Bucket: aws.String(se.objectBucket()),
 		Key:    aws.String(se.resolveKey(s3Key)),
 		Range:  rng,
-	}, se.objectKeys())
+	})
 }
 
 // ExtractFileByHash locates a file by its MD5 ContentHash and extracts it to
@@ -2142,15 +2088,6 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 		return stats, nil // #2128: the restore isn't refused
 	}
 	se.warnStaleTemps(root, destDir, active)
-	// #2689 review round 12, 2: a merged file whose read couldn't tell it is
-	// the dataset's fails, unread, with why (CompactedRootRefused), and the
-	// others are restored. restore jobs download refused the whole job for
-	// it, and the job's retrieval, paid for, could expire unused.
-	merged := make(map[string]error)
-	for _, r := range se.CompactedRootRefused(targets) {
-		merged[r.Target] = r.Err
-	}
-
 	for i, target := range targets {
 		entry := entries[i]
 		if entry != nil && superseded[entry.Path] != "" {
@@ -2184,7 +2121,7 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 			}
 			continue
 		}
-		if err := se.refusedUnfetched(stats, destDir, entry, aliased[i], merged[target]); err != nil {
+		if err := se.refusedUnfetched(destDir, entry, aliased[i]); err != nil {
 			se.noteFailure(stats, 1, err)
 			continue
 		}
@@ -4052,7 +3989,7 @@ func (se *SelectiveExtractor) writeDirectObject(r io.Reader, entry *FileEntry, r
 	// the recorded checksum, discard it and let the caller count it as failed
 	// rather than restoring a bad file.
 	if se.digestMismatch(entry, h.Sum(nil)) {
-		return 0, nil, withLeft(&integrityError{se.directMismatch(entry)}, a.abort())
+		return 0, nil, withLeft(&integrityError{fmt.Errorf("checksum mismatch for %s: stored object does not match manifest", entry.Path)}, a.abort())
 	}
 	// #905: a direct object is the file's raw bytes, so its length must match
 	// the recorded size. Without this, a file with no recorded checksum and an

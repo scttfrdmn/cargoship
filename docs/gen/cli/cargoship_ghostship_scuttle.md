@@ -24,20 +24,17 @@ changed, when any object under &lt;base&gt;/writers/&lt;id&gt;/ is under a write
 directory there, at any depth: a fleet nested at a base under the writer's data
 prefix keeps its data and configs there. The refusal names them; the identity
 can still be revoked alone, without --purge-data. It is refused the same way
-while an upload there has data outside the data prefix, under
-/&lt;base&gt;/writers/&lt;id&gt;/uploads/&lt;upload-id&gt;/: a release before v0.44.0 stored an
-upload to s3://BUCKET//&lt;base&gt;/writers/&lt;id&gt; there, and a v0.44.0-v0.51.1
-resume of one stored its manifest under the data prefix. The refusal names
-the root, the objects there, and what to run first: the delete of the
-upload when its manifest is its own, not one copied or moved from another
-upload ID, and records the prefix with the leading slash, and the root is
-one S3 listed and the delete deletes, as it deletes
-/&lt;base&gt;/writers/&lt;id&gt;/uploads/&lt;upload-id&gt;/ for /&lt;base&gt;/writers/&lt;id&gt;. That
-deletes them too and records that in the budget store. For any other root it
-is the scuttle of the root. The base is
-required, so one fleet's purge can't reach another's data. Data an agent wrote from a signed
-config, at writers/&lt;id&gt;/ in the bucket root, is shared by every fleet with that
-writer name; it is reported, not deleted. When a budget store exists, what
+while the data prefix D holds an upload a release before v0.58.0 stored where
+no release since reads one (D//uploads/, /D/uploads/ or /D//uploads/), or S3
+denies a listing of those, naming the object and the format floor, or the
+grant (#3167); and while the uploads/ tree under another spelling of D
+(&lt;base&gt;//writers/&lt;id&gt; or &lt;base&gt;/writers/./&lt;id&gt;, say) holds an object, or S3
+denies that listing (#3168): a release before v0.58.0 wrote under whichever
+spelling it was given, and a manifest there may name what the purge
+deletes. A spelling with more than one // or /./ isn't looked in. The base
+is required, so one fleet's purge can't reach another's data. Data an agent
+wrote from a signed config, at writers/&lt;id&gt;/ in the bucket root, is shared
+by every fleet with that writer name; it is reported, not deleted. When a budget store exists, what
 S3 confirms the purge deleted closes the accrual ledger's entries of the
 writer's uploads, those recorded with no location (before v0.52.0) by upload
 ID, booking the rest of a storage class's minimum storage duration for data

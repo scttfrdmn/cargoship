@@ -255,20 +255,15 @@ func TestAlreadyStored_OneListingForTheUpload(t *testing.T) {
 	assert.Equal(t, []string{"pfx/uploads/u/"}, listed, "the upload's root, listed once")
 }
 
-// TestAlreadyStored_ListsTheRootTheChunkIsStoredUnder: a resume state saved
-// before #1012 carries a prefix such as "p/", so its chunks are stored at
-// p//uploads/<id>/… (objectKeyFor), which S3 keeps apart from p/uploads/<id>/.
-// The check lists the root the chunk is stored under, and that root only.
+// TestAlreadyStored_ListsTheRootTheChunkIsStoredUnder: the check lists the
+// root the chunk is stored under (objectKeyFor), and that root only.
 func TestAlreadyStored_ListsTheRootTheChunkIsStoredUnder(t *testing.T) {
 	for _, tc := range []struct{ prefix, key, root string }{
-		{"p/", "p//uploads/u/shard-0/chunk-3.tar.zst", "p//uploads/u/"},
 		{"", "uploads/u/shard-0/chunk-3.tar.zst", "uploads/u/"},
 		{"a/b", "a/b/uploads/u/shard-0/chunk-3.tar.zst", "a/b/uploads/u/"},
 	} {
 		t.Run(fmt.Sprintf("prefix %q", tc.prefix), func(t *testing.T) {
-			s3 := &writeOnlyS3{sizes: map[string]int64{tc.key: 100,
-				// Under the root normalized, which isn't where the chunk is.
-				strings.Replace(tc.key, "//", "/", 1) + ".x": 100}}
+			s3 := &writeOnlyS3{sizes: map[string]int64{tc.key: 100}}
 			p := &Pipeline{config: &PipelineConfig{ResumeMode: true}, resumeIdx: newResumeIndex(recordedState())}
 			got, err := p.alreadyStored(context.Background(), &Job{Chunk: chunking.Chunk{Files: files(
 				chunking.File{Path: "a", Size: 1, ModTime: t0}, chunking.File{Path: "b", Size: 2, ModTime: t0})}},
@@ -323,10 +318,7 @@ func TestDirectFileStored_AWriteOnlyWritersResume(t *testing.T) {
 
 // TestDirectFileStored_ListsEachRootOnce: the files a direct resume skips
 // share one listing, and a key that holds a character XML 1.0 can't carry
-// is found in S3's URL-encoded listing (#2270). A file recorded at the key a
-// release before #2052 gave it, under the prefix cleaned, or with the
-// leading slash of a prefix a state before #1012 carries, is listed under
-// that root.
+// is found in S3's URL-encoded listing (#2270).
 func TestDirectFileStored_ListsEachRootOnce(t *testing.T) {
 	mode := uint32(0o640)
 	odd := "a b+c%\x01é.txt"
@@ -334,8 +326,6 @@ func TestDirectFileStored_ListsEachRootOnce(t *testing.T) {
 		name, prefix, recorded, key, root string
 	}{
 		{"this run's key", "pfx", "pfx/uploads/u/files/" + odd, "pfx/uploads/u/files/" + odd, "pfx/uploads/u/"},
-		{"x//y, stored before #2052", "x//y", "x/y/uploads/u/files/" + odd, "x//y/uploads/u/files/" + odd, "x/y/uploads/u/"},
-		{"/p, saved before #1012", "/p", "/p/uploads/u/files/" + odd, "p/uploads/u/files/" + odd, "/p/uploads/u/"},
 		{"the bucket root", "", "uploads/u/files/" + odd, "uploads/u/files/" + odd, "uploads/u/"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -29,7 +29,7 @@ func TestViewsHoldTheEntriesTheRenameRuleCounts(t *testing.T) {
 			Prefix: "base", SourcePath: "/share/data", SourceFoldsCase: f, Files: files}
 	}
 	stored := func(id, name string) manifest.FileEntry {
-		return manifest.FileEntry{Path: "/share/data/" + name, Size: 1, S3Key: "uploads/" + id + "/files/" + name}
+		return manifest.FileEntry{Path: "/share/data/" + name, Size: 1, S3Key: "base/uploads/" + id + "/files/" + name}
 	}
 	v1 := at("v1", "", &keeps, stored("v1", "a.txt"), manifest.FileEntry{Path: "/share/data/A.txt", Size: 1})
 	v2 := at("v2", "v1", &folds, stored("v2", "b"))

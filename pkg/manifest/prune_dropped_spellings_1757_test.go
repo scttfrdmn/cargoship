@@ -42,8 +42,8 @@ func planOf(t *testing.T, vs []*Manifest, n int) (*PrunePlan, []string) {
 func TestDroppedPaths_PathSpellings(t *testing.T) {
 	native := filepath.FromSlash("d/a")
 	for _, c := range []struct{ old, kept string }{{native, "d/a"}, {"d/a", native}} {
-		v1 := datasetVersion(1, "", tracked(false), []FileEntry{fileEntry(c.old, "d1a", 1), fileEntry("b", "d1b", 1)})
-		v2 := datasetVersion(2, "", tracked(false), []FileEntry{fileEntry(c.kept, "d2a", 2), fileEntry("b", "d2b", 2)})
+		v1 := datasetVersion(1, "", tracked(false), []FileEntry{fileEntry(c.old, "uploads/u1/files/d1a", 1), fileEntry("b", "uploads/u1/files/d1b", 1)})
+		v2 := datasetVersion(2, "", tracked(false), []FileEntry{fileEntry(c.kept, "uploads/u2/files/d2a", 2), fileEntry("b", "uploads/u2/files/d2b", 2)})
 		_, dropped := planOf(t, []*Manifest{v1, v2}, 1)
 		assert.Empty(t, dropped, "%q in v1 is %q in v2", c.old, c.kept)
 	}

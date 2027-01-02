@@ -20,7 +20,6 @@ func TestSyncParent_CheckData(t *testing.T) {
 		ancestor = "20261206-00000000000000a1"
 	)
 	own := "uploads/" + parent + "/"
-	rebalanced := own + "shard-1/chunk-rebalance-3.tar.zst"
 	tests := []struct {
 		name, bucket, prefix string
 		files                []string // S3Keys, one file each
@@ -44,10 +43,6 @@ func TestSyncParent_CheckData(t *testing.T) {
 		{name: "at the bucket root", bucket: "b",
 			files: []string{own + "files/a.txt"},
 			lost:  []string{own + "files/a.txt"}, named: 1},
-		// Its prior key (#1637) is outside the parent's roots, so not listed:
-		// the chunk may be there.
-		{name: "an alternate the listing doesn't cover", bucket: "uploads", prefix: "p",
-			files: []string{rebalanced}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

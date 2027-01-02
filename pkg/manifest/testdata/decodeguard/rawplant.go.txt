@@ -1,0 +1,15 @@
+package manifest
+
+// This file is type-checked as one of pkg/manifest's own by the decode
+// guard's TestTheDecodeGuardFlagsEachForm, and never built: rawManifest,
+// the type without Manifest's UnmarshalJSON, named outside decodeBodies.
+
+import "encoding/json"
+
+// plantedRawDecode decodes through rawManifest, as only decodeManifest and
+// parseListedJSON may.
+func plantedRawDecode(data []byte) (*Manifest, error) {
+	var m Manifest
+	err := json.Unmarshal(data, (*rawManifest)(&m)) // want: names rawManifest, which decodes a manifest without its checks
+	return &m, err
+}

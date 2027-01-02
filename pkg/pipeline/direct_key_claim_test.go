@@ -55,7 +55,7 @@ func TestDirectUploader_RefusesDuplicateKey(t *testing.T) {
 	client := &mockS3Client{}
 	builder := &captureBuilder{}
 	stage, err := NewDirectUploaderStage(&DirectUploaderConfig{
-		S3Client: client, Bucket: "bkt", Prefix: "pfx", ManifestBuilder: builder,
+		S3Client: client, Bucket: "bkt", Prefix: "pfx", UploadID: "u", ManifestBuilder: builder,
 	}, nil, nil)
 	require.NoError(t, err)
 	stage.pool = NewAdaptiveWorkerPool(context.Background(), &AdaptiveWorkerPoolConfig{MaxWorkers: 1})
@@ -68,7 +68,7 @@ func TestDirectUploader_RefusesDuplicateKey(t *testing.T) {
 	err = stage.uploadFile(ctx, chunking.File{Path: b, Size: 11}, "")
 	require.Error(t, err, "a second file on the same key must be refused")
 	assert.Contains(t, err.Error(), a)
-	assert.Contains(t, err.Error(), "pfx/x.txt")
+	assert.Contains(t, err.Error(), "pfx/uploads/u/files/x.txt")
 	assert.Equal(t, 1, client.GetPutObjectCalls(), "the refused file is never sent")
 	assert.Equal(t, a, builder.path, "the refused file is not recorded")
 

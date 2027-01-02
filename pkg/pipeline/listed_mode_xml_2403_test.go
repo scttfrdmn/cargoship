@@ -63,8 +63,6 @@ func TestListedTransferMode_AFileNameXMLCantCarry(t *testing.T) {
 			want: resume.TransferModeChunked},
 		{name: "a key that decodes to a file", prefix: "p", keys: []string{"p/uploads/u/files/a%2Bb c.txt"},
 			want: resume.TransferModeDirect},
-		{name: "direct, under the prefix cleaned", prefix: "x//y", keys: []string{"x/y/uploads/u/files/\x01a.txt"},
-			want: resume.TransferModeDirect},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := &xmlLister{keys: tc.keys}

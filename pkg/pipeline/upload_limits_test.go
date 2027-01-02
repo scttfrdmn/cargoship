@@ -157,7 +157,7 @@ func TestDirectUploader_RefusesFileOverSinglePutLimit(t *testing.T) {
 	input := make(chan *Job, 1)
 	output := make(chan *Job, 1)
 	up, err := NewDirectUploaderStage(&DirectUploaderConfig{
-		S3Client: client, Bucket: "b", SourcePath: dir,
+		S3Client: client, Bucket: "b", SourcePath: dir, UploadID: "u",
 		Workers: 1, MaxRetries: 1, RetryDelay: time.Millisecond,
 		WorkerPool: NewAdaptiveWorkerPool(ctx, &AdaptiveWorkerPoolConfig{InitialWorkers: 1, MaxWorkers: 1}),
 	}, input, output)

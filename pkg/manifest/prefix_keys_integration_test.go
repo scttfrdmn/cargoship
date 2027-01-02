@@ -50,7 +50,9 @@ func keyExists(t *testing.T, client *s3.Client, bucket, key string) bool {
 }
 
 // TestManifestKeys_NormalizedPrefix pins #1012's writer half: a bucket-root
-// manifest went to "/uploads/…" and a "p/" manifest to "p//uploads/…".
+// manifest went to "/uploads/…" and a "p/" manifest to "p//uploads/…". A
+// manifest records its prefix's canonical spelling alone since #3168, and
+// a prefix as typed, "p/" or "/q", reads it there.
 func TestManifestKeys_NormalizedPrefix(t *testing.T) {
 	bucket, client := newPrefixKeysBucket(t)
 	ctx := context.Background()
@@ -60,7 +62,8 @@ func TestManifestKeys_NormalizedPrefix(t *testing.T) {
 		{"/q", "u-lead", "q/uploads/u-lead/manifest.json.gz"},
 	} {
 		id := tc.id
-		m := &Manifest{Version: ManifestVersion, UploadID: id, Bucket: bucket, Prefix: tc.prefix}
+		canonical, _ := CanonicalPrefix(tc.prefix)
+		m := &Manifest{Version: ManifestVersion, UploadID: id, Bucket: bucket, Prefix: canonical}
 		require.NoError(t, m.UploadToS3(ctx, client, true))
 		assert.True(t, keyExists(t, client, bucket, tc.want), "prefix %q: want the manifest at %q", tc.prefix, tc.want)
 		got, err := DownloadFromS3(ctx, client, bucket, tc.prefix, id)

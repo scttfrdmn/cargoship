@@ -176,7 +176,11 @@ func TestDeepVerify_MixedContinuesPastFailure(t *testing.T) {
 	assert.Len(t, res.Chunks, 3, "reports all chunks")
 }
 
-// TestResolveObjectKey covers the three S3Key shapes deep verify must handle.
+// TestResolveObjectKey covers the S3Key shapes deep verify must handle: a
+// relative chunk key, a key already scoped under the prefix, and any other,
+// taken relative to it. #3168: the URL, bucket-qualified and leading-slash
+// shapes a release before v0.58.0 recorded are refused with their manifest
+// (FromJSON).
 func TestResolveObjectKey(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -187,9 +191,6 @@ func TestResolveObjectKey(t *testing.T) {
 		{"relative key with prefix", "myprefix", "b", "uploads/u/shard-0/chunk-0.tar.zst", "myprefix/uploads/u/shard-0/chunk-0.tar.zst"},
 		{"relative key no prefix", "", "b", "uploads/u/shard-0/chunk-0.tar.zst", "uploads/u/shard-0/chunk-0.tar.zst"},
 		{"already prefixed", "myprefix", "b", "myprefix/uploads/u/chunk-0", "myprefix/uploads/u/chunk-0"},
-		{"bucket-qualified", "myprefix", "b", "b/myprefix/uploads/u/chunk-0", "myprefix/uploads/u/chunk-0"},
-		{"full URL", "myprefix", "cargoship-test", "http://127.0.0.1:9000/cargoship-test/myprefix/uploads/u/chunk-0", "myprefix/uploads/u/chunk-0"},
-		{"https URL no prefix", "", "b", "https://s3.amazonaws.com/b/uploads/u/chunk-0", "uploads/u/chunk-0"},
 		// S3 permits ':' in object keys, so a "://" that isn't in scheme
 		// position is part of the key and must survive. Previously the whole
 		// key collapsed to the bare prefix. Found by FuzzResolveObjectKey.
@@ -198,38 +199,15 @@ func TestResolveObjectKey(t *testing.T) {
 		// Slashes around a prefix are not significant, but "pfx//key" is a
 		// different S3 object than "pfx/key". Found by FuzzResolveObjectKey.
 		{"trailing slash on prefix", "pfx/", "b", "uploads/u/chunk-0", "pfx/uploads/u/chunk-0"},
-		{"leading slash on key", "pfx", "b", "/uploads/u/chunk-0", "pfx/uploads/u/chunk-0"},
 		// A resolved key whose first segment equals the bucket name must not have
 		// that segment eaten on a second resolve pass. Found by FuzzResolveObjectKey.
 		{"prefix-scoped key shadowing bucket name", "b/x", "b", "b/x/chunk-0", "b/x/chunk-0"},
-		{"URL with a leading slash", "pfx", "b", "/http://host/b/pfx/uploads/u/c-0", "pfx/uploads/u/c-0"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, ResolveObjectKey(tt.prefix, tt.bucket, tt.s3Key))
 		})
 	}
-}
-
-// TestDeepVerify_ResolvesURLKeys verifies the verifier fetches the right object
-// when S3Key was stored as a full URL (as some upload managers return).
-func TestDeepVerify_ResolvesURLKeys(t *testing.T) {
-	c0 := []byte("archive-contents")
-	dl := &fakeDownloader{objects: map[string][]byte{
-		"pfx/uploads/u/shard-0/chunk-0.tar.zst": c0, // stored under the resolved key
-	}}
-	m := &Manifest{
-		Version: ManifestVersion, Bucket: "bkt", Prefix: "pfx",
-		ChecksumAlgorithm: ChecksumAlgorithmSHA256,
-		Chunks: []ChunkEntry{{
-			ID:       0,
-			S3Key:    "http://host:9000/bkt/pfx/uploads/u/shard-0/chunk-0.tar.zst",
-			Checksum: sha256hex(c0),
-		}},
-	}
-	res, err := NewDeepVerifier(m, dl).VerifyChunks(context.Background())
-	require.NoError(t, err)
-	assert.True(t, res.Passed(), "should resolve the URL key and verify OK")
 }
 
 // TestDeepVerify_EmptyManifestNotPass ensures a manifest with zero chunks is not

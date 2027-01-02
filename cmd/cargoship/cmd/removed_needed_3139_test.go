@@ -156,26 +156,6 @@ func TestVanished(t *testing.T) {
 		[]unreadableManifest{{UploadID: "b"}}))
 }
 
-// TestJudge_ACleanedCopyThePruneDeletedIsWhatItRemoved pins #3139 review
-// round 2: a version reads an object at its key and at every other key prune
-// counts it at (namedKeysOf), the copy a resume kept under the prefix as
-// path.Join cleaned it among them (manifest.CleanedCopyKey, #2126). A store
-// can hold the two keys as one object, so a prune that deleted the copy may
-// have deleted the object a version stored since its checks reads.
-func TestJudge_ACleanedCopyThePruneDeletedIsWhatItRemoved(t *testing.T) {
-	const p = "x//j"
-	n := direct3139(p, "n1", "", "a.txt=o1")
-	own := manifest.OwnObjectKeys(n, p)
-	require.Len(t, own, 1)
-	copyKey, _, ok := manifest.CleanedCopyKey(p, own[0])
-	require.True(t, ok, "%s has a cleaned copy", own[0])
-	require.NotEqual(t, own[0], copyKey)
-
-	needs, unjudged := judge(t.Context(), p, after3139(false, n), map[string]bool{copyKey: true}, inMemoryFetch(nil))
-	assert.Equal(t, []neededVersion{{id: "n1", reads: 1}}, needs, "the prune deleted %s, the copy of %s", copyKey, own[0])
-	assert.Empty(t, unjudged)
-}
-
 // failingDeletes is a DeleteObjects whose every request fails, as one whose
 // answer timed out does, whether S3 applied it or not.
 type failingDeletes struct{ manifest.DeleteAPI }

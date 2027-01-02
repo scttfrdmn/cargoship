@@ -186,7 +186,7 @@ func createLargeManifest(fileCount int) *Manifest {
 		m.Chunks[i] = ChunkEntry{
 			ID:               i,
 			ShardID:          i / (fileCount / 1000),
-			S3Key:            "shard-0/chunk-" + string(rune(i%10+'0')) + ".tar.zst",
+			S3Key:            "uploads/bench-upload/shard-0/chunk-" + string(rune(i%10+'0')) + ".tar.zst",
 			FileCount:        100,
 			UncompressedSize: 10000000,
 			CompressedSize:   5000000,

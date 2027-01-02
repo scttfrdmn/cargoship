@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,20 +51,17 @@ changed, when any object under <base>/writers/<id>/ is under a writers/ or fleet
 directory there, at any depth: a fleet nested at a base under the writer's data
 prefix keeps its data and configs there. The refusal names them; the identity
 can still be revoked alone, without --purge-data. It is refused the same way
-while an upload there has data outside the data prefix, under
-/<base>/writers/<id>/uploads/<upload-id>/: a release before v0.44.0 stored an
-upload to s3://BUCKET//<base>/writers/<id> there, and a v0.44.0-v0.51.1
-resume of one stored its manifest under the data prefix. The refusal names
-the root, the objects there, and what to run first: the delete of the
-upload when its manifest is its own, not one copied or moved from another
-upload ID, and records the prefix with the leading slash, and the root is
-one S3 listed and the delete deletes, as it deletes
-/<base>/writers/<id>/uploads/<upload-id>/ for /<base>/writers/<id>. That
-deletes them too and records that in the budget store. For any other root it
-is the scuttle of the root. The base is
-required, so one fleet's purge can't reach another's data. Data an agent wrote from a signed
-config, at writers/<id>/ in the bucket root, is shared by every fleet with that
-writer name; it is reported, not deleted. When a budget store exists, what
+while the data prefix D holds an upload a release before v0.58.0 stored where
+no release since reads one (D//uploads/, /D/uploads/ or /D//uploads/), or S3
+denies a listing of those, naming the object and the format floor, or the
+grant (#3167); and while the uploads/ tree under another spelling of D
+(<base>//writers/<id> or <base>/writers/./<id>, say) holds an object, or S3
+denies that listing (#3168): a release before v0.58.0 wrote under whichever
+spelling it was given, and a manifest there may name what the purge
+deletes. A spelling with more than one // or /./ isn't looked in. The base
+is required, so one fleet's purge can't reach another's data. Data an agent
+wrote from a signed config, at writers/<id>/ in the bucket root, is shared
+by every fleet with that writer name; it is reported, not deleted. When a budget store exists, what
 S3 confirms the purge deleted closes the accrual ledger's entries of the
 writer's uploads, those recorded with no location (before v0.52.0) by upload
 ID, booking the rest of a storage class's minimum storage duration for data
@@ -126,14 +124,8 @@ Examples:
 					return nestedFleetRefusal(purgeBucket, dataPrefix, nested,
 						"the writer's IAM identity is still in place: re-run without --purge-data to revoke it alone")
 				}
-				// #3167: nor while the data prefix holds an upload a release
-				// before v0.58.0 stored where no release since reads, listed
-				// here or in the trees beside it, or those can't be looked in.
-				if err := manifest.PreFloorListed(purgeBucket, listed); err != nil {
-					return err
-				}
-				if err := judgePreFloor(cmd.Context(), cmd.ErrOrStderr(), s3Client, purgeBucket, dataPrefix,
-					manifest.PreFloorDestroys, "", false); err != nil {
+				if err := refusePurgeOverOldLayouts(cmd.Context(), cmd.ErrOrStderr(), s3Client, purgeBucket,
+					dataPrefix, listed); err != nil {
 					return err
 				}
 			}
@@ -241,6 +233,21 @@ Examples:
 // leftSample is how many of the objects a purge leaves, or refuses over, it
 // names. It lists one more, to tell whether there are others.
 const leftSample = 10
+
+// refusePurgeOverOldLayouts refuses a purge of bucket/<dataPrefix>/, whose
+// objects are listed, while a layout no release since v0.58.0 reads may hold
+// what it deletes. #3167: an upload a release before v0.58.0 stored where no
+// release since reads, listed here or in the trees beside the prefix, or those
+// trees can't be looked in. #3168 D2: nor the uploads/ tree under another
+// spelling of the data prefix, as its manifests may name what the purge
+// deletes. The trees and the spellings are the one look (judgeOldLayouts).
+func refusePurgeOverOldLayouts(ctx context.Context, w io.Writer, c *s3.Client, bucket, dataPrefix string,
+	listed []string) error {
+	if err := manifest.PreFloorListed(bucket, listed); err != nil {
+		return err
+	}
+	return judgeOldLayouts(ctx, w, c, bucket, dataPrefix, "", "", false)
+}
 
 // nestedFleetSegments are the directories of a fleet's layout: its writers'
 // data under BASE/writers/ and their configs under BASE/fleet/ (#1699).

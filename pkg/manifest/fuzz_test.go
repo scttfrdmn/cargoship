@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"errors"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -89,6 +90,12 @@ func FuzzManifestRoundTrip(f *testing.F) {
 			// #921: a newer major format version is refused by design; the
 			// round-trip property covers only versions this build reads.
 			if checkMajorVersion(version) != nil {
+				return
+			}
+			// #3168: so is a prefix or an upload ID in a form no release
+			// since v0.58.0 records, "" or "a/b" as one.
+			var form *recordedFormError
+			if errors.As(err, &form) {
 				return
 			}
 			t.Fatalf("FromJSON failed to parse output of ToJSON: %v\ndata: %q", err, data1)
@@ -225,80 +232,59 @@ func FuzzRestorePath(f *testing.F) {
 	})
 }
 
-// FuzzResolveObjectKey fuzzes the S3 key normalizer, which has caused two real
-// bugs: #273 (uploaders clobbered manifest S3Keys with the SDK's full-URL
-// Location) and #281 (chunked restore passed a full-URL key to GetObject
-// verbatim and failed every file). It is pure string surgery over prefix,
-// bucket, and key — a good fuzz target.
+// FuzzResolveObjectKey fuzzes the S3 key normalizer, which has caused real
+// bugs: #273 and #281 (full-URL keys), #1637 (a relative chunk key under a
+// prefix or bucket it starts with). It is pure string surgery over prefix,
+// bucket, and key — a good fuzz target. #3168: its domain is the keys a
+// manifest read admits (FromJSON), no URL and no leading slash.
 //
-// Invariants for any inputs:
-//   - the result is never itself a URL (a URL reaching GetObject is #273/#281)
-//   - when prefix is non-empty, the result is prefix-scoped
+// Invariants:
+//   - when prefix is non-empty, the result is prefix-scoped, and the same
+//     for the prefix with or without surrounding slashes
 //   - a relative chunk key resolves to prefix + "/" + key, whatever the prefix
 //     and bucket (#1637)
+//   - the result has no leading slash, and resolving it again gives it
 //   - the function never panics
-//
-// Note the first invariant is "is not a URL", not "contains no '://'": S3 permits
-// ':' in object keys, so a file named "weird://name.txt" is a legitimate key and
-// must survive unmangled. net/url is used as an INDEPENDENT oracle here rather
-// than the resolver's own scheme check, so the test can't agree with a buggy
-// implementation by construction.
 func FuzzResolveObjectKey(f *testing.F) {
 	f.Add("prefix", "bucket", "prefix/uploads/x/chunk-0.tar.zst")
-	f.Add("prefix", "bucket", "https://bucket.s3.us-east-1.amazonaws.com/prefix/uploads/x/c.tar.zst")
-	f.Add("prefix", "bucket", "bucket/prefix/uploads/x/c.tar.zst")
 	f.Add("", "", "")
 	f.Add("p", "b", "://")
-	f.Add("p", "b", "s3://")
 	f.Add("p", "b", "://nohost")
 	f.Add("prefix", "prefix", "prefix/prefix/k")
 	f.Add("prefix", "bucket", "prefix/uploads/x/weird://name.txt")
-	// Regression: stripping the bucket ("0/") exposed "A://", which a second
-	// resolve pass mangled to "" — resolution was not idempotent for an empty
-	// prefix. Found by FuzzResolveObjectKey.
-	f.Add("", "0", "0/A://")
 	// #1637: a relative chunk key under a prefix or in a bucket it starts with.
 	f.Add("uploads", "b", "uploads/x/shard-0/chunk-0.tar.zst")
 	f.Add("p", "uploads", "uploads/x/shard-0/chunk-0.tar.zst")
 	f.Add("", "uploads", "uploads/x/files/a.txt")
-	f.Add("uploads", "uploads", "http://h/uploads/uploads/x/shard-0/chunk-0.tar.zst")
-	// #1656: a path-style URL of a bucket named like the prefix.
-	f.Add("data", "data", "https://s3.amazonaws.com/data/data/uploads/x/shard-0/chunk-0.tar.zst")
-	f.Add("", "data", "http://h/data/data/x")
-	f.Add("data", "data", "http://data.h/data/uploads/x/c")
-	// #2052: a key under the prefix as path.Join cleaned it, as the direct
-	// uploader before #2052 stored a file. Resolved without its entry, it is
-	// scoped under the prefix as typed like any other key: that tree holds
-	// every upload of the dataset at the cleaned prefix, not this one's
-	// (#2088 review, H1). Only ObjectKeys, which sees the entry, reads it there.
-	f.Add("x//y", "b", "x/y/uploads/u/files/a.txt")
-	f.Add("x/./y", "x", "x/y/uploads/u/files/a.txt")
 	f.Add("x/..", "b", "uploads/u/files/a.txt")
 	f.Add("a/b/..", "b", "a/uploads/v/shard-0/chunk-0.tar.zst")
+	// #3168: the keys a manifest read admits, under the prefix "uploads",
+	// whose relative chunk keys start with it, and one it refuses there,
+	// which the fuzzer found resolves to a relative chunk key's shape.
+	f.Add("uploads", "b", "uploads/20261201-0000000000000001/shard-0/chunk-0.tar.zst")
+	f.Add("uploads", "b", "uploads/uploads/20261201-0000000000000001/shard-0/chunk-0.tar.zst")
+	f.Add("uploads", "b", "uploads/uploads/20261201-0000000000000001/files/a.txt")
+	f.Add("uploads", "0", "0/shard-0/chunk-0")
 
 	f.Fuzz(func(t *testing.T, prefix, bucket, s3Key string) {
-		// A manifest Prefix is an S3 key prefix, never a URL — only the stored
-		// S3Key can arrive URL-shaped, which is the bug class this covers. A
-		// URL-shaped prefix is garbage-in, so restrict the domain to reality
-		// rather than assert on nonsense.
-		if strings.Contains(prefix, "://") {
+		// A manifest Prefix is an S3 key prefix, never a URL. #3168: nor is a
+		// stored S3Key a URL, or one with a leading slash: a manifest that
+		// records one is refused where it is read (FromJSON), and its keys
+		// are never resolved.
+		if strings.Contains(prefix, "://") || strings.HasPrefix(s3Key, "/") {
+			t.Skip()
+		}
+		if u, err := url.Parse(s3Key); err == nil && u.Scheme != "" && u.Host != "" {
 			t.Skip()
 		}
 
 		got := ResolveObjectKey(prefix, bucket, s3Key)
 
-		// A resolved key is an S3 object key, never a URL. If a scheme+host
-		// survives, GetObject is handed a URL — the #273/#281 failure mode.
-		if u, err := url.Parse(got); err == nil && u.Scheme != "" && u.Host != "" {
-			t.Fatalf("resolved key is still a URL: prefix=%q bucket=%q s3Key=%q -> %q",
-				prefix, bucket, s3Key, got)
-		}
-
 		// The uploaders write a chunk at prefix + "/" + its recorded key, so a
 		// relative chunk key resolves there even when it starts with the prefix
 		// or the bucket (#1637).
-		if rel := strings.TrimLeft(s3Key, "/"); isRelativeChunkKey(rel) {
-			if want := joinPrefix(strings.Trim(prefix, "/"), rel); got != want {
+		if isRelativeChunkKey(s3Key) {
+			if want := joinPrefix(strings.Trim(prefix, "/"), s3Key); got != want {
 				t.Fatalf("relative chunk key not joined with the prefix: prefix=%q bucket=%q s3Key=%q -> %q, want %q",
 					prefix, bucket, s3Key, got, want)
 			}
@@ -314,11 +300,8 @@ func FuzzResolveObjectKey(f *testing.F) {
 				t.Fatalf("resolved key is not prefix-scoped: prefix=%q bucket=%q s3Key=%q -> %q",
 					prefix, bucket, s3Key, got)
 			}
-			// Surrounding slashes on a prefix are not significant — "archives/"
-			// and "archives" name the same S3 namespace — so resolving with
-			// either must give the same key. Without this, a manifest written
-			// from a user-typed "s3://bucket/archives/" resolved to
-			// "archives//key", a distinct object that was never written.
+			// Surrounding slashes on a prefix are not significant, so resolving
+			// with either must give the same key.
 			if alt := ResolveObjectKey(trimmed, bucket, s3Key); alt != got {
 				t.Fatalf("prefix slash sensitivity: prefix=%q vs %q, bucket=%q s3Key=%q -> %q vs %q",
 					prefix, trimmed, bucket, s3Key, got, alt)
@@ -334,21 +317,16 @@ func FuzzResolveObjectKey(f *testing.F) {
 
 		// Resolution is idempotent: feeding an already-resolved key back in must
 		// be a no-op, or a key could pick up the prefix twice as it passes
-		// through layers (verify -> restore) that each resolve.
-		//
-		// Excluded: an empty prefix combined with a key whose first segment is
-		// the bucket name. "bucket/x" is then genuinely ambiguous — either a
-		// bucket-qualified key or a key with a top-level "bucket" directory —
-		// and no resolver can be idempotent over an ambiguous encoding. With a
-		// prefix (the real-world case) the ambiguity disappears.
-		// Test the NORMALIZED prefix: "/" and "" are the same prefix to the
-		// resolver, so checking the raw value here let a genuinely-ambiguous
-		// case through the guard and report a false idempotence failure.
-		ambiguous := strings.Trim(prefix, "/") == "" && bucket != "" &&
-			strings.HasPrefix(got, bucket+"/")
-		if again := ResolveObjectKey(prefix, bucket, got); !ambiguous && again != got {
-			t.Fatalf("not idempotent: prefix=%q bucket=%q s3Key=%q -> %q -> %q",
-				prefix, bucket, s3Key, got, again)
+		// through layers (verify -> restore) that each resolve. #3168: for a
+		// key a manifest read admits (recordedChunkKey, recordedDirectKey),
+		// the only keys resolved. One it refuses, as "x/shard-0/chunk-0" under
+		// the prefix "uploads", can resolve to a relative chunk key's shape.
+		canon, ok := CanonicalPrefix(prefix)
+		if ok && (recordedChunkKey(canon, s3Key) || recordedDirectKey(canon, s3Key)) {
+			if again := ResolveObjectKey(prefix, bucket, got); again != got {
+				t.Fatalf("not idempotent: prefix=%q bucket=%q s3Key=%q -> %q -> %q",
+					prefix, bucket, s3Key, got, again)
+			}
 		}
 	})
 }

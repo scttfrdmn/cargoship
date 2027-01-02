@@ -60,7 +60,10 @@ func (l listedKeys) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, 
 // length; a failed check refuses too, but an identity that may not list the
 // prefix goes ahead. #3167: an ID in use where a release before v0.58.0
 // stored an upload and no release since reads it is refused as the format
-// floor refuses what such a release wrote.
+// floor refuses what such a release wrote. #3251 delta review: so is one in
+// use under another spelling of the prefix, where such a release wrote
+// under whichever spelling it was given: the check makes the one look
+// (CheckOldLayouts).
 func TestRefuseUsedUploadID(t *testing.T) {
 	const old, cur = "20261203-a1b2c3d4", "20261203-a1b2c3d4e5f60718"
 	for _, tc := range []struct {
@@ -81,6 +84,12 @@ func TestRefuseUsedUploadID(t *testing.T) {
 			keys: []string{"/p//uploads/" + cur + "/manifest.json.gz"}, want: "/p//uploads/" + cur + "/manifest.json.gz"},
 		{name: "in use at the bucket root where a writer before #1012 stored it", id: cur,
 			keys: []string{"/uploads/" + cur + "/manifest.json.gz"}, want: "/uploads/" + cur + "/manifest.json.gz"},
+		{name: "in use under another spelling of the prefix", prefix: "x/y", id: cur,
+			keys: []string{"x//y/uploads/" + cur + "/manifest.json.gz"}, want: "x//y/uploads/" + cur + "/manifest.json.gz"},
+		{name: "its files in use under another spelling of the prefix", prefix: "x/y", id: cur,
+			keys: []string{"./x/y/uploads/" + cur + "/files/a.txt"}, want: "./x/y/uploads/" + cur + "/files/a.txt"},
+		{name: "another ID under another spelling of the prefix", prefix: "x/y", id: cur,
+			keys: []string{"x//y/uploads/" + old + "/manifest.json.gz", "x/./y/uploads/" + old + "/files/a.txt"}},
 		{name: "another ID where a release before v0.58.0 stored it", prefix: "p", id: cur,
 			keys: []string{"p//uploads/" + old + "/manifest.json.gz", "/p/uploads/" + old + "/manifest.json.gz"}},
 		{name: "an ID that is a prefix of one in use", prefix: "p", id: old, keys: []string{"p/uploads/" + cur + "/manifest.json.gz"}},
@@ -101,7 +110,7 @@ func TestRefuseUsedUploadID(t *testing.T) {
 			}
 			// #3167: one a release before v0.58.0 stored is the floor's
 			// refusal, whose way on is the new ID.
-			if strings.Contains(tc.want, "//") || strings.HasPrefix(tc.want, "/") {
+			if strings.Contains(tc.want, "//") || strings.HasPrefix(tc.want, "/") || strings.HasPrefix(tc.want, "./") {
 				if !floor.Refused(err) || !strings.Contains(err.Error(), floor.Message) ||
 					!strings.Contains(err.Error(), "already in use") ||
 					!strings.HasSuffix(err.Error(), "; a new upload draws a new ID, so run it again") {

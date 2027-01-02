@@ -136,9 +136,9 @@ func TestMergeChain_ARecaseProofCountsEveryEntryAndStopsAtATombstone(t *testing.
 // the plan named it dropped while the view held it as A.txt, where before
 // #2703 nothing was named. It keeps such a file as DroppedPaths does now.
 func TestDroppedPathsByEntries_KeepsARenamedFileAsDroppedPathsDoes(t *testing.T) {
-	v1 := recaseVersion(1, "", "/src", false, []FileEntry{fileEntry("/src/a.txt", "d1a", 1)})
-	v2 := recaseVersion(2, "u1", "/src", true, []FileEntry{fileEntry("/src/A.txt", "d2a", 2)})
-	v3 := recaseVersion(3, "u2", "/src", true, []FileEntry{fileEntry("/src/b", "d3b", 3)})
+	v1 := recaseVersion(1, "", "/src", false, []FileEntry{fileEntry("/src/a.txt", "uploads/u1/files/d1a", 1)})
+	v2 := recaseVersion(2, "u1", "/src", true, []FileEntry{fileEntry("/src/A.txt", "uploads/u2/files/d2a", 2)})
+	v3 := recaseVersion(3, "u2", "/src", true, []FileEntry{fileEntry("/src/b", "uploads/u3/files/d3b", 3)})
 	plan, dropped := planOf(t, []*Manifest{v1, v2, v3}, 2)
 	require.Equal(t, []string{"u1"}, ids(plan.Prune))
 	require.Empty(t, dropped, "the prune keeps a.txt as A.txt")

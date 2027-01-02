@@ -291,112 +291,33 @@ func (dv *DeepVerifier) VerifyChunks(ctx context.Context) (*DeepVerifyResult, er
 }
 
 // ResolveObjectKey normalizes a ChunkEntry.S3Key or FileEntry.S3Key into the
-// S3 object key to fetch. S3Key takes one of these shapes, by writer:
+// S3 object key to fetch. Since #3168 S3Key takes one of two shapes, which
+// the manifest's read checks (FromJSON):
 //   - a chunk key relative to the manifest Prefix,
 //     "uploads/<id>/shard-<n>/chunk-<n>.tar.zst": what the chunked uploaders
 //     record, for an object at Prefix + "/" + S3Key;
 //   - a key already scoped under the Prefix: a direct upload records each
-//     file's full object key ("<prefix>/uploads/<id>/files/<path>", before
-//     v0.31.0 "<prefix>/<path>"), and a relocated manifest's keys are re-rooted
-//     in that form (RelocateUploadID);
-//   - a full URL: uploaders before v0.16.0 stored the SDK's result.Location,
-//     such as "http://host/bucket/prefix/.../chunk";
-//   - a bucket-qualified path ("bucket/prefix/.../chunk"), what a path-style
-//     URL leaves once its scheme and host are dropped.
+//     file's full object key ("<prefix>/uploads/<id>/files/<path>"), and a
+//     relocated manifest's keys are re-rooted in that form
+//     (RelocateUploadID).
 //
-// All of them normalize to the object key within the bucket. Exported so
-// callers that need the real object location (e.g. tests, tooling) resolve it
-// identically.
+// Any other key is taken to be relative to the Prefix (scopeUnder), as a
+// manifest built in memory may record one. The full URLs, bucket-qualified
+// paths and other shapes releases before v0.58.0 recorded are refused where
+// a manifest is read, as the format floor refuses what such a release wrote
+// (#3168), and never resolved.
 //
-// A relative chunk key always joins with the prefix, and the bucket is never
-// stripped from it (#1637). Under the prefix "uploads" such a key already
-// starts with the prefix, and in a bucket named "uploads" with the bucket, and
-// taking it for one of the other shapes named an object that was never
-// written: no chunked archive there could be restored, verified, deleted or
-// pruned.
-//
-// It resolves a key without knowing which entry recorded it, which a key
-// shaped like a relative chunk key can need: a direct upload before v0.31.0
-// recorded full keys, which are never joined with the prefix. So can a direct
-// file a release before #2052 stored under the prefix as path.Join cleaned it
-// (cleanedFileKey): any other key there, which this scopes under the prefix,
-// is another dataset's (#2088 review, H1). ObjectKeys resolves a manifest's
-// keys by the entries and writers that recorded them.
+// A relative chunk key always joins with the prefix (#1637). Under the
+// prefix "uploads" such a key already starts with the prefix, and taking it
+// for an already scoped one named an object that was never written. bucket
+// is unused since #3168, and kept for the callers.
 func ResolveObjectKey(prefix, bucket, s3Key string) string {
-	// The prefix is trimmed of surrounding slashes: a manifest written from a
-	// user-typed "s3://bucket/archives/" carries a trailing slash, and joining
-	// naively would yield "archives//key" — a different object in S3. Found by
-	// FuzzResolveObjectKey.
+	_ = bucket
 	p := strings.Trim(prefix, "/")
-	if bare := stripURLScheme(strings.TrimLeft(s3Key, "/")); isRelativeChunkKey(bare) {
-		return joinPrefix(p, bare)
+	if isRelativeChunkKey(s3Key) {
+		return joinPrefix(p, s3Key)
 	}
-	key := resolveFullKey(p, bucket, s3Key)
-
-	// A key that resolved to a relative chunk key, such as a bucket-qualified
-	// one once the bucket is dropped, is joined like any other. A second pass
-	// would join it, so this keeps resolution idempotent.
-	if isRelativeChunkKey(key) {
-		return joinPrefix(p, key)
-	}
-	return key
-}
-
-// resolveFullKey is ResolveObjectKey for a key that is never relative to the
-// prefix: a key already scoped under it, a URL, or a bucket-qualified path. A
-// direct upload before v0.31.0 recorded each file's full key in this form
-// (ObjectKeys).
-func resolveFullKey(prefix, bucket, s3Key string) string {
-	// Drop leading slashes. S3 treats "prefix//key" and "prefix/key" as distinct
-	// objects, so a key stored with a leading "/" would resolve to an object that
-	// doesn't exist. Done first so the scheme check below sees the scheme in
-	// leading position. Found by FuzzResolveObjectKey.
-	key := strings.TrimLeft(s3Key, "/")
-
-	// Strip a scheme://host/ prefix if S3Key was stored as a full URL.
-	bare := stripURLScheme(key)
-
-	prefix = strings.Trim(prefix, "/")
-	if prefix == "" && bare == key && strings.HasPrefix(key, uploadsDir) {
-		// At a bucket root, a key under "uploads/" is the object key, as every
-		// writer since v0.16.0 records it there: stripping a bucket named
-		// "uploads" from it would drop a segment of the key (#1637). An
-		// uploader before v0.16.0 may have recorded one qualified with the
-		// bucket, so readers look for its chunks at the bucket-stripped key
-		// too (ObjectKeys).
-		return key
-	}
-	if objectKey, ok := pathStyleObjectKey(key, bare, bucket); ok {
-		// #1656: the path of a path-style URL is the bucket, then the object
-		// key. The key under a prefix named like the bucket ("data" in bucket
-		// "data") starts with the prefix too, so "data/data/uploads/..." passed
-		// for an already scoped key, and the bucket was kept: the chunk
-		// resolved to an object never written.
-		return scopeUnder(prefix, objectKey)
-	}
-	return resolveScopedKey(prefix, bucket, bare)
-}
-
-// pathStyleObjectKey returns the object key of key, a stored key without
-// leading slashes, when it is a path-style URL of bucket: one whose host
-// doesn't name the bucket, as a virtual-hosted URL's does, and whose path,
-// bare, starts with the bucket. ok is false otherwise.
-func pathStyleObjectKey(key, bare, bucket string) (objectKey string, ok bool) {
-	if bare == key || bucket == "" {
-		return "", false
-	}
-	i := strings.Index(key, "://")
-	host, _, _ := strings.Cut(key[i+3:], "/")
-	if strings.HasPrefix(host, bucket+".") {
-		return "", false
-	}
-	rest, ok := strings.CutPrefix(bare, bucket+"/")
-	if !ok {
-		return "", false
-	}
-	// As in resolveScopedKey: dropping the bucket can expose another leading
-	// slash, or a scheme-like token a second pass would strip.
-	return stripURLScheme(strings.TrimLeft(rest, "/")), true
+	return scopeUnder(p, s3Key)
 }
 
 // scopeUnder returns key under prefix (trimmed of slashes) unless it is
@@ -444,44 +365,6 @@ func joinPrefix(prefix, key string) string {
 	return prefix + "/" + key
 }
 
-// resolveBefore1637 is ResolveObjectKey as it was before #1637, which took a
-// relative chunk key for an already scoped one under a prefix it starts with
-// ("uploads"), and stripped a bucket it starts with ("uploads") from it.
-// PriorObjectKey uses it to find an object that a writer put where this
-// resolution named.
-func resolveBefore1637(prefix, bucket, s3Key string) string {
-	return resolveScopedKey(strings.Trim(prefix, "/"), bucket, stripURLScheme(strings.TrimLeft(s3Key, "/")))
-}
-
-// resolveScopedKey resolves key, a stored key without leading slashes or a
-// URL's scheme and host, as a key already scoped under prefix (trimmed of
-// slashes), a bucket-qualified path, or a key relative to prefix.
-func resolveScopedKey(prefix, bucket, key string) string {
-	// An already prefix-scoped key is the resolved form; return it untouched.
-	// Testing this BEFORE the bucket strip is what makes resolution idempotent:
-	// otherwise a resolved key whose leading segment happens to equal the bucket
-	// name would have that segment stripped on a second pass, silently dropping a
-	// path component. Found by FuzzResolveObjectKey.
-	if prefix != "" && (key == prefix || strings.HasPrefix(key, prefix+"/")) {
-		return key
-	}
-
-	// Strip a leading "bucket/" if present, then re-trim: stripping the bucket
-	// can expose another leading slash ("bucket//key" -> "/key").
-	if bucket != "" {
-		key = strings.TrimLeft(strings.TrimPrefix(key, bucket+"/"), "/")
-	}
-
-	// Re-run the scheme strip: dropping the bucket segment can expose a
-	// scheme-like leading token (e.g. "0/A://" -> "A://"), which a second
-	// resolve pass would strip — leaving the output non-idempotent unless we
-	// normalize it to the same fixed point here. Found by FuzzResolveObjectKey.
-	key = stripURLScheme(key)
-
-	// Prepend the manifest Prefix unless it's already there (or empty).
-	return scopeUnder(prefix, key)
-}
-
 // ResolveObjectKeyAt is ResolveObjectKey for an archive that is read from
 // readPrefix rather than the recordedPrefix written into its manifest — a copy
 // or a move. The key is resolved at the recorded location, made relative to it,
@@ -507,52 +390,18 @@ func rerootKey(recordedPrefix, readPrefix, key string) string {
 
 // ObjectKeys says where the objects a manifest records are, for the manifest
 // read from a prefix: the key each of its ChunkEntry and FileEntry S3Keys
-// resolves to (Key), and the other keys a writer may have stored the object at
-// (Alternates). Restore and verify --deep read an object at the first of its
-// key and alternates that holds it, so anything that reads, deletes or tags an
-// archive's objects resolves them here.
-//
-// Which keys an object may be at follows from the entry that records it and
-// the release that wrote that (#1637), not from every key a release named:
-//   - A direct upload before v0.31.0 (format 2.1 and before) recorded each
-//     file's full object key, "<prefix>/<path>", so its keys are never joined
-//     with the prefix, even one shaped like a relative chunk key. They have no
-//     other key.
-//   - balance --execute from v0.42.0 until #1637 wrote each chunk it made where
-//     the resolution of that time named it (PriorObjectKey). Only balance names
-//     a chunk "chunk-rebalance-<n>", and it records the chunk's relative key,
-//     so only such a chunk has that key.
-//   - An uploader before v0.16.0 (format 2.0 and before) recorded the Location
-//     the server returned. AWS returns a URL, which every resolution reads
-//     alike, but a server that returns a bucket-qualified path without its
-//     scheme left "uploads/<key>" for a chunk at <key> at the root of a bucket
-//     named "uploads". The format version can't tell such a writer from the
-//     v0.16.0 to v0.24.x ones, so the chunks of every manifest before format
-//     2.1 at a bucket root keep that key.
-//   - A direct upload before #2052 stored its files under the prefix as
-//     path.Join cleaned it, "x/y/uploads/<id>/files/…" for x//y, which only
-//     the entry that records such a key can say (cleanedFileKey). They have no
-//     other key.
+// resolves to (Key). Anything that reads, deletes or tags an archive's
+// objects resolves them here. Since #3168 each object has one key: the other
+// keys releases before v0.58.0 stored objects at, a balance's chunk at its
+// key before #1637, a direct file under the prefix as path.Join cleaned it,
+// a direct file's full key before v0.31.0, are refused with the manifests
+// that record them (FromJSON), and never read.
 type ObjectKeys struct {
 	recordedPrefix, readPrefix, bucket string
-	// full holds the keys of a merged chain's files that are full keys.
-	full map[string]bool
-	// prior maps the key of each chunk that may be at its PriorObjectKey to
-	// that key.
-	prior map[string]string
-	// cleaned holds the file keys a direct upload before #2052 stored under
-	// its prefix as path.Join cleaned it (cleanedFileKey), and outside the
-	// object keys of those of them that are outside the prefix the manifest is
-	// read from (InCleanedPrefix), and ownShaped those of outside that name
-	// an upload's own object (OwnObjectInCleanedPrefix).
-	cleaned, outside, ownShaped map[string]bool
-	// compactedRoot holds those of outside that are a compacted version's
-	// files of the uploads a prune merged into it (CompactedRootFile,
-	// #2689), and unchecked the keys those files resolve to under the
-	// prefix as typed when its read couldn't check them, each with why
-	// (CompactedRootErr).
-	compactedRoot map[string]bool
-	unchecked     map[string]error
+	// outside and ownShaped are what the frozen InCleanedPrefix and
+	// OwnObjectInCleanedPrefix report (#3109), which nothing sets since
+	// #3168.
+	outside, ownShaped map[string]bool
 	// recordedIn maps each key of an entry recorded under another prefix
 	// than recordedPrefix, or in another bucket than bucket, as a merged
 	// chain's older version may be (entryPrefix, #2151), to its own. The
@@ -570,10 +419,7 @@ type ObjectKeys struct {
 // version built on a copy of its parent at another prefix read the parent's
 // file keys, which name the prefix the parent was written under, under the
 // new one: at y/x/uploads/<id>/files/… for a parent written under x and
-// read from y, where nothing was written. And against the bucket its own
-// version records: a key qualified with a bucket, as an uploader before
-// v0.16.0 recorded one, is stripped of that version's bucket, not of the
-// newest's, which a copy of the chain to another bucket records.
+// read from y, where nothing was written.
 func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 	k := &ObjectKeys{recordedPrefix: m.Prefix, readPrefix: readPrefix, bucket: m.Bucket}
 	note := func(key string, in entryPrefix) {
@@ -591,68 +437,6 @@ func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 	for i := range m.Chunks {
 		note(m.Chunks[i].S3Key, m.Chunks[i].recordedIn)
 	}
-	shared, sharedDup := sharedAncestorKeys(m), sharedDuplicateKeys(m)
-	for i := range m.Files {
-		f := &m.Files[i]
-		if f.fullKey && f.S3Key != "" {
-			if k.full == nil {
-				k.full = map[string]bool{}
-			}
-			k.full[f.S3Key] = true
-		}
-		// #2052, #2088 review H1: judged by the version that recorded it.
-		// #2689: or a compacted version's of an upload a prune merged into
-		// it, as its read judged, unless another entry records its key too
-		// (sharedAncestorKeys, review round 8). #2745: or a --enable-dedup
-		// duplicate's of another file of its own upload, by its SHA-256,
-		// unless an entry with no binding records its key too
-		// (sharedDuplicateKeys, #2775 review).
-		dup := (f.dupKey || ownDuplicateKey(m, f)) && !sharedDup[f.S3Key]
-		if f.cleanedKey || dup || (f.ancestorKey && !shared[f.S3Key]) || cleanedFileKey(m, f) {
-			if k.cleaned == nil {
-				k.cleaned, k.outside, k.ownShaped = map[string]bool{}, map[string]bool{}, map[string]bool{}
-			}
-			k.cleaned[f.S3Key] = true
-			key := k.Key(f.S3Key)
-			if key == strings.TrimLeft(f.S3Key, "/") {
-				k.outside[key] = true
-				if ownObjectShaped(cleanedPrefix(k.prefixOf(f.S3Key)), key) { // #2088 review, R2
-					k.ownShaped[key] = true
-				}
-			}
-			// #2689 review, 3: a file of an upload a prune merged into a
-			// compacted version is read there, but never acted on
-			// (CompactedRootFile).
-			if f.ancestorKey && k.outside[key] {
-				if k.compactedRoot == nil {
-					k.compactedRoot = map[string]bool{}
-				}
-				k.ownShaped[key], k.compactedRoot[key] = true, true
-			}
-		}
-		// #2689 review round 2: one whose read couldn't check it isn't read
-		// there; the error goes with the key it resolves to as typed.
-		if f.ancestorErr != nil {
-			if k.unchecked == nil {
-				k.unchecked = map[string]error{}
-			}
-			k.unchecked[k.Key(f.S3Key)] = f.ancestorErr
-		}
-	}
-	for i := range m.Chunks {
-		c := &m.Chunks[i]
-		rec, bucket := k.recordedAt(c.S3Key)
-		if c.S3Key == "" || !mayBeAtPriorKey(c, rec) {
-			continue
-		}
-		key := k.Key(c.S3Key)
-		if prior := rerootKey(rec, readPrefix, resolveBefore1637(rec, bucket, c.S3Key)); prior != key {
-			if k.prior == nil {
-				k.prior = map[string]string{}
-			}
-			k.prior[key] = prior
-		}
-	}
 	return k
 }
 
@@ -660,42 +444,11 @@ func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 // "chunk-rebalance-<id>.tar.zst", or ".tar" when uncompressed.
 const rebalancedChunkName = "chunk-rebalance-"
 
-// mayBeAtPriorKey reports whether a release may have stored chunk c, of a
-// manifest that records recordedPrefix, at the key the resolution before
-// #1637 named for it (ObjectKeys): c is a chunk balance made, recorded by its
-// relative key.
-func mayBeAtPriorKey(c *ChunkEntry, recordedPrefix string) bool {
-	// #1966 review, N3: a chunk balance made (IsRebalanceChunkKey), recorded
-	// by its relative key, as balance records it. One recorded scoped under
-	// the prefix, as a relocated read re-roots it, is read at that key only.
-	return isRelativeChunkKey(c.S3Key) && IsRebalanceChunkKey(recordedPrefix, "", c.S3Key)
-}
-
 // Key returns the object key of s3Key, one of the manifest's ChunkEntry or
-// FileEntry S3Keys.
-//
-// #2052: a direct file a release before it stored under the prefix as
-// path.Join cleaned it, which only that file's entry can say
-// (cleanedFileKey), is read at the key it records, and moves with the
-// manifest's other keys when the manifest is read from another prefix.
-// ResolveObjectKey scoped it under the prefix again, at x//y/x/y/uploads/…,
-// which was never written: such an upload couldn't be restored, verified or
-// deleted.
-//
-// #2151: every key is resolved against the prefix and bucket its entry was
-// recorded under (recordedAt).
+// FileEntry S3Keys, resolved against the prefix and bucket its entry was
+// recorded under (recordedAt, #2151).
 func (k *ObjectKeys) Key(s3Key string) string {
 	recorded, bucket := k.recordedAt(s3Key)
-	if k.cleaned[s3Key] {
-		key := strings.TrimLeft(s3Key, "/")
-		if rec, at := strings.Trim(recorded, "/"), strings.Trim(k.readPrefix, "/"); rec != at {
-			return joinPrefix(at, strings.TrimPrefix(key, cleanedPrefix(rec)+"/"))
-		}
-		return key
-	}
-	if k.full[s3Key] {
-		return rerootKey(recorded, k.readPrefix, resolveFullKey(recorded, bucket, s3Key))
-	}
 	return ResolveObjectKeyAt(recorded, k.readPrefix, bucket, s3Key)
 }
 
@@ -709,194 +462,21 @@ func (k *ObjectKeys) recordedAt(s3Key string) (prefix, bucket string) {
 	return k.recordedPrefix, k.bucket
 }
 
-// prefixOf returns the prefix the entry whose key is s3Key was recorded
-// under (recordedAt).
-func (k *ObjectKeys) prefixOf(s3Key string) string {
-	prefix, _ := k.recordedAt(s3Key)
-	return prefix
-}
-
-// PriorObjectKey returns the key the resolution before #1637 named for the
-// chunk whose object key is key, when a release may have stored the chunk
-// there (ObjectKeys); ok is false otherwise. It is computed from the key the
-// manifest records, so a key recorded already scoped under the prefix, which
-// that resolution read as it is, has none.
-func (k *ObjectKeys) PriorObjectKey(key string) (prior string, ok bool) {
-	prior, ok = k.prior[key]
-	return prior, ok
-}
-
-// InCleanedPrefix reports whether key, an object key Key returned, is a
-// direct file's that a release before #2052 stored under the prefix as
-// path.Join cleaned it (cleanedFileKey), outside the prefix the manifest is
-// read from. #2088 review, H1: the root it is in, "<cleaned>/uploads/<id>/",
-// is in the uploads/ tree of another dataset, the one at the cleaned prefix,
-// and a manifest's upload ID isn't bound to where it is read from: a manifest
-// planted at x//y/uploads/<id>/ can claim the ID and paths of an upload at
-// x/y. So delete, prune and lifecycle act on such a key only when no manifest
-// is stored in that root (StoredUploads.Holding), as they act on a chunk's
-// PriorObjectKey. A real upload's root there holds only its files: its
-// manifest is under the prefix as typed.
-func (k *ObjectKeys) InCleanedPrefix(key string) bool {
-	return k.outside[key]
-}
-
-// OwnObjectInCleanedPrefix reports whether key, one InCleanedPrefix reports,
-// has the shape of an upload's own object in the root it is in, a chunk's or
-// a manifest's, not a file's (#2088 review, R2): a direct upload from v0.31.0
-// to v0.43.x stored each file at "<cleaned>/uploads/<id>/<path>", so an entry
-// can name any object of the root by the path it claims. Holding guards such
-// a key only once the upload stored there has saved a manifest, and a chunked
-// upload stores chunks before its first partial manifest (#1691). Delete,
-// prune and lifecycle never act on such a key: it is kept, as one another
-// upload may own.
-//
-// #2689 review, 3: so is each CompactedRootFile.
-func (k *ObjectKeys) OwnObjectInCleanedPrefix(key string) bool {
-	return k.ownShaped[key]
-}
-
-// CompactedRootFile reports whether key, one InCleanedPrefix reports, is a
-// file of an upload a prune before v0.52.0 merged into the version it
-// compacted, the dataset's root or a version between it and that one, read
-// where a direct upload before #2052 stored it, in the upload's root in the
-// uploads/ tree under the prefix as path.Join cleaned it, when no dataset is
-// stored at that prefix (#2689). Such a prune merged the entries of the
-// versions it removed into the version it compacted and removed their
-// manifests, so only that version names their files. #2689 review round 4:
-// those of a version between were read under the prefix as typed, where
-// nothing was stored, as only the root's were bound.
-//
-// The dataset ID that ties the version to those uploads isn't bound to
-// where the manifest is read from: a manifest planted under the prefix as
-// typed, by a writer that may write nowhere else, can claim any such root,
-// name its files, and be deleted by its writer, while the real compacted
-// version still reads them (#2689 review, 3). So OwnObjectInCleanedPrefix
-// reports each one too, and delete, prune and lifecycle keep it, and say so.
-func (k *ObjectKeys) CompactedRootFile(key string) bool {
-	return k.compactedRoot[key]
-}
-
-// CompactedRootErr returns why the read of the manifest couldn't tell
-// whether the file of an upload a prune merged into a compacted version
-// whose key is key, as it resolves under the prefix as typed, is its
-// dataset's: the listing of the cleaned prefix's uploads/ trees failed
-// (#2689 review, 2). It names that listing, and the permission that lets it
-// run. Restore, browse, verify, download, restore jobs download and shell
-// refuse such a file with it. The file isn't a CompactedRootFile (#2689
-// review round 2), so a reader that doesn't ask reads it under the prefix
-// as typed, where nothing was stored, as v0.54.0 did, and never where its
-// upload stored it. It is nil for any other key.
-func (k *ObjectKeys) CompactedRootErr(key string) error {
-	return k.unchecked[key]
-}
-
-// Alternates returns the other keys the object whose key is key may be stored
-// at, in the order the readers try them: its PriorObjectKey (#1637).
-func (k *ObjectKeys) Alternates(key string) []string {
-	if prior, ok := k.prior[key]; ok {
-		return []string{prior}
-	}
-	return nil
-}
-
-// UnrecordableFullKeys returns the paths of m's files whose keys are full keys
-// (ObjectKeys) that m, written as it is, would no longer read as full keys and
-// would resolve to another object: a file a direct upload before v0.31.0
-// stored under a prefix such as "uploads", at a path shaped like a relative
-// chunk key. A merged chain knows which of its files those are in memory
-// only, so a manifest written from it, as prune's compaction writes one, must
-// not record these.
-func UnrecordableFullKeys(m *Manifest) []string {
-	var paths []string
-	for i := range m.Files {
-		f := &m.Files[i]
-		if f.fullKey && f.S3Key != "" && resolveFullKey(m.Prefix, m.Bucket, f.S3Key) != ResolveObjectKey(m.Prefix, m.Bucket, f.S3Key) {
-			paths = append(paths, f.Path)
-		}
-	}
-	return paths
-}
-
-// ReadAtAlternates runs op, a request for the object that resolved to key,
-// and when it fails as a request for a missing object does, runs it at each of
-// alts in turn (ObjectKeys.Alternates). It returns op's first success and the
-// key it succeeded at.
-//
-// S3 answers a request for a missing object NotFound, or AccessDenied when the
-// caller lacks s3:ListBucket, so either sends op on to alts (#1637): an object
-// an earlier release stored at another key is found with or without that
-// permission. An alternate that fails with NotFound or AccessDenied is passed
-// over: the object is not there, or not there for this caller. When none
-// succeeds, the first alternate that failed otherwise is the error, after an
-// AccessDenied at key when there was one (#1691): the denial is then the
-// likelier cause, and is what errors.Is and errors.As find first. Failing
-// that, a NotFound at key is returned naming every key tried, and an
-// AccessDenied at key is returned as it is.
-func ReadAtAlternates[T any](key string, alts []string, op func(key string) (T, error)) (T, string, error) {
-	var none T
-	out, err := op(key)
-	if err == nil {
-		return out, key, nil
-	}
-	if len(alts) == 0 || !isNotFound(err) && !isAccessDenied(err) {
-		return none, "", err
-	}
-	var altErr error
-	for _, alt := range alts {
-		got, aerr := op(alt)
-		switch {
-		case aerr == nil:
-			return got, alt, nil
-		case isNotFound(aerr), isAccessDenied(aerr):
-		case altErr == nil:
-			altErr = fmt.Errorf("%q (not at %q): %w", alt, key, aerr)
-		}
-	}
-	switch {
-	case altErr != nil && isAccessDenied(err):
-		return none, "", fmt.Errorf("%w; and %w", err, altErr)
-	case altErr != nil:
-		return none, "", altErr
-	case !isNotFound(err):
-		return none, "", err
-	}
-	quoted := make([]string, len(alts))
-	for i, alt := range alts {
-		quoted[i] = strconv.Quote(alt)
-	}
-	return none, "", fmt.Errorf("%w (at %q, and not at %s either)", err, key, strings.Join(quoted, " or "))
-}
-
-// getStoredObject runs in, a GetObject for a key resolved by keys, at that
-// key or, when it misses there, at the first of the key's Alternates that
-// holds the object (ReadAtAlternates). Every restore and deep-verify read goes
-// through here, so they agree on where an object is.
-//
-// A miss at a key with no alternates names the key it missed at, as one
-// with alternates does: the readers name the key the manifest records,
-// which can resolve to another (#3167). Every key under a prefix had a
-// pre-#1012 alternate until then, so every miss named it.
-func getStoredObject(ctx context.Context, c S3Downloader, in *s3.GetObjectInput, keys *ObjectKeys) (*s3.GetObjectOutput, error) {
-	key := aws.ToString(in.Key)
-	alts := keys.Alternates(key)
-	out, _, err := ReadAtAlternates(key, alts, func(k string) (*s3.GetObjectOutput, error) {
-		req := *in
-		req.Key = aws.String(k)
-		return c.GetObject(ctx, &req)
-	})
-	if err != nil && len(alts) == 0 && isNotFound(err) {
-		return nil, fmt.Errorf("%w (at %q)", err, key)
+// getStoredObject runs in, a GetObject of a key an ObjectKeys resolved.
+// Every restore and deep-verify read goes through here, so they agree on
+// where an object is. A miss names the key it missed at: the readers name
+// the key the manifest records, which resolves to another (#3167).
+func getStoredObject(ctx context.Context, c S3Downloader, in *s3.GetObjectInput) (*s3.GetObjectOutput, error) {
+	out, err := c.GetObject(ctx, in)
+	if err != nil && isNotFound(err) {
+		return nil, fmt.Errorf("%w (at %q)", err, aws.ToString(in.Key))
 	}
 	return out, err
 }
 
 // UploadRootsOf returns the roots of the uploads that key may be an object
 // of, the deepest first: "<p>/uploads/<id>/" (UploadsPrefix) for each
-// "uploads" segment of key that an upload ID and a name follow. An object at
-// a PriorObjectKey can be in another upload's root: under the prefix
-// "uploads", the prior key of "uploads/uploads/<id>/…" is "uploads/<id>/…",
-// where the same upload copied to the bucket root stores its objects.
+// "uploads" segment of key that an upload ID and a name follow.
 //
 // A key whose prefix before that segment isn't canonical, as
 // "a//uploads/<id>/…" or "/uploads/<id>/…", is in the root as it spells
@@ -960,18 +540,9 @@ func NewStoredUploads(c s3.ListObjectsV2APIClient, bucket string) *StoredUploads
 // whose objects a resume's sweep and reconcile left unbooked. A name no
 // manifest object has doesn't count now.
 //
-// An object at a PriorObjectKey that is in such a root may be that upload's,
-// such as the same upload's copy at the bucket root, so delete, prune and
-// balance leave it in place (#1637).
-//
 // A root counts from its upload's first manifest object on: an upload still
 // writing its first chunks into a root, before it saves its first partial
-// manifest there, is not seen (#1691). The window is narrow. A prior key
-// exists only for a chunk balance made and for a chunk stored at a bucket
-// root before format 2.1 (mayBeAtPriorKey), and it is in another upload's
-// root only when that upload is the same one copied, or written, there: an
-// object at the prior key would have to arrive between the copy's first chunk
-// and its first manifest, while the original is balanced, deleted or pruned.
+// manifest there, is not seen (#1691).
 func (s *StoredUploads) Holding(ctx context.Context, key string) (string, error) {
 	for _, root := range UploadRootsOf(key) {
 		held, err := s.holds(ctx, root)
@@ -1087,49 +658,6 @@ func IsManifestObjectName(name string) bool {
 	return ok && !strings.Contains(rest, "/") && slices.Contains(strings.Split(rest, "."), "json")
 }
 
-// stripURLScheme removes a leading scheme://host/ from an S3 key stored as a
-// full URL. Only a "://" in true scheme position counts: S3 permits ':' in
-// object keys, so matching "://" anywhere would mangle a legitimate key (a file
-// named "weird://name.txt"). Looped, re-trimming each pass, so a doubly-wrapped
-// URL can't leave a scheme behind. Found by FuzzResolveObjectKey.
-func stripURLScheme(key string) string {
-	for {
-		i := strings.Index(key, "://")
-		if i <= 0 || !isURLScheme(key[:i]) {
-			return key
-		}
-		rest := key[i+3:]
-		slash := strings.Index(rest, "/")
-		if slash < 0 {
-			return ""
-		}
-		key = strings.TrimLeft(rest[slash+1:], "/") // drop host, keep path
-	}
-}
-
-// isURLScheme reports whether s is a plausible URI scheme per RFC 3986:
-// ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ). Anything else preceding a "://"
-// is part of an object key, not a scheme.
-func isURLScheme(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
-			// always allowed
-		case i == 0:
-			return false // must start with a letter
-		case c >= '0' && c <= '9', c == '+', c == '-', c == '.':
-			// allowed after the first character
-		default:
-			return false
-		}
-	}
-	return true
-}
-
 // objectKey resolves a chunk key against the prefix the manifest was read from
 // (SetPrefix), or else the one it records.
 func (dv *DeepVerifier) objectKey(chunkKey string) string {
@@ -1155,13 +683,13 @@ func (dv *DeepVerifier) readPrefix() string {
 	return dv.manifest.Prefix
 }
 
-// getObject fetches the object the manifest key s3Key names, at a legacy
-// location if need be (getStoredObject).
+// getObject fetches the object the manifest key s3Key names
+// (getStoredObject).
 func (dv *DeepVerifier) getObject(ctx context.Context, s3Key string) (*s3.GetObjectOutput, error) {
 	return getStoredObject(ctx, dv.s3Client, &s3.GetObjectInput{
 		Bucket: aws.String(dv.objectBucket()),
 		Key:    aws.String(dv.objectKey(s3Key)),
-	}, dv.objectKeys())
+	})
 }
 
 // verifiableWithSHA256 reports whether the manifest's checksum algorithm is
@@ -2047,10 +1575,7 @@ func (dv *DeepVerifier) verifyStandaloneObject(ctx context.Context, f *FileEntry
 		fr.Detail = fmt.Sprintf("object is present and %d bytes as recorded, but the manifest "+
 			"stores no per-file checksum for it, so its contents cannot be confirmed "+
 			"(uploads before issue #725 recorded none on this path)", n)
-	case !dv.verifiableWithSHA256() && !boundBySHA256(dv.manifest, f):
-		// #2775 review, round 6: a file bound to its key by its SHA-256 is
-		// checked against it whatever algorithm the view records, as restore
-		// checks it (boundBySHA256).
+	case !dv.verifiableWithSHA256():
 		fr.Status = ChunkVerifyUnverifiable
 		fr.Detail = fmt.Sprintf("checksum algorithm %q cannot be recomputed", dv.manifest.ChecksumAlgorithm)
 	case fr.Actual == f.Checksum:

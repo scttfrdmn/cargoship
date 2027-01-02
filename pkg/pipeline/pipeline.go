@@ -304,6 +304,15 @@ func refuseConfig(config *PipelineConfig) error {
 		return fmt.Errorf("file splitting isn't supported: ChunkingConfig.EnableFileSplitting is set, and an " +
 			"upload stores each file whole, in one chunk (#1628)")
 	}
+	// #3168: the manifest records the prefix as given, and every reader
+	// refuses one that records a prefix other than its canonical spelling
+	// (manifest.FromJSON), so an upload to "x//y" or "p/" would be stored
+	// and never read back. The CLI refuses such a prefix as typed (#3167).
+	if c, _ := manifest.CanonicalPrefix(config.S3Prefix); config.UseRealS3 && config.S3Prefix != c {
+		return fmt.Errorf("refusing to upload to prefix %q: it isn't its canonical spelling %q, the one spelling a "+
+			"manifest records since v0.58.0 (#3168), so no reader would read the upload back; upload to %q",
+			config.S3Prefix, c, c)
+	}
 	return refusedLocalState(config)
 }
 
@@ -916,10 +925,6 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string, mounts *smb
 		p.setScanTotals(choice.fileCount, choice.totalSize)
 	}
 	useDirectUpload := choice.direct
-	// #2312 review round 4: before the run stores anything.
-	if err := p.refuseOverLegacy(ctx, rootPath, useDirectUpload); err != nil {
-		return err
-	}
 	if useDirectUpload {
 		avgSizeMB := float64(choice.totalSize) / float64(choice.fileCount) / (1024 * 1024)
 		p.infof("📦 Using direct upload mode (fast path): %d files, %.2f MB total, %.2f MB avg\n",
@@ -1428,7 +1433,6 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 		}
 		p.addUndeleted(result)                        // #1959
 		result.Swept = p.swept                        // #2004
-		result.LegacyKept = p.legacyKept              // #2312
 		result.ReplacedDeleted = p.replacedDeleted    // #2049
 		result.ReplacedSmallByClass = p.replacedSmall // #2275
 	}
@@ -1673,9 +1677,9 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	hctx, hcancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
 	defer hcancel()
 	all := p.replacedObjects()
-	left, unchecked := p.ownReplaced(hctx, client, all)
+	left := p.ownReplaced(all)
 	keys := slices.Sorted(maps.Keys(left))
-	classes, sizes, gone := p.replacedClasses(hctx, client, append(slices.Clone(keys), slices.Sorted(maps.Keys(unchecked))...))
+	classes, sizes, gone := p.replacedClasses(hctx, client, keys)
 	// #2115 review: what S3 stores of each is what its HEAD read, exactly;
 	// the size its entry records, or an estimate, only where it read none.
 	for key, n := range sizes {
@@ -1686,7 +1690,6 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 			}
 		}
 	}
-	p.noteUnchecked(all, unchecked, gone, func(key string, o replacedObject) { p.noteUndeletedIn(classes[key], o.total()) })
 	keys = p.keptReplaced(ctx, keys, left, classes, gone) // #2381 review round 2
 	// #2381 review round 3: the deletes on a bound of their own, after
 	// keptReplaced's read, which has one too.

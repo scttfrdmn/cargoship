@@ -308,10 +308,8 @@ func TestResume_ReadsTheOtherManifestsOnce(t *testing.T) {
 // store that maps keys onto a filesystem, as Substrate does, holds as the
 // completed upload's: its manifest no longer read. Since #3167 a resume to
 // a prefix that isn't canonical is refused before it reads anything, so it
-// stores nothing. An upload stored under such a spelling, by a release
-// before v0.58.0 or by hand, and resumed under the canonical one is still
-// refused by refuseOtherSpelling (TestRefuseOtherSpelling): no release since
-// v0.58.0 stores one there to resume end to end.
+// stores nothing. No release since v0.58.0 stores an upload under another
+// spelling, so the resume's look there for one went (#3168).
 func TestCreateUploadResume_AnotherSpellingOfThePrefixLeavesTheCompletedUpload(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()

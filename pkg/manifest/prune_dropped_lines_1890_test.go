@@ -30,13 +30,13 @@ func forkVersion(id string, n int, prev string, td *bool, files []FileEntry, del
 // with F written since by a sync that recorded none (round 4).
 func TestUnrecordedDrops_AFullVersionContinuesNoOtherAgentsFork(t *testing.T) {
 	for _, td := range []*bool{nil, tracked(true)} {
-		v1 := datasetVersion(1, "", tracked(false), []FileEntry{fileEntry("a", "d1a", 1)})
-		v2 := datasetVersion(2, "u1", tracked(true), []FileEntry{fileEntry("a", "d2a", 2)})
+		v1 := datasetVersion(1, "", tracked(false), []FileEntry{fileEntry("a", "uploads/u1/files/d1a", 1)})
+		v2 := datasetVersion(2, "u1", tracked(true), []FileEntry{fileEntry("a", "uploads/u2/files/d2a", 2)})
 		x2 := forkVersion("x2", 2, "u1", tracked(false), []FileEntry{fileEntry("b", "dx2b", 2)})
 		x3 := forkVersion("x3", 3, "x2", tracked(false), []FileEntry{fileEntry("c", "dx3c", 3)})
-		f := datasetVersion(4, "", td, []FileEntry{fileEntry("a", "d4a", 4), fileEntry("b", "d4b", 4)})
+		f := datasetVersion(4, "", td, []FileEntry{fileEntry("a", "uploads/u4/files/d4a", 4), fileEntry("b", "uploads/u4/files/d4b", 4)})
 		v5 := datasetVersion(5, "u4", tracked(true), nil, "b")
-		v6 := datasetVersion(6, "u5", tracked(false), []FileEntry{fileEntry("e", "d6e", 6)})
+		v6 := datasetVersion(6, "u5", tracked(false), []FileEntry{fileEntry("e", "uploads/u6/files/d6e", 6)})
 		plan, dropped := planOf(t, []*Manifest{v1, v2, x2, x3, f, v5, v6}, 1)
 		require.Contains(t, dropped, "b")
 		assert.Equal(t, []string{"b"}, plan.UnrecordedDrops([]string{"b"}), "x2's b, read on B's fork: F records %v", td != nil)
@@ -54,13 +54,13 @@ func TestUnrecordedDrops_AFullVersionContinuesNoOtherAgentsFork(t *testing.T) {
 func TestUnrecordedDrops_AFullVersionAboveTiedTipsContinuesNeither(t *testing.T) {
 	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	for _, td := range []*bool{nil, tracked(true)} {
-		v1 := datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("a", "d1a", 1), fileEntry("b", "d1b", 1)})
+		v1 := datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("a", "uploads/u1/files/d1a", 1), fileEntry("b", "uploads/u1/files/d1b", 1)})
 		x := forkVersion("x2", 2, "u1", tracked(true), []FileEntry{fileEntry("b", "dxb", 2)})
-		v2 := datasetVersion(2, "u1", tracked(true), []FileEntry{fileEntry("a", "d2a", 2)})
+		v2 := datasetVersion(2, "u1", tracked(true), []FileEntry{fileEntry("a", "uploads/u2/files/d2a", 2)})
 		x.CreatedAt, v2.CreatedAt = t0, t0.Add(time.Hour)
-		f := datasetVersion(3, "", td, []FileEntry{fileEntry("a", "d3a", 3), fileEntry("b", "d3b", 3)})
+		f := datasetVersion(3, "", td, []FileEntry{fileEntry("a", "uploads/u3/files/d3a", 3), fileEntry("b", "uploads/u3/files/d3b", 3)})
 		v4 := datasetVersion(4, "u3", tracked(true), nil, "b")
-		v5 := datasetVersion(5, "u4", tracked(false), []FileEntry{fileEntry("c", "d5c", 5)})
+		v5 := datasetVersion(5, "u4", tracked(false), []FileEntry{fileEntry("c", "uploads/u5/files/d5c", 5)})
 		plan, dropped := planOf(t, []*Manifest{v1, x, v2, f, v4, v5}, 1)
 		require.Contains(t, dropped, "b")
 		assert.Equal(t, []string{"b"}, plan.UnrecordedDrops([]string{"b"}), "X's b, read on X's fork: F records %v", td != nil)
@@ -76,10 +76,10 @@ func TestUnrecordedDrops_AFullVersionAboveTiedTipsContinuesNeither(t *testing.T)
 // PlanKeepLast can't resolve a chain whose parent is gone, so the plan is
 // built directly.
 func TestUnrecordedDrops_AMissingLinkContinuesNothing(t *testing.T) {
-	v1 := datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("a", "d1a", 1), fileEntry("b", "d1b", 1)})
+	v1 := datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("a", "uploads/u1/files/d1a", 1), fileEntry("b", "uploads/u1/files/d1b", 1)})
 	x := forkVersion("x2", 2, "u1", tracked(true), []FileEntry{fileEntry("b", "dxb", 2)})
 	v3 := datasetVersion(3, "u2", tracked(true), nil, "b") // u2 was deleted
-	v4 := datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("c", "d4c", 4)})
+	v4 := datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("c", "uploads/u4/files/d4c", 4)})
 	plan := &PrunePlan{Keep: []*Manifest{v4}, Prune: []*Manifest{v3, x, v1}}
 	assert.Equal(t, []string{"b"}, plan.UnrecordedDrops([]string{"b"}), "X's b and v1's")
 }
@@ -90,9 +90,9 @@ func TestUnrecordedDrops_AMissingLinkContinuesNothing(t *testing.T) {
 // v1's b. It is a cycle of parents, which no sync writes, and excuses
 // nothing.
 func TestUnrecordedDrops_AVersionThatIsItsOwnParentExcusesNothing(t *testing.T) {
-	v1 := datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("b", "d1b", 1)})
+	v1 := datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("b", "uploads/u1/files/d1b", 1)})
 	s := datasetVersion(2, "u2", tracked(true), nil, "b")
-	k := datasetVersion(3, "", tracked(false), []FileEntry{fileEntry("c", "d3c", 3)})
+	k := datasetVersion(3, "", tracked(false), []FileEntry{fileEntry("c", "uploads/u3/files/d3c", 3)})
 	plan := &PrunePlan{Keep: []*Manifest{k}, Prune: []*Manifest{s, v1}}
 	assert.Equal(t, []string{"b"}, plan.UnrecordedDrops([]string{"b"}))
 }
@@ -102,9 +102,9 @@ func TestUnrecordedDrops_AVersionThatIsItsOwnParentExcusesNothing(t *testing.T) 
 // paths v1's copies of the prune drops, only b is unrecorded. A mention of
 // one path is no mention of the next.
 func TestUnrecordedDrops_EachPathIsJudgedByItsOwnMentions(t *testing.T) {
-	v1 := datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("a", "d1a", 1), fileEntry("b", "d1b", 1)})
+	v1 := datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("a", "uploads/u1/files/d1a", 1), fileEntry("b", "uploads/u1/files/d1b", 1)})
 	v2 := datasetVersion(2, "u1", tracked(true), nil, "a")
-	v3 := datasetVersion(3, "", tracked(false), []FileEntry{fileEntry("c", "d3c", 3)})
+	v3 := datasetVersion(3, "", tracked(false), []FileEntry{fileEntry("c", "uploads/u3/files/d3c", 3)})
 	plan, dropped := planOf(t, []*Manifest{v1, v2, v3}, 1)
 	require.Equal(t, []string{"a", "b"}, dropped)
 	assert.Equal(t, []string{"b"}, plan.UnrecordedDrops(dropped))
@@ -119,13 +119,13 @@ func TestUnrecordedDrops_EachPathIsJudgedByItsOwnMentions(t *testing.T) {
 // tombstone excuses that copy. The other line's copy is kept, not dropped,
 // so it isn't judged.
 func TestUnrecordedDrops_AKeptCopyAtAnotherPlaceIsntJudged(t *testing.T) {
-	m := datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("/abs/src/a", "d1a", 1), fileEntry("/abs/src/b", "d1b", 1)})
+	m := datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("/abs/src/a", "uploads/u1/files/d1a", 1), fileEntry("/abs/src/b", "uploads/u1/files/d1b", 1)})
 	m.SourcePath = "/abs/src"
 	y := forkVersion("y1", 1, "", tracked(true), []FileEntry{fileEntry("/other/z", "dyz", 1)})
 	y.SourcePath = "/other"
 	c := datasetVersion(2, "u1", tracked(true), nil, "/abs/src/b")
 	c.SourcePath = "/abs/src"
-	g := datasetVersion(3, "u2", tracked(false), []FileEntry{fileEntry("/abs/src/c", "d3c", 3)})
+	g := datasetVersion(3, "u2", tracked(false), []FileEntry{fileEntry("/abs/src/c", "uploads/u3/files/d3c", 3)})
 	g.SourcePath = "/abs/src"
 	o := forkVersion("o4", 4, "y1", tracked(false), []FileEntry{fileEntry("/abs/src/b", "dob", 4)})
 	o.SourcePath = "/other"
@@ -147,14 +147,14 @@ func TestUnrecordedDrops_ACopyUnderAnotherSpellingOfTheRootIsJudged(t *testing.T
 		m.SourcePath = root
 		return m
 	}
-	v1 := under(datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("src/a", "d1a", 1)}), "./src")
+	v1 := under(datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("src/a", "uploads/u1/files/d1a", 1)}), "./src")
 	x := under(forkVersion("x2", 2, "u1", tracked(true), []FileEntry{fileEntry("src/b", "dxb", 2)}), "./src")
-	v2 := under(datasetVersion(2, "u1", tracked(true), []FileEntry{fileEntry("src/a", "d2a", 2)}), "./src")
-	v3 := under(datasetVersion(3, "u2", tracked(true), []FileEntry{fileEntry("src/a", "d3a", 3)}), "./src")
-	f := under(datasetVersion(4, "", tracked(true), []FileEntry{fileEntry("/abs/src/a", "d4a", 4),
-		fileEntry("/abs/src/b", "d4b", 4)}), "/abs/src")
+	v2 := under(datasetVersion(2, "u1", tracked(true), []FileEntry{fileEntry("src/a", "uploads/u2/files/d2a", 2)}), "./src")
+	v3 := under(datasetVersion(3, "u2", tracked(true), []FileEntry{fileEntry("src/a", "uploads/u3/files/d3a", 3)}), "./src")
+	f := under(datasetVersion(4, "", tracked(true), []FileEntry{fileEntry("/abs/src/a", "uploads/u4/files/d4a", 4),
+		fileEntry("/abs/src/b", "uploads/u4/files/d4b", 4)}), "/abs/src")
 	g := under(datasetVersion(5, "u4", tracked(true), nil, "/abs/src/b"), "/abs/src")
-	k := under(datasetVersion(6, "u5", tracked(false), []FileEntry{fileEntry("/abs/src/c", "d6c", 6)}), "/abs/src")
+	k := under(datasetVersion(6, "u5", tracked(false), []FileEntry{fileEntry("/abs/src/c", "uploads/u6/files/d6c", 6)}), "/abs/src")
 	plan, dropped := planOf(t, []*Manifest{v1, x, v2, v3, f, g, k}, 1)
 	require.Equal(t, []string{"/abs/src/b"}, dropped, "X's src/b and F's /abs/src/b are one file, b")
 	assert.Equal(t, dropped, plan.UnrecordedDrops(dropped), "X's copy, read on X's fork")
@@ -169,13 +169,13 @@ func TestUnrecordedDrops_ACopyUnderAnotherSpellingOfTheRootIsJudged(t *testing.T
 // with its sync tracking deletes. v2's b is excused by v4's tombstone, on
 // the line F continues; x2's c, on B's fork, isn't.
 func TestUnrecordedDrops_AFullVersionContinuesTheVersionItRecordsItReplaced(t *testing.T) {
-	v1 := datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("a", "d1a", 1)})
-	v2 := datasetVersion(2, "u1", tracked(true), []FileEntry{fileEntry("b", "d2b", 2)})
+	v1 := datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("a", "uploads/u1/files/d1a", 1)})
+	v2 := datasetVersion(2, "u1", tracked(true), []FileEntry{fileEntry("b", "uploads/u2/files/d2b", 2)})
 	x2 := forkVersion("x2", 2, "u1", tracked(false), []FileEntry{fileEntry("c", "dx2c", 2)})
-	f := datasetVersion(3, "", tracked(true), []FileEntry{fileEntry("a", "d3a", 3), fileEntry("b", "d3b", 3)})
+	f := datasetVersion(3, "", tracked(true), []FileEntry{fileEntry("a", "uploads/u3/files/d3a", 3), fileEntry("b", "uploads/u3/files/d3b", 3)})
 	f.ReplacesManifestID = "u2"
 	v4 := datasetVersion(4, "u3", tracked(true), nil, "b")
-	v5 := datasetVersion(5, "u4", tracked(false), []FileEntry{fileEntry("e", "d5e", 5)})
+	v5 := datasetVersion(5, "u4", tracked(false), []FileEntry{fileEntry("e", "uploads/u5/files/d5e", 5)})
 	plan, dropped := planOf(t, []*Manifest{v1, v2, x2, f, v4, v5}, 1)
 	require.Equal(t, []string{"b", "c"}, dropped)
 	assert.Equal(t, []string{"c"}, plan.UnrecordedDrops(dropped), "v2's b is excused on the line F continues")
@@ -188,12 +188,12 @@ func TestUnrecordedDrops_AFullVersionContinuesTheVersionItRecordsItReplaced(t *t
 // says nothing of v1's b, which v2 reads. A record of a version the dataset
 // no longer holds is a missing link, and continues nothing.
 func TestUnrecordedDrops_AFullVersionWhoseReplacedVersionIsGoneContinuesNothing(t *testing.T) {
-	v1 := datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("a", "d1a", 1), fileEntry("b", "d1b", 1)})
-	v2 := datasetVersion(2, "u1", tracked(true), []FileEntry{fileEntry("a", "d2a", 2)})
-	f := datasetVersion(3, "", tracked(true), []FileEntry{fileEntry("a", "d3a", 3), fileEntry("b", "d3b", 3)})
+	v1 := datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("a", "uploads/u1/files/d1a", 1), fileEntry("b", "uploads/u1/files/d1b", 1)})
+	v2 := datasetVersion(2, "u1", tracked(true), []FileEntry{fileEntry("a", "uploads/u2/files/d2a", 2)})
+	f := datasetVersion(3, "", tracked(true), []FileEntry{fileEntry("a", "uploads/u3/files/d3a", 3), fileEntry("b", "uploads/u3/files/d3b", 3)})
 	f.ReplacesManifestID = "x2" // deleted
 	v4 := datasetVersion(4, "u3", tracked(true), nil, "b")
-	v5 := datasetVersion(5, "u4", tracked(false), []FileEntry{fileEntry("e", "d5e", 5)})
+	v5 := datasetVersion(5, "u4", tracked(false), []FileEntry{fileEntry("e", "uploads/u5/files/d5e", 5)})
 	plan, dropped := planOf(t, []*Manifest{v1, v2, f, v4, v5}, 1)
 	require.Equal(t, []string{"b"}, dropped)
 	assert.Equal(t, []string{"b"}, plan.UnrecordedDrops(dropped), "v1's b, read on v2's line")
@@ -215,12 +215,12 @@ func TestUnrecordedDrops_ALineRunsThroughAFullVersionThatRecordsTheOneBelow(t *t
 		{"u1", nil},
 		{"x9", []string{"b"}},
 	} {
-		v1 := datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("a", "d1a", 1)})
-		r2 := datasetVersion(2, "", tracked(true), []FileEntry{fileEntry("b", "d2b", 2)})
+		v1 := datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("a", "uploads/u1/files/d1a", 1)})
+		r2 := datasetVersion(2, "", tracked(true), []FileEntry{fileEntry("b", "uploads/u2/files/d2b", 2)})
 		r2.ReplacesManifestID = c.replaces
-		l3 := datasetVersion(3, "", nil, []FileEntry{fileEntry("b", "d3b", 3)})
+		l3 := datasetVersion(3, "", nil, []FileEntry{fileEntry("b", "uploads/u3/files/d3b", 3)})
 		v4 := datasetVersion(4, "u3", tracked(true), nil, "b")
-		v5 := datasetVersion(5, "u4", tracked(false), []FileEntry{fileEntry("e", "d5e", 5)})
+		v5 := datasetVersion(5, "u4", tracked(false), []FileEntry{fileEntry("e", "uploads/u5/files/d5e", 5)})
 		plan := &PrunePlan{Keep: []*Manifest{v5}, Prune: []*Manifest{v4, l3, r2, v1}}
 		assert.Equal(t, c.want, plan.UnrecordedDrops([]string{"b"}), "R2 replaces %s", c.replaces)
 	}
@@ -237,12 +237,12 @@ func TestUnrecordedDrops_ALineRunsThroughAFullVersionThatRecordsTheOneBelow(t *t
 // with F written since by a sync that recorded none (round 4).
 func TestUnrecordedDrops_AFullVersionAboveAForkNumberedHigherContinuesNeither(t *testing.T) {
 	for _, td := range []*bool{nil, tracked(true)} {
-		v1 := datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("a", "d1a", 1)})
-		v2 := datasetVersion(2, "u1", tracked(true), []FileEntry{fileEntry("a", "d2a", 2)})
+		v1 := datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("a", "uploads/u1/files/d1a", 1)})
+		v2 := datasetVersion(2, "u1", tracked(true), []FileEntry{fileEntry("a", "uploads/u2/files/d2a", 2)})
 		x3 := forkVersion("x3", 3, "u1", tracked(true), []FileEntry{fileEntry("b", "dx3b", 3)})
-		f := datasetVersion(4, "", td, []FileEntry{fileEntry("a", "d4a", 4), fileEntry("b", "d4b", 4)})
+		f := datasetVersion(4, "", td, []FileEntry{fileEntry("a", "uploads/u4/files/d4a", 4), fileEntry("b", "uploads/u4/files/d4b", 4)})
 		v5 := datasetVersion(5, "u4", tracked(true), nil, "b")
-		v6 := datasetVersion(6, "u5", tracked(false), []FileEntry{fileEntry("e", "d6e", 6)})
+		v6 := datasetVersion(6, "u5", tracked(false), []FileEntry{fileEntry("e", "uploads/u6/files/d6e", 6)})
 		plan := &PrunePlan{Keep: []*Manifest{v6}, Prune: []*Manifest{v5, f, x3, v2, v1}}
 		assert.Equal(t, []string{"b"}, plan.UnrecordedDrops([]string{"b"}), "x3's b, read on x3's fork: F records %v", td != nil)
 	}
@@ -257,12 +257,12 @@ func TestUnrecordedDrops_AFullVersionAboveAForkNumberedHigherContinuesNeither(t 
 // v0.52.0 such full versions, recording none, continue nothing (round 4).
 func TestUnrecordedDrops_AFullVersionAboveTwoAtOneNumberContinuesNeither(t *testing.T) {
 	for _, td := range []*bool{nil, tracked(true)} {
-		v1 := datasetVersion(1, "", td, []FileEntry{fileEntry("a", "d1a", 1)})
+		v1 := datasetVersion(1, "", td, []FileEntry{fileEntry("a", "uploads/u1/files/d1a", 1)})
 		fa := forkVersion("fa", 2, "", td, []FileEntry{fileEntry("a", "dfa", 2)})
 		fb := forkVersion("fb", 2, "", td, []FileEntry{fileEntry("a", "dfb", 2), fileEntry("b", "dfbb", 2)})
-		f3 := datasetVersion(3, "", td, []FileEntry{fileEntry("a", "d3a", 3), fileEntry("b", "d3b", 3)})
+		f3 := datasetVersion(3, "", td, []FileEntry{fileEntry("a", "uploads/u3/files/d3a", 3), fileEntry("b", "uploads/u3/files/d3b", 3)})
 		v4 := datasetVersion(4, "u3", tracked(true), nil, "b")
-		v5 := datasetVersion(5, "u4", tracked(false), []FileEntry{fileEntry("e", "d5e", 5)})
+		v5 := datasetVersion(5, "u4", tracked(false), []FileEntry{fileEntry("e", "uploads/u5/files/d5e", 5)})
 		for _, tied := range [][]*Manifest{{fa, fb}, {fb, fa}} {
 			plan := &PrunePlan{Keep: []*Manifest{v5}, Prune: []*Manifest{v4, f3, tied[0], tied[1], v1}}
 			assert.Equal(t, []string{"b"}, plan.UnrecordedDrops([]string{"b"}),
@@ -283,12 +283,12 @@ func TestUnrecordedDrops_AFullVersionAboveTwoAtOneNumberContinuesNeither(t *test
 // v0.52.0 records the version a full version continues whenever it is known,
 // so one that records none continues nothing.
 func TestUnrecordedDrops_AFullVersionThatRecordsNoneContinuesNothing(t *testing.T) {
-	v1 := datasetVersion(1, "", tracked(false), []FileEntry{fileEntry("a", "d1a", 1)})
+	v1 := datasetVersion(1, "", tracked(false), []FileEntry{fileEntry("a", "uploads/u1/files/d1a", 1)})
 	x2 := forkVersion("x2", 2, "u1", tracked(false), []FileEntry{fileEntry("b", "dx2b", 2)})
 	x3 := forkVersion("x3", 3, "x2", tracked(false), []FileEntry{fileEntry("c", "dx3c", 3)})
-	f := datasetVersion(4, "", tracked(true), []FileEntry{fileEntry("a", "d4a", 4), fileEntry("b", "d4b", 4)})
+	f := datasetVersion(4, "", tracked(true), []FileEntry{fileEntry("a", "uploads/u4/files/d4a", 4), fileEntry("b", "uploads/u4/files/d4b", 4)})
 	v5 := datasetVersion(5, "u4", tracked(true), nil, "b")
-	v6 := datasetVersion(6, "u5", tracked(false), []FileEntry{fileEntry("e", "d6e", 6)})
+	v6 := datasetVersion(6, "u5", tracked(false), []FileEntry{fileEntry("e", "uploads/u6/files/d6e", 6)})
 	plan, dropped := planOf(t, []*Manifest{v1, x2, x3, f, v5, v6}, 1)
 	require.Contains(t, dropped, "b")
 	assert.Equal(t, []string{"b"}, plan.UnrecordedDrops([]string{"b"}), "x2's b, read on B's line")
@@ -300,11 +300,11 @@ func TestUnrecordedDrops_AFullVersionThatRecordsNoneContinuesNothing(t *testing.
 // a full version written before v0.52.0, continues neither: v4's tombstone
 // says nothing of F2's copy of b, which no version builds on.
 func TestUnrecordedDrops_ALineBreaksAtAFullVersionThatRecordsNone(t *testing.T) {
-	v1 := datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("a", "d1a", 1)})
-	f2 := datasetVersion(2, "", tracked(true), []FileEntry{fileEntry("a", "d2a", 2), fileEntry("b", "d2b", 2)})
-	l3 := datasetVersion(3, "", nil, []FileEntry{fileEntry("a", "d3a", 3), fileEntry("b", "d3b", 3)})
+	v1 := datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("a", "uploads/u1/files/d1a", 1)})
+	f2 := datasetVersion(2, "", tracked(true), []FileEntry{fileEntry("a", "uploads/u2/files/d2a", 2), fileEntry("b", "uploads/u2/files/d2b", 2)})
+	l3 := datasetVersion(3, "", nil, []FileEntry{fileEntry("a", "uploads/u3/files/d3a", 3), fileEntry("b", "uploads/u3/files/d3b", 3)})
 	v4 := datasetVersion(4, "u3", tracked(true), nil, "b")
-	v5 := datasetVersion(5, "u4", tracked(false), []FileEntry{fileEntry("e", "d5e", 5)})
+	v5 := datasetVersion(5, "u4", tracked(false), []FileEntry{fileEntry("e", "uploads/u5/files/d5e", 5)})
 	plan, dropped := planOf(t, []*Manifest{v1, f2, l3, v4, v5}, 1)
 	require.Equal(t, []string{"b"}, dropped)
 	assert.Equal(t, []string{"b"}, plan.UnrecordedDrops(dropped), "F2's b")
@@ -322,7 +322,7 @@ func TestUnrecordedDrops_EachPlaceOfAPathIsJudged(t *testing.T) {
 		m.SourcePath = root
 		return m
 	}
-	m := under(datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("/abs/src/b", "d1b", 1)}), "/abs/src")
+	m := under(datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("/abs/src/b", "uploads/u1/files/d1b", 1)}), "/abs/src")
 	c := under(datasetVersion(2, "u1", tracked(true), nil, "/abs/src/b"), "/abs/src")
 	y := under(forkVersion("y1", 1, "", tracked(true), []FileEntry{fileEntry("/other/z", "dyz", 1)}), "/other")
 	o := under(forkVersion("o2", 2, "y1", tracked(true), []FileEntry{fileEntry("/abs/src/b", "dob", 2)}), "/other")
@@ -351,9 +351,9 @@ func TestUnrecordedDrops_AKeptPlaceOfAPathIsntJudged(t *testing.T) {
 		m.SourcePath = root
 		return m
 	}
-	m := under(datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("/abs/src/b", "d1b", 1)}), "/abs/src")
+	m := under(datasetVersion(1, "", tracked(true), []FileEntry{fileEntry("/abs/src/b", "uploads/u1/files/d1b", 1)}), "/abs/src")
 	c := under(datasetVersion(2, "u1", tracked(true), nil, "/abs/src/b"), "/abs/src")
-	g := under(datasetVersion(3, "u2", tracked(false), []FileEntry{fileEntry("/abs/src/c", "d3c", 3)}), "/abs/src")
+	g := under(datasetVersion(3, "u2", tracked(false), []FileEntry{fileEntry("/abs/src/c", "uploads/u3/files/d3c", 3)}), "/abs/src")
 	o := under(forkVersion("o1", 1, "", tracked(true), []FileEntry{fileEntry("/abs/src/b", "dob", 1)}), "/other")
 	k := under(forkVersion("p2", 3, "o1", tracked(false), []FileEntry{fileEntry("/other/q", "dpq", 2)}), "/other")
 	byID := map[string]*Manifest{}

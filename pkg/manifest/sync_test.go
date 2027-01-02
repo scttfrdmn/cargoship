@@ -303,7 +303,7 @@ func TestManifest_DeletedPaths(t *testing.T) {
 	assert.Contains(t, string(withDeletes), `"deleted_paths":["a/gone.txt","b/removed.txt"]`)
 
 	var back Manifest
-	assert.NoError(t, json.Unmarshal(withDeletes, &back))
+	assert.NoError(t, json.Unmarshal(withDeletes, (*rawManifest)(&back))) // its fields: json.Marshal records no floor
 	assert.Equal(t, []string{"a/gone.txt", "b/removed.txt"}, back.DeletedPaths)
 
 	// Omitted when empty.

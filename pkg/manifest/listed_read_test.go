@@ -231,6 +231,8 @@ func TestReadListedManifest_JudgesOnlyWhatItReadsWhole(t *testing.T) {
 	require.NoError(t, err)
 	later := []byte(`{"version":"2.3","upload_id":"B","required_features":["` + FormatFeatureFloor + `","floor-v0.59"]}`)
 	below := []byte(`{"version":"2.2","upload_id":"B"}`)
+	noID, err := (&Manifest{Version: ManifestVersion}).ToJSON() // #3168: the floor, and no upload ID
+	require.NoError(t, err)
 	belowHeaderOnly := []byte(`{"version":"2.2","upload_id":"B","files":"not a list"}`)
 	envelope := func(algorithm string, binding int, whole bool) []byte {
 		e := map[string]any{"algorithm": algorithm, "kms_key_id": "k"}
@@ -257,6 +259,7 @@ func TestReadListedManifest_JudgesOnlyWhatItReadsWhole(t *testing.T) {
 			"q/uploads/Y/" + ManifestFileName:                            []byte("null"),
 			"q/uploads/Z/" + ManifestFileName:                            []byte("{}"),
 			"q/uploads/Z2/" + ManifestFileName:                           []byte(`{"anything":1}`),
+			"q/uploads/F/" + ManifestFileName:                            noID,
 			"q/uploads/A/" + EncryptedManifestFileName:                   envelope("AES-256-GCM-SIV", 1, true),
 			"q/uploads/V/" + EncryptedManifestFileName:                   envelope("AES-256-GCM", 2, true),
 			"q/uploads/N/" + EncryptedManifestFileName:                   envelope("", 1, true),
@@ -305,6 +308,12 @@ func TestReadListedManifest_JudgesOnlyWhatItReadsWhole(t *testing.T) {
 		judged(t, "q/uploads/"+id+"/"+ManifestFileName, ListedNotJudged, "it records no format floor, as a release "+
 			"before "+floor.Release+" wrote, but it records no format version or upload ID")
 	}
+
+	// #3168: one marked with the floor that records a form no release since
+	// it records, an upload ID of "", is refused for that, and not taken for
+	// one a release before the floor wrote.
+	judged(t, "q/uploads/F/"+ManifestFileName, ListedPreFloor, `upload_id "" is not an upload ID`)
+	assert.NotContains(t, read("q/uploads/F/"+ManifestFileName).Error(), "it records no format floor")
 
 	for _, key := range []string{"q/uploads/A/" + EncryptedManifestFileName, "q/uploads/V/" + EncryptedManifestFileName,
 		"q/uploads/Q/" + PartialEncryptedManifestFileNameGZ} {

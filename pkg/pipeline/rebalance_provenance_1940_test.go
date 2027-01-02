@@ -92,11 +92,11 @@ func TestExecuteRebalancing_LeavesAnUnrecordedMoveUnrecorded(t *testing.T) {
 
 // TestExecuteRebalancing_LeavesAnUnrecordedFullKeyMoveUnrecorded is the
 // same for an entry that names its rebalance chunk by a key scoped under the
-// prefix, as a relocated read re-roots it (RelocateUploadID) or a manifest
-// records a chunk at a bucket root: it is a rebalance chunk all the same
-// (#1966 review, N2).
+// prefix, as a relocated read re-roots it (RelocateUploadID): it is a
+// rebalance chunk all the same (#1966 review, N2). A chunk key with a leading
+// slash is refused at manifest.FromJSON since v0.58.0 (#3168).
 func TestExecuteRebalancing_LeavesAnUnrecordedFullKeyMoveUnrecorded(t *testing.T) {
-	for _, form := range []struct{ name, prefix string }{{"scoped under the prefix", "p/"}, {"with a leading slash", "/"}} {
+	for _, form := range []struct{ name, prefix string }{{"scoped under the prefix", "p/"}} {
 		t.Run(form.name, func(t *testing.T) {
 			m, store, _ := compactedPair(t)
 			config := &RebalanceConfig{S3Client: store.client(t), Bucket: "b", Prefix: "p", UploadID: "v2", CompressionType: "none"}

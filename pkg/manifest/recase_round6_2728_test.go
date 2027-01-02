@@ -33,9 +33,9 @@ func pathsOfView(eff *Manifest) []string {
 // a reader of the view alone, as of a compaction, finds what a reader of the
 // chain does.
 func TestMergeView_HoldsTheEntriesTheRenameRuleCounts(t *testing.T) {
-	v1 := recaseVersion(1, "", "/src", false, []FileEntry{fileEntry("/src/a.txt", "d1a", 1), {Path: "/src/A.txt", Size: 1}})
-	v2 := recaseVersion(2, "u1", "/src", true, []FileEntry{fileEntry("/src/b", "d2b", 2)})
-	v3 := recaseVersion(3, "u2", "/src", true, []FileEntry{fileEntry("/src/A.txt", "d3a", 3)})
+	v1 := recaseVersion(1, "", "/src", false, []FileEntry{fileEntry("/src/a.txt", "uploads/u1/files/d1a", 1), {Path: "/src/A.txt", Size: 1}})
+	v2 := recaseVersion(2, "u1", "/src", true, []FileEntry{fileEntry("/src/b", "uploads/u2/files/d2b", 2)})
+	v3 := recaseVersion(3, "u2", "/src", true, []FileEntry{fileEntry("/src/A.txt", "uploads/u3/files/d3a", 3)})
 	want := []string{"/src/A.txt", "/src/a.txt", "/src/b"}
 	require.Equal(t, want, pathsOfView(MergeChain([]*Manifest{v3, v2, v1})), "the chain keeps a.txt")
 
@@ -71,9 +71,9 @@ func TestMergeView_HoldsTheEntriesTheRenameRuleCounts(t *testing.T) {
 // place now, the older entry is told to the prune as renamed too, and a
 // tombstone between them ends that: the older one is another file.
 func TestMergeChain_ARenameDecidesItsPlace(t *testing.T) {
-	v1 := recaseVersion(1, "", "", false, []FileEntry{fileEntry("/src/a.txt", "d1a", 1)})
-	v2 := recaseVersion(2, "u1", "/src", false, []FileEntry{fileEntry("/src/a.txt", "d2a", 2)})
-	v3 := recaseVersion(3, "u2", "/src", true, []FileEntry{fileEntry("/src/A.txt", "d3a", 3)})
+	v1 := recaseVersion(1, "", "", false, []FileEntry{fileEntry("/src/a.txt", "uploads/u1/files/d1a", 1)})
+	v2 := recaseVersion(2, "u1", "/src", false, []FileEntry{fileEntry("/src/a.txt", "uploads/u2/files/d2a", 2)})
+	v3 := recaseVersion(3, "u2", "/src", true, []FileEntry{fileEntry("/src/A.txt", "uploads/u3/files/d3a", 3)})
 	chain := []*Manifest{v3, v2, v1}
 	var hid []entryAt
 	eff := mergeChain(chain, func(depth, i int, succ entryAt) {
@@ -86,10 +86,10 @@ func TestMergeChain_ARenameDecidesItsPlace(t *testing.T) {
 	assert.Empty(t, dropped)
 
 	deleted := []*Manifest{
-		recaseVersion(1, "", "", false, []FileEntry{fileEntry("/src/a.txt", "d1a", 1)}),
+		recaseVersion(1, "", "", false, []FileEntry{fileEntry("/src/a.txt", "uploads/u1/files/d1a", 1)}),
 		recaseVersion(2, "u1", "/src", false, nil, "/src/a.txt"),
-		recaseVersion(3, "u2", "/src", false, []FileEntry{fileEntry("/src/a.txt", "d3a", 3)}),
-		recaseVersion(4, "u3", "/src", true, []FileEntry{fileEntry("/src/A.txt", "d4a", 4)}),
+		recaseVersion(3, "u2", "/src", false, []FileEntry{fileEntry("/src/a.txt", "uploads/u3/files/d3a", 3)}),
+		recaseVersion(4, "u3", "/src", true, []FileEntry{fileEntry("/src/A.txt", "uploads/u4/files/d4a", 4)}),
 	}
 	chain = slices.Clone(deleted)
 	slices.Reverse(chain)
@@ -113,8 +113,8 @@ func TestMergeChain_ARenameUnderAUNCRoot(t *testing.T) {
 		{"before v0.45.0", `\\srv\share`, `\`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			v1 := recaseVersion(1, "", tc.root, true, []FileEntry{fileEntry(tc.root+tc.sep+"a.txt", "d1a", 1)})
-			v2 := recaseVersion(2, "u1", tc.root, true, []FileEntry{fileEntry(tc.root+tc.sep+"A.txt", "d2a", 2)})
+			v1 := recaseVersion(1, "", tc.root, true, []FileEntry{fileEntry(tc.root+tc.sep+"a.txt", "uploads/u1/files/d1a", 1)})
+			v2 := recaseVersion(2, "u1", tc.root, true, []FileEntry{fileEntry(tc.root+tc.sep+"A.txt", "uploads/u2/files/d2a", 2)})
 			assert.Equal(t, []string{tc.root + tc.sep + "A.txt"}, pathsOfView(MergeChain([]*Manifest{v2, v1})))
 			_, dropped := planOf(t, []*Manifest{v1, v2}, 1)
 			assert.Empty(t, dropped)
@@ -143,8 +143,8 @@ func TestMergeChain_ARenameRestsOnTheRenamingVersionsRoot(t *testing.T) {
 		{"a renaming version that records no root", "/src", "", "/src/a.txt", "/src/A.txt", []string{"/src/A.txt", "/src/a.txt"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			v1 := recaseVersion(1, "", tc.oldRoot, false, []FileEntry{fileEntry(tc.old, "d1a", 1)})
-			v2 := recaseVersion(2, "u1", tc.newRoot, true, []FileEntry{fileEntry(tc.renamed, "d2a", 2)})
+			v1 := recaseVersion(1, "", tc.oldRoot, false, []FileEntry{fileEntry(tc.old, "uploads/u1/files/d1a", 1)})
+			v2 := recaseVersion(2, "u1", tc.newRoot, true, []FileEntry{fileEntry(tc.renamed, "uploads/u2/files/d2a", 2)})
 			assert.Equal(t, tc.want, pathsOfView(MergeChain([]*Manifest{v2, v1})))
 			assert.Equal(t, tc.want, pathsOfView(MergeChain([]*Manifest{v2, roundTrip(MergeView([]*Manifest{v1}))})),
 				"over a view of v1")
@@ -171,17 +171,17 @@ func TestMergeView_KeepsWhatTheRuleCounts(t *testing.T) {
 		want       []string
 	}{{
 		name: "an entry its version also records deleted",
-		v1: recaseVersion(1, "", "/src", false, []FileEntry{fileEntry("/src/a.txt", "d1a", 1), {Path: "/src/A.txt", Size: 1}},
+		v1: recaseVersion(1, "", "/src", false, []FileEntry{fileEntry("/src/a.txt", "uploads/u1/files/d1a", 1), {Path: "/src/A.txt", Size: 1}},
 			"/src/A.txt"),
-		v2:   recaseVersion(2, "u1", "/src", true, []FileEntry{fileEntry("/src/b", "d2b", 2)}),
-		v3:   recaseVersion(3, "u2", "/src", true, []FileEntry{fileEntry("/src/A.txt", "d3a", 3)}),
+		v2:   recaseVersion(2, "u1", "/src", true, []FileEntry{fileEntry("/src/b", "uploads/u2/files/d2b", 2)}),
+		v3:   recaseVersion(3, "u2", "/src", true, []FileEntry{fileEntry("/src/A.txt", "uploads/u3/files/d3a", 3)}),
 		kept: "/src/A.txt",
 		want: []string{"/src/A.txt", "/src/a.txt", "/src/b"},
 	}, {
 		name: "an entry at a place a newer version's directory hides",
-		v1:   recaseVersion(1, "", "/src", false, []FileEntry{fileEntry("/src/D", "d1D", 1), {Path: "/src/d", Size: 1}}),
-		v2:   recaseVersion(2, "u1", "/src", false, []FileEntry{fileEntry("/src/d/y", "d2y", 2)}),
-		v3:   recaseVersion(3, "u2", "/src", true, []FileEntry{fileEntry("/src/d", "d3d", 3)}),
+		v1:   recaseVersion(1, "", "/src", false, []FileEntry{fileEntry("/src/D", "uploads/u1/files/d1D", 1), {Path: "/src/d", Size: 1}}),
+		v2:   recaseVersion(2, "u1", "/src", false, []FileEntry{fileEntry("/src/d/y", "uploads/u2/files/d2y", 2)}),
+		v3:   recaseVersion(3, "u2", "/src", true, []FileEntry{fileEntry("/src/d", "uploads/u3/files/d3d", 3)}),
 		kept: "/src/d",
 		want: []string{"/src/D", "/src/d"},
 	}} {

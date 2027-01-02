@@ -111,8 +111,6 @@ func TestRelocateUploadID(t *testing.T) {
 	}{
 		{"prefix-relative", "p", "uploads/A/shard-0/chunk-0.tar.zst", "p/uploads/B/shard-0/chunk-0.tar.zst"},
 		{"prefix-scoped", "p", "p/uploads/A/shard-0/chunk-0.tar.zst", "p/uploads/B/shard-0/chunk-0.tar.zst"},
-		{"URL (pre-v0.16)", "p", "http://127.0.0.1:9000/bkt/p/uploads/A/shard-0/chunk-0.tar.zst", "p/uploads/B/shard-0/chunk-0.tar.zst"},
-		{"bucket-qualified", "p", "bkt/p/uploads/A/shard-0/chunk-0.tar.zst", "p/uploads/B/shard-0/chunk-0.tar.zst"},
 		{"bucket root", "", "uploads/A/files/a.txt", "uploads/B/files/a.txt"},
 		{"slashed prefix", "p/", "uploads/A/shard-0/chunk-0.tar.zst", "p/uploads/B/shard-0/chunk-0.tar.zst"},
 		{"another upload's object", "p", "uploads/A0/shard-0/chunk-0.tar.zst", "uploads/A0/shard-0/chunk-0.tar.zst"},

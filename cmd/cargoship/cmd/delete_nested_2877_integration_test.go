@@ -22,7 +22,8 @@ import (
 )
 
 // nested2877 is an upload A under prefix and an upload B stored inside A's
-// root, at <prefix>/uploads/<A>/inner (#2877).
+// root, at <prefix>/uploads/<A>/files/inner (#2877; under its files/ tree, where
+// a manifest of A may name B's objects in a form it records, #3168).
 type nested2877 struct {
 	prefix, a  string
 	bPrefix, b string
@@ -55,7 +56,7 @@ func (e *uploadEmulator) nest2877(t *testing.T, prefix string, direct bool) nest
 	out, err := e.upload(t, srcA, prefix, mode2877(direct))
 	require.NoError(t, err, out)
 	n := nested2877{prefix: prefix, a: uploadIDFromKeys(t, prefix, e.keys(t, prefix))}
-	n.bPrefix = n.aRoot() + "inner"
+	n.bPrefix = n.aRoot() + "files/inner"
 	srcB := writeSourceTree(t, map[string]string{"b.txt": "cargoship-test 2877 b\n", "sub/b2.txt": "cargoship-test 2877 b2\n"})
 	out, err = e.upload(t, srcB, n.bPrefix, mode2877(direct))
 	require.NoError(t, err, out)
@@ -226,28 +227,6 @@ func TestDelete_RefusesOverWhatAnUploadWritesInARootInsideItsOwn(t *testing.T) {
 	}
 }
 
-// TestDelete_RefusesOverADirectUploadBeforeV031InsideItsRoot pins #2877 for
-// an upload B inside A's root that a direct upload before v0.31.0 stored:
-// its files are at <B's prefix>/<path>, beside B's root, not in it, and are
-// refused over, as B's root is. The flag deletes them too.
-func TestDelete_RefusesOverADirectUploadBeforeV031InsideItsRoot(t *testing.T) {
-	e := newUploadEmulator(t)
-	n := e.nest2877(t, "legacy2877", true)
-	ctx := context.Background()
-	b, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, n.bPrefix, n.b)
-	require.NoError(t, err)
-	legacy := n.bPrefix + "/legacy.txt" // outside B's root, inside A's
-	const body = "cargoship-test 2877 a file before v0.31.0"
-	e.putObject(t, legacy, body)
-	b.Files = append(b.Files, manifest.FileEntry{Path: "legacy.txt", Size: int64(len(body)), S3Key: legacy})
-	b.TotalFiles = int64(len(b.Files))
-	require.NoError(t, b.UploadToS3(ctx, e.s3, true))
-
-	e.refusedOver2877(t, n.url(e.bucket), n.prefix, n.bRoot())
-	deletedWithFlag2877(t, n.url(e.bucket), e.bucket, n.bRoot())
-	assert.NotContains(t, e.keys(t, n.prefix), legacy, "the flag deletes as v0.55.0 did")
-}
-
 // TestDelete_RefusesOverAnUploadRootWithAnEmptySegmentInsideItsRoot pins
 // the #2877 review for an upload B inside A's root at a key with an empty
 // segment, <A's root>inner//uploads/<B>/, as a release before #1012 stored
@@ -415,6 +394,8 @@ func TestDelete_SaysAFileItsManifestNamesMayBeItsOwn(t *testing.T) {
 // deletes as v0.55.0 did. Round 1: B's root isn't in A's files/, where a tree
 // of A's own may hold uploads/<x>/files/, so a file there marks it though A's
 // manifest names it, as a planted one may: B's only file, and each of two.
+// #3168: such a planted manifest names a key outside A's files/, a form no
+// release since v0.58.0 writes, so it is refused as it is read.
 func TestDelete_RefusesOverADirectUploadThatSavedNoManifestYetInsideItsRoot(t *testing.T) {
 	one := map[string]string{"b.txt": "cargoship-test 2964 b\n"}
 	two := map[string]string{"b.txt": "cargoship-test 2964 b\n", "sub/b2.txt": "cargoship-test 2964 b2\n"}
@@ -448,6 +429,20 @@ func TestDelete_RefusesOverADirectUploadThatSavedNoManifestYetInsideItsRoot(t *t
 				m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, a)
 				require.NoError(t, err)
 				e.plantKeys2964(t, prefix, m, left)
+				// #3168: a manifest of A that names a file outside A's files/
+				// records a form no release since v0.58.0 writes, so it is
+				// refused as it is read, whatever the flags, and nothing is
+				// deleted.
+				before := e.keys(t, prefix)
+				for _, flags := range [][]string{{"--dry-run"}, {"--yes"}, {"--yes", "--" + allowNestedUploadsFlag}} {
+					out, err := runOut(t, NewDeleteCmd(), append([]string{n.url(e.bucket), "--region", testRegion}, flags...)...)
+					require.Error(t, err, "%v:\n%s", flags, out)
+					assert.Equal(t, ExitError, ExitCode(err), out)
+					assert.Contains(t, err.Error(), "the manifest is refused (#3168)", "%v", flags)
+					assert.Contains(t, err.Error(), "files/b.txt", "%v: it names the key", flags)
+					assert.Equal(t, before, e.keys(t, prefix), "%v deletes nothing", flags)
+				}
+				return
 			}
 
 			refusal := e.refusedOver2877(t, n.url(e.bucket), prefix, n.bRoot())

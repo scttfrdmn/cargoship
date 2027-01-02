@@ -45,32 +45,11 @@ type listedObject struct {
 // request per 1,000 objects). A key the listing doesn't show, or a listing that
 // fails, falls back to rule.
 //
-// #2064: the listing is of each of the upload's roots (sweepRoots), as the
-// sweep's is. It listed only the upload's own uploads/<id>/ under the prefix
-// normalized, so a resume state saved before #1012 with a prefix such as
-// "p/", whose chunks are stored at p//uploads/<id>/…, found none of them:
-// each stored chunk it skipped, the tier its scan gave a stored file, and
-// each chunk it couldn't delete took the class this run picks, not the one S3
-// holds it in. Its direct files are under the first root, as buildS3Key keys
-// them as the manifests are keyed (#2052). A root whose listing fails is
-// warned of, and the pages it read and the other roots' listings still count.
-//
-// #2095 item 2: a run before #2052 stored a direct file under a prefix with
-// an interior "//", or a "." or ".." segment, under the prefix cleaned
-// (x/y/uploads/<id>/files/… under x//y), which neither root is, and a resume
-// skips it there (storedAtKey). It took rule, and so did such a file the
-// resume couldn't delete. The upload's own files/ root under the prefix
-// cleaned (cleanedFilesRoot) is listed too. Each key is looked up exactly:
-// the one the file's entry records (storedFileClass, noteUndeleted). The
-// listing is read only, for the class, and only of the upload's files: the
-// cleaned prefix's other uploads, and their chunks, aren't listed (#2088
-// review H1).
-//
-// #2127: that root was manifest.CleanedFilesRoot's, which names none for a
-// prefix that cleans to the bucket root, as x/.. and . do. The resume deletes
-// a replaced file in the bucket root's uploads/<id>/files/ there all the same
-// (scopeOf), so one it couldn't delete took rule, at its entry's bytes. The
-// listing covers the root the deletion does.
+// #2064: the listing is of the upload's root (sweepRoots), as the sweep's
+// is, where its chunks and its direct files are. A root whose listing fails
+// is warned of, and the pages it read still count. Each key is looked up
+// exactly: the one the object's entry records (storedFileClass,
+// noteUndeleted).
 func (p *Pipeline) resumedClass(ctx context.Context, key string, rule types.StorageClass) types.StorageClass {
 	if o, ok := p.resumedObject(ctx, key); ok {
 		return o.class
@@ -98,14 +77,9 @@ func (p *Pipeline) resumedObject(ctx context.Context, key string) (listedObject,
 	if !ok {
 		return listedObject{}, false
 	}
-	cleaned := p.cleanedFilesRoot()
 	p.resumed.once.Do(func() {
 		p.resumed.byKey = map[string]listedObject{}
-		roots := p.sweepRoots()
-		if cleaned != "" {
-			roots = append(roots, cleaned)
-		}
-		for _, root := range roots {
+		for _, root := range p.sweepRoots() {
 			byKey, err := listStoredClasses(ctx, client, p.config.S3Bucket, root)
 			if err != nil {
 				_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: could not list the storage classes of the objects upload %s already stored (%v); "+
@@ -122,15 +96,7 @@ func (p *Pipeline) resumedObject(ctx context.Context, key string) (listedObject,
 // which this run keys at key (DirectUploaderConfig.StoredClass): the class of
 // the object at the key f's entry records, the object the skip keeps the
 // entry naming (storedDirectFile), as noteUndeleted looks up a replaced
-// one's.
-//
-// #2103 review, Lows 1 and 2: it looked up this run's key, then its form
-// cleaned, whichever the entry records. So the file took the class of an
-// object the entry doesn't name, one an upload at the cleaned prefix under
-// the same ID stored there, or one at this run's key beside the one the
-// entry records under the prefix cleaned. A prefix with a leading slash, as
-// a state before #1012 carries, has no cleaned root, so its file, stored
-// at /x/uploads/<id>/files/…, took rule.
+// one's (#2103 review, Lows 1 and 2).
 func (p *Pipeline) storedFileClass(ctx context.Context, f chunking.File, key string, rule types.StorageClass) types.StorageClass {
 	if p != nil {
 		if e, ok := p.resumeIdx.storedDirectFile(f, key); ok {
@@ -170,7 +136,7 @@ const replacedHeads = 8
 // deletes' bound, so a large upload's listing used it up, and every delete
 // then failed. It sends one HEAD per key instead, replacedHeads at a time:
 // a resume replaces a few objects, and a HEAD reads the exact key, archived
-// or under a legacy root alike. The HEADs have a bound of their own, a child
+// or not. The HEADs have a bound of their own, a child
 // of ctx (replacedClassTimeout). A key S3 answers 404 for isn't stored (N1),
 // so nothing is booked for it. One whose HEAD fails, is denied or runs out of
 // time falls back to the class configured, and one warning says so, and that

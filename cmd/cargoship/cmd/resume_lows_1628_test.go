@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
@@ -269,7 +270,9 @@ func TestNothingToResume_SaysDeleteWaits(t *testing.T) {
 
 // TestLoadPrevManifest_NoUploadID pins #1628's review of #1623: a
 // --prev-manifest that records no upload ID was refused as "upload ," by the
-// resume's check. It is a usage error that says what is wrong.
+// resume's check. It is refused as it is read, saying what is wrong and
+// naming the file: no release since v0.58.0 records an empty upload ID, so
+// FromJSON refuses it as the format floor refuses (#3168).
 func TestLoadPrevManifest_NoUploadID(t *testing.T) {
 	data, err := (&manifest.Manifest{Version: manifest.ManifestVersion}).ToJSON()
 	require.NoError(t, err)
@@ -277,7 +280,8 @@ func TestLoadPrevManifest_NoUploadID(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, data, 0o600))
 	_, err = loadPrevManifest(path)
 	require.Error(t, err)
-	assert.Equal(t, ExitUsage, ExitCode(err))
-	assert.ErrorContains(t, err, "records no upload ID")
+	assert.Equal(t, ExitError, ExitCode(err))
+	assert.True(t, floor.Refused(err), "%v", err)
+	assert.ErrorContains(t, err, `upload_id "" is not an upload ID`)
 	assert.ErrorContains(t, err, path)
 }

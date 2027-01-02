@@ -34,7 +34,7 @@ func TestPrepareSyncPlan_ATrackedFileThatIsNowALink(t *testing.T) {
 		CreatedAt: time.Now().Add(-time.Hour)}
 	for _, f := range tree.Files {
 		prev.Files = append(prev.Files, FileEntry{Path: filepath.Join(root, f.Path), Size: f.Size, ModTime: f.ModTime,
-			S3Key: prefix + "/uploads/u-1864/" + f.Path})
+			S3Key: UploadKey(prefix, "u-1864", "files/"+f.Path)})
 	}
 	require.NoError(t, prev.UploadToS3(ctx, client, true))
 	t.Cleanup(func() { cleanupS3Object(t, client, bucket, prefix+"/uploads/u-1864/"+ManifestFileNameGZ) })

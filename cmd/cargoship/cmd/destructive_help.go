@@ -37,21 +37,23 @@ last. Since a running upload saves that partial manifest every 30 seconds,
 delete refuses one saved less than 5 minutes ago: the upload may still be
 running. It also refuses while anything else under uploads/<id>/ was written
 in the last 5 minutes, since a running upload whose partial manifest can't be
-saved shows only by the chunks it stores. A direct one that a release from
-v0.31.0 to v0.51.1 stored to a prefix with a // or a . or .. segment
-(s3://BUCKET/X//Y) has its files under that prefix with them collapsed,
-X/Y/uploads/<id>/ (in its files/ from v0.44.0). They go with it, as a
-completed upload's do, and so do the files its run stored in that files/
-after it last saved the partial manifest, by the rule a resume deletes those
-by: none in an upload root that holds an upload's manifest. A multipart
-upload a stopped run left open there is aborted with it only when it is where
-the files are (in that files/, or, as its manifest records them before
-v0.44.0, directly under X/Y/uploads/<id>/), in no upload root that holds an
-upload's manifest or that is below the upload's own; the plan names any
-other, Not aborted, and leaves it open. A file there written in the last 5
-minutes, or a multipart upload there that received a part in the last 15,
-refuses the delete too
-(https://github.com/scttfrdmn/cargoship/issues/2568).
+saved shows only by the chunks it stores. A manifest, final or partial, that
+records a prefix with a // or a . or .. segment (s3://BUCKET/X//Y), as a
+release before v0.58.0 wrote one whose direct files it stored under that
+prefix with them collapsed, is refused as the format floor refuses what such
+a release wrote (https://github.com/scttfrdmn/cargoship/issues/3168).
+
+An upload with no manifest at the prefix as given may have one under
+another spelling of the prefix (X//Y, X/./Y, ./X/Y or X/Y/. for X/Y), where a
+release before v0.58.0 wrote whichever spelling it was given, and that
+manifest may name the objects delete would take for no upload's. So delete
+of an upload with no manifest looks under each of those spellings first, with
+one LIST of one key, and refuses (exit 1, in a dry run too, and deletes
+nothing) when one holds an object of the upload, naming it, or when S3
+denies that listing, naming the grant; --allow-unreadable leaves a denied
+look unchecked, and says so. A spelling with more than one // or /./, or a
+.. segment, isn't looked under
+(https://github.com/scttfrdmn/cargoship/issues/3168).
 
 An interrupted upload whose partial manifest can't be read (it is corrupt, or
 under a KMS key you can't use) is refused, since that manifest says what the
@@ -100,19 +102,16 @@ it on its own too, with a warning. Otherwise fix the read and retry.
 
 It refuses too (exit 1, in a dry run too, and deletes nothing, its manifest
 neither) when the manifest names a data object outside the upload's own
-uploads/<id>/ (and under the prefix with // or . or .. collapsed, as
-above), and names
+uploads/<id>/, and names
 each. CargoShip has stored every upload's objects there since v0.31.0, and a
-manifest planted under the prefix can name any object of the bucket
-(https://github.com/scttfrdmn/cargoship/issues/2653). A direct upload before
-v0.31.0 stored each file at PREFIX/<path>: once you have checked that the
-manifest is genuine, --allow-outside-objects deletes them with the upload.
-The flag also deletes an object at the key a balance --execute from v0.42.0
-until #1637 stored a chunk at, in a bucket named "uploads", outside every
-upload root of the prefix, which delete refuses when it would delete the
-object there: a manifest planted under the prefix places that key by the
-prefix and bucket it records. An object the manifest names, at its key or
-at such a key, in an upload root, uploads/<id>/, other than this upload's
+manifest planted under the prefix can name another upload's objects
+(https://github.com/scttfrdmn/cargoship/issues/2653). A manifest names only
+keys of its prefix's uploads/ tree since v0.58.0: one that names any other
+key, as a direct upload before v0.31.0 stored each file at PREFIX/<path>, or
+a chunk at the key a release before #1637 read it at, is refused as the
+format floor refuses what such a release wrote, whatever the flags
+(https://github.com/scttfrdmn/cargoship/issues/3168). An object the manifest
+names, at its key, in an upload root, uploads/<id>/, other than this upload's
 and outside the prefix's own uploads/ trees, that holds no manifest, delete
 never deletes, whatever the flags, refuses nothing over, and lists as Not
 deleted, with its root (https://github.com/scttfrdmn/cargoship/issues/2781):
@@ -120,8 +119,7 @@ it may be another dataset's data, as a version prune compacted still reads
 its ancestors' chunks in their roots once their manifests are gone, and a
 manifest planted under a prefix that ends in /uploads names that of the
 dataset one level up. Any key with uploads/<segment>/ in it, whatever the
-segment, is in such a root, so a chunk such a balance under the prefix
-"uploads" stored is kept too. They are kept: check who wrote the manifest,
+segment, is in such a root. They are kept: check who wrote the manifest,
 and that no dataset at the root reads them, before you remove them by hand.
 One object
 outside them is taken without it: a chunk or file a version
@@ -129,13 +127,9 @@ prune compacted names in the uploads/<id>/ of a version prune deleted, which
 holds no manifest under any spelling of the prefix, and where nothing was
 written in the last 15 minutes and no multipart upload received a part in
 them. Otherwise a run may still be storing it before its first manifest, and
-delete refuses whatever the flags: run it again later. A file of an upload
-a prune before v0.52.0 merged into this version, which that upload stored
-under the prefix with its // or . or .. collapsed, refuses nothing: delete
-never deletes one, whatever the flags, and lists it as Kept. An object in the
+delete refuses whatever the flags: run it again later. An object in the
 uploads/<id>/ of another upload whose manifest is stored there is that
-upload's, as a file under x/y/uploads/<id>/ is under x//y when that upload's
-manifest is under x//y/uploads/<id>/. When a manifest here other than this
+upload's. When a manifest here other than this
 upload's names it, delete leaves it in place, lists it as Not deleted, and
 deletes the rest. One no other manifest names refuses the delete, and
 --allow-outside-objects leaves it in place. These checks run again just
@@ -528,23 +522,21 @@ What to do on each exit 1:
 https://cargoship.app/reference/recovery#delete-or-prune-a-version-stored-while-it-ran-may-not-restore
 
 A version's manifest names what prune deletes, and anyone who may write
-under the prefix can store one that names any object of the bucket
-(https://github.com/scttfrdmn/cargoship/issues/2662). So prune judges each
-object it would delete that is outside the uploads/<id>/ of every version
-it removes, that no other manifest here names, and that S3 stores (a HEAD
-of it), at the key a manifest names or at another key prune deletes such an
-object at, its copy under the prefix with its // collapsed, or, for a chunk in those roots, the key a release before #1637
-read it at when that is outside them and the chunk isn't at its key
+under the prefix can store one that names another upload's objects
+(https://github.com/scttfrdmn/cargoship/issues/2662). A manifest names only
+keys of its prefix's uploads/ tree since v0.58.0: one that names any other
+key, as a direct upload before v0.31.0 stored each file at <prefix>/<path>,
+or a chunk at the key a release before #1637 read it at, is refused as the
+format floor refuses what such a release wrote, and prune refuses while it
+is listed (https://github.com/scttfrdmn/cargoship/issues/3168). So prune
+judges each object it would delete that is outside the uploads/<id>/ of
+every version it removes, that no other manifest here names, and that S3
+stores (a HEAD of it), at the key a manifest names
 (https://github.com/scttfrdmn/cargoship/issues/2734). Before it changes
 anything, in a dry run too, it refuses, exits 1, and names each one in no
-upload's root. A direct upload before v0.31.0 stored each file at
-<prefix>/<path>, and a balance --execute of a release from v0.42.0 to
-v0.51.1 stored the chunks it made at the key such a release read them at,
-under the prefix "uploads" or in a bucket named "uploads", which a planted
-manifest places by the prefix and bucket it records
-(https://github.com/scttfrdmn/cargoship/issues/2769): once you have checked
-that the manifests are genuine, --allow-outside-objects deletes those in no
-upload's root with the versions, and names each, in a dry run too. Any
+upload's root: once you have checked that the manifests are genuine,
+--allow-outside-objects deletes those in no upload's root with the
+versions, and names each, in a dry run too. Any
 other such object is another upload's, which prune never deletes, flag or
 not, and refuses no prune over: it leaves it in place, names it as Not
 deleted, in a dry run too, and prunes the rest. That is another upload's
@@ -555,28 +547,21 @@ PREFIX/<sub>/uploads/<id>/ is, or one in any other upload root,
 segment spells it, q//uploads/ or /q/uploads/, where a release before v0.58.0
 could store a dataset) and at any depth: it may be the data of a dataset at
 <base>, as a version a prune compacted still reads its ancestors' chunks in
-their roots once their manifests are gone, and a balanced chunk's prior key
-under a prefix that ends in /uploads is in a root of the dataset one level
-up. The Not deleted line of such an object names its key and the root it is
+their roots once their manifests are gone. The Not deleted line of such an object names its key and the root it is
 in, and gives no command that deletes it: a version that names another
 upload's objects may have been planted by anyone who may write under the
 prefix, so check who wrote the versions that name one before you remove it
 by hand. The prune still exits 0, and says so on stderr too, as a warning
 that names the first such object (#2795). Any key with uploads/<segment>/ in it, whatever the segment, is in
 such a root, so prune deletes no such object outside the prefix's own
-uploads/ trees: a direct upload's file under a source directory named
-uploads (<prefix>/web/uploads/logo/x.png), and, under the prefix "uploads",
-whose keys are all in the bucket root's uploads/<x>/, a direct upload's
-file in any directory and a balance's chunk at the key that release read it
-at, so a genuine balance's chunks are listed there too. An object
+uploads/ trees: under the prefix "uploads", whose keys are all in the
+bucket root's uploads/<x>/, a direct upload's file in any directory. An
+object
 another manifest names is kept, and the prune goes on. One in the root of an upload that holds no manifest, final or
 partial, is a version's a prune removed, which a version that prune
 compacted names, and is deleted; it asks that of each such root with a LIST
 or two, and again just before it deletes, once it has compacted. Each object
-is judged at every key prune would delete it at: one S3 stores at a key in
-another upload root, as a balanced chunk's key a release before #1637 read
-it at, under a prefix that ends in /uploads, is in a root of the dataset one
-level up, is kept as one in that root.
+is judged at the one key prune would delete it at.
 
 Prune refuses too (exit 1, in a dry run too, and changes nothing) when an
 object it would delete is in an upload root nested in the root of a version

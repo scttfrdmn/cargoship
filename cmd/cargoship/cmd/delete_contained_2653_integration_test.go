@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -24,9 +25,14 @@ import (
 // plantKey2653 stores m in place of its upload's manifest, as anyone who may
 // PutObject in the bucket can, with its first data object's key changed to
 // at, an object of the bucket under the prefix that no manifest names:
-// with no SSE requested, so outside KMS.
+// with no SSE requested, so outside KMS. at is relative to the prefix; a
+// direct file's key, uploads/<id>/files/<path>, is recorded under it, in
+// the one form a release since v0.58.0 records one (#3168).
 func (e *uploadEmulator) plantKey2653(t *testing.T, m *manifest.Manifest, at string) {
 	t.Helper()
+	if m.Prefix != "" && directShaped2653.MatchString(at) {
+		at = m.Prefix + "/" + at
+	}
 	if len(m.Chunks) > 0 {
 		m.Chunks[0].S3Key = at
 		for i := range m.Files {
@@ -44,13 +50,18 @@ func (e *uploadEmulator) plantKey2653(t *testing.T, m *manifest.Manifest, at str
 	require.NoError(t, err)
 }
 
+// directShaped2653 matches a direct file's key relative to the prefix.
+var directShaped2653 = regexp.MustCompile(`^uploads/[^/]+/files/.`)
+
 // TestDelete_RefusesAManifestNamingObjectsOutsideItsRoots pins #2653: delete
 // removed the keys the upload's manifest names wherever they are, so a
 // manifest planted by anyone who may PutObject, naming p/notes/keep.txt, an
 // object no manifest names, had the operator's delete remove it, exit 0. It
 // refuses now, in a dry run too, exit 1, and deletes nothing, the manifest
-// neither, naming the object; --allow-outside-objects deletes it with the
-// upload, for an operator who has checked that the manifest is genuine.
+// neither, naming the object. Since #3168 FromJSON refuses such a manifest
+// (D1), as no release since v0.58.0 records a key outside its upload's
+// roots: --allow-outside-objects, which deleted the object with the upload,
+// gets past that no more, and nothing is deleted.
 func TestDelete_RefusesAManifestNamingObjectsOutsideItsRoots(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
@@ -66,22 +77,15 @@ func TestDelete_RefusesAManifestNamingObjectsOutsideItsRoots(t *testing.T) {
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + m.UploadID
 	before := e.keys(t, prefix)
 
-	for _, args := range [][]string{{"--dry-run"}, {"--yes"}} {
+	for _, args := range [][]string{{"--dry-run"}, {"--yes"}, {"--yes", "--allow-outside-objects"}} {
 		out, err := runOut(t, NewDeleteCmd(), append([]string{url, "--region", testRegion}, args...)...)
 		t.Log(out)
 		require.Error(t, err, "%v: the manifest names an object outside the upload:\n%s", args, out)
 		assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
-		assert.ErrorContains(t, err, "refusing to delete upload "+m.UploadID+", so nothing was deleted, its manifest neither")
-		assert.ErrorContains(t, err, "outside every root this upload")
-		assert.ErrorContains(t, err, "- s3://"+e.bucket+"/"+keep, "%v: it names the object", args)
-		assert.ErrorContains(t, err, "--allow-outside-objects")
+		assert.ErrorContains(t, err, `"notes/keep.txt"`, "%v: it names the key", args)
+		assert.ErrorContains(t, err, "the manifest is refused (#3168)", "%v", args)
 		assert.Equal(t, before, e.keys(t, prefix), "%v: nothing deleted", args)
 	}
-
-	out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes", "--allow-outside-objects")
-	t.Log(out)
-	require.NoError(t, err, out)
-	assert.Empty(t, e.keys(t, prefix), "the upload and the object its manifest names, with consent")
 }
 
 // TestDelete_RefusesAPlantedManifestOfDataUnderAKey pins #2653's guard: the
@@ -89,8 +93,10 @@ func TestDelete_RefusesAManifestNamingObjectsOutsideItsRoots(t *testing.T) {
 // under a KMS key, stored again outside KMS by anyone who may PutObject, is
 // refused now, as every read refuses it, exit 1, with nothing deleted.
 // --trust-plaintext-manifest gets past the guard only: what the manifest
-// names outside the upload's roots still refuses it, until
-// --allow-outside-objects too.
+// names outside the upload's roots still refuses it, here a chunk in the
+// root of an upload that has saved no manifest yet, which a run may still
+// be storing. The plant names it in the one form a release since v0.58.0
+// records a chunk key, which FromJSON reads (#3168).
 func TestDelete_RefusesAPlantedManifestOfDataUnderAKey(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "contained2653-kms"
@@ -107,9 +113,10 @@ func TestDelete_RefusesAPlantedManifestOfDataUnderAKey(t *testing.T) {
 	ms := e.manifestsUnder(t, prefix)
 	require.Len(t, ms, 1)
 	m := ms[0]
-	keep := prefix + "/notes/keep.txt"
-	e.putObject(t, keep, "not cargoship's")
-	e.plantKey2653(t, m, "notes/keep.txt")
+	const running = "uploads/20261201-dddddddddddddddd/shard-0/chunk-0.tar.zst"
+	keep := prefix + "/" + running
+	e.putObject(t, keep, "a running upload's chunk")
+	e.plantKey2653(t, m, running)
 	before := e.keys(t, prefix)
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + m.UploadID
 
@@ -144,11 +151,13 @@ func TestDelete_RefusesAPlantedManifestOfDataUnderAKey(t *testing.T) {
 // The #2663 review, round 5, B5: one that another upload's manifest here
 // names is that upload's, which v0.54.0 kept, deleting the rest. It is
 // kept with no flag, listed as Not deleted, and the rest deleted.
+//
+// A manifest naming another upload's manifest object, or an object in no
+// upload's root, is one FromJSON refuses since #3168 (D1), as no release
+// since v0.58.0 records such a key: TestDelete_RefusesAManifestNamingObjectsOutsideItsRoots.
 func TestDelete_TakesNothingOfAnotherUploadsRoot(t *testing.T) {
 	const (
-		taken   = "taken"   // --allow-outside-objects deletes it with the upload
-		kept    = "kept"    // that flag deletes the upload and leaves it in place
-		refused = "refused" // that flag refuses too
+		refused = "refused" // --allow-outside-objects refuses too
 		named   = "named"   // kept with no flag, and the upload deleted
 	)
 	for _, tc := range []struct {
@@ -160,9 +169,6 @@ func TestDelete_TakesNothingOfAnotherUploadsRoot(t *testing.T) {
 		flag  string // what --allow-outside-objects does with it
 		says  string
 	}{
-		{"another upload's manifest", func(t *testing.T, _ *uploadEmulator, _, other string) string {
-			return manifest.UploadKey("", other, manifest.ManifestFileNameGZ)
-		}, kept, "another upload whose manifest is stored there"},
 		{"another upload's data", func(t *testing.T, e *uploadEmulator, prefix, other string) string {
 			for _, k := range e.keys(t, prefix+"/uploads/"+other) {
 				if strings.Contains(k, "/files/") {
@@ -184,10 +190,6 @@ func TestDelete_TakesNothingOfAnotherUploadsRoot(t *testing.T) {
 			staleListing(t, nil) // its chunk was stored long ago
 			return "uploads/" + id + "/shard-0/chunk-0.tar.zst"
 		}, refused, "a run may still be storing that upload"},
-		{"an object in no upload's root", func(t *testing.T, e *uploadEmulator, prefix, _ string) string {
-			e.putObject(t, prefix+"/uploads/notes.txt", "cargoship-test 2653 not the target's\n")
-			return "uploads/notes.txt"
-		}, taken, "outside every root this upload"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
@@ -238,23 +240,9 @@ func TestDelete_TakesNothingOfAnotherUploadsRoot(t *testing.T) {
 			}
 			out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes", "--allow-outside-objects")
 			t.Log(out)
-			switch tc.flag {
-			case taken:
-				require.NoError(t, err, out)
-				assert.NotContains(t, e.keys(t, prefix), full, "taken with consent")
-			case kept:
-				require.NoError(t, err, out)
-				assert.Contains(t, e.keys(t, prefix), full, "another upload's is never taken")
-				assert.NotContains(t, e.keys(t, prefix), manifest.UploadKey(prefix, target, manifest.ManifestFileNameGZ),
-					"the upload is deleted")
-				assert.Contains(t, out, "Not deleted:      1 data object(s) the manifest names in the uploads/<id>/ of "+
-					"another upload")
-				assert.Contains(t, out, "- s3://"+e.bucket+"/"+full)
-			default:
-				require.Error(t, err, "no flag takes it:\n%s", out)
-				assert.ErrorContains(t, err, tc.says)
-				assert.Equal(t, before, e.keys(t, prefix), "nothing deleted")
-			}
+			require.Error(t, err, "no flag takes it:\n%s", out)
+			assert.ErrorContains(t, err, tc.says)
+			assert.Equal(t, before, e.keys(t, prefix), "nothing deleted")
 			out, err = runOut(t, NewRestoreCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+other, t.TempDir(), "--all",
 				"--region", testRegion)
 			require.NoError(t, err, "the other upload is whole:\n%s", out)
@@ -450,14 +438,13 @@ func TestDelete_TrustsAChangeOfKeyItIsToldTo(t *testing.T) {
 }
 
 // TestDelete_PlacesEachKeyOfAnObjectByItsOwnLocation pins finding 5 of the
-// #2663 review, round 4: delete placed an object by its first key alone, and
-// took its other keys with it. A chunk's prior key (#1637) is placed by the
-// prefix and bucket the manifest records, so one planted under the prefix
-// that records the bucket "uploads", naming a chunk balance made, placed it
-// at p/<id>/shard-0/chunk-rebalance-0.tar.zst, in no upload's root, and the
-// operator's delete removed the object there, exit 0. It refuses now, in a
-// dry run too, naming it, and deletes nothing; --allow-outside-objects
-// deletes it with the upload.
+// #2663 review, round 4, as v0.58.0 reads it (#3168): a chunk's prior key
+// (#1637) was placed by the prefix and bucket the manifest records, so one
+// planted under the prefix that records the bucket "uploads", naming a chunk
+// balance made, placed it at p/<id>/shard-0/chunk-rebalance-0.tar.zst, in no
+// upload's root, and the operator's delete removed the object there, exit 0.
+// A chunk has its one key now, in the upload's root, whatever bucket the
+// manifest records: the delete removes the upload and leaves that object.
 func TestDelete_PlacesEachKeyOfAnObjectByItsOwnLocation(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "contained2653-prior"
@@ -478,26 +465,11 @@ func TestDelete_PlacesEachKeyOfAnObjectByItsOwnLocation(t *testing.T) {
 	e.putObject(t, victim, "not cargoship's")
 	m.Bucket = "uploads"
 	e.plantKey2653(t, m, rel)
-	at := manifest.NewObjectKeys(m, prefix)
-	prior, ok := at.PriorObjectKey(at.Key(rel))
-	require.True(t, ok, "the planted chunk has a prior key")
-	require.Equal(t, victim, prior, "the planted manifest places it at the object")
+	require.Equal(t, prefix+"/"+rel, manifest.NewObjectKeys(m, prefix).Key(rel), "the chunk is at its one key")
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + m.UploadID
-	before := e.keys(t, prefix)
 
-	for _, args := range [][]string{{"--dry-run"}, {"--yes"}} {
-		out, err := runOut(t, NewDeleteCmd(), append([]string{url, "--region", testRegion}, args...)...)
-		t.Log(out)
-		require.Error(t, err, "%v: the manifest places a chunk's prior key outside every upload root:\n%s", args, out)
-		assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
-		assert.ErrorContains(t, err, "refusing to delete upload "+m.UploadID+", so nothing was deleted, its manifest neither")
-		assert.ErrorContains(t, err, "- s3://"+e.bucket+"/"+victim, "%v: it names the object", args)
-		assert.ErrorContains(t, err, "--allow-outside-objects")
-		assert.Equal(t, before, e.keys(t, prefix), "%v: nothing deleted", args)
-	}
-
-	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes", "--allow-outside-objects")
+	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
 	t.Log(out)
 	require.NoError(t, err, out)
-	assert.Empty(t, e.keys(t, prefix), "the upload and the object its manifest names, with consent")
+	assert.Equal(t, []string{victim}, e.keys(t, prefix), "the upload is deleted, and the object outside it is left")
 }

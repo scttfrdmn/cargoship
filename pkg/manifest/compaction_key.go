@@ -65,9 +65,8 @@ func SameStoredKey(a, b string) bool {
 // the newest version's key, stored the compaction of a deletion-only version
 // over data under K1 and K2 under K2, and a read of it refused the data under
 // K1. That data is what the compaction names, as many objects of each upload
-// root as a read samples of a version, and of those at the prefix root as
-// many of each version that names them (ownerOf; the #2638 review, round 7,
-// 2), not each version's own (the #2638 review, round 4): a later version
+// root as a read samples of a version, not each version's own (the #2638
+// review, round 4): a later version
 // may have superseded those, which the compaction doesn't name and prune
 // deletes.
 //
@@ -159,18 +158,11 @@ func (g *ManifestStorageGuard) compactionKey(ctx context.Context, merged *Manife
 	// which the compaction doesn't name and prune deletes: a dataset whose
 	// later version stored every file again under another key was refused,
 	// or its compaction stored under the key of the data it no longer named.
-	//
-	// The #2638 review, round 7, 2: an object at the prefix root (#591) is
-	// of the version that names it (ownerOf), as the date of it is asked of
-	// that version (judgedBy). Counted by the upload root it is under, every
-	// such object of the chain shared one count, none, so a legacy chain's
-	// fourth was never HEADed, under another key or not, and the error named
-	// it "of upload ,".
 	at := NewObjectKeys(merged, g.prefix)
 	seen, per := map[string]bool{}, map[string]int{}
 	for _, k := range namedObjectKeys(merged) {
 		key := at.Key(k)
-		id := g.ownerOf(key)
+		id := g.versionOf(key)
 		if seen[key] || per[id] == ownSamples {
 			continue
 		}
@@ -223,13 +215,12 @@ func (g *ManifestStorageGuard) compactionKey(ctx context.Context, merged *Manife
 
 // judgedBy returns the place in the chain of the version data object key, one
 // a compaction of the chain names, is judged by when its date is asked
-// (storedOver): the version whose root holds it, or that names it at the
-// prefix root (ownerOf). One in the root of an upload the chain has no
-// version of is a pruned ancestor's, which only a compaction names (#2495):
-// the chain's oldest version, as a compaction of earlier versions has no
-// parent.
+// (storedOver): the version whose root holds it (versionOf). One in the
+// root of an upload the chain has no version of is a pruned ancestor's,
+// which only a compaction names (#2495): the chain's oldest version, as a
+// compaction of earlier versions has no parent.
 func (g *ManifestStorageGuard) judgedBy(key string) int {
-	if i, ok := g.chain.index[g.ownerOf(key)]; ok {
+	if i, ok := g.chain.index[g.versionOf(key)]; ok {
 		return i
 	}
 	return len(g.chain.versions) - 1

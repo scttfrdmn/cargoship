@@ -31,7 +31,11 @@ import (
 // restored. The object is deleted only when it is a file under the upload's
 // own uploads/<id>/files/ now. Any other is kept and named. #3167: a state
 // that records a prefix that isn't canonical, as x//y or x/.., is refused
-// before the resume stores or deletes anything (noncanonical).
+// before the resume stores or deletes anything (noncanonical). #3168: a
+// partial manifest that records a.txt at a key that isn't a file under
+// uploads/<id>/files/, as its own final manifest's key, is refused as the
+// format floor refuses what a release before v0.58.0 wrote, before the
+// resume stores or deletes anything (recorded).
 func TestResume_ADroppedFileIsDeletedOnlyAtTheUploadsOwnKey(t *testing.T) {
 	const other = "20261201-0000000000002113"
 	for _, tc := range []struct {
@@ -47,12 +51,15 @@ func TestResume_ADroppedFileIsDeletedOnlyAtTheUploadsOwnKey(t *testing.T) {
 		// noncanonical is whether the state records a prefix that isn't
 		// canonical, which refuses the resume (#3167).
 		noncanonical bool
+		// recorded is whether the partial manifest records a.txt at a
+		// key D1 refuses (#3168).
+		recorded bool
 	}{
 		{name: "the upload's own key", prefix: "p", stored: true,
 			key: func(prefix, id string) string { return manifest.UploadKey(prefix, id, "files/a.txt") }},
 		{name: "another upload's file", prefix: "p", stored: true, kept: true,
 			key: func(prefix, _ string) string { return manifest.UploadKey(prefix, other, "files/a.txt") }},
-		{name: "the upload's own final manifest", prefix: "p", kept: true,
+		{name: "the upload's own final manifest", prefix: "p", recorded: true,
 			key: func(prefix, id string) string { return manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ) }},
 		{name: "a state under a prefix with an empty segment", prefix: "x//y", stored: true, noncanonical: true,
 			key: func(prefix, id string) string { return manifest.UploadKey(prefix, id, "files/a.txt") }},
@@ -77,6 +84,15 @@ func TestResume_ADroppedFileIsDeletedOnlyAtTheUploadsOwnKey(t *testing.T) {
 				assert.Contains(t, err.Error(), "refusing to resume upload "+id+": its local resume state records the prefix "+
 					fmt.Sprintf("%q", tc.prefix)+", which isn't canonical")
 				assert.True(t, e.holds(t, key), "%s stays", key)
+				_, rerr := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, tc.prefix, id)
+				assert.True(t, manifest.IsNotFound(rerr), "no final manifest is stored: %v", rerr)
+				return
+			}
+			if tc.recorded {
+				require.Error(t, err, out)
+				assert.Contains(t, err.Error(), fmt.Sprintf("files[0].s3_key %q is not a chunk key", key))
+				assert.Contains(t, err.Error(), "the manifest is refused (#3168)")
+				assert.True(t, e.holds(t, manifest.UploadKey(tc.prefix, id, "files/b.txt")), "b.txt's copy stays")
 				_, rerr := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, tc.prefix, id)
 				assert.True(t, manifest.IsNotFound(rerr), "no final manifest is stored: %v", rerr)
 				return

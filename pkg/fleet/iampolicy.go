@@ -233,8 +233,9 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 
 	if p != "" {
 		// #3167 review: the rooted twin of the writer's subtree, after its
-		// own listing, as a policy made before v0.58.0 lacks it alone.
-		doc.Statement = slices.Insert(doc.Statement, 2, preFloorList(bucketARN, p))
+		// own listing, as a policy made before v0.58.0 lacks it alone. #3251
+		// delta review: and the uploads/ trees under its other spellings.
+		doc.Statement = slices.Insert(doc.Statement, 2, preFloorList(bucketARN, p), otherSpellingsList(bucketARN, p))
 	}
 
 	if o.WriteOnly {

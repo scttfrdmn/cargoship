@@ -3,9 +3,7 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -37,33 +35,24 @@ func noneTagged2770(t *testing.T, e *uploadEmulator, what string) {
 // tag then transitioned or expired it. Now it keeps that object untagged, in
 // a dry run too, names it and why, quoted first in the error, tags the rest
 // (the #2777 review, round 2) and exits 1. --allow-outside-objects tags one
-// in no upload's root, as a direct upload before v0.31.0 stored its files
-// there; it never tags another upload's, nor one in an upload's root of
-// another dataset's tree (round 3). Round 8: such an object, which no flag
-// tags, is kept and named, and fails nothing, as no flag changes what is
-// done with it.
+// in no upload's root; it never tags another upload's, nor one in an
+// upload's root of another dataset's tree (round 3).
+//
+// Since #3168 FromJSON refuses a manifest that names an object at a key no
+// release since v0.58.0 records (D1), as the key of an object outside its
+// upload's roots is: tag-existing reads none of the planted version, tags
+// none of its keys, and exits 1, flag or not.
 func TestTagExisting_KeepsAPlantedManifestsObjectsOutsideItsRoots(t *testing.T) {
 	const line = "cargoship-test 2770 tag-existing ................................\n"
-	kept := func(t *testing.T, e *uploadEmulator, prefix string, args []string, first string, outside bool, want ...string) {
+	refused := func(t *testing.T, e *uploadEmulator, prefix string, args []string, id, victim string) {
 		t.Helper()
 		out, err := e.tagExisting(t, prefix, args...)
 		t.Log(out)
-		assert.Contains(t, out, "may have been planted by anyone who may write under the prefix", "%v", args)
-		if outside {
-			require.Error(t, err, "%v:\n%s", args, out)
-			assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
-			assert.ErrorContains(t, err, "the manifests under s3://"+e.bucket+"/"+prefix+" name were kept untagged",
-				"%v", args)
-			assert.ErrorContains(t, err, fmt.Sprintf("the first %q", "s3://"+e.bucket+"/"+first), "%v", args)
-			assert.ErrorContains(t, err, "--allow-outside-objects tags 1 of them", "%v", args)
-		} else if err != nil {
-			// Round 8: one no flag tags fails nothing.
-			assert.NotContains(t, err.Error(), "kept untagged", "%v:\n%s", args, out)
-		}
-		for _, w := range want {
-			assert.Contains(t, out, w, "%v", args)
-		}
-		assert.Empty(t, e.tags(t, first)[lifecycle.ChunkTagKey], "%v: %s must not be tagged", args, first)
+		require.Error(t, err, "%v:\n%s", args, out)
+		assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
+		assert.ErrorContains(t, err, id, "%v: it names the planted version", args)
+		assert.ErrorContains(t, err, "the manifest is refused (#3168)", "%v", args)
+		assert.Empty(t, e.tags(t, victim)[lifecycle.ChunkTagKey], "%v: %s must not be tagged", args, victim)
 		if len(args) > 0 && args[0] == "--dry-run" {
 			noneTagged2770(t, e, fmt.Sprint(args))
 		}
@@ -89,16 +78,9 @@ func TestTagExisting_KeepsAPlantedManifestsObjectsOutsideItsRoots(t *testing.T) 
 		e.putObject(t, victim, "cargoship-test 2770: an object under the prefix no manifest names\n")
 		e.plantKey2653(t, m, "notes/keep.txt")
 
-		for _, args := range [][]string{{"--dry-run"}, nil} {
-			kept(t, e, prefix, args, victim, true,
-				"s3://"+e.bucket+"/"+victim+", named by upload "+m.UploadID+": it is in no upload's root")
+		for _, args := range [][]string{{"--dry-run"}, nil, {"--allow-outside-objects"}} {
+			refused(t, e, prefix, args, m.UploadID, victim)
 		}
-		restTagged(t, e, prefix, m, victim)
-		out, err := e.tagExisting(t, prefix, "--allow-outside-objects")
-		require.NoError(t, err, out)
-		assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, victim)[lifecycle.ChunkTagKey], "the flag tags it:\n%s", out)
-		assert.Contains(t, out, "outside roots:", "and names it")
-		assert.Contains(t, out, "s3://"+e.bucket+"/"+victim)
 	})
 
 	t.Run("another dataset's object, named directly", func(t *testing.T) {
@@ -117,40 +99,10 @@ func TestTagExisting_KeepsAPlantedManifestsObjectsOutsideItsRoots(t *testing.T) 
 		victim := manifest.ResolveObjectKey(nested, e.bucket, subs[0].Chunks[0].S3Key)
 		require.True(t, strings.HasPrefix(victim, nested+"/uploads/"+subs[0].UploadID+"/"), victim)
 		e.plantKey2653(t, m, strings.TrimPrefix(victim, prefix+"/"))
-		root := nested + "/uploads/" + subs[0].UploadID + "/"
 
-		want := "s3://" + e.bucket + "/" + victim + ", named by upload " + m.UploadID + ": it is in s3://" + e.bucket + "/" +
-			root + ", the root of an upload in another dataset's uploads/ tree"
 		for _, args := range [][]string{{"--dry-run"}, nil, {"--allow-outside-objects"}} {
-			kept(t, e, prefix, args, victim, false, want)
+			refused(t, e, prefix, args, m.UploadID, victim)
 		}
-		restTagged(t, e, prefix, m, victim)
-
-		// The #2777 review, round 9: an object no flag tags fails nothing,
-		// so the run's summary of it goes to stderr as a warning, as a
-		// failing run's error does, and --json's stdout stays JSON.
-		var stdout, stderr bytes.Buffer
-		c := NewLifecycleCmd()
-		c.SetArgs([]string{"tag-existing", "s3://" + e.bucket + "/" + prefix, "--region", testRegion, "--json"})
-		c.SetOut(&stdout)
-		c.SetErr(&stderr)
-		c.SilenceUsage = true
-		require.NoError(t, c.Execute(), "stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
-		assert.True(t, json.Valid(stdout.Bytes()), "stdout is the report alone:\n%s", stdout.String())
-		assert.Contains(t, stderr.String(), "were kept untagged", "stderr says them")
-		assert.Contains(t, stderr.String(), fmt.Sprintf("the first %q", "s3://"+e.bucket+"/"+victim))
-		assert.Contains(t, stderr.String(), "No flag tags 1 of them")
-
-		// #2777 review, 4: nor while that upload's root holds no manifest,
-		// as a run still storing it has saved none yet (#1691). Round 3:
-		// whatever the rest of its dataset's tree holds.
-		for _, k := range e.keys(t, nested+"/uploads/"+subs[0].UploadID) {
-			if strings.Contains(k[strings.LastIndex(k, "/")+1:], "manifest") {
-				e.deleteKeys(t, k)
-			}
-		}
-		require.Empty(t, e.manifestsUnder(t, nested), "the nested dataset holds no manifest")
-		kept(t, e, prefix, []string{"--allow-outside-objects"}, victim, false, want)
 	})
 
 	// Since the format floor (#3166) the planted version, which claims

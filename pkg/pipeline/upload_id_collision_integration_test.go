@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -128,6 +129,42 @@ func TestUpload_RefusesAnUploadIDInUse(t *testing.T) {
 	m, err := manifest.DownloadFromS3(context.Background(), e.plain, e.bucket, prefix, uploadID)
 	require.NoError(t, err)
 	assert.Len(t, m.Files, 30)
+}
+
+// TestUpload_RefusesAnUploadIDInUseUnderAnotherSpelling pins the #3251 delta
+// review's last item: a fresh run's check that its ID is unused
+// (manifest.RefuseUsedUploadID) looked under the prefix and in the pre-floor
+// trees, but not under the prefix's other spellings. So a run given its
+// UploadID by a library caller, of an upload a release before v0.58.0 stored
+// under x//y, went ahead under x/y. The check makes the one look every path
+// makes (manifest.CheckOldLayouts) now, and refuses the ID as the format
+// floor refuses what such a release wrote, writing nothing.
+func TestUpload_RefusesAnUploadIDInUseUnderAnotherSpelling(t *testing.T) {
+	e := newCollisionEnv(t)
+	top := fmt.Sprintf("upload-id-spelling-%d", time.Now().UnixNano())
+	prefix, spelled := top+"/y", top+"//y"
+	uploadID := fmt.Sprintf("20261203-%016x", time.Now().UnixNano())
+	theirs := []string{manifest.UploadKey(spelled, uploadID, manifest.ManifestFileNameGZ),
+		manifest.UploadKey(spelled, uploadID, "files/a.txt")}
+	for _, k := range theirs {
+		_, err := e.plain.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+			Key: aws.String(k), Body: strings.NewReader("cargoship-test 3251 theirs")})
+		require.NoError(t, err)
+	}
+	before := e.keys(t, top)
+	require.ElementsMatch(t, theirs, before)
+
+	src := t.TempDir()
+	writePrefixedFiles(t, src, "spelled", 3, 32<<10)
+	r, err := e.upload(t, e.plain, src, prefix, uploadID)
+	if assert.Error(t, err, "a fresh upload must refuse an upload ID in use under another spelling of its prefix") {
+		assert.ErrorContains(t, err, "upload ID "+uploadID+" is already in use")
+		assert.ErrorContains(t, err, manifest.UploadKey(spelled, uploadID, ""), "the refusal names what it found")
+		assert.ErrorContains(t, err, "another spelling of")
+		assert.True(t, floor.Refused(err), "refused as the floor refuses: %v", err)
+		assert.Nil(t, r)
+	}
+	assert.Equal(t, before, e.keys(t, top), "the refused upload must write nothing")
 }
 
 // plantManifestOnFirstChunk stands in for another upload of the same ID

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -56,16 +57,13 @@ var attackers2088 = []struct{ name, under string }{
 }
 
 // TestDelete_AManifestUnderAnInnerDoubleSlashLeavesAnotherDatasetsObjects
-// pins #2088 review H1. The first fix read any key under the uploads/ tree of
-// the prefix as path.Join cleans it as already scoped, so a manifest planted
+// pins #2088 as #3168 leaves it. A direct file's key under the prefix as
+// path.Join cleans it was read as already scoped, so a manifest planted
 // under top//y, or top/atk/../y, that names the chunks, files and manifests
-// of the uploads at top/y, had delete remove every one of them. Only a direct
-// file of the manifest's own upload is read there now, so each key names an
-// object under the prefix as typed, which doesn't exist, and nothing of
-// top/y's is deleted. The #2781 review, round 1: each such key is in an
-// upload root, uploads/<id>/, which holds no manifest, so delete keeps it,
-// flag or not, and refuses nothing over it: the plant goes, and nothing of
-// top/y's.
+// of the uploads at top/y, had delete remove every one of them. A manifest
+// that records a prefix that isn't its canonical spelling is refused now, as
+// the format floor refuses what a release before v0.58.0 wrote, so delete
+// refuses it, flag or not, and nothing of top/y's is deleted.
 func TestDelete_AManifestUnderAnInnerDoubleSlashLeavesAnotherDatasetsObjects(t *testing.T) {
 	for _, tc := range attackers2088 {
 		t.Run(tc.name, func(t *testing.T) {
@@ -75,35 +73,30 @@ func TestDelete_AManifestUnderAnInnerDoubleSlashLeavesAnotherDatasetsObjects(t *
 			id := fmt.Sprintf("20261208-%016x", time.Now().UnixNano())
 			e.crafted2088(t, top+tc.under, id, id, 1, stored)
 
-			// #2653: they are outside every root of the upload's. The
-			// #2781 review, round 1: each is in an upload root as well,
-			// which delete never takes from, flag or not.
 			for _, args := range [][]string{nil, {"--allow-outside-objects"}} {
 				out, err := runOut(t, NewDeleteCmd(), append([]string{"s3://" + e.bucket + "/" + top + tc.under + "/uploads/" +
 					id, "--region", testRegion, "--yes"}, args...)...)
-				require.NoError(t, err, "%v:\n%s", args, out)
+				require.Error(t, err, "%v:\n%s", args, out)
+				assert.True(t, floor.Refused(err), "%v: refused as the floor refuses: %v", args, err)
+				assert.ErrorContains(t, err, fmt.Sprintf("prefix %q is not its canonical spelling %q", top+tc.under, top+"/y"))
 				assert.ElementsMatch(t, stored, e.keys(t, top+"/y"), "%v: delete removed another dataset's objects:\n%s",
 					args, out)
-				if args == nil {
-					// The plant is gone; the next run deletes nothing more.
-					_, err = manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, top+tc.under, id)
-					assert.True(t, manifest.IsNotFound(err), "the plant is deleted: %v", err)
-					e.crafted2088(t, top+tc.under, id, id, 1, stored)
-				}
 			}
 		})
 	}
 }
 
 // TestDelete_AManifestClaimingAnotherUploadsIDLeavesItsFiles pins #2088
-// review H1, fix 2. A manifest planted at top//y/uploads/<id>/, with the
-// upload ID, source and paths of the direct upload <id> at top/y, names that
-// upload's files exactly as a direct upload before #2052 recorded its own, so
-// they are read there. Its upload ID isn't bound to where it is read from,
-// though, and that root holds a manifest of its own: the files are another
-// upload's, and delete keeps them. It is planted as manifest.json, beside the
-// upload's manifest.json.gz, since the emulator stored top//y/k and top/y/k
-// at one path before v0.136.0 (#2142).
+// review H1, fix 2, as #3168 leaves it. A manifest planted at
+// top//y/uploads/<id>/, with the upload ID, source and paths of the direct
+// upload <id> at top/y, named that upload's files exactly as a direct upload
+// before #2052 recorded its own, so they were read there, and delete kept
+// them only because that root holds a manifest of its own. A manifest that
+// records a prefix that isn't its canonical spelling is refused now, as the
+// format floor refuses what a release before v0.58.0 wrote, so delete
+// refuses it, and nothing of top/y's is deleted. It is planted as
+// manifest.json, beside the upload's manifest.json.gz, since the emulator
+// stored top//y/k and top/y/k at one path before v0.136.0 (#2142).
 func TestDelete_AManifestClaimingAnotherUploadsIDLeavesItsFiles(t *testing.T) {
 	e := newUploadEmulator(t)
 	top := fmt.Sprintf("crafted-2088-claim-%d", time.Now().UnixNano())
@@ -112,15 +105,12 @@ func TestDelete_AManifestClaimingAnotherUploadsIDLeavesItsFiles(t *testing.T) {
 	require.NoError(t, err)
 	m.Prefix = top + "//y"
 	require.NoError(t, m.UploadToS3(context.Background(), e.s3, false))
-	k := manifest.NewObjectKeys(m, m.Prefix)
-	for _, f := range m.Files {
-		require.Equal(t, f.S3Key, k.Key(f.S3Key), "%s is read where the upload at top/y stored it", f.Path)
-	}
 
 	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+top+"//y/uploads/"+direct, "--region", testRegion, "--yes")
-	require.NoError(t, err, out)
+	require.Error(t, err, out)
+	assert.True(t, floor.Refused(err), "refused as the floor refuses: %v", err)
+	assert.ErrorContains(t, err, fmt.Sprintf("prefix %q is not its canonical spelling %q", top+"//y", top+"/y"))
 	assert.ElementsMatch(t, stored, e.keys(t, top+"/y"), "delete removed another upload's files:\n%s", out)
-	assert.Contains(t, out, "may be another upload's", "delete says what it kept")
 }
 
 // TestPrune_AVersionUnderAnInnerDoubleSlashLeavesAnotherDatasetsObjects is

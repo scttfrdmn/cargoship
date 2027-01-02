@@ -112,9 +112,12 @@ func preFloorFound(bucket, prefix, tree, key string) error {
 // v0.58.0 stored uploads and no release since reads them (PreFloorTrees of
 // some prefix): one with an empty segment before an uploads/ one,
 // "p//uploads/…", or a leading slash and an uploads/ segment,
-// "/p/uploads/…". It returns nil for none. A command that lists everything
-// under a prefix to act on all of it, as scuttle does, finds those of the
-// prefixes below it so, with no request of its own (#3167).
+// "/p/uploads/…"; or, #3168, one whose part before an uploads/ segment
+// isn't its canonical spelling (CanonicalPrefix), "x//y/uploads/…" or
+// "x/./y/uploads/…", where a release before v0.58.0 stored the uploads of
+// the prefix as it was given. It returns nil for none. A command that lists
+// everything under a prefix to act on all of it, as scuttle does, finds
+// those of the prefixes below it so, with no request of its own (#3167).
 func PreFloorListed(bucket string, keys []string) error {
 	for _, key := range keys {
 		if i := strings.Index(key, "//"+uploadsDir); i >= 0 {
@@ -123,8 +126,30 @@ func PreFloorListed(bucket string, keys []string) error {
 		if i := strings.Index(key, "/"+uploadsDir); strings.HasPrefix(key, "/") && i >= 0 {
 			return preFloorFound(bucket, key[:i], key[:i+len("/"+uploadsDir)], key)
 		}
+		if before, c, ok := uncanonicalUploads(key); ok {
+			return otherSpellingFound(bucket, c, before, key)
+		}
 	}
 	return nil
+}
+
+// uncanonicalUploads returns the part of key before an uploads/ segment
+// that some segment follows, when that part isn't a prefix's canonical
+// spelling, with that spelling (CanonicalPrefix), and whether there is one.
+// Each such segment counts, as the checks of PreFloorListed before it look
+// at every "//" before one.
+func uncanonicalUploads(key string) (before, canonical string, ok bool) {
+	segs := strings.Split(key, "/")
+	for i := 0; i+1 < len(segs); i++ {
+		if segs[i] != "uploads" {
+			continue
+		}
+		before = strings.Join(segs[:i], "/")
+		if c, _ := CanonicalPrefix(before); c != before {
+			return before, c, true
+		}
+	}
+	return "", "", false
 }
 
 // PreFloorMode is what a command does that meets the trees of PreFloorTrees

@@ -365,40 +365,27 @@ type EntryOwners struct {
 	// objects are.
 	uploads string
 	keys    *ObjectKeys
-	// wholly is whether every entry of the manifest is its own upload's
-	// (whollyOwn).
-	wholly bool
 }
 
-// NewEntryOwners returns the EntryOwners of m's entries, as m is now: an
-// entry added or changed later is resolved as ObjectKeys resolves one, and
-// whether m is wholly its own upload's is as m is now.
+// NewEntryOwners returns the EntryOwners of m's entries: an entry added or
+// changed later is resolved as ObjectKeys resolves one.
 func NewEntryOwners(m *Manifest) *EntryOwners {
-	o := &EntryOwners{m: m, uploads: UploadsPrefix(m.Prefix), keys: NewObjectKeys(m, m.Prefix)}
-	o.wholly = o.whollyOwn()
-	return o
+	return &EntryOwners{m: m, uploads: UploadsPrefix(m.Prefix), keys: NewObjectKeys(m, m.Prefix)}
 }
 
 // Owner returns the upload that wrote the object key, a chunk or file
 // entry's S3Key, names: the <id> of its key's uploads/<id>/ segment under the
-// manifest's prefix, and true. Of a key that names none, a key in a layout
-// this doesn't recognize, such as a direct file a release before v0.31.0
-// stored at <prefix>/<name>, it returns the manifest's own upload when every
-// entry of the manifest is that upload's (whollyOwn), and "" and false when
-// the manifest may list another upload's entries: then whether its own
-// upload wrote that object or another one did can't be told from its key. Of
-// an empty key, of an entry never stored (#902), it returns "" and false.
+// manifest's prefix, and true. Of a key that names none it returns "" and
+// false: a manifest FromJSON reads records none (#3168), and a key in a
+// layout a release before v0.58.0 wrote, such as a direct file a release
+// before v0.31.0 stored at <prefix>/<name>, was taken for the manifest's own
+// upload's when every other entry was. Of an empty key, of an entry never
+// stored (#902), it returns "" and false.
 func (o *EntryOwners) Owner(key string) (string, bool) {
 	if key == "" {
 		return "", false
 	}
-	if id, ok := o.named(key); ok {
-		return id, true
-	}
-	if o.wholly {
-		return o.m.UploadID, true
-	}
-	return "", false
+	return o.named(key)
 }
 
 // named returns the upload whose uploads/<id>/ segment under the manifest's
@@ -410,104 +397,13 @@ func (o *EntryOwners) named(key string) (string, bool) {
 	return "", false
 }
 
-// takesUnnamedAsOwn reports whether o takes an entry whose key names no
-// upload for the manifest's own (whollyOwn): whether a record that the
-// manifest may list another upload's entries would change what Owner says
-// (NoteCompactionBackup).
-func (o *EntryOwners) takesUnnamedAsOwn() bool {
-	if !o.wholly {
-		return false
-	}
-	unnamed := func(key string) bool {
-		_, ok := o.named(key)
-		return key != "" && !ok
-	}
-	for i := range o.m.Files {
-		if unnamed(o.m.Files[i].S3Key) {
-			return true
-		}
-	}
-	for i := range o.m.Chunks {
-		if unnamed(o.m.Chunks[i].S3Key) {
-			return true
-		}
-	}
-	return false
-}
-
-// whollyOwn reports whether every entry of the manifest is its own upload's:
-// whether it can list no other upload's entry. A merge of a chain
-// (MergeChain) lists other uploads' entries, as the view of a chain a reader
-// merges does, and the compaction dataset prune stores of one, which lists
-// the entries of each version it merged, each with its own upload's key
-// (#1451). So can an incremental version, which can list a file in its
-// ancestor's chunk (the review of #2665, round 4, finding 5). The review of
-// #2665, round 3, finding 2: an entry in a layout Owner doesn't recognize was
-// no upload's, so a balance refused every manifest with one
-// (UnattributedEntries), and its --dry-run too, though most can list no
-// other upload's entry.
-//
-// A manifest that may list another upload's entries is one that is a merged
-// view, one dataset prune compacted as it records (Compaction, since v0.55.0)
-// or its backup shows (NoteCompactionBackup), one that builds on a previous version
-// (PreviousManifestID), one that lists an entry whose key names another
-// upload, or one that holds, beside its chunks, a file stored as its own
-// object, as only a merge of a direct and a chunked version does. The rest
-// are wholly their own: an upload, a full version a sync stored, a manifest a
-// balance or a repair rewrote of one.
-//
-// The review of #2665, round 4, finding 2: a compaction was told by what it
-// records of its version, a full version of a dataset past its first, which
-// a full version a sync stores in place of an incremental one records too,
-// as does a version that records a dataset and no ordinal. Such a version
-// was refused. Nothing a compaction before v0.55.0 records says it was
-// compacted but the entries of the versions it merged, whose keys name those
-// versions' uploads, and the backup prune keeps beside it. The review of
-// #2665, round 6: prune's own advice said to delete that backup, so since
-// v0.55.0 a compaction records itself (Compaction).
-func (o *EntryOwners) whollyOwn() bool {
-	m := o.m
-	if m.merged || m.compacted || m.Compaction != nil || m.PreviousManifestID != "" {
-		return false
-	}
-	other := func(key string) bool {
-		id, ok := o.named(key)
-		return ok && id != m.UploadID
-	}
-	// The review of #2665, round 4, finding 3: by the object each key
-	// resolves to (ObjectKeys), as everything else compares them. A file key
-	// qualified with the bucket, beside its chunk's relative key, names the
-	// chunk too, and was taken for a direct file's.
-	chunks := make(map[string]bool, len(m.Chunks))
-	for i := range m.Chunks {
-		key := m.Chunks[i].S3Key
-		if other(key) {
-			return false
-		}
-		if key != "" {
-			chunks[o.keys.Key(key)] = true
-		}
-	}
-	for i := range m.Files {
-		f := &m.Files[i]
-		if f.S3Key == "" {
-			continue // never stored (#902)
-		}
-		if other(f.S3Key) || (len(chunks) > 0 && !f.IsDuplicate && !chunks[o.keys.Key(f.S3Key)]) {
-			return false
-		}
-	}
-	return true
-}
-
 // Own reports whether the manifest's own upload wrote the object key names:
 // whether Owner tells the upload, and tells the manifest's. It is false of a
 // key Owner can't attribute. The review of #2665, finding A: such a key was
 // taken to be the manifest's own, so a balance, which counts and moves only
 // the manifest's own files and deletes the chunks it vacates (#2659), moved
 // a file a compacted manifest lists for a version it merged, and deleted
-// that version's chunk. Of a manifest wholly its own (whollyOwn), it is
-// true of any key but an empty one.
+// that version's chunk.
 func (o *EntryOwners) Own(key string) bool {
 	id, ok := o.Owner(key)
 	return ok && id == o.m.UploadID

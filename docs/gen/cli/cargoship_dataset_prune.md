@@ -220,23 +220,21 @@ What to do on each exit 1:
 https://cargoship.app/reference/recovery#delete-or-prune-a-version-stored-while-it-ran-may-not-restore
 
 A version's manifest names what prune deletes, and anyone who may write
-under the prefix can store one that names any object of the bucket
-(https://github.com/scttfrdmn/cargoship/issues/2662). So prune judges each
-object it would delete that is outside the uploads/&lt;id&gt;/ of every version
-it removes, that no other manifest here names, and that S3 stores (a HEAD
-of it), at the key a manifest names or at another key prune deletes such an
-object at, its copy under the prefix with its // collapsed, or, for a chunk in those roots, the key a release before #1637
-read it at when that is outside them and the chunk isn't at its key
+under the prefix can store one that names another upload's objects
+(https://github.com/scttfrdmn/cargoship/issues/2662). A manifest names only
+keys of its prefix's uploads/ tree since v0.58.0: one that names any other
+key, as a direct upload before v0.31.0 stored each file at &lt;prefix&gt;/&lt;path&gt;,
+or a chunk at the key a release before #1637 read it at, is refused as the
+format floor refuses what such a release wrote, and prune refuses while it
+is listed (https://github.com/scttfrdmn/cargoship/issues/3168). So prune
+judges each object it would delete that is outside the uploads/&lt;id&gt;/ of
+every version it removes, that no other manifest here names, and that S3
+stores (a HEAD of it), at the key a manifest names
 (https://github.com/scttfrdmn/cargoship/issues/2734). Before it changes
 anything, in a dry run too, it refuses, exits 1, and names each one in no
-upload's root. A direct upload before v0.31.0 stored each file at
-&lt;prefix&gt;/&lt;path&gt;, and a balance --execute of a release from v0.42.0 to
-v0.51.1 stored the chunks it made at the key such a release read them at,
-under the prefix "uploads" or in a bucket named "uploads", which a planted
-manifest places by the prefix and bucket it records
-(https://github.com/scttfrdmn/cargoship/issues/2769): once you have checked
-that the manifests are genuine, --allow-outside-objects deletes those in no
-upload's root with the versions, and names each, in a dry run too. Any
+upload's root: once you have checked that the manifests are genuine,
+--allow-outside-objects deletes those in no upload's root with the
+versions, and names each, in a dry run too. Any
 other such object is another upload's, which prune never deletes, flag or
 not, and refuses no prune over: it leaves it in place, names it as Not
 deleted, in a dry run too, and prunes the rest. That is another upload's
@@ -247,28 +245,21 @@ PREFIX/&lt;sub&gt;/uploads/&lt;id&gt;/ is, or one in any other upload root,
 segment spells it, q//uploads/ or /q/uploads/, where a release before v0.58.0
 could store a dataset) and at any depth: it may be the data of a dataset at
 &lt;base&gt;, as a version a prune compacted still reads its ancestors' chunks in
-their roots once their manifests are gone, and a balanced chunk's prior key
-under a prefix that ends in /uploads is in a root of the dataset one level
-up. The Not deleted line of such an object names its key and the root it is
+their roots once their manifests are gone. The Not deleted line of such an object names its key and the root it is
 in, and gives no command that deletes it: a version that names another
 upload's objects may have been planted by anyone who may write under the
 prefix, so check who wrote the versions that name one before you remove it
 by hand. The prune still exits 0, and says so on stderr too, as a warning
 that names the first such object (#2795). Any key with uploads/&lt;segment&gt;/ in it, whatever the segment, is in
 such a root, so prune deletes no such object outside the prefix's own
-uploads/ trees: a direct upload's file under a source directory named
-uploads (&lt;prefix&gt;/web/uploads/logo/x.png), and, under the prefix "uploads",
-whose keys are all in the bucket root's uploads/&lt;x&gt;/, a direct upload's
-file in any directory and a balance's chunk at the key that release read it
-at, so a genuine balance's chunks are listed there too. An object
+uploads/ trees: under the prefix "uploads", whose keys are all in the
+bucket root's uploads/&lt;x&gt;/, a direct upload's file in any directory. An
+object
 another manifest names is kept, and the prune goes on. One in the root of an upload that holds no manifest, final or
 partial, is a version's a prune removed, which a version that prune
 compacted names, and is deleted; it asks that of each such root with a LIST
 or two, and again just before it deletes, once it has compacted. Each object
-is judged at every key prune would delete it at: one S3 stores at a key in
-another upload root, as a balanced chunk's key a release before #1637 read
-it at, under a prefix that ends in /uploads, is in a root of the dataset one
-level up, is kept as one in that root.
+is judged at the one key prune would delete it at.
 
 Prune refuses too (exit 1, in a dry run too, and changes nothing) when an
 object it would delete is in an upload root nested in the root of a version
@@ -405,7 +396,7 @@ cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
       --allow-dropping-files                    Prune a dataset whose kept versions don't track deletes even though files that only the pruned versions hold leave the backup
       --allow-mixed-roots                       Compact a kept version whose chain's versions were uploaded from different source directories into one manifest (restore then refuses it, and readers warn, without the same flag)
       --allow-nested-uploads                    Delete the versions though some of what it deletes is in, or beside, an upload root nested in its own, uploads/<id>/ below it, that holds what CargoShip writes in an upload's root (a manifest, a chunk or a file under files/ (unless a manifest it read names it, in its own files/)), which it otherwise refuses: another upload may be stored there. It deletes them as releases before v0.56.0 did and names each such root once it is done. It reads each manifest there first: one a later release wrote is refused whatever the flags (#3166), and one it can't read is refused too. A root it can't list is refused whatever the flags. The budget entries of an upload stored there close only in a budget store here that records them at that location; budget reconcile closes the others
-      --allow-outside-objects                   Also delete the objects the pruned versions' manifests name outside their own uploads/<id>/, at their keys or at the keys a release before #1637 read their chunks at, which prune otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>, and the chunks a balance --execute from v0.42.0 to v0.51.1 made in a bucket named "uploads". Check the manifests are genuine first: a planted one can name any object of the bucket. Never deletes one in any upload's root, <base>/uploads/<id>/ in any spelling and at any depth, nor an upload's manifest: those are left in place and listed as Not deleted, with their roots, with or without it, and refuse no prune, as is any whose key has uploads/<segment>/ in it: a direct upload's file under a source directory named uploads, and under the prefix "uploads" a balance's chunk. Each may be another dataset's: check who wrote the versions that name one before you remove it by hand
+      --allow-outside-objects                   Also delete the objects the pruned versions' manifests name outside their own uploads/<id>/ and outside every upload root, which prune otherwise refuses. Check the manifests are genuine first: a planted one can name any object of the bucket. Never deletes one in any upload's root, <base>/uploads/<id>/ in any spelling and at any depth, nor an upload's manifest: those are left in place and listed as Not deleted, with their roots, with or without it, and refuse no prune, as is any whose key has uploads/<segment>/ in it, such as a direct upload's file under a source directory named uploads. Each may be another dataset's: check who wrote the versions that name one before you remove it by hand
       --dataset-id string                       Dataset ID to prune (from 'cargoship dataset list')
       --dry-run                                 Preview what would be pruned without deleting
       --force                                   Skip the confirmation prompt

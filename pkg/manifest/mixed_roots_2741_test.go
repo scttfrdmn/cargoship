@@ -44,8 +44,8 @@ func TestMergeChain_ATypeHideFoldsTheWholeKey(t *testing.T) {
 		{"the root /, a directory as spelled", "/", "/data", "/data", "/data/y", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			v1 := recaseVersion(1, "", tc.oldRoot, tc.oldFolds, []FileEntry{fileEntry(tc.older, "d1x", 1)})
-			v2 := recaseVersion(2, "u1", tc.newRoot, true, []FileEntry{fileEntry(tc.newer, "d2d", 2)})
+			v1 := recaseVersion(1, "", tc.oldRoot, tc.oldFolds, []FileEntry{fileEntry(tc.older, "uploads/u1/files/d1x", 1)})
+			v2 := recaseVersion(2, "u1", tc.newRoot, true, []FileEntry{fileEntry(tc.newer, "uploads/u2/files/d2d", 2)})
 			assert.Equal(t, []string{tc.newer}, filePaths2741(MergeChain([]*Manifest{v2, v1})), "hidden: %s", tc.older)
 		})
 	}
@@ -61,8 +61,8 @@ func TestMergeChain_ATypeHideFoldsTheWholeKey(t *testing.T) {
 // it. One no kept view holds is still dropped.
 func TestDroppedPaths_AnOlderRootsFileAKeptViewHoldsIsKept(t *testing.T) {
 	vs := []*Manifest{
-		recaseVersion(1, "", "/a", false, []FileEntry{fileEntry("/a/x.txt", "d1x", 1)}),
-		recaseVersion(2, "u1", "/b", false, []FileEntry{fileEntry("/b/y.txt", "d2y", 2)}),
+		recaseVersion(1, "", "/a", false, []FileEntry{fileEntry("/a/x.txt", "uploads/u1/files/d1x", 1)}),
+		recaseVersion(2, "u1", "/b", false, []FileEntry{fileEntry("/b/y.txt", "uploads/u2/files/d2y", 2)}),
 	}
 	plan, dropped := planOf(t, vs, 1)
 	require.Equal(t, []string{"u1"}, ids(plan.Prune))
@@ -70,7 +70,7 @@ func TestDroppedPaths_AnOlderRootsFileAKeptViewHoldsIsKept(t *testing.T) {
 	assert.Empty(t, plan.UnrecordedDrops(dropped))
 
 	// A full version at /b keeps none of /a's.
-	full := recaseVersion(2, "", "/b", false, []FileEntry{fileEntry("/b/y.txt", "d2y", 2)})
+	full := recaseVersion(2, "", "/b", false, []FileEntry{fileEntry("/b/y.txt", "uploads/u2/files/d2y", 2)})
 	_, dropped = planOf(t, []*Manifest{vs[0], full}, 1)
 	assert.Equal(t, []string{"/a/x.txt"}, dropped)
 }
@@ -90,9 +90,9 @@ func TestDroppedPaths_AnOlderRootsFileAKeptViewHoldsIsKept(t *testing.T) {
 // of it (#2789). The view records the type-hidden A.txt now, with no S3Key,
 // and the merge over it keeps both, as the chain does.
 func TestMergeChain_ARenameOverAViewThatTypeHidOneOfTwoFiles(t *testing.T) {
-	v1 := recaseVersion(1, "", "/s", false, []FileEntry{fileEntry("/s/a.txt", "d1a", 1), fileEntry("/s/A.txt", "d1A", 1)})
-	v2 := recaseVersion(2, "u1", "/s", false, []FileEntry{fileEntry("/s/A.txt/f", "d2f", 2)})
-	v3 := recaseVersion(3, "u2", "/s", true, []FileEntry{fileEntry("/s/A.TXT", "d3A", 3)})
+	v1 := recaseVersion(1, "", "/s", false, []FileEntry{fileEntry("/s/a.txt", "uploads/u1/files/d1a", 1), fileEntry("/s/A.txt", "uploads/u1/files/d1A", 1)})
+	v2 := recaseVersion(2, "u1", "/s", false, []FileEntry{fileEntry("/s/A.txt/f", "uploads/u2/files/d2f", 2)})
+	v3 := recaseVersion(3, "u2", "/s", true, []FileEntry{fileEntry("/s/A.TXT", "uploads/u3/files/d3A", 3)})
 	chain := filePaths2741(MergeChain([]*Manifest{v3, v2, v1}))
 	assert.ElementsMatch(t, []string{"/s/A.TXT", "/s/a.txt"}, chain, "the chain keeps both")
 	view := MergeView([]*Manifest{v2, v1})
@@ -110,9 +110,9 @@ func TestMergeChain_ARenameOverAViewThatTypeHidOneOfTwoFiles(t *testing.T) {
 // it now.
 func TestDroppedPaths_EachPrunedCopyOfAFileAKeptViewHoldsIsKept(t *testing.T) {
 	vs := []*Manifest{
-		recaseVersion(1, "", "/a", false, []FileEntry{fileEntry("/a/x.txt", "d1x", 1)}),
-		recaseVersion(2, "u1", "/a", false, []FileEntry{fileEntry("/a/x.txt", "d2x", 2)}),
-		recaseVersion(3, "u2", "/b", false, []FileEntry{fileEntry("/b/y.txt", "d3y", 3)}),
+		recaseVersion(1, "", "/a", false, []FileEntry{fileEntry("/a/x.txt", "uploads/u1/files/d1x", 1)}),
+		recaseVersion(2, "u1", "/a", false, []FileEntry{fileEntry("/a/x.txt", "uploads/u2/files/d2x", 2)}),
+		recaseVersion(3, "u2", "/b", false, []FileEntry{fileEntry("/b/y.txt", "uploads/u3/files/d3y", 3)}),
 	}
 	plan, dropped := planOf(t, vs, 1)
 	require.ElementsMatch(t, []string{"u1", "u2"}, ids(plan.Prune))
@@ -213,13 +213,13 @@ func TestDroppedPaths_ACopyIsMatchedAsTheViewPlacesIt(t *testing.T) {
 		keep int
 	}{
 		{name: "a compaction's copy outside its root", keep: 1, vs: []*Manifest{
-			recaseVersion(1, "", "/b", false, []FileEntry{fileEntry("/a/x.txt", "d1x", 1), fileEntry("/b/y.txt", "d1y", 1)}),
-			recaseVersion(2, "u1", "/a", false, []FileEntry{fileEntry("/a/x.txt", "d2x", 2)}),
+			recaseVersion(1, "", "/b", false, []FileEntry{fileEntry("/a/x.txt", "uploads/u1/files/d1x", 1), fileEntry("/b/y.txt", "uploads/u1/files/d1y", 1)}),
+			recaseVersion(2, "u1", "/a", false, []FileEntry{fileEntry("/a/x.txt", "uploads/u2/files/d2x", 2)}),
 		}},
 		{name: "Windows roots that differ only in case", keep: 1, vs: []*Manifest{
-			recaseVersion(1, "", `C:\Data\Sub`, true, []FileEntry{fileEntry(`C:\Data\Sub\x`, "d1x", 1)}),
-			recaseVersion(2, "u1", `C:\data\sub`, true, []FileEntry{fileEntry(`C:\data\sub\x`, "d2x", 2)}),
-			recaseVersion(3, "u2", `C:\other`, true, []FileEntry{fileEntry(`C:\other\y`, "d3y", 3)}),
+			recaseVersion(1, "", `C:\Data\Sub`, true, []FileEntry{fileEntry(`C:\Data\Sub\x`, "uploads/u1/files/d1x", 1)}),
+			recaseVersion(2, "u1", `C:\data\sub`, true, []FileEntry{fileEntry(`C:\data\sub\x`, "uploads/u2/files/d2x", 2)}),
+			recaseVersion(3, "u2", `C:\other`, true, []FileEntry{fileEntry(`C:\other\y`, "uploads/u3/files/d3y", 3)}),
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -239,13 +239,13 @@ func TestDroppedPaths_ACopyIsMatchedAsTheViewPlacesIt(t *testing.T) {
 		want string
 	}{
 		{name: "deleted", want: "/a/z.txt", vs: []*Manifest{
-			recaseVersion(1, "", "/b", false, []FileEntry{fileEntry("/a/z.txt", "d1z", 1), fileEntry("/b/y.txt", "d1y", 1)}),
-			recaseVersion(2, "u1", "/a", false, []FileEntry{fileEntry("/a/x.txt", "d2x", 2)}, "/a/z.txt"),
+			recaseVersion(1, "", "/b", false, []FileEntry{fileEntry("/a/z.txt", "uploads/u1/files/d1z", 1), fileEntry("/b/y.txt", "uploads/u1/files/d1y", 1)}),
+			recaseVersion(2, "u1", "/a", false, []FileEntry{fileEntry("/a/x.txt", "uploads/u2/files/d2x", 2)}, "/a/z.txt"),
 		}},
 		{name: "another case below the root", want: `C:\other\X.txt`, vs: []*Manifest{
-			recaseVersion(1, "", `C:\other`, false, []FileEntry{fileEntry(`C:\other\X.txt`, "d1X", 1)}),
-			recaseVersion(2, "u1", `C:\other`, false, []FileEntry{fileEntry(`C:\other\x.txt`, "d2x", 2)}, `C:\other\X.txt`),
-			recaseVersion(3, "u2", `C:\b`, false, []FileEntry{fileEntry(`C:\b\y`, "d3y", 3)}),
+			recaseVersion(1, "", `C:\other`, false, []FileEntry{fileEntry(`C:\other\X.txt`, "uploads/u1/files/d1X", 1)}),
+			recaseVersion(2, "u1", `C:\other`, false, []FileEntry{fileEntry(`C:\other\x.txt`, "uploads/u2/files/d2x", 2)}, `C:\other\X.txt`),
+			recaseVersion(3, "u2", `C:\b`, false, []FileEntry{fileEntry(`C:\b\y`, "uploads/u3/files/d3y", 3)}),
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

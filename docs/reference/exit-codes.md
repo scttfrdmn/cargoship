@@ -641,7 +641,14 @@ unless the item says otherwise:
   Since v0.58.0 each lists one key in each of `p//uploads/`, `/p/uploads/`
   and `/p//uploads/` instead, and refuses while one holds an object or S3
   denies that listing
-  ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)).
+  ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)). Nor does
+  `cargoship scuttle` list the root under the prefix cleaned since v0.58.0:
+  for each upload root it lists that holds no manifest, it lists one key in
+  that upload's root under each other spelling of its prefix (`x//y`,
+  `x/./y`, `./x/y`, `x/y/.` for `x/y`), and refuses while one holds an
+  object or S3 denies that listing; `ghostship scuttle --purge-data` does so
+  once, in the `uploads/` tree under each other spelling of the writer's data
+  prefix ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)).
 - `migrate` of an archive whose extraction would pass 90% of the free space
   at its temp dir, or 90% of the free inodes there on ext2, ext3, ext4 and a
   filesystem type migrate doesn't know that reports some free, and of any
@@ -711,7 +718,10 @@ which a shell reports as `130` or `143` too, and left temporary files behind:
   or a 5xx, still exits `1`
   ([#2770](https://github.com/scttfrdmn/cargoship/issues/2770),
   [#2864](https://github.com/scttfrdmn/cargoship/issues/2864);
-  [Lifecycle tagging](/start/upgrading#v0-55-0-lifecycle-tagging)).
+  [Lifecycle tagging](/start/upgrading#v0-55-0-lifecycle-tagging)). Since
+  v0.58.0 a manifest that records such a key is refused, as the format floor
+  refuses what a release before v0.58.0 wrote, so no such object is judged
+  ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)).
 - An explicit `=false` of a flag that applies only with another, such as
   `balance --yes=false` without `--execute`, runs as if the flag weren't
   given. It exited `2`. `balance`'s new trust flags still exit `2` that way

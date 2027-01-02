@@ -1,5 +1,7 @@
 package manifest
 
+import "slices"
+
 // OwnObjectKeys returns the keys of every data object m's own entries name, its
 // chunk keys and its file keys, resolved where m was read from (readPrefix, see
 // ObjectKeys) and deduplicated in order. A compacted manifest's entries
@@ -40,8 +42,8 @@ func OwnObjectKeys(m *Manifest, readPrefix string) []string {
 // parent, yet names its former ancestors' objects by key, and deleting one of
 // those ancestors removed objects a surviving version reads.
 //
-// An object is named at every key a read of m may find it at: its key and
-// its Alternates (ObjectKeys, #1666), as delete's keysNotNamedBy counts it. A
+// An object is named at the one key a read of m finds it at (OwnObjectKeys;
+// #3168 removed the alternates, #1666), as delete's keysNotNamedBy counts it. A
 // manifest that resolves an entry to another key than the one being deleted
 // (it records another Prefix or Bucket, say) can still read the object there.
 func ReferencingUploads(keys []string, all []*Manifest, readPrefix, exclude string) []string {
@@ -65,18 +67,7 @@ func ReferencingUploads(keys []string, all []*Manifest, readPrefix, exclude stri
 }
 
 // namesAny reports whether m, read from readPrefix, names an object at any
-// key in target: its key, or one of its Alternates.
+// key in target.
 func namesAny(m *Manifest, readPrefix string, target map[string]bool) bool {
-	at := NewObjectKeys(m, readPrefix)
-	for _, k := range OwnObjectKeys(m, readPrefix) {
-		if target[k] {
-			return true
-		}
-		for _, alt := range at.Alternates(k) {
-			if target[alt] {
-				return true
-			}
-		}
-	}
-	return false
+	return slices.ContainsFunc(OwnObjectKeys(m, readPrefix), func(k string) bool { return target[k] })
 }

@@ -24,7 +24,7 @@ func asOfVersion3005(t *testing.T, id, prev, replaces string, ord int, created s
 	}
 	return &Manifest{UploadID: id, DatasetID: "ds", VersionOrdinal: ord, PreviousManifestID: prev,
 		ReplacesManifestID: replaces, SyncType: sync, CreatedAt: at,
-		Files: []FileEntry{fileEntry("f-"+id, "k-"+id, 1)}}
+		Files: []FileEntry{fileEntry("f-"+id, "uploads/"+id+"/files/k", 1)}}
 }
 
 // applyPlan3005 returns the versions plan keeps as a read sees them once the

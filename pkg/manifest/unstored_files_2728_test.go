@@ -17,7 +17,7 @@ import (
 func TestFromJSON_ChecksTheUnstoredFiles(t *testing.T) {
 	read := func(t *testing.T, kept ...FileEntry) error {
 		t.Helper()
-		m := &Manifest{Version: ManifestVersion, UploadID: "u1", Files: []FileEntry{fileEntry("/src/a.txt", "k1", 1)},
+		m := &Manifest{Version: ManifestVersion, UploadID: "u1", Files: []FileEntry{fileEntry("/src/a.txt", "uploads/u1/files/a.txt", 1)},
 			UnstoredFiles: kept}
 		data, err := m.ToJSON()
 		require.NoError(t, err)
@@ -53,9 +53,9 @@ func TestFromJSON_ChecksTheUnstoredFiles(t *testing.T) {
 	}
 
 	t.Run("a view records none", func(t *testing.T) {
-		v1 := recaseVersion(1, "", "/src", false, []FileEntry{fileEntry("/src/a.txt", "d1a", 1), {Path: "/src/A.txt", Size: 1},
+		v1 := recaseVersion(1, "", "/src", false, []FileEntry{fileEntry("/src/a.txt", "uploads/u1/files/d1a", 1), {Path: "/src/A.txt", Size: 1},
 			{Size: 1}, {Path: "/src/\x00", Size: 1}, {Path: "/./..", Size: 1}})
-		v2 := recaseVersion(2, "u1", "/src", true, []FileEntry{fileEntry("/src/b", "d2b", 2)})
+		v2 := recaseVersion(2, "u1", "/src", true, []FileEntry{fileEntry("/src/b", "uploads/u2/files/d2b", 2)})
 		view := MergeView([]*Manifest{v2, v1})
 		assert.Equal(t, []string{"/src/A.txt"}, keptPaths2728(view.UnstoredFiles), "only the entry a reader takes back")
 		data, err := view.ToJSON()

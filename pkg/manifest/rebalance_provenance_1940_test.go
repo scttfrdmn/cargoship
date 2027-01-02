@@ -24,8 +24,6 @@ func TestIsRebalanceChunkKey(t *testing.T) {
 		{"p", "uploads/A/shard-3/chunk-rebalance-7.tar", true},
 		{"p", "p/uploads/B/shard-0/chunk-rebalance-12.tar.zst", true},
 		{"p", "/uploads/A/shard-0/chunk-rebalance-12.tar.zst", true},
-		{"p", "bkt/p/uploads/B/shard-0/chunk-rebalance-12.tar.zst", true},
-		{"p", "http://127.0.0.1:9000/bkt/p/uploads/A/shard-1/chunk-rebalance-4.tar", true},
 		{"p/", "uploads/A/shard-0/chunk-rebalance-12.tar.zst", true},
 		{"", "uploads/A/shard-0/chunk-rebalance-12.tar.zst", true},
 		{"", "/uploads/A/shard-0/chunk-rebalance-12.tar.zst", true},
@@ -124,7 +122,7 @@ func TestRebalanceProvenance_IsAdditive(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, problems)
 	var back Manifest
-	require.NoError(t, json.Unmarshal(data, &back))
+	require.NoError(t, json.Unmarshal(data, (*rawManifest)(&back))) // its fields: json.Marshal records no floor
 	assert.Equal(t, m.Files[0].RebalancedFrom, back.Files[0].RebalancedFrom)
 
 	// A release that doesn't know the field (here, a decode into a struct

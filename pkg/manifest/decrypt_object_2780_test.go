@@ -20,7 +20,7 @@ import (
 func TestDecryptManifestObject(t *testing.T) {
 	ctx := context.Background()
 	k := &fakeKMS{}
-	m := &Manifest{Version: ManifestVersion, UploadID: "u2", Bucket: "b", Prefix: "/p",
+	m := &Manifest{Version: ManifestVersion, UploadID: "u2", Bucket: "b", Prefix: "p",
 		Encryption: &EncryptionMetadata{ManifestEncrypted: true, ManifestKMSKeyID: "mk"}}
 	inner, err := m.ToJSON()
 	require.NoError(t, err)
@@ -42,7 +42,7 @@ func TestDecryptManifestObject(t *testing.T) {
 			got, err := DecryptManifestObject(ctx, k, tc.data, tc.gzipped, "u2")
 			require.NoError(t, err)
 			assert.Equal(t, "u2", got.UploadID)
-			assert.Equal(t, "/p", got.Prefix)
+			assert.Equal(t, "p", got.Prefix)
 
 			_, err = DecryptManifestObject(ctx, k, tc.data, tc.gzipped, "u3")
 			assert.Error(t, err, "sealed for another upload")

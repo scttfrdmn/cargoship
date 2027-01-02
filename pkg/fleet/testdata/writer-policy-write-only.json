@@ -41,6 +41,23 @@
       }
     },
     {
+      "Sid": "WriterListOtherSpellings",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Resource": "arn:aws:s3:::fleet-bucket",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": [
+            "./writers/w1/uploads/*",
+            "writers//w1/uploads/*",
+            "writers/./w1/uploads/*"
+          ]
+        }
+      }
+    },
+    {
       "Sid": "WriterBucketEncryptionRead",
       "Effect": "Allow",
       "Action": [

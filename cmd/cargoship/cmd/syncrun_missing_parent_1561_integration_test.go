@@ -30,8 +30,9 @@ import (
 // fleetRoleS3 is base limited to what a fleet writer's role may read (#1561):
 // a List only of a prefix the s3:ListBucket grant of the policy
 // fleet.WriterIAMPolicy emits for writerPrefix allows (writerListGrant: its
-// own writers/<id>/*, and since the #3167 review that prefix's rooted
-// twin), and a Get or Head only of a key read allows (nil: none). Writes go
+// own writers/<id>/*, since the #3167 review that prefix's rooted twin,
+// and since the #3251 delta review the uploads/ trees under its other
+// spellings), and a Get or Head only of a key read allows (nil: none). Writes go
 // through, and so does a read of the bucket's default encryption, which the
 // policy grants (s3:GetEncryptionConfiguration, #3064). The emulator
 // doesn't check IAM, so this is how a test gets the answers S3 gives that
@@ -61,7 +62,7 @@ func writerListGrant(writerPrefix string) func(prefix *string) bool {
 		return none
 	}
 	var like []*regexp.Regexp
-	for _, st := range doc.Statement { // the writer's own listing and its rooted twin's (#3250 review)
+	for _, st := range doc.Statement { // its own listing, its rooted twin's (#3250 review), its other spellings' (#3251)
 		if st.Effect != "Allow" || !slices.Contains(st.Action, "s3:ListBucket") {
 			continue
 		}

@@ -861,15 +861,21 @@ func TestDelete_AnInterruptedUploadWhosePartialIsGoneOnceItChecks(t *testing.T) 
 				complete = e.openChunk3139(t, root+"shard-1/chunk-a-resume-is-storing.tar.zst")
 			}
 			var published, gone, unlisted, completed atomic.Bool
+			// #3167, #3168: but the one look in the older layouts
+			// (manifest.CheckOldLayouts), in the trees where a release before
+			// v0.58.0 stored the prefix's uploads and the uploads/ trees under
+			// its other spellings, and the upload's roots there, as a new
+			// version's check that its ID is unused makes it.
+			older := manifest.PreFloorTrees(prefix)
+			for _, s := range manifest.OtherSpellings(prefix) {
+				older = append(older, manifest.UploadsPrefix(s))
+			}
 			frontEmulator(t, func(w http.ResponseWriter, r *http.Request, forward http.Handler) {
 				q := r.URL.Query()
 				listing := q.Has("list-type") || r.Method == http.MethodGet && q.Has("uploads")
 				switch {
-				// #3167: but the look in the trees where a release before
-				// v0.58.0 stored the prefix's uploads, and the upload's roots
-				// there.
 				case listing && !strings.HasPrefix(q.Get("prefix"), prefix+"/") &&
-					!slices.ContainsFunc(manifest.PreFloorTrees(prefix), func(tree string) bool {
+					!slices.ContainsFunc(older, func(tree string) bool {
 						return strings.HasPrefix(q.Get("prefix"), tree)
 					}):
 					assert.Failf(t, "a listing outside the prefix", "%s", q.Get("prefix"))

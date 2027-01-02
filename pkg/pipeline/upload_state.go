@@ -353,16 +353,6 @@ func keepListedMode(config *PipelineConfig, uploadID, mode string) {
 // for an upload it lists as direct (#1856), and hands the pipeline the mode
 // it found (KeepListedTransferMode).
 //
-// #2095 item 3: a direct run before #2052 stored its files under the prefix
-// path.Join cleaned (x/y/uploads/<id>/files/… under x//y), apart from the
-// upload's root, and one stopped before its first partial-manifest save left
-// nothing there: it was found neither, and the resume chose afresh. A root
-// that shows neither lists the upload's files/ root under the prefix cleaned
-// too (manifest.CleanedFilesRoot), for one object, and an object there is
-// direct; a listing of it that fails is returned, as the root's is. A root
-// that shows chunks is chunked as before: the chunked uploaders store chunks
-// under the prefix as typed.
-//
 // #2403 review round 5, nit 2: the keys are asked for URL-encoded, and
 // decoded, as the stored-object checks ask for them (listStoredSizes). One
 // file named with a character XML 1.0 can't carry, such as U+0001, failed a
@@ -391,15 +381,6 @@ func ListedTransferMode(ctx context.Context, client listObjectsAPI, bucket, pref
 		case strings.HasPrefix(rel, "shard-"):
 			chunked = true
 		}
-	}
-	if cleaned := manifest.CleanedFilesRoot(prefix, uploadID); cleaned != "" && !direct && !chunked {
-		out, err := s3list.ListObjectsV2(ctx, client, &s3.ListObjectsV2Input{
-			Bucket: aws.String(bucket), Prefix: aws.String(cleaned), MaxKeys: aws.Int32(1),
-		})
-		if err != nil {
-			return "", fmt.Errorf("list s3://%s/%s: %w", bucket, cleaned, err)
-		}
-		direct = len(out.Contents) > 0
 	}
 	switch {
 	case direct && !chunked:

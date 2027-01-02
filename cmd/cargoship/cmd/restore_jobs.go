@@ -712,36 +712,28 @@ func judgeDownload(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, 
 //
 // Round 3: keys are the restore's one key set, those its pre-flight
 // retrieved, priced and saved with the job, of RetrievedTargets, which no
-// probe's answer decides, but for the chunks only the files skipped keeps,
-// or merged refuses, need (keysPast). The download HEADs, judges and counts
+// probe's answer decides, but for the chunks only the files skipped keeps
+// need (keysPast). The download HEADs, judges and counts
 // those and no other, and reads some of them. They were the chunks of every
 // target but those, so a superseded name's the restore didn't retrieve was
 // HEADed, and listed as a read the restore didn't price. written are the
 // targets it expects to write (WrittenTargets), which no superseded name is
 // among: those it counts the files of that read an unchecked object of
 // (uncheckedFiles).
-func downloadReads(se restoreTargets, targets []string, dir string, merged []manifest.RefusedTarget) (skipped, keys,
-	written []string) {
+func downloadReads(se restoreTargets, targets []string, dir string) (skipped, keys, written []string) {
 	se.ProbeDestination(targets, dir)
 	skipped = se.SkippedTargets(targets, dir)
-	keys = keysPast(se, se.RetrievedTargets(targets, dir), merged, skipped)
+	keys = keysPast(se, se.RetrievedTargets(targets, dir), skipped)
 	return skipped, keys, se.WrittenTargets(targets, dir)
 }
 
 // uncheckedFiles is how many of written, the files a download expects to
 // write (downloadReads), read one of unchecked, the objects it couldn't
-// check first (filesReading), but for merged, each file a prune before
-// v0.52.0 merged into the version, whose reads it refuses (#2689 review
-// round 12, 2): a merged file that fails is counted by the write
-// (RestoreStats.MergedRefused, #3185 round 8), so none is counted twice.
-// It is of the set the download expects to write, before it writes, so it
-// can count a file the write doesn't (#3220).
-func uncheckedFiles(se restoreTargets, written []string, merged []manifest.RefusedTarget, unchecked []string) int64 {
-	names := make([]string, 0, len(merged))
-	for _, r := range merged {
-		names = append(names, r.Target)
-	}
-	return filesReading(se, written, names, unchecked)
+// check first (filesReading). It is of the set the download expects to
+// write, before it writes, so it can count a file the write doesn't
+// (#3220).
+func uncheckedFiles(se restoreTargets, written, unchecked []string) int64 {
+	return filesReading(se, written, nil, unchecked)
 }
 
 // filesReading is how many of targets, but those in skipped, a download
@@ -779,7 +771,7 @@ func filesReading(se restoreTargets, targets, skipped, keys []string) int64 {
 // was gone by the time it would be read too (manifest.ErrKeptGone, #2475).
 //
 // n is of the files the download writes that read an unchecked object
-// (uncheckedFiles), and those the write failed as gone or as merged
+// (uncheckedFiles), and those the write failed as gone
 // (downloadStaysReady), so Failed is compared with it alone (#3185 round 4). A file a newer name supersedes, or
 // a copy left out (#1972), is neither in n nor failed. Before, n counted
 // them, so they were added to Failed past the reasons kept (#2465 review,
@@ -790,97 +782,30 @@ func filesReading(se restoreTargets, targets, skipped, keys []string) int64 {
 // and left a name out: a failure past the reasons kept then leaves the job
 // ready for one more download, which counts by that answer.
 func onlyUnchecked(stats *manifest.RestoreStats, n int64) bool {
-	return onlyUncheckedOr(stats, n, nil)
-}
-
-// onlyUncheckedOr is onlyUnchecked, where a reason refused holds, a merged
-// file's that the download refused (CompactedRootRefused), says so too
-// (#2689 review round 12, 2).
-func onlyUncheckedOr(stats *manifest.RestoreStats, n int64, refused map[string]bool) bool {
 	if stats.Failed > n {
 		return false
 	}
 	for _, r := range stats.Errors {
-		if !strings.Contains(r, uncheckedRead) && !strings.Contains(r, manifest.ErrKeptGone.Error()) && !refused[r] {
+		if !strings.Contains(r, uncheckedRead) && !strings.Contains(r, manifest.ErrKeptGone.Error()) {
 			return false
 		}
 	}
 	return true
 }
 
-// downloadRefusals names on w each of merged, the files a prune before
-// v0.52.0 merged into the version whose reads the download refuses
-// (printMerged), and is uncheckedFiles of written. #3185 round 7: a message
-// before the write may name more files than fail, worded so that it is true
-// of each, and an exact count comes only from the write's own result
-// (RestoreStats.MergedRefused). Round 6 named only those of written, as
-// files that will fail, and missed a file the write still refuses: one
-// --skip-existing kept that was gone by the time it would be read, one the
-// write asks the destination about again and writes, or one the
-// destination's name rules refuse (UnwritableTargets).
-func downloadRefusals(w io.Writer, se restoreTargets, written []string, merged []manifest.RefusedTarget,
-	unchecked []string) int64 {
-	printMerged(w, merged)
-	return uncheckedFiles(se, written, merged, unchecked)
-}
-
-// printMerged says on w which of the download's targets are files a prune
-// before v0.52.0 merged into the version, whose reads it refuses, as their
-// manifest's read couldn't tell they are the dataset's (merged), with why,
-// which names the listing that failed: the first maxListedCopies of them,
-// and how many more. It claims of each only what holds of each: the
-// download fails it if it writes it, and fetches nothing for it. One it
-// doesn't write, as a newer name supersedes it or --skip-existing keeps
-// it, doesn't fail.
-func printMerged(w io.Writer, merged []manifest.RefusedTarget) {
-	if len(merged) == 0 {
-		return
-	}
-	_, _ = fmt.Fprintf(w, "⚠️  %d file(s) a prune before v0.52.0 merged into the version can't be read, as the read of "+
-		"the manifest couldn't tell each is the dataset's: each one this download writes fails, and nothing is requested "+
-		"or fetched for any of them:\n", len(merged))
-	for i, r := range merged {
-		if i == maxListedCopies {
-			_, _ = fmt.Fprintf(w, "     and %d more\n", len(merged)-i)
-			break
-		}
-		_, _ = fmt.Fprintf(w, "     %s\n", r.Err)
-	}
-}
-
 // downloadStaysReady reports whether a download whose files failed leaves
 // its job ready, to be downloaded again, rather than failed: each failed as
-// a read of an object it couldn't check first (judged.unchecked), as a file
-// --skip-existing kept that was gone by then (#2475), or as a merged file it
-// refused (#2689 review round 12, 2), with one of the refusals of merged,
-// every one of the download's targets CompactedRootRefused returns.
+// a read of an object it couldn't check first (judged.unchecked), or as a
+// file --skip-existing kept that was gone by then (#2475).
 //
 // n, which onlyUnchecked compares Failed with (#3185 round 8), is
 // unchecked, the files the download expected to write that read an
-// unchecked object but for the merged ones (uncheckedFiles), and what the
-// write failed as gone (stats.KeptGone) or as merged (stats.MergedRefused).
-// No file is in two of them: the write refuses a merged file before it
-// would call one gone. As round 7 has the ready text, the merged and gone
-// files come from the write's own result. Round 7 took merged from the set
-// the download expected to write, so a merged file the write refused after
-// all, one --skip-existing kept that was gone by then, had a refusal the
-// decision didn't accept, and the job was saved failed: its retrieval was to
-// be paid for again. unchecked, from that set, can still count a file the
+// unchecked object (uncheckedFiles), and what the write failed as gone
+// (stats.KeptGone), which comes from the write's own result. unchecked,
+// from the set the download expected to write, can still count a file the
 // write doesn't (#3220).
-func downloadStaysReady(stats *manifest.RestoreStats, judged downloadJudgement, unchecked int64,
-	merged []manifest.RefusedTarget) bool {
-	return (len(judged.unchecked) > 0 || stats.KeptGone > 0 || stats.MergedRefused > 0) &&
-		onlyUncheckedOr(stats, unchecked+stats.KeptGone+stats.MergedRefused, refusalTexts(merged))
-}
-
-// refusalTexts is the text of each refusal of refused, as RestoreStats
-// records the reason a file failed.
-func refusalTexts(refused []manifest.RefusedTarget) map[string]bool {
-	texts := make(map[string]bool, len(refused))
-	for _, r := range refused {
-		texts[r.Err.Error()] = true
-	}
-	return texts
+func downloadStaysReady(stats *manifest.RestoreStats, judged downloadJudgement, unchecked int64) bool {
+	return (len(judged.unchecked) > 0 || stats.KeptGone > 0) && onlyUnchecked(stats, unchecked+stats.KeptGone)
 }
 
 // readyWhy is why a download's job stays ready, as the files it failed are
@@ -897,23 +822,6 @@ func readyWhy(unchecked int, gone int64) string {
 	}
 	return fmt.Sprintf("%d object(s) couldn't be checked, and %d file(s) --skip-existing kept were gone by the time they "+
 		"would be read, and only those files failed", unchecked, gone)
-}
-
-// mergedReadyWhy is readyWhy of a download that also failed merged files it
-// refused (CompactedRootRefused, #2689 review round 12, 2), merged of them:
-// the write's own count (RestoreStats.MergedRefused, #3185 round 7), not
-// the count of a list made before it.
-func mergedReadyWhy(unchecked int, gone, merged int64) string {
-	if merged == 0 {
-		return readyWhy(unchecked, gone)
-	}
-	refused := fmt.Sprintf("%d file(s) a prune before v0.52.0 merged into the version were refused, each for the "+
-		"reason given", merged)
-	if unchecked == 0 && gone == 0 {
-		return refused + ", and only they failed"
-	}
-	return fmt.Sprintf("%s, %d object(s) couldn't be checked, and %d file(s) --skip-existing kept were gone by the "+
-		"time they would be read, and only those files failed", refused, unchecked, gone)
 }
 
 // downloadRetry is how to retry the download of job, which stats restored
@@ -1302,17 +1210,7 @@ again once the destination can be written, or to another destination with
 			var judged downloadJudgement
 			var readsUnchecked int64
 			targets, err := jobTargets(se, m, job) // the files `restore jobs check` asks about (#2128 review)
-			// #2689 review round 2: as restore refuses it, before it reads
-			// anything, a file of a compacted version's root whose read
-			// couldn't tell it is the dataset's. Review round 12, 2: that
-			// file alone. The whole download was refused, and the job set
-			// back to ready: its targets are fixed, so each run was refused
-			// again, and the retrieval paid for its other files could
-			// expire unused. BatchRestore fails it, unread, with why
-			// (CompactedRootRefused), and the job stays ready for it.
-			var merged []manifest.RefusedTarget
 			if err == nil {
-				merged = se.CompactedRootRefused(targets)
 				// #2148, #2465 review N1 and N3: each object the download
 				// reads, but for those only the files --skip-existing keeps
 				// need, is judged by its HEAD first, so a read the guard
@@ -1320,10 +1218,10 @@ again once the destination can be written, or to another destination with
 				// sends no request. #2475: BatchRestore keeps those files,
 				// and reads none of them: one gone while the HEADs ran
 				// fails, unread, as its object may not have been judged.
-				skipped, keys, written := downloadReads(se, targets, job.OutputDir, merged)
+				skipped, keys, written := downloadReads(se, targets, job.OutputDir)
 				judged = judgeDownload(ctx, termsafe.Stdout(), chunkRestorer(s3Client, job.RestoreDays, se, storage), storage, bucket,
 					job, keys)
-				readsUnchecked = downloadRefusals(termsafe.Stdout(), se, written, merged, judged.unchecked)
+				readsUnchecked = uncheckedFiles(se, written, judged.unchecked)
 				stats, err = se.SetKeptTargets(skipped).BatchRestore(ctx, targets, job.OutputDir)
 				signals.read(stats)
 			}
@@ -1379,12 +1277,10 @@ again once the destination can be written, or to another destination with
 			// as a retry restores no other. #2475: as does a file
 			// --skip-existing kept, gone while the HEADs ran, which a retry
 			// judges, and reads.
-			// #2689 review round 12, 2: and a merged file refused, as a
-			// retry once its refusal is resolved reads it.
-			if outcome != nil && downloadStaysReady(stats, judged, readsUnchecked, merged) {
+			if outcome != nil && downloadStaysReady(stats, judged, readsUnchecked) {
 				job.Status, job.Error, job.CompletedAt = restore.JobStatusReady, "", nil
-				outcome = fmt.Errorf("%w; %s, so the job stays ready: %s", outcome, mergedReadyWhy(len(judged.unchecked),
-					stats.KeptGone, stats.MergedRefused), downloadRetry(job, stats))
+				outcome = fmt.Errorf("%w; %s, so the job stays ready: %s", outcome, readyWhy(len(judged.unchecked),
+					stats.KeptGone), downloadRetry(job, stats))
 			}
 			if err := store.Save(job); err != nil {
 				termsafe.Printf("⚠️  could not save final job status: %v\n", err)

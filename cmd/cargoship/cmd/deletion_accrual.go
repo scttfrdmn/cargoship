@@ -651,34 +651,6 @@ type cleanedFiles struct {
 	whole  bool
 }
 
-// cleanedFilesOf is, by upload, the files each of ms, the manifests of
-// uploads read from prefix, records under prefix as path.Join cleaned it,
-// counted as `budget reconcile` counts them (cleanedFileKeys, #2106): all of
-// an upload's files there or none. An upload whose manifest records a key it
-// can't count as its own, one shaped like a chunk's or a manifest's in that
-// root, or one in neither of its roots, has none: a deletion's listing that
-// left one out would leave it out of what is left, which errs low. So has
-// one with no file there.
-func cleanedFilesOf(prefix string, ms ...*manifest.Manifest) map[uploadAt]cleanedFiles {
-	cleaned := manifest.CleanedPrefix(prefix)
-	if cleaned == "" {
-		return nil
-	}
-	out := map[uploadAt]cleanedFiles{}
-	for _, m := range ms {
-		if m == nil || !manifest.IsUploadIDSegment(m.UploadID) {
-			continue
-		}
-		root := manifest.UploadKey(cleaned, m.UploadID, "")
-		if files, bad := cleanedFileKeys(m, prefix, m.UploadID, root); bad == "" && len(files) > 0 {
-			out[uploadAt{prefix: manifest.NormalizePrefix(prefix), id: m.UploadID}] = cleanedFiles{
-				root: root, at: uploadAt{prefix: manifest.NormalizePrefix(cleaned), id: m.UploadID}, files: files,
-				swept: manifest.CleanedFilesRoot(prefix, m.UploadID)}
-		}
-	}
-	return out
-}
-
 // listBeforeSweep is listBeforeDeletion for a deletion of every object under
 // prefix in bucket (a scuttle, a purge). Its uploads are those the objects
 // under prefix are objects of (uploadsOfKey), and before is the deletion's

@@ -272,7 +272,7 @@ func genRecaseModel(rng *rand.Rand) *recaseModel {
 			}
 			e := FileEntry{Path: recaseModelRoot + "/" + name, Size: int64(f.rev + 1), Checksum: modelID(f.id)}
 			if rng.IntN(7) != 0 {
-				e.S3Key = fmt.Sprintf("v%d/%s/f%d.%d", v, name, f.id, f.rev)
+				e.S3Key = fmt.Sprintf("uploads/u%d/files/%s/f%d.%d", v, name, f.id, f.rev)
 			}
 			files = append(files, e)
 		}

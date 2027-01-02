@@ -2,101 +2,13 @@ package cmd
 
 import (
 	"testing"
-	"time"
 
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
-
-// TestBudgetReconcile_AnEntryPlacedAtTheCleanedPrefixIsTheUploadsOwn pins
-// #2457. V, a direct upload before #2052 to s3://b/x//y, stored its manifest
-// there and its files under x/y, and its entry, recorded before v0.52.0,
-// has no location. A run that lists x/y but not x//y places the entry at
-// x/y, where its files are. A later run lists both. The listing of x//y
-// counts V's files under x/y, and #2442 took them out of x/y's listing so
-// they were counted once. The entry at x/y then found none of V there, and
-// the report called it a replica stored under x//y, "not under x/y", though
-// its files are there. The files are now left counted where the entry is
-// recorded, so it agrees with the listing, as V's own entry, and the
-// listing of x//y holds V's manifest and whatever else it counted there.
-// An entry recorded at x//y, as one from v0.52.0 on is, still counts them
-// there. Nothing is untracked: no Untracked section, which on main listed
-// V's files under x//y as a replica's data (the #2474 review, Nit 3).
-func TestBudgetReconcile_AnEntryPlacedAtTheCleanedPrefixIsTheUploadsOwn(t *testing.T) {
-	both := []string{"s3://b/x/y", "s3://b/x//y"}
-	for _, tc := range []struct {
-		name     string
-		recorded string // V's entry's location, "" for one recorded before v0.52.0
-		first    []string
-		adopt    bool
-		at       string // where V's entry is once the runs are done
-	}{
-		{name: "placed at x/y", first: []string{"s3://b/x/y"}, at: "s3://b/x/y"},
-		{name: "placed at x/y, with --adopt", first: []string{"s3://b/x/y"}, adopt: true, at: "s3://b/x/y"},
-		{name: "placed by a run that lists both", first: both, at: "s3://b/x//y"},
-		{name: "recorded at x//y", recorded: "s3://b/x//y", first: both, adopt: true, at: "s3://b/x//y"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			reconcileStore(t)
-			at := time.Now().Add(-48 * time.Hour)
-			f := &fakeBuckets{pageSize: 1}
-			f.put("b", fileA2136, 10, s3types.ObjectStorageClassStandard, at)
-			f.put("b", fileB2136, 20, s3types.ObjectStorageClassStandard, at)
-			storeManifest2095(t, f, ownV2136, manifestV2136())
-			recordV2136(t, tc.recorded)
-
-			out, err := reconcileRun(t, f, reconcileOptions{apply: true, locations: tc.first})
-			require.NoError(t, err, out)
-			out, err = reconcileRun(t, f, reconcileOptions{apply: true, adopt: tc.adopt, project: "p", locations: both})
-			require.NoError(t, err, out)
-			assert.NotContains(t, out, "replica", "V's entry is where its files are")
-			assert.NotRegexp(t, `(?i)untracked`, out, "V's entry stands for its files: no Untracked section, nor an untracked line")
-			assert.Contains(t, out, "Unchanged: 1 entries agree with the listing")
-			e := entryV2136(t)
-			assert.Equal(t, tc.at, e.Location)
-			assert.Empty(t, e.Closes)
-		})
-	}
-}
-
-// TestBudgetReconcile_EntriesAtBothCountTheFilesOnce pins the entries-at-both
-// case of #2457's rule end to end (the #2474 review, Nit 3): V's entry placed
-// at x/y by a run that listed it alone, and a second entry of V at x//y, as
-// main's --adopt opened before #2442. With an open entry at x//y that
-// stands for them, the files are counted there, as #2442 counts them, and
-// the entry at x/y, which then holds none of V, is closed: one entry counts
-// them. Left counted at x/y too, both entries stayed open, and counted them
-// twice. It is closed as counted twice, naming x//y, not as gone (#2480).
-func TestBudgetReconcile_EntriesAtBothCountTheFilesOnce(t *testing.T) {
-	reconcileStore(t)
-	at := time.Now().Add(-48 * time.Hour)
-	f := &fakeBuckets{pageSize: 1}
-	f.put("b", fileA2136, 10, s3types.ObjectStorageClassStandard, at)
-	f.put("b", fileB2136, 20, s3types.ObjectStorageClassStandard, at)
-	storeManifest2095(t, f, ownV2136, manifestV2136())
-	recordV2136(t, "")
-	out, err := reconcileRun(t, f, reconcileOptions{apply: true, locations: []string{"s3://b/x/y"}})
-	require.NoError(t, err, out)
-	require.Equal(t, "s3://b/x/y", entryV2136(t).Location, out)
-	recordV2136(t, "s3://b/x//y")
-	require.Len(t, accrualEntryOf(t, "V"), 2, "V has an entry at each location")
-
-	out, err = reconcileRun(t, f, reconcileOptions{apply: true, locations: []string{"s3://b/x/y", "s3://b/x//y"}})
-	require.NoError(t, err, out)
-	var open []string
-	for _, e := range accrualEntryOf(t, "V") {
-		if _, closed := e.ClosedAt(); !closed {
-			open = append(open, e.Location)
-		}
-	}
-	assert.Equal(t, []string{"s3://b/x//y"}, open, "one open entry counts V's files: %s", out)
-	assert.Contains(t, out, "counted_twice")
-	assert.NotContains(t, out, "gone", "V's files are stored under x/y")
-}
 
 // TestLeaveCleanedCounted_WhereTheEntryIs pins which listing keeps what the
 // listing of x//y counted of V under x/y (#2457): x/y's, when an open entry

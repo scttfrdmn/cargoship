@@ -15,6 +15,7 @@ import (
 	"github.com/scttfrdmn/cargoship/internal/fsync"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 const (
@@ -927,10 +928,11 @@ var ErrInvalidUploadID = errors.New("invalid upload ID")
 // can't name a state file: it is empty, "." or "..", or holds a path
 // separator or "..", so it would place the file outside the state directory
 // (#921). A command that takes an upload ID checks it with this before it
-// makes a request (#1624 review), so a bad one is a usage error.
+// makes a request (#1624 review), so a bad one is a usage error. The rule is
+// manifest.ValidUploadID, the one a manifest's upload IDs are held to too
+// (#3168).
 func ValidateUploadID(uploadID string) error {
-	if uploadID == "" || uploadID == "." || uploadID == ".." ||
-		strings.ContainsAny(uploadID, `/\`) || strings.Contains(uploadID, "..") {
+	if !manifest.ValidUploadID(uploadID) {
 		return fmt.Errorf("%w %q", ErrInvalidUploadID, uploadID)
 	}
 	return nil

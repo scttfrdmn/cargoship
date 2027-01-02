@@ -238,8 +238,8 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 	plan.StampIDs, plan.NotBefore = datedKept(members, plan.Keep, plan.Prune, compact)
 
 	// Protect every object a kept version's effective view references, at
-	// every key it may be stored at: restore reads it from the first of them
-	// that holds it (ObjectKeys.Alternates, #1637). The view of a version
+	// the one key restore reads it at (#3168 removed the alternates of
+	// #1637). The view of a version
 	// that isn't compacted may mix direct and chunked versions (#1817), so
 	// every key it names counts: its chunks', and each file's own.
 	for _, k := range plan.Keep {
@@ -247,7 +247,6 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 		if err != nil {
 			return nil, fmt.Errorf("resolve effective view of kept version %s: %w", k.UploadID, err)
 		}
-		keys := NewObjectKeys(eff, eff.Prefix)
 		keep := func(key string) {
 			plan.KeepObjectKeys[key] = true
 			if plan.keptBy == nil {
@@ -259,9 +258,6 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 		}
 		for _, key := range OwnObjectKeys(eff, eff.Prefix) {
 			keep(key)
-			for _, alt := range keys.Alternates(key) {
-				keep(alt)
-			}
 		}
 	}
 	return plan, nil
@@ -555,95 +551,6 @@ func (p *PrunePlan) PrunableObjectKeys() []string {
 		}
 	}
 	sort.Strings(out)
-	return out
-}
-
-// PrunablePriorKeys maps the PriorObjectKey of each of PrunableObjectKeys
-// (ObjectKeys) to the object's other key, that key, leaving out any a kept version may read (KeepObjectKeys). A writer before
-// #1637 may have stored the object there, where restore also reads it, so a
-// prune deletes it there too, but only when the object is at none of its
-// other keys: then the object at the prior key is another one, such as the
-// same upload's copy at the bucket root. Each direct file's key in the prefix
-// as path.Join cleaned it (ObjectKeys.InCleanedPrefix) maps to no other key,
-// and so does each of PrunableCleanedCopies (#2126).
-func (p *PrunePlan) PrunablePriorKeys() map[string][]string {
-	out := map[string][]string{}
-	for _, m := range p.Prune {
-		keys := NewObjectKeys(m, m.Prefix)
-		for _, key := range objectKeysOf(m) {
-			if key == "" || p.KeepObjectKeys[key] {
-				continue
-			}
-			// #2088 review, H1: a direct file's key in the prefix as path.Join
-			// cleaned it is in another dataset's uploads/ tree, and has no
-			// other key. Its object is deleted only when no upload is stored
-			// in its root, as one at a prior key.
-			if keys.InCleanedPrefix(key) {
-				out[key] = nil
-				continue
-			}
-			prior, ok := keys.PriorObjectKey(key)
-			if !ok || p.KeepObjectKeys[prior] {
-				continue
-			}
-			out[prior] = []string{key}
-		}
-	}
-	for c := range p.PrunableCleanedCopies() {
-		out[c] = nil
-	}
-	return out
-}
-
-// PrunableOwnObjectKeys returns each of PrunableObjectKeys that is a direct
-// file's key in the prefix as path.Join cleaned it shaped like an upload's
-// own object, a chunk's or a manifest's (ObjectKeys.OwnObjectInCleanedPrefix,
-// #2088 review R2). A prune keeps it, whatever its root holds: it may be the
-// object of an upload stored there that has no manifest yet (#1691). So it
-// keeps each of PrunableCleanedCopies in an upload root below its version's
-// there (#2125 review B1′).
-func (p *PrunePlan) PrunableOwnObjectKeys() map[string]bool {
-	out := map[string]bool{}
-	for _, m := range p.Prune {
-		keys := NewObjectKeys(m, m.Prefix)
-		for _, key := range objectKeysOf(m) {
-			if key != "" && !p.KeepObjectKeys[key] && keys.OwnObjectInCleanedPrefix(key) {
-				out[key] = true
-			}
-		}
-	}
-	for c, nested := range p.PrunableCleanedCopies() {
-		if nested {
-			out[c] = true
-		}
-	}
-	return out
-}
-
-// PrunableCleanedCopies maps the CleanedCopyKey of each direct file of a
-// pruned version that PrunableObjectKeys holds, where a direct upload before
-// #2052 stored a copy of it that a resume kept (#2126), to whether that key
-// is in an upload root below its version's there. A prune deletes the copy
-// with the file, as one at a prior key, when no upload's manifest is stored
-// in a root it is in, and keeps a nested one. It takes no copy of a file a
-// kept version references: a store can hold the two keys as one object, so
-// deleting the copy could delete the file the kept version reads. Nor one a
-// kept version references itself.
-func (p *PrunePlan) PrunableCleanedCopies() map[string]bool {
-	out := map[string]bool{}
-	for _, m := range p.Prune {
-		if len(m.Chunks) > 0 {
-			continue
-		}
-		for _, key := range objectKeysOf(m) {
-			if key == "" || p.KeepObjectKeys[key] {
-				continue
-			}
-			if c, nested, ok := CleanedCopyKey(m.Prefix, key); ok && !p.KeepObjectKeys[c] {
-				out[c] = nested
-			}
-		}
-	}
 	return out
 }
 

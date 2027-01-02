@@ -49,7 +49,7 @@ type fakeSweep struct {
 	calls            []string // each call's name, in order
 
 	// headMu guards calls in HeadObject, which the sweep calls from several
-	// goroutines at once (#2312: headLegacy).
+	// goroutines at once (replacedClasses).
 	headMu sync.Mutex
 }
 
@@ -607,28 +607,6 @@ func TestSweepResumed_NotOnceInterrupted(t *testing.T) {
 	}
 }
 
-// TestSweepObjects_AStateWithAnUnnormalizedPrefix pins #2043 review L2. A
-// resume state saved before #1012 can carry a prefix such as "p/", so the
-// uploaders store its chunks at p//uploads/<id>/…. A store that maps keys
-// onto a filesystem lists those under the sweep's p/uploads/<id>/, and the
-// sweep, which kept p//uploads/<id>/…, deleted the manifest's own chunks.
-func TestSweepObjects_AStateWithAnUnnormalizedPrefix(t *testing.T) {
-	started := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
-	before := started.Add(-time.Hour)
-	m := &manifest.Manifest{Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u/shard-0/chunk-0.tar.zst"}}}
-	f := &fakeSweep{objects: []types.Object{
-		object("p/uploads/u/shard-0/chunk-0.tar.zst", 10, before),   // the manifest's, at p//uploads/u/
-		object("p/uploads/u/shard-1/chunk-1.tar.zst", 11, before),   // this run's
-		object("p/uploads/u/shard-1/chunk-999.tar.zst", 12, before), // a stopped run's
-	}}
-	p := sweepPipeline(started)
-	p.config.S3Prefix = "p/"
-	p.multiPrefixUploader = &S3MultiPrefixUploaderStage{}
-	p.multiPrefixUploader.noteSent("uploads/u/shard-1/chunk-1.tar.zst")
-	p.sweepWith(context.Background(), f, m)
-	assert.Equal(t, []string{"p/uploads/u/shard-1/chunk-999.tar.zst"}, f.deleted)
-}
-
 // TestSweepWith_APrefixWithAnInnerDoubleSlash pins #2043's round-1 delta
 // review (issuecomment-7515563377). s3://b/x//y gives the prefix x//y, which
 // NormalizePrefix keeps, and S3 lists the upload's objects as stored, under
@@ -673,14 +651,14 @@ func TestSweepWith_APrefixWithAnInnerDoubleSlash(t *testing.T) {
 	}
 }
 
-// TestSweepWith_ALegacyRoot pins #2049. A resume state saved before #1012
-// can carry the prefix "p/", so the uploaders store its chunks at
-// p//uploads/<id>/…, which S3 keeps apart from p/uploads/<id>/. The sweep
-// listed only the latter, so what a stopped run left under the former stayed,
-// billed and named nowhere. It lists both now, and keeps what the manifest
-// names or this run sent in either form. A state with a normalized prefix
-// lists one root, as before.
-func TestSweepWith_ALegacyRoot(t *testing.T) {
+// TestSweepWith_OneRoot pins the roots a resume's sweep lists since #3168:
+// the upload's own root under its canonical prefix, once. #2049 listed the
+// root under the prefix as a resume state before #1012 carried it too,
+// p//uploads/<id>/, which S3 keeps apart from p/uploads/<id>/; such a state
+// is refused now (RefuseNonCanonicalPrefix), and what is under another
+// spelling of the prefix is neither deleted nor aborted, even from a server
+// that ignores a listing's Prefix, as the emulator does for uploads (#1715).
+func TestSweepWith_OneRoot(t *testing.T) {
 	started := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	before := started.Add(-time.Hour)
 	m := &manifest.Manifest{Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u/shard-0/chunk-0.tar.zst"}}}
@@ -689,7 +667,7 @@ func TestSweepWith_ALegacyRoot(t *testing.T) {
 			objects: []types.Object{
 				object("p//uploads/u/shard-0/chunk-0.tar.zst", 10, before),   // the manifest's
 				object("p//uploads/u/shard-1/chunk-1.tar.zst", 11, before),   // this run's
-				object("p//uploads/u/shard-1/chunk-999.tar.zst", 12, before), // a stopped run's, at the legacy root
+				object("p//uploads/u/shard-1/chunk-999.tar.zst", 12, before), // under another spelling
 				object("p/uploads/u/shard-0/chunk-998.tar.zst", 13, before),  // a stopped run's, at the upload's root
 			},
 			uploads: []types.MultipartUpload{mpu("p//uploads/u/shard-0/chunk-997.tar.zst", "legacy", before)},
@@ -700,8 +678,6 @@ func TestSweepWith_ALegacyRoot(t *testing.T) {
 		lists                    int
 		wantDeleted, wantAborted []string
 	}{
-		{"p/", 2, []string{"p/uploads/u/shard-0/chunk-998.tar.zst", "p//uploads/u/shard-1/chunk-999.tar.zst"},
-			[]string{"legacy"}},
 		{"p", 1, []string{"p/uploads/u/shard-0/chunk-998.tar.zst"}, nil},
 	} {
 		t.Run("prefix "+tc.prefix, func(t *testing.T) {
@@ -714,7 +690,7 @@ func TestSweepWith_ALegacyRoot(t *testing.T) {
 			assert.Equal(t, tc.wantDeleted, f.deleted)
 			assert.Equal(t, tc.wantAborted, f.aborted)
 			lists := slices.DeleteFunc(slices.Clone(f.calls[:slices.Index(f.calls, "DeleteObjects")]),
-				func(c string) bool { return c != "ListObjectsV2" }) // #2312: and a HEAD of each chunk
+				func(c string) bool { return c != "ListObjectsV2" })
 			assert.Len(t, lists, tc.lists, "%v", f.calls)
 		})
 	}
@@ -779,4 +755,22 @@ func TestSweepTotal_NoteDeletedMakesEachMap(t *testing.T) {
 	require.NotPanics(t, func() { s.noteDeleted(types.StorageClassStandardIa, 10) })
 	assert.Equal(t, ClassTotal{Bytes: 15, Stored: 15, Objects: 2}, s.ByClass[types.StorageClassStandardIa])
 	assert.Equal(t, SmallTotal{Sized: 1, Small: pricingfallback.SmallObjectsOf(10)}, s.SmallByClass[types.StorageClassStandardIa])
+}
+
+// TestShownKey pins how the sweep's warnings say a key (#2312 review round 3): as it
+// is when every rune prints, or quoted with those that don't escaped, so a
+// line break, a terminal escape or a right-to-left override can't change
+// what the terminal shows.
+func TestShownKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"s3://b/p/uploads/u/a b.txt":       "s3://b/p/uploads/u/a b.txt",
+		"s3://b/p/uploads/u/é.txt":         "s3://b/p/uploads/u/é.txt",
+		"s3://b/p/uploads/u/a\r\nb.txt":    `"s3://b/p/uploads/u/a\r\nb.txt"`,
+		"s3://b/p/uploads/u/\x1b[2Ja.txt":  `"s3://b/p/uploads/u/\x1b[2Ja.txt"`,
+		"s3://b/p/uploads/u/\u202etxt.exe": `"s3://b/p/uploads/u/\u202etxt.exe"`,
+		"s3://b/p/uploads/u/a\tb.txt":      `"s3://b/p/uploads/u/a\tb.txt"`,
+		"s3://b/p/uploads/u/\xff.txt":      `"s3://b/p/uploads/u/\xff.txt"`,
+	} {
+		assert.Equal(t, want, shownKey(in), "%q", in)
+	}
 }

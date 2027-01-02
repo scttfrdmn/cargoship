@@ -11,15 +11,10 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
-// TestRemovedBy pins #1742's low from the #1988 review: an entry keeps no
-// file when the delete removes its object at any key a restore reads it at,
-// its own or one of its Alternates (ObjectKeys): the pre-#1012 twin, or the
-// key a balance before #1637 stored the chunk at. Planned from the objects
-// the delete removes, an object only at one of those keys is the one the
-// version reads, and dropping the Alternates match survived as a mutant.
+// TestRemovedBy pins #1742's removedBy: a version drops a file when the
+// delete removes its object at the key a restore reads it at, its one key
+// since v0.58.0 (#3168), and no other object's.
 func TestRemovedBy(t *testing.T) {
-	// Under the prefix "uploads", the resolution before #1637 named a chunk
-	// balance made at the bucket root (TestChunkKeys1637_UploadRestoreVerifyDelete).
 	const prefix = "uploads"
 	m := &manifest.Manifest{UploadID: "v1", Prefix: prefix,
 		Chunks: []manifest.ChunkEntry{{S3Key: "uploads/v1/shard-0/chunk-0.tar.zst"},
@@ -29,9 +24,6 @@ func TestRemovedBy(t *testing.T) {
 	at := manifest.NewObjectKeys(m, prefix)
 	key := at.Key(m.Files[0].S3Key)
 	rebalanced := at.Key(m.Files[1].S3Key)
-	prior, ok := at.PriorObjectKey(rebalanced)
-	require.True(t, ok, "a chunk balance made before #1637 may be at its prior key")
-	require.NotEqual(t, rebalanced, prior)
 
 	for _, c := range []struct {
 		name string
@@ -39,7 +31,8 @@ func TestRemovedBy(t *testing.T) {
 		a, b bool // whether a's, and b's, object is removed
 	}{
 		{"at its key", []string{key, rebalanced}, true, true},
-		{"at its prior key", []string{prior}, false, true},
+		{"one of them", []string{rebalanced}, false, true},
+		{"at the key a release before #1637 read it at", []string{"uploads/v1/shard-0/chunk-rebalance-1.tar.zst"}, false, false},
 		{"at another object's key", []string{"uploads/uploads/v2/shard-0/chunk-0.tar.zst"}, false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {

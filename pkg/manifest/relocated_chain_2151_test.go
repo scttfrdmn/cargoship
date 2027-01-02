@@ -55,11 +55,6 @@ func TestMergeChain_ReadsEachEntryByItsOwnVersionsPrefix(t *testing.T) {
 			oldKey: "y/uploads/" + v1 + "/files/old.txt"},
 		{name: "a parent written under a deeper prefix", chain: chain2151("a/b/x", "y", false, direct("a/b/x")), read: "y",
 			oldKey: "y/uploads/" + v1 + "/files/old.txt"},
-		// #2052: a direct upload before v0.52.0 to x//j stored its files
-		// under x/j, the prefix cleaned.
-		{name: "a parent whose files are under its prefix cleaned",
-			chain: chain2151("x//j", "y", false, FileEntry{Path: "/src/old.txt", S3Key: "x/j/uploads/" + v1 + "/files/old.txt", Size: 1}),
-			read:  "y", oldKey: "y/uploads/" + v1 + "/files/old.txt"},
 		{name: "a chunked parent copied", read: "y", oldKey: "y/" + chunk,
 			chain: chain2151("x", "y", false, FileEntry{Path: "/src/old.txt", S3Key: chunk, Size: 1}, ChunkEntry{S3Key: chunk})},
 		{name: "a chain at one prefix", chain: chain2151("y", "y", false, direct("y")), read: "y",
@@ -107,8 +102,6 @@ func TestBuiltOnMisreads(t *testing.T) {
 			S3Key: UploadKey("x", v1, "files/old.txt"), Size: 1}),
 		"a chain of three copied": chain2151("x", "y", true, FileEntry{Path: "/src/old.txt",
 			S3Key: UploadKey("x", v1, "files/old.txt"), Size: 1}),
-		"a parent whose files are under its prefix cleaned": chain2151("x//j", "y", false, FileEntry{Path: "/src/old.txt",
-			S3Key: "x/j/uploads/" + v1 + "/files/old.txt", Size: 1}),
 		"a chain at one prefix": chain2151("y", "y", false, FileEntry{Path: "/src/old.txt",
 			S3Key: UploadKey("y", v1, "files/old.txt"), Size: 1}),
 	} {
@@ -167,28 +160,6 @@ func TestBuiltOnMisreads_SkipsAChainAtThePrefix(t *testing.T) {
 			assert.Empty(t, BuiltOnMisreads(chain, "b", "y"))
 		})
 	}
-}
-
-// TestBuiltOnMisreads_ChecksAChainCopiedFromAnotherBucket pins the #2151
-// delta review's L1 for the check: a chain at the prefix whose versions
-// record two buckets is checked, as a key qualified with a bucket is read by
-// the bucket its version records (TestMergeChain_ReadsEachEntryByItsOwnVersionsBucket).
-// V1, of bucket a, and V2, of b, each record a file at the key "a/y/…": the
-// merged view reads it by V1's bucket, and V2 read on its own by b. A chunked
-// V1 copied from a to b, which the merged view reads as V1 does, has none.
-func TestBuiltOnMisreads_ChecksAChainCopiedFromAnotherBucket(t *testing.T) {
-	const v1, v2 = "20261209-0000000000000001", "20261209-0000000000000002"
-	key := "a/" + UploadKey("y", v1, "files/b.txt")
-	shared := sharedKey2151("y", "y", key)
-	shared[1].Bucket = "a"
-	assert.Equal(t, []BuiltOnMisread{{UploadID: v2, Path: "/src/a.txt", Key: "y/a/y/uploads/" + v1 + "/files/b.txt",
-		ReadAt: "y/uploads/" + v1 + "/files/b.txt"}}, BuiltOnMisreads(shared, "b", "y"))
-
-	chunk := "a/y/uploads/" + v1 + "/shard-0/chunk-0.tar.zst"
-	copied := chain2151("y", "y", false, FileEntry{Path: "/src/old.txt", S3Key: chunk, Size: 1}, ChunkEntry{S3Key: chunk})
-	copied[1].Version, copied[1].Bucket = "2.0", "a"
-	assert.Empty(t, BuiltOnMisreads(copied, "b", "y"))
-	assert.Empty(t, BuiltOnMisreads(copied[1:], "b", "y"), "V2 written on V1 in b")
 }
 
 // TestRecordsAnother pins which chains the check reads (#2151 review M1, and

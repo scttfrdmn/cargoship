@@ -78,13 +78,6 @@ func TestDeleteRows_AnIDReadFromS3StaysOnItsLine(t *testing.T) {
 		{"an interrupted copy's plan", func(w io.Writer) {
 			_, _ = io.WriteString(w, "Will delete interrupted upload: u"+partialCopiedFrom(w, id("orig"), "u")+"\n")
 		}, []string{"copied or moved from upload " + esc("orig") + ", which"}},
-		{"the objects other uploads name", func(w io.Writer) {
-			printKeptAt(w, "b", "p/files/", []string{"p/files/a"}, []string{id("by")})
-		}, []string{"that other uploads name (" + esc("by") + ")"}},
-		{"the files a prune before v0.52.0 merged", func(w io.Writer) {
-			_ = printKeptMergedFiles(w, "b", "x//y", []string{"x/y/uploads/" + id("v") + "/files/a"},
-				func(string) bool { return true })
-		}, []string{" of upload " + esc("v") + ", which", "     - s3://b/x/y/uploads/" + esc("v") + "/files/a\n"}},
 		{"a fleet writer's heartbeat", func(w io.Writer) {
 			_, _ = io.WriteString(w, liveWriterWarning(context.Background(), w, heartbeat3054{status}, "b",
 				"base/writers/w1", "u", now))
@@ -137,9 +130,6 @@ func TestDeleteRows_AnIDReadFromS3StaysOnItsLine(t *testing.T) {
 			"`cargoship delete 's3://b/p/uploads/" + esc("c2") + "' --allow-relocated`",
 			"\n  - " + esc("c3") + ": read " + escaped2879 + ". Fix",
 		}},
-		{"delete's refusal of an earlier release's chunk keys", func() error {
-			return containment{derived: map[string]bool{key: true}}.derivedRefusal("b", "u", []string{key}, false)
-		}, []string{"\n  - s3://b/" + "p/uploads/u/" + escaped2879}},
 		{"delete's refusal of objects outside the upload", func() error {
 			return outsideJudgment{refused: [][]string{{key}}}.refusal("b", "u")
 		}, []string{"\n  - s3://b/" + "p/uploads/u/" + escaped2879}},

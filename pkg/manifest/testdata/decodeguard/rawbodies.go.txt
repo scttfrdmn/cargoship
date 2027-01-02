@@ -1,0 +1,29 @@
+package manifest
+
+// This file is type-checked alone, as the package pkg/manifest, by the
+// decode guard's TestTheDecodeGuardFlagsEachForm, and never built (#3251
+// delta review, 4(d)): decodeManifest and parseListedJSON may each decode
+// through rawManifest in one call alone, json.Unmarshal(data,
+// (*rawManifest)(&m)), and whatever else either does with it is flagged.
+
+import "encoding/json"
+
+type Manifest struct{ UploadID string }
+
+type rawManifest Manifest
+
+func decodeManifest(data []byte) (*Manifest, error) {
+	var m Manifest
+	if err := json.Unmarshal(data, (*rawManifest)(&m)); err != nil {
+		return nil, err
+	}
+	var again Manifest
+	_ = json.Unmarshal(data, (*rawManifest)(&again)) // want: names rawManifest, which decodes a manifest without its checks
+	return &m, nil
+}
+
+func parseListedJSON(data []byte) (*Manifest, error) {
+	var whole Manifest
+	r := (*rawManifest)(&whole)            // want: names rawManifest, which decodes a manifest without its checks
+	return &whole, json.Unmarshal(data, r) // want: decodes into a *github.com/scttfrdmn/cargoship/pkg/manifest.rawManifest
+}

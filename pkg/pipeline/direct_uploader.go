@@ -304,6 +304,12 @@ func NewDirectUploaderStage(config *DirectUploaderConfig, input <-chan *Job, out
 	if config.Bucket == "" {
 		return nil, fmt.Errorf("bucket cannot be empty")
 	}
+	// #3168: every direct file is keyed under its upload's root
+	// (buildS3Key). With no upload ID there is no root, and a file stored at
+	// <prefix>/<path>, the layout before #591, is one no reader takes.
+	if config.UploadID == "" {
+		return nil, fmt.Errorf("upload ID cannot be empty")
+	}
 	if config.Workers <= 0 {
 		config.Workers = 256 // Default to 256 workers (match s5cmd)
 	}
@@ -836,26 +842,22 @@ func (s *sentBytesHasher) contentHash() string {
 // bucket/prefix — across hosts, or one host re-uploading a changed tree — no
 // longer resolve to the same object key and silently overwrite each other.
 // Without the segment, restoring an older upload's manifest fetched the newer
-// upload's bytes. When UploadID is empty (unit tests), the pre-#591 flat layout
-// is kept; restore is unaffected either way because it resolves the manifest's
-// stored FileEntry.S3Key, and ResolveObjectKey is idempotent for both shapes.
+// upload's bytes. Since #3168 there is no other layout: NewDirectUploaderStage
+// refuses a config with no UploadID, and manifest.FromJSON refuses a manifest
+// whose direct file isn't keyed so.
 //
 // #1020: the files sit one level down, under uploads/<uploadID>/files/, so no
 // source file can take a key CargoShip writes for itself. At uploads/<id>/ a
 // root-level manifest.json.gz was overwritten by the manifest,
 // manifest.partial.json.gz was deleted with the partial manifest, and a
 // manifest.encrypted.json[.gz] made readers try to decrypt the user's file.
-// Uploads written before this keep their keys and still restore (readers use
-// the recorded S3Key).
 //
 // #2052: the prefix is joined as the upload's manifests and chunks join it
 // (manifest.UploadKey, objectKeyFor), not path.Join-ed. A prefix keeps an
 // interior "//", or a "." or ".." segment, as typed (s3://b/x//y gives x//y),
 // and path.Join collapsed it, so the files landed under x/y/uploads/<id>/,
 // apart from the manifest at x//y/uploads/<id>/: a resume's sweep, `budget
-// reconcile` and the transfer-mode listing never saw them. A file stored
-// before this keeps its key; the readers find it there (manifest
-// ResolveObjectKey), and a resume skips it (storedDirectFile).
+// reconcile` and the transfer-mode listing never saw them.
 func (s *DirectUploaderStage) buildS3Key(filePath string) string {
 	relPath := filepath.Base(filePath)
 	if s.config.SourcePath != "" {
@@ -867,9 +869,6 @@ func (s *DirectUploaderStage) buildS3Key(filePath string) string {
 	// S3 keys are always slash-separated, regardless of host OS.
 	relPath = filepath.ToSlash(relPath)
 
-	if s.config.UploadID == "" {
-		return objectKeyFor(manifest.NormalizePrefix(s.config.Prefix), relPath)
-	}
 	return manifest.UploadKey(s.config.Prefix, s.config.UploadID, DirectFilesSegment+"/"+relPath)
 }
 

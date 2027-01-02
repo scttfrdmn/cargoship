@@ -191,7 +191,7 @@ func TestDownloadReads_ProbesTheDestination_3185(t *testing.T) {
 			dest := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(dest, "Readme.md"), []byte("cargoship-test 3185"), 0o600))
 			se, asked := probedExtractor3185(probe.answer)
-			skipped, keys, reads := downloadReads(se, targets, dest, nil)
+			skipped, keys, reads := downloadReads(se, targets, dest)
 			assert.Equal(t, 1, *asked, "the download asks the destination's probes")
 			assert.Equal(t, probe.failed, slices.Contains(skipped, older3185))
 			assert.NotContains(t, keys, k1Of3185, "the restore didn't retrieve the older name's chunk")
@@ -264,7 +264,7 @@ func TestDownload_JudgesOnlyTheKeysTheRestoreRetrieved_3185(t *testing.T) {
 			}
 
 			se, _ := probedExtractor3185(caseProbes3185[0].answer) // the download's probe finds case ignored
-			_, keys, reads := downloadReads(se, targets, dest, nil)
+			_, keys, reads := downloadReads(se, targets, dest)
 			guard := manifest.NewManifestStorageGuard(nil, "b", "", "v2")
 			var out bytes.Buffer
 			judged := judgeDownload(context.Background(), &out, s3pkg.NewGlacierRestorer(tc.s3, 0), guard, "b", job, keys)
@@ -283,7 +283,7 @@ func TestDownload_JudgesOnlyTheKeysTheRestoreRetrieved_3185(t *testing.T) {
 			if tc.s3.err != nil {
 				retried = int64(len(reads))
 			}
-			assert.Equal(t, retried, uncheckedFiles(se, reads, nil, judged.unchecked), "a retry reads only files it writes")
+			assert.Equal(t, retried, uncheckedFiles(se, reads, judged.unchecked), "a retry reads only files it writes")
 		})
 	}
 }
@@ -345,169 +345,19 @@ func TestDownload_StaysReadyWhenOnlyItsUncheckedReadsFail_3185(t *testing.T) {
 				job.ReadClasses[k] = string(s3types.StorageClassStandard)
 			}
 
-			skipped, keys, reads := downloadReads(se, targets, dest, nil)
+			skipped, keys, reads := downloadReads(se, targets, dest)
 			judged := judgeDownload(context.Background(), io.Discard,
 				s3pkg.NewGlacierRestorer(&headsS3{err: errors.New("cargoship-test 3185: HEAD refused")}, 0), guard, "b", job, keys)
 			require.ElementsMatch(t, retrieved, judged.unchecked, "each chunk the restore retrieved, the older name's too")
-			retryable := uncheckedFiles(se, reads, nil, judged.unchecked)
+			retryable := uncheckedFiles(se, reads, judged.unchecked)
 			require.Equal(t, int64(21), retryable, "the files the download writes: not the older name")
 			stats, err := se.SetKeptTargets(skipped).BatchRestore(context.Background(), targets, dest)
 			require.NoError(t, err)
 			require.Equal(t, int64(1), stats.Superseded, "the older name")
 			require.Equal(t, int64(21+len(tc.extra)), stats.Failed)
 			require.Positive(t, stats.FailedUnnamed(len(stats.Errors)), "more failed than the reasons kept")
-			assert.Equal(t, tc.ready, downloadStaysReady(stats, judged, retryable, nil),
+			assert.Equal(t, tc.ready, downloadStaysReady(stats, judged, retryable),
 				"the job stays ready only where each file failed as a read the download withheld")
-		})
-	}
-}
-
-// TestDownload_AMergedFileItDoesntWriteIsNoRetry_3185 pins round 5 of #3185:
-// n, the files a download fails that a retry can restore, is one set, of
-// the files it writes. Round 4 added to it every merged file, those a prune
-// before v0.52.0 merged into the version, which the download refuses unread
-// (CompactedRootRefused, #2689 review round 12, 2), taken of every target.
-// A merged file the download doesn't write, here the older name of a
-// case-only rename that --newest-name-wins supersedes, doesn't fail, so it
-// gave n one file of slack: a real failure past the reasons a RestoreStats
-// keeps fitted in it, and the job stayed ready on every download.
-//
-// The 20 reasons kept are of files --skip-existing kept, gone by the time
-// they would be read (#2475), which fail in the order of the targets,
-// before any read. So the real failure, a file the manifest records no
-// object for (#3163), the target after them, is past the reasons kept,
-// whatever order the 21 reads the download withholds fail in. The merged
-// file is given as CompactedRootRefused gives one: BatchRestore supersedes
-// it before it would refuse it, so the restore's counts are those of a
-// merged file.
-func TestDownload_AMergedFileItDoesntWriteIsNoRetry_3185(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		real  bool // a real failure past the reasons kept
-		ready bool
-	}{
-		{name: "and a real failure past the reasons kept", real: true},
-		{name: "and no other failure", ready: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var extra []manifest.FileEntry
-			var gone []string
-			for i := range 20 {
-				name := fmt.Sprintf("g%02d.bin", i)
-				extra = append(extra, manifest.FileEntry{Path: "/src/" + name, Size: 1, S3Key: "uploads/v2/" + name})
-				gone = append(gone, name)
-			}
-			if tc.real {
-				extra = append(extra, manifest.FileEntry{Path: "/src/gone.txt", Size: 1}) // no object
-			}
-			m, targets := caseRenameWide3185(20, extra...)
-			dest := t.TempDir()
-			for _, name := range gone {
-				require.NoError(t, os.WriteFile(filepath.Join(dest, name), []byte("cargoship-test 3185"), 0o600))
-			}
-			guard := manifest.NewManifestStorageGuard(nil, "b", "", "v2").FailReads() // as the download's
-			se := manifest.NewSelectiveExtractor(m, guard, 0).SetBucket("b").SetNewestNameWins(true).
-				SetExisting(manifest.ExistingSkip).
-				SetDestinationProbes(func(*os.Root) (bool, error) { return true, nil }, // case ignored
-					func(*os.Root) (bool, error) { return false, nil })
-			merged := []manifest.RefusedTarget{{Target: older3185, Path: older3185,
-				Err: fmt.Errorf("%s: cargoship-test 3185: merged, and its read couldn't tell it is the dataset's", older3185)}}
-			retrieved := se.ChunkKeysForPaths(se.RetrievedTargets(targets, dest))
-			job := &restore.Job{ID: "j3185", ChunkKeys: retrieved, ReadClasses: map[string]string{}}
-			for _, k := range retrieved {
-				job.ReadClasses[k] = string(s3types.StorageClassStandard)
-			}
-
-			skipped, keys, written := downloadReads(se, targets, dest, merged)
-			require.Len(t, skipped, 20, "the files --skip-existing keeps")
-			judged := judgeDownload(context.Background(), io.Discard,
-				s3pkg.NewGlacierRestorer(&headsS3{err: errors.New("cargoship-test 3185: HEAD refused")}, 0), guard, "b", job, keys)
-			require.Len(t, judged.unchecked, 21, "the newer name's chunk and the 20 objects, not the merged file's")
-			retryable := uncheckedFiles(se, written, merged, judged.unchecked)
-			require.Equal(t, int64(21), retryable, "the files it writes that read an unchecked object")
-			for _, name := range gone {
-				require.NoError(t, os.Remove(filepath.Join(dest, name))) // gone by the time they would be read
-			}
-			stats, err := se.SetKeptTargets(skipped).BatchRestore(context.Background(), targets, dest)
-			require.NoError(t, err)
-			require.Equal(t, int64(1), stats.Superseded, "the merged file, not written")
-			require.Equal(t, int64(20), stats.KeptGone)
-			failed := int64(20 + 21)
-			if tc.real {
-				failed++
-			}
-			require.Equal(t, failed, stats.Failed, "%v", stats.Errors)
-			require.Len(t, stats.Errors, 20)
-			for _, r := range stats.Errors {
-				require.Contains(t, r, manifest.ErrKeptGone.Error(), "the reasons kept are of the files gone")
-			}
-			require.Zero(t, stats.MergedRefused, "superseded, the merged file isn't refused")
-			assert.Equal(t, tc.ready, downloadStaysReady(stats, judged, retryable, merged),
-				"the job stays ready only where each file failed as one a retry can restore")
-		})
-	}
-}
-
-// TestDownload_NamesEveryMergedFileBeforeItWrites_3185 pins round 7 of
-// #3185: before it writes, a download names each of its targets that a
-// prune before v0.52.0 merged into the version, whose reads it refuses
-// (CompactedRootRefused, #2689 review round 12, 2), in words true of each:
-// each one it writes fails, and nothing is fetched for any of them. An
-// exact count comes only from the write's own result (MergedRefused). Round
-// 6 named only those of the files it then expected to write, as files that
-// will fail, and missed one the write still refuses: here one --skip-existing
-// kept that is gone by the time it would be read, and one whose name the
-// destination refuses (UnwritableTargets). Round 5 named the superseded
-// name too, as a file that will fail. The merged files are given as
-// CompactedRootRefused gives them.
-func TestDownload_NamesEveryMergedFileBeforeItWrites_3185(t *testing.T) {
-	const f00, nested = "/src/f00.bin", "/src/d/f.bin"
-	caseIgnored := func(*os.Root) (bool, error) { return true, nil }
-	failed := func(*os.Root) (bool, error) {
-		return true, errors.New("cargoship-test 3185: probe: read-only file system")
-	}
-	for _, tc := range []struct {
-		name   string
-		merged string
-		probe  func(*os.Root) (bool, error)
-		skip   bool   // --skip-existing
-		there  string // a file at the destination when the download judges its reads
-	}{
-		{name: "superseded by a newer name", merged: older3185, probe: caseIgnored},
-		{name: "kept when its reads are judged", merged: f00, probe: caseIgnored, skip: true, there: "f00.bin"},
-		{name: "the write asks the destination again", merged: older3185, probe: failed},
-		{name: "its name refused by the destination", merged: nested, probe: caseIgnored, there: "d"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m, targets := caseRenameWide3185(1, manifest.FileEntry{Path: nested, Size: 1, S3Key: "uploads/v2/d/f.bin"})
-			dest := t.TempDir()
-			if tc.there != "" {
-				require.NoError(t, os.WriteFile(filepath.Join(dest, tc.there), []byte("cargoship-test 3185"), 0o600))
-			}
-			policy := manifest.ExistingRefuse
-			if tc.skip {
-				policy = manifest.ExistingSkip
-			}
-			guard := manifest.NewManifestStorageGuard(nil, "b", "", "v2").FailReads() // as the download's
-			se := manifest.NewSelectiveExtractor(m, guard, 0).SetBucket("b").SetNewestNameWins(true).SetExisting(policy).
-				SetDestinationProbes(tc.probe, func(*os.Root) (bool, error) { return false, nil })
-			merged := []manifest.RefusedTarget{{Target: tc.merged, Path: tc.merged,
-				Err: fmt.Errorf("%s: cargoship-test 3185: merged, and its read couldn't tell it is the dataset's", tc.merged)}}
-			retrieved := se.ChunkKeysForPaths(se.RetrievedTargets(targets, dest))
-			job := &restore.Job{ID: "j3185", ChunkKeys: retrieved, ReadClasses: map[string]string{}}
-			for _, k := range retrieved {
-				job.ReadClasses[k] = string(s3types.StorageClassStandard)
-			}
-
-			_, keys, written := downloadReads(se, targets, dest, merged)
-			judged := judgeDownload(context.Background(), io.Discard, s3pkg.NewGlacierRestorer(standardS3{}, 0), guard, "b",
-				job, keys)
-			var out bytes.Buffer
-			downloadRefusals(&out, se, written, merged, judged.unchecked)
-			assert.Contains(t, out.String(), "⚠️  1 file(s) a prune before v0.52.0 merged into the version can't be read, "+
-				"as the read of the manifest couldn't tell each is the dataset's: each one this download writes fails, "+
-				"and nothing is requested or fetched for any of them:\n     "+tc.merged+": ", "the file is named")
-			assert.NotContains(t, out.String(), "will fail", "with no claim that any count of them fails")
 		})
 	}
 }

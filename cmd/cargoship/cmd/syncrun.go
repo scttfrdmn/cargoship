@@ -308,7 +308,6 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	if pendErr != nil {
 		return nil, pendErr
 	}
-	markCachedViews(ctx, p, prev) // the #2704 review, 1 and 2
 	if settle != (pendingSettle{}) {
 		// #1952 review G2: a cycle that fails says what it found of that
 		// version too, its warning in the heartbeat with the failure, and a
@@ -3200,9 +3199,8 @@ type expiredCheck struct {
 // The entry is refreshed (except in a dry run), and the cycle diffs against
 // it from the cache, as before it expired, when both of these hold:
 //
-//   - Every data object it names is listed, at its key or one of its
-//     alternates, by one flat listing of the writer's uploads/ root
-//     (listExpired). Keys are matched, not sizes. A version
+//   - Every data object it names is listed, at its key, by one flat listing
+//     of the writer's uploads/ root (listExpired). Keys are matched, not sizes. A version
 //     whose objects are gone because `cargoship balance --execute` rewrote it
 //     counts as stored, judged as checkCachedParent judges the parent (round
 //     2, rewrittenOrLost), and is recorded (checkRewrites).
@@ -3556,24 +3554,19 @@ type expiredListing struct {
 
 // listExpired lists every object under the writer's uploads/ roots, with no
 // delimiter: one request per 1,000 objects (#1757). It finds how many data
-// objects entry names, those it names that are stored at none of the keys a
-// read of entry finds them at, and which versions of chain have a final
-// manifest, and a compaction's backup of it. An object whose key, or an
-// alternate, is outside those roots isn't counted missing: it may be stored
-// where the listing doesn't look. Only the keys entry names and the chain's
+// objects entry names, those it names that aren't stored, and which
+// versions of chain have a final manifest, and a compaction's backup of it.
+// An object whose key is outside those roots isn't counted missing: it may
+// be stored where the listing doesn't look. Only the keys entry names and the chain's
 // manifests are kept, so memory is bounded by the entry, not by the listing.
 func listExpired(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, entry *manifest.Manifest,
 	chain []string) (*expiredListing, error) {
 	lp := manifest.UploadsPrefix(prefix)
 	under := func(k string) bool { return strings.HasPrefix(k, lp) }
-	at := manifest.NewObjectKeys(entry, prefix)
 	keys := manifest.OwnObjectKeys(entry, prefix)
 	want := make(map[string]bool, len(keys))
 	for _, k := range keys {
 		want[k] = true
-		for _, alt := range at.Alternates(k) {
-			want[alt] = true
-		}
 	}
 	inChain := make(map[string]bool, len(chain))
 	for _, id := range chain {
@@ -3600,15 +3593,7 @@ func listExpired(ctx context.Context, client s3ListObjectsAPI, bucket, prefix st
 		}
 	}
 	for _, k := range keys {
-		if stored[k] {
-			continue
-		}
-		found, listed := false, under(k)
-		for _, alt := range at.Alternates(k) {
-			found = found || stored[alt]
-			listed = listed && under(alt)
-		}
-		if !found && listed {
+		if !stored[k] && under(k) {
 			l.missing = append(l.missing, k)
 		}
 	}
@@ -4742,25 +4727,6 @@ func refusedCacheEntry(p syncRunParams, errs ...error) error {
 		}
 	}
 	return nil
-}
-
-// markCachedViews judges again, in the views of the dataset prev read from
-// the manifest cache, its manifest and its expired one, the files of a
-// compacted version of the uploads a prune before v0.52.0 merged into it, as
-// a read of the chain from S3 judges them (manifest.MarkCachedView). The
-// cache keeps which files those are, and not the verdict of the listing
-// that let one be read where its upload stored it, or refused it, which is
-// one listing's (the #2704 review, 1 and 2).
-func markCachedViews(ctx context.Context, p syncRunParams, prev previousManifestResolution) {
-	if p.s3Client == nil {
-		return
-	}
-	if prev.source == deltaSourceCache && prev.manifest != nil {
-		manifest.MarkCachedView(ctx, p.s3Client, p.bucket, p.prefix, prev.manifest)
-	}
-	if prev.expired != nil {
-		manifest.MarkCachedView(ctx, p.s3Client, p.bucket, p.prefix, prev.expired)
-	}
 }
 
 // parentRefusedError is the refusal of an agent cycle to build on a version

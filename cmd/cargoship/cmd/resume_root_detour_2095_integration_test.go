@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -24,9 +25,12 @@ import (
 // TestDelete_ADirectUploadAtARootDetourStoredBeforeTheFix is the Upgrading
 // note's other path for such an upload, from a host with no local state for
 // it: delete the interrupted upload, and upload the source again to the
-// prefix meant. delete removes what is under x/../uploads/<id>/, and leaves
-// the file v0.51.1 stored at the bucket root's uploads/<id>/files/, which
-// it reads under the prefix as typed.
+// prefix meant. #3168: its partial manifest records the prefix x/.., which
+// isn't canonical, so it is refused as the format floor refuses what a
+// release before v0.58.0 wrote, and delete refuses, deleting nothing, and
+// names --allow-unreadable. With it, delete removes what is under
+// x/../uploads/<id>/, and leaves the file v0.51.1 stored at the bucket
+// root's uploads/<id>/files/.
 func TestDelete_ADirectUploadAtARootDetourStoredBeforeTheFix(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "x/.."
@@ -36,7 +40,17 @@ func TestDelete_ADirectUploadAtARootDetourStoredBeforeTheFix(t *testing.T) {
 	staleListing(t, nil)                       // a partial manifest saved long ago
 
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
+	all := func() []string { return slices.Concat(e.keys(t, prefix), e.keys(t, "uploads")) }
+	before := all()
+	require.NotEmpty(t, before)
 	out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+	require.Error(t, err, out)
+	assert.ErrorContains(t, err, `prefix "x/.." is not its canonical spelling "", the one form a release since v0.58.0 `+
+		"records there, so the manifest is refused (#3168)")
+	assert.ErrorContains(t, err, "--allow-unreadable")
+	assert.Equal(t, before, all(), "delete deletes nothing:\n%s", out)
+
+	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes", "--allow-unreadable")
 	require.NoError(t, err, out)
 	assert.Empty(t, e.keys(t, prefix+"/uploads/"+id), "delete removes the upload:\n%s", out)
 	assert.Equal(t, []string{stored}, e.keys(t, "uploads/"+id), "and leaves the first run's copy at the bucket root")

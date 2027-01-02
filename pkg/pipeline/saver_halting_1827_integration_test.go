@@ -55,7 +55,9 @@ func saverPipeline(t *testing.T, f *modeFixture, rt http.RoundTripper) *Pipeline
 	})
 	require.NoError(t, err)
 	require.NotNil(t, p.uploadState, "the run saves a local state")
-	p.manifestBuilder.(*manifest.Builder).AddFile(manifest.FileEntry{Path: "a.txt", Size: 1, S3Key: "k"})
+	// A direct file's key, the one form a file entry records (#3168).
+	p.manifestBuilder.(*manifest.Builder).AddFile(manifest.FileEntry{Path: "a.txt", Size: 1,
+		S3Key: manifest.UploadKey(p.config.S3Prefix, uploadID, DirectFilesSegment+"/a.txt")})
 	p.markFirstStored()
 	return p
 }

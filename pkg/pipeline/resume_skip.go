@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -57,9 +56,6 @@ type resumeIndex struct {
 	// nextChunkID is above every chunk ID the stored state uses, so a new chunk's
 	// key (derived from its ID) can never overwrite a stored chunk object.
 	nextChunkID int
-	// prefix is the upload's prefix, as its manifest records it, which the
-	// readers resolve its keys under (storedAtKey).
-	prefix string
 	// listed is what the skip check listed of the objects S3 holds under
 	// the upload (#2270).
 	listed storedListings
@@ -105,7 +101,6 @@ func newResumeIndex(m *manifest.Manifest) *resumeIndex {
 
 		perChunkBytes: make(map[string]int64),
 		chunks:        make(map[string]manifest.ChunkEntry, len(m.Chunks)),
-		prefix:        m.Prefix,
 	}
 	maxID := -1
 	for _, c := range m.Chunks {
@@ -227,10 +222,8 @@ func (p *Pipeline) alreadyStored(ctx context.Context, job *Job, client storedObj
 
 // chunkListRoot returns the root the skip check lists to find a stored
 // chunk, whose key relative to prefix is rel (#2270): the upload's
-// uploads/<id>/ under prefix as the uploaders join it (objectKeyFor). A
-// resume state saved before #1012 with the prefix "p/" stores its chunks
-// under p//uploads/<id>/, which S3 keeps apart from p/uploads/<id>/, and
-// lists that. A key with no such root is listed under its own directory.
+// uploads/<id>/ under prefix as the uploaders join it (objectKeyFor). A key
+// with no such root is listed under its own directory.
 func chunkListRoot(prefix, rel string) string {
 	if rest, ok := strings.CutPrefix(rel, "uploads/"); ok {
 		if id, _, ok := strings.Cut(rest, "/"); ok && id != "" {
@@ -242,10 +235,7 @@ func chunkListRoot(prefix, rel string) string {
 
 // directListRoot returns the root the skip check lists to find the object a
 // direct file's entry records at recorded, which this run keys at key
-// (#2270): the upload's uploads/<id>/ as recorded has it. That is key's
-// root, or, for the key a release before #2052 gave the file
-// (storedAtKey), that root cleaned, with the leading slash of a prefix a
-// resume state before #1012 carries.
+// (#2270): the upload's uploads/<id>/ as recorded has it, key's root.
 //
 // #2270 review: where key doesn't give it, the root is recorded's first
 // uploads/<id>/, as a chunk's is (chunkListRoot), and "" where recorded
@@ -429,21 +419,6 @@ func (s *storedListings) size(ctx context.Context, client listObjectsAPI, bucket
 	return n, l.etags[key], ok, nil
 }
 
-// all returns the size of each object S3 lists under root in bucket, by
-// key: the listing size looks keys up in, which it makes when no check has
-// yet (#2312 review round 4: refuseOverLegacy, so a resume lists the root
-// once). Once made, a root's sizes are never written again, so they are
-// read here without its turn, which size took and gave back after them.
-func (s *storedListings) all(ctx context.Context, client listObjectsAPI, bucket, root string) (map[string]int64, error) {
-	if _, _, _, err := s.size(ctx, client, bucket, root, root); err != nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	l := s.roots[bucket+"/"+root]
-	s.mu.Unlock()
-	return l.sizes, nil
-}
-
 // warn says, once a resume, that a listing failed each time it was made, so
 // the check HEADs each object under its root.
 func (s *storedListings) warn(err error) {
@@ -549,14 +524,8 @@ func chunkFiles(files []chunking.File) []manifest.ChunkFile {
 // after the MD5. A partial manifest saved between those calls recorded the
 // file as stored with neither, and a resume that kept the entry restored the
 // file 0644 and gave DVC no MD5 for it. Such a file is sent again, and
-// recorded whole.
-//
-// #2052: a run before #2052 stored the file at the key path.Join gave it, the
-// prefix cleaned (x/y/uploads/<id>/files/… under x//y), which is the file's
-// too: it is where the interrupted run stored it, and its entry records it.
-// Sent again, it would be stored at key, and the object at the recorded key
-// left, under no root anything lists. #2107 review: but not under a prefix
-// that cleans to the bucket root (storedAtKey).
+// recorded whole. The entry must record key, the one this run gives the
+// file: since v0.58.0 a partial manifest records no other (#3168).
 //
 // #2369: and, where the entry records a checksum, with the bytes it has
 // (unchanged).
@@ -565,47 +534,18 @@ func (ix *resumeIndex) storedDirectFile(f chunking.File, key string) (manifest.F
 		return manifest.FileEntry{}, false
 	}
 	e, ok := ix.entries[chunkFileKey(f.Path, f.PartIndex)]
-	if !ok || !storedAtKey(ix.prefix, e.S3Key, key) || e.Size != f.Size || !e.ModTime.Equal(f.ModTime) || e.Mode == nil ||
+	if !ok || e.S3Key != key || e.Size != f.Size || !e.ModTime.Equal(f.ModTime) || e.Mode == nil ||
 		!ix.unchanged(e, scannedID(f)) {
 		return manifest.FileEntry{}, false
 	}
 	return e, true
 }
 
-// storedAtKey reports whether recorded, the key a partial manifest records
-// for a direct file of an upload under prefix, is key, the one this run gives
-// it, or the key a release before #2052 gave it: key path.Join-ed, which
-// cleans the prefix, with the leading slash of a prefix a resume state before
-// #1012 can carry.
-//
-// #2107 review, Medium: not when the prefix cleans to the bucket root, as
-// "x/.." and "." do (cleansToRoot). There the key before #2052 is a
-// bucket-root upload's, uploads/<id>/files/…, which nothing tells from such
-// an upload's own, so the readers resolve it under the prefix as typed
-// (manifest cleanedPrefix), where nothing was written. Taken for the file's,
-// it left a resumed upload that couldn't restore, or verify, any file the
-// interrupted run stored. Such a file is sent again, to key, and the
-// interrupted run's copy stays at the bucket root.
-func storedAtKey(prefix, recorded, key string) bool {
-	if recorded == key {
-		return true
-	}
-	return recorded != "" && !cleansToRoot(prefix) && strings.TrimLeft(recorded, "/") == path.Clean(key)
-}
-
-// cleansToRoot reports whether prefix names the bucket root by a detour: it
-// isn't the root, but path.Join cleans it to the root, as it does "." and
-// "x/..".
-func cleansToRoot(prefix string) bool {
-	p := manifest.NormalizePrefix(prefix)
-	return p != "" && path.Clean(p) == "."
-}
-
 // directFileStored reports whether a resumed direct upload may skip sending
 // file, because the interrupted run stored it, unchanged, at key (#1318: every
 // file was sent again), and its object is still in S3 at its recorded size, as
-// alreadyStored requires of a chunk: at its recorded key, which is key or its
-// pre-#2052 form (storedDirectFile). #2201: on every resume. #2270: in a
+// alreadyStored requires of a chunk: at its recorded key, which is key
+// (storedDirectFile). #2201: on every resume. #2270: in a
 // listing of the upload's root (directListRoot), as alreadyStored checks a
 // chunk: a --write-only fleet writer's policy denies a GetObject of
 // uploads/*/files/* outright, so a HEAD of each file failed the resume.

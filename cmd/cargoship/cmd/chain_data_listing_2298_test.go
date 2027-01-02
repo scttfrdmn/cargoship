@@ -93,7 +93,7 @@ func TestChainObjectsStored_FindsWhatEachRootsListingFinds(t *testing.T) {
 	assert.Equal(t, map[string]int{"p/uploads/": 1}, f.lists)
 
 	per := newFakeLister2298(stored...)
-	want, _, err := existingObjects(context.Background(), per, "b", "p", keys, nil)
+	want, _, err := existingObjects(context.Background(), per, "b", "p", keys)
 	require.NoError(t, err)
 	assert.Equal(t, want, found, "what a listing of each root finds")
 	assert.Equal(t, 30, per.total(), "a listing of each root")
@@ -125,7 +125,7 @@ func TestChainObjectsStored_OtherUploadsBetweenTheRootsCostABoundedListing(t *te
 	found, err := chainObjectsStored(context.Background(), f, "b", "p", keys)
 	require.NoError(t, err)
 	per := newFakeLister2298(stored...)
-	want, _, err := existingObjects(context.Background(), per, "b", "p", keys, nil)
+	want, _, err := existingObjects(context.Background(), per, "b", "p", keys)
 	require.NoError(t, err)
 	assert.Equal(t, want, found)
 	assert.NotContains(t, found, gone)

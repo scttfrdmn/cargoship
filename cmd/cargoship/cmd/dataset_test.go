@@ -193,10 +193,10 @@ func TestIsFinalManifestName(t *testing.T) {
 	}
 }
 
-// TestPruneDeletionKeys_PriorKeys (#1637): under the prefix "uploads" a pruned
-// version's chunk that a balance before #1637 made may be where the
-// resolution of that time named it, so prune deletes that key too, unless a
-// kept version may read it there. No other chunk has that key.
+// TestPruneDeletionKeys_PriorKeys (#1637, #3168): under the prefix "uploads"
+// a pruned version's chunk that a balance made is deleted at its one key, not
+// where a release before #1637 read it; nor is one a kept version may read.
+// Each key is listed once.
 func TestPruneDeletionKeys_PriorKeys(t *testing.T) {
 	plan := &manifest.PrunePlan{
 		Prune: []*manifest.Manifest{{UploadID: "u1", Prefix: "uploads", Bucket: "b", Chunks: []manifest.ChunkEntry{
@@ -206,14 +206,17 @@ func TestPruneDeletionKeys_PriorKeys(t *testing.T) {
 		KeepObjectKeys: map[string]bool{"uploads/u1/shard-0/chunk-rebalance-1.tar.zst": true},
 	}
 	got := pruneDeletionKeys("uploads", plan)
-	if !slices.Contains(got, "uploads/u1/shard-0/chunk-rebalance-0.tar.zst") {
-		t.Errorf("the prior key of a pruned chunk is not deleted: %v", got)
+	if !slices.Contains(got, "uploads/uploads/u1/shard-0/chunk-rebalance-0.tar.zst") {
+		t.Errorf("a pruned chunk is not deleted at its key: %v", got)
+	}
+	if slices.Contains(got, "uploads/u1/shard-0/chunk-rebalance-0.tar.zst") {
+		t.Errorf("a pruned chunk's key before #1637 is deleted: %v", got)
 	}
 	if slices.Contains(got, "uploads/u1/shard-0/chunk-2.tar.zst") {
-		t.Errorf("an uploader's chunk has no prior key to delete: %v", got)
+		t.Errorf("an uploader's chunk has no other key to delete: %v", got)
 	}
 	if slices.Contains(got, "uploads/u1/shard-0/chunk-rebalance-1.tar.zst") {
-		t.Errorf("a prior key a kept version may read is deleted: %v", got)
+		t.Errorf("a key a kept version may read is deleted: %v", got)
 	}
 	seen := map[string]bool{}
 	for _, k := range got {

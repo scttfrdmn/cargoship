@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -76,25 +75,6 @@ func (e *uploadEmulator) stored3010(t *testing.T, key string) bool {
 	return true
 }
 
-// listsRun3010 runs each cargoship list command msg gives, as given (#3010
-// review, round 2, 1): it gave cargoship list a dataset's prefix, which list
-// refuses as a usage error, as it takes an upload's URL. A root that holds
-// no final manifest fails the list, as msg says, but not as a usage error.
-// It returns how many it ran.
-func listsRun3010(t *testing.T, msg string, stored bool) int {
-	t.Helper()
-	cmds := regexp.MustCompile(`cargoship list (s3://\S+)`).FindAllStringSubmatch(msg, -1)
-	for _, c := range cmds {
-		out, err := runOut(t, NewListCmd(), c[1], "--region", testRegion)
-		if stored {
-			assert.NoError(t, err, "cargoship list %s, as the message gives it:\n%s", c[1], out)
-			continue
-		}
-		assert.NotEqual(t, ExitUsage, ExitCode(err), "cargoship list %s, as the message gives it: %v\n%s", c[1], err, out)
-	}
-	return len(cmds)
-}
-
 // denyListing3010 has S3 refuse each listing of exactly prefix, as a role
 // whose s3:ListBucket doesn't cover it is refused.
 func denyListing3010(t *testing.T, prefix string) {
@@ -112,12 +92,33 @@ func denyListing3010(t *testing.T, prefix string) {
 	})
 }
 
+// refusedPlant3010 requires that a dry run and --execute of a balance of
+// upload a under prefix, whose manifest plant3010 rewrote to name planted,
+// another upload's chunk, as its own, are refused, with nothing written or
+// deleted and the chunk where it was. Since #3168 FromJSON refuses such a
+// manifest (D1): its key isn't a chunk key of the upload's prefix, as no
+// release since v0.58.0 records one there, so the balance reads none of it.
+func (e *uploadEmulator) refusedPlant3010(t *testing.T, prefix, a, planted string) {
+	t.Helper()
+	before := e.keys(t, prefix)
+	out, err := e.balance(t, prefix, a, nil, "--dry-run", "--threshold", "1.01")
+	assert.Error(t, err, out)
+
+	out, err = e.balance(t, prefix, a, nil, "--execute", "--yes", "--threshold", "1.01")
+	t.Log(out, err)
+	assert.True(t, e.stored3010(t, planted), "the other upload's chunk is where it was:\n%s", out)
+	assert.Equal(t, before, e.keys(t, prefix), "nothing was written or deleted")
+	assert.NotContains(t, out, "Files moved")
+	require.Error(t, err, out)
+	assert.ErrorContains(t, err, planted, "the refusal names the key")
+	assert.ErrorContains(t, err, "the manifest is refused (#3168)")
+}
+
 // TestBalance_RefusesAKeyOutsideTheUploadsRoots pins #3010. A manifest that
 // names, as its own, a chunk outside its upload's roots, another dataset's
 // at a deeper prefix, had balance --execute move that chunk's files into the
 // upload and delete it, exit 0: the other dataset could no longer be
-// restored. It refuses before it plans, names the key, and says how to tell
-// the manifest is genuine; the dry run says --execute would refuse.
+// restored. It is refused, with nothing written (refusedPlant3010).
 func TestBalance_RefusesAKeyOutsideTheUploadsRoots(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "balance-contained-3010"
@@ -125,26 +126,7 @@ func TestBalance_RefusesAKeyOutsideTheUploadsRoots(t *testing.T) {
 	c := e.upload3010(t, prefix+"/sub", 1, map[string]int{"c.dat": 1000})
 	planted := e.plant3010(t, prefix, a, prefix+"/sub", c)
 	require.True(t, strings.HasPrefix(planted, prefix+"/sub/uploads/"+c+"/"), planted)
-	before := e.keys(t, prefix)
-	url := "s3://" + e.bucket + "/" + planted
-
-	out, err := e.balance(t, prefix, a, nil, "--dry-run", "--threshold", "1.01")
-	assert.Error(t, err, out)
-	assert.Contains(t, out, "This balance --execute would be REFUSED")
-	assert.Contains(t, out, url, "the dry run names the key")
-
-	out, err = e.balance(t, prefix, a, nil, "--execute", "--yes", "--threshold", "1.01")
-	assert.True(t, e.stored3010(t, planted), "the other dataset's chunk is where it was:\n%s", out)
-	assert.Equal(t, before, e.keys(t, prefix), "nothing was written or deleted")
-	assert.NotContains(t, out, "Files moved")
-	require.Error(t, err, out)
-	msg := err.Error()
-	t.Log(msg)
-	assert.Contains(t, msg, "refusing to balance upload "+a+", so nothing was read or written")
-	assert.Contains(t, msg, url, "the refusal names the key")
-	assert.Contains(t, msg, "s3://"+e.bucket+"/"+prefix+"/sub/uploads/"+c+"/", "and the upload root it is in")
-	assert.Contains(t, msg, "head-object", "and how to tell whether the manifest is genuine")
-	assert.Equal(t, 1, listsRun3010(t, msg, true), "a list of the root, which holds C:\n%s", msg)
+	e.refusedPlant3010(t, prefix, a, planted)
 }
 
 // TestBalance_RefusesAKeyInANestedUploadsRoot pins #3010's nested variant:
@@ -152,8 +134,8 @@ func TestBalance_RefusesAKeyOutsideTheUploadsRoots(t *testing.T) {
 // whose manifest is stored there, is under this upload's root, so its key
 // names this upload, and the manifests a balance lists before it deletes
 // what it vacated are those under the prefix, not that one. The balance
-// moved that chunk's files and deleted it. It refuses before it plans: the
-// key's root holds another upload's manifest (manifest.StoredUploads.Holding).
+// moved that chunk's files and deleted it. It is refused, with nothing
+// written (refusedPlant3010).
 func TestBalance_RefusesAKeyInANestedUploadsRoot(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "balance-nested-3010"
@@ -161,22 +143,7 @@ func TestBalance_RefusesAKeyInANestedUploadsRoot(t *testing.T) {
 	inner := prefix + "/uploads/" + a + "/x"
 	b := e.upload3010(t, inner, 1, map[string]int{"b.dat": 1000})
 	planted := e.plant3010(t, prefix, a, inner, b)
-	before := e.keys(t, prefix)
-	root := "s3://" + e.bucket + "/" + inner + "/uploads/" + b + "/"
-
-	out, err := e.balance(t, prefix, a, nil, "--dry-run", "--threshold", "1.01")
-	assert.Error(t, err, out)
-	assert.Contains(t, out, "This balance --execute would be REFUSED")
-	assert.Contains(t, out, root)
-
-	out, err = e.balance(t, prefix, a, nil, "--execute", "--yes", "--threshold", "1.01")
-	t.Log(out, err)
-	assert.True(t, e.stored3010(t, planted), "the nested upload's chunk is where it was:\n%s", out)
-	assert.Equal(t, before, e.keys(t, prefix), "nothing was written or deleted")
-	require.Error(t, err, out)
-	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+planted)
-	assert.Contains(t, err.Error(), root, "the refusal names the root whose manifest is stored there")
-	assert.Equal(t, 1, listsRun3010(t, err.Error(), true), "a list of the root, which holds B:\n%s", err)
+	e.refusedPlant3010(t, prefix, a, planted)
 }
 
 // TestBalance_RefusesAKeyInANestedRootThatHoldsNoManifestYet pins the #3010
@@ -185,9 +152,8 @@ func TestBalance_RefusesAKeyInANestedUploadsRoot(t *testing.T) {
 // root StoredUploads.Holding finds. Round 1 left it to the look before the
 // deletes, which kept the chunk; but --execute had by then written that
 // upload's files into this one's new chunks, and stored this upload's
-// manifest naming them. The look for what CargoShip writes in an upload
-// root nested in its own (nestedUploads, #2877) runs before it plans, and
-// refuses, naming the root, what it holds, and how to check it.
+// manifest naming them. It is refused, with nothing written
+// (refusedPlant3010).
 func TestBalance_RefusesAKeyInANestedRootThatHoldsNoManifestYet(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "balance-nested-unsaved-3010"
@@ -200,25 +166,7 @@ func TestBalance_RefusesAKeyInANestedRootThatHoldsNoManifestYet(t *testing.T) {
 			deleteKeys(t, e, k)
 		}
 	}
-	before := e.keys(t, prefix)
-	root := "s3://" + e.bucket + "/" + inner + "/uploads/" + b + "/"
-
-	out, err := e.balance(t, prefix, a, nil, "--dry-run", "--threshold", "1.01")
-	assert.Error(t, err, out)
-	assert.Contains(t, out, "This balance --execute would be REFUSED")
-	assert.Contains(t, out, root)
-
-	out, err = e.balance(t, prefix, a, nil, "--execute", "--yes", "--threshold", "1.01")
-	t.Log(out, err)
-	assert.Equal(t, before, e.keys(t, prefix), "nothing was written or deleted")
-	assert.NotContains(t, out, "Files moved")
-	require.Error(t, err, out)
-	msg := err.Error()
-	assert.Contains(t, msg, "refusing to balance upload "+a+", so nothing was read or written")
-	assert.Contains(t, msg, "s3://"+e.bucket+"/"+planted+": that is in, or beside, "+root+", an upload root inside "+
-		"this upload's own that holds shard-0/")
-	assert.Contains(t, msg, "aws s3 ls --recursive "+root)
-	assert.Equal(t, 1, listsRun3010(t, msg, false), "a list of the root, which holds no manifest:\n%s", msg)
+	e.refusedPlant3010(t, prefix, a, planted)
 }
 
 // TestBalance_RefusesWhatItCantList pins the #3010 review, round 2, 5: a
@@ -319,200 +267,6 @@ func TestBalance_ReadsAChunkAtItsKeyWhateverItsPriorKeyHolds(t *testing.T) {
 	out, err = runOut(t, NewVerifyCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, "--region", testRegion, "--deep")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Deep verification PASS")
-}
-
-// TestBalance_RefusesAChunkReadAtAnotherKeyThanItChecked pins the #3010
-// review, round 3, 3: the check before a balance plans asks only about the
-// key S3 lists a chunk at, the key the balance reads it at. When S3 then
-// answers for it at another key, as when the chunk is gone from its key by
-// the time the balance looks it up, or reads it, the balance checks that
-// key before it writes anything (pipeline.RebalanceConfig.ReadElsewhere):
-// at its key before #1637, in the root of the same upload's copy at the
-// bucket root, it refuses, as the check before the plan refuses a chunk
-// missing at its key, and writes nothing.
-func TestBalance_RefusesAChunkReadAtAnotherKeyThanItChecked(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		methods []string
-	}{
-		{"gone from its key when looked up", []string{http.MethodHead, http.MethodGet}},
-		{"gone from its key when read", []string{http.MethodGet}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			e := newUploadEmulator(t)
-			prefix, id := balanceUpload(t, e, prior1637, 2, 16*1024, 4, "STANDARD")
-			m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
-			require.NoError(t, err)
-			at := e.rebalancedAtKey(t, m)
-			copies := e.copyToRoot(t, id)
-			prior := strings.TrimPrefix(at, prior1637+"/")
-			require.Contains(t, copies, prior)
-			before := e.keys(t, prefix+"/uploads/"+id)
-			var missed atomic.Int32
-			proxyEndpoint(t, func(w http.ResponseWriter, r *http.Request) bool {
-				if !slices.Contains(tc.methods, r.Method) || r.URL.Query().Has("list-type") ||
-					r.URL.Path != "/"+e.bucket+"/"+at {
-					return false
-				}
-				missed.Add(1)
-				w.Header().Set("Content-Type", "application/xml")
-				w.WriteHeader(http.StatusNotFound)
-				if r.Method != http.MethodHead {
-					_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchKey</Code>` +
-						`<Message>The specified key does not exist.</Message></Error>`))
-				}
-				return true
-			})
-
-			out, err := e.balance(t, prefix, id, nil, "--execute")
-			t.Log(out, err)
-			assert.Positive(t, missed.Load(), "S3 answered the chunk missing at its key")
-			assert.Equal(t, before, e.keys(t, prefix+"/uploads/"+id), "nothing was written")
-			assert.ElementsMatch(t, copies, e.keys(t, "uploads/"+id), "the bucket root's copy is left alone")
-			assert.NotContains(t, out, "Files moved")
-			require.Error(t, err, out)
-			msg := err.Error()
-			assert.Contains(t, msg, "refusing to balance upload "+id+", so nothing was written")
-			assert.Contains(t, msg, "- s3://"+e.bucket+"/"+at+", which a balance may read at s3://"+e.bucket+"/"+prior+
-				": that is in s3://"+e.bucket+"/uploads/"+id+"/, the root of another upload, whose manifest is stored there")
-			assert.Contains(t, msg, "aws s3api head-object --bucket "+e.bucket+" --key "+at)
-		})
-	}
-}
-
-// TestBalance_RefusesAChunkReadInAnUploadRootStillStoring pins the #3010
-// review, round 3, 4: a balance reads a chunk that is gone from its key, a
-// chunk a balance made before #1637 under the prefix "uploads", at its key
-// before #1637, in the bucket root's uploads/<id>/. That root is no root
-// nested in the upload's own, so round 2's look for an upload root nested
-// there never looked at what it holds itself: an upload still storing its
-// first chunks there, with no manifest yet, was missed. It refuses, naming
-// the root and what it holds, and writes nothing.
-//
-// Round 4, 1: what it holds may be this upload's own leftovers, a chunk a
-// balance that failed before #1781 left there and a multipart upload one
-// left, which a balance can't tell from another upload's under the same ID.
-// The refusal says so, names each, says how to check it and how to remove
-// it, and once they are removed the balance runs.
-//
-// Round 6: it gives the command that checks each, by its exact key; and it
-// names the chunk the balance reads there as one to keep, so a listing of
-// the root can't be misread. It gave no command that removes anything;
-// since #3079, 1, it gives the one that aborts the multipart upload, by its
-// exact key and upload ID, once it has said how to tell it is a leftover,
-// and still none for the chunk, which is to be kept (its review, round 2).
-func TestBalance_RefusesAChunkReadInAnUploadRootStillStoring(t *testing.T) {
-	ctx := context.Background()
-	e := newUploadEmulator(t)
-	prefix, id := balanceUpload(t, e, prior1637, 2, 16*1024, 4, "STANDARD")
-	m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, id)
-	require.NoError(t, err)
-	prior := e.rebalanced1637(t, m)
-	own := prior1637 + "/" + prior
-	require.False(t, e.stored3010(t, own), "the chunk is gone from its key")
-	orphan := "uploads/" + id + "/shard-1/chunk-rebalance-7.tar.zst"
-	e.putBytes(t, orphan, []byte("cargoship-test 3010: a chunk a failed balance left"))
-	mpuKey := "uploads/" + id + "/shard-2/chunk-rebalance-8.tar.zst"
-	mpu, err := e.s3.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: aws.String(e.bucket),
-		Key: aws.String(mpuKey)})
-	require.NoError(t, err)
-	mpuID := aws.ToString(mpu.UploadId)
-	before := e.keys(t, prefix)
-
-	out, err := e.balance(t, prefix, id, nil, "--dry-run")
-	assert.Error(t, err, out)
-	assert.Contains(t, out, "This balance --execute would be REFUSED")
-
-	out, err = e.balance(t, prefix, id, nil, "--execute")
-	t.Log(out, err)
-	assert.Equal(t, before, e.keys(t, prefix), "nothing was written or deleted")
-	assert.NotContains(t, out, "Files moved")
-	require.Error(t, err, out)
-	msg := err.Error()
-	root := "s3://" + e.bucket + "/uploads/" + id + "/"
-	for _, want := range []string{
-		"refusing to balance upload " + id + ", so nothing was read or written",
-		"- s3://" + e.bucket + "/" + own + ", which a balance may read at s3://" + e.bucket + "/" + prior + ": that is in " +
-			root + ", an upload root outside this upload's own that holds what CargoShip writes in one, besides the " +
-			"chunks this manifest names",
-		"may be this upload's own leftovers, or another upload's under this upload's ID: CargoShip can't tell which",
-		"\n  - s3://" + e.bucket + "/" + orphan + ": aws s3api head-object --bucket " + e.bucket + " --key " + orphan + "\n",
-		"\n  - a multipart upload at s3://" + e.bucket + "/" + mpuKey + ", upload ID " + mpuID +
-			": aws s3api list-multipart-uploads --bucket " + e.bucket + " --prefix " + mpuKey + "\n",
-		"Keep these: this upload reads them",
-		"\n  - s3://" + e.bucket + "/" + prior + "\n",
-	} {
-		assert.Contains(t, msg, want)
-	}
-	// #3079, 1, and its review, round 2, 3: the chunk is to be kept, as one
-	// a balance vacated there may be, with no command that removes it; the
-	// multipart upload, once it has said how to tell it is a leftover, has
-	// the command that aborts it, by its exact key and upload ID.
-	assert.NotContains(t, msg, "aws s3 rm", "no command that removes a chunk")
-	assert.Contains(t, msg, "Keep each chunk named here where it is")
-	tell := strings.Index(msg, "To tell whether a multipart upload named here is a leftover")
-	require.GreaterOrEqual(t, tell, 0, msg)
-	abort := "\n  aws s3api abort-multipart-upload --bucket " + e.bucket + " --key " + mpuKey + " --upload-id " + mpuID + "\n"
-	assert.Greater(t, strings.Index(msg, abort), tell, "aborted, once it is told a leftover")
-	assert.Equal(t, 1, strings.Count(msg, "abort-multipart-upload"), "and nothing else: %s", msg)
-	assert.Less(t, strings.Index(msg, "Keep these"), strings.Index(msg, "\n  - s3://"+e.bucket+"/"+prior+"\n"),
-		"the chunk the balance reads there is one to keep")
-	assert.Equal(t, 1, listsRun3010(t, msg, false), "a list of the root, which holds no manifest:\n%s", msg)
-
-	// Once each is confirmed and removed by hand, the balance runs.
-	e.deleteKeys(t, orphan)
-	_, err = e.s3.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{Bucket: aws.String(e.bucket),
-		Key: aws.String(mpuKey), UploadId: aws.String(mpuID)})
-	require.NoError(t, err)
-	out, err = e.balance(t, prefix, id, nil, "--execute")
-	require.NoError(t, err, out)
-	requireMovedFiles(t, out)
-}
-
-// TestBalance_RefusesWhatTheRootItReadsInGainsAfterItsCheck pins the #3010
-// review, round 4, 2: S3 gives a chunk gone from its key at its key before
-// #1637, which the check before the plan asked about, and found nothing
-// else in the bucket root's uploads/<id>/. Something stored there after that
-// check, as an upload starting to store there, was unseen: the check at the
-// read reused what the check before the plan listed. It lists the root
-// afresh at the read, and refuses with nothing written.
-func TestBalance_RefusesWhatTheRootItReadsInGainsAfterItsCheck(t *testing.T) {
-	ctx := context.Background()
-	e := newUploadEmulator(t)
-	prefix, id := balanceUpload(t, e, prior1637, 2, 16*1024, 4, "STANDARD")
-	m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, id)
-	require.NoError(t, err)
-	prior := e.rebalanced1637(t, m)
-	own := prior1637 + "/" + prior
-	later := "uploads/" + id + "/shard-1/chunk-0.tar.zst"
-	before := e.keys(t, prefix+"/uploads/"+id)
-	var listed, stored atomic.Bool
-	proxyEndpoint(t, func(_ http.ResponseWriter, r *http.Request) bool {
-		// The balance's first HEAD of the chunk once the check before the
-		// plan has listed the root.
-		if q := r.URL.Query(); q.Has("list-type") && q.Get("prefix") == "uploads/"+id+"/" {
-			listed.Store(true)
-		}
-		if r.Method == http.MethodHead && r.URL.Path == "/"+e.bucket+"/"+prior && listed.Load() &&
-			stored.CompareAndSwap(false, true) {
-			_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
-				Key: aws.String(later), Body: strings.NewReader("cargoship-test 3010: stored after the check")})
-			assert.NoError(t, err)
-		}
-		return false
-	})
-
-	out, err := e.balance(t, prefix, id, nil, "--execute")
-	t.Log(out, err)
-	require.True(t, stored.Load(), "the balance looked the chunk up at its key before #1637")
-	assert.Equal(t, before, e.keys(t, prefix+"/uploads/"+id), "nothing was written")
-	assert.True(t, e.stored3010(t, prior), "the chunk is where it was")
-	assert.NotContains(t, out, "Files moved")
-	require.Error(t, err, out)
-	assert.Contains(t, err.Error(), "refusing to balance upload "+id+", so nothing was written")
-	assert.Contains(t, err.Error(), "- s3://"+e.bucket+"/"+own+", which a balance may read at s3://"+e.bucket+"/"+prior)
-	assert.Contains(t, err.Error(), "\n  - s3://"+e.bucket+"/"+later+": aws s3api head-object --bucket "+e.bucket+
-		" --key "+later+"\n")
 }
 
 // TestBalance_SaysHowToRemoveWhatItCouldntLookAt pins the #3010 review,

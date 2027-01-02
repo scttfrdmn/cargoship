@@ -11,7 +11,7 @@ import (
 
 // TestResolvePreviousManifest_ALaterBuildsViewStateCostsAFullVersion pins
 // #2848. A write-only writer's cache entry whose view state a later build
-// saved (manifest.UnmarshalViewState) was refused as one a newer cargoship
+// saved (manifest.FromViewJSON) was refused as one a newer cargoship
 // wrote (#1582), so after a downgrade every cycle failed, and nothing was
 // backed up until the entry was removed by hand, though this build reads its
 // manifest and the dataset it names. It costs a full version of that dataset

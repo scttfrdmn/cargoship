@@ -113,9 +113,12 @@ func TestManifestStorageGuard_ARefusalSaysACompactedVersionsManifestIsNewerThanI
 	bucketDefault := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/bucket-default"}
 	old := kmsManifestsSince.Add(-30 * 24 * time.Hour)
 	compacted := kmsManifestsSince.Add(2 * time.Hour)
-	const atRoot = "p/a.txt.tar.zst" // where a release up to v0.30.0 stored a direct upload's (#591)
+	// #3168: a pruned ancestor's, which the compaction names; the test put it
+	// at the prefix root, where a release up to v0.30.0 stored a direct
+	// upload's (#591), which no release since v0.58.0 reads.
+	pruned := UploadKey("p", "v1", "files/a.txt")
 	f := &storageFakeS3{objects: map[string]storedObject{
-		atRoot:                                   {bucketDefault, old},
+		pruned:                                   {bucketDefault, old},
 		chunkOf("v3"):                            {sealedK1, sealedNow},
 		UploadKey("p", "v2", ManifestFileNameGZ): {bucketDefault, compacted},
 		UploadKey("p", "v3", EncryptedManifestFileNameGZ): {sealedK1, sealedNow},
@@ -123,7 +126,7 @@ func TestManifestStorageGuard_ARefusalSaysACompactedVersionsManifestIsNewerThanI
 	v3 := &Manifest{UploadID: "v3", Prefix: "p", PreviousManifestID: "v2",
 		Encryption: &EncryptionMetadata{DataKMSKeyID: sealedK1.KMSKeyID}, Chunks: []ChunkEntry{{S3Key: chunkOf("v3")}}}
 	v2 := &Manifest{UploadID: "v2", Prefix: "p", Encryption: &EncryptionMetadata{DataKMSKeyID: sealedK1.KMSKeyID},
-		Chunks: []ChunkEntry{{S3Key: atRoot}}}
+		Chunks: []ChunkEntry{{S3Key: pruned}}}
 	srcs := map[string]ManifestSource{
 		"v3": {Bucket: "b", Key: UploadKey("p", "v3", EncryptedManifestFileNameGZ), Encrypted: true,
 			KeyID: sealedK1.KMSKeyID},
@@ -136,7 +139,7 @@ func TestManifestStorageGuard_ARefusalSaysACompactedVersionsManifestIsNewerThanI
 		{what: "verify", check: func(g *ManifestStorageGuard) error { return g.CheckHead(context.Background()) }},
 		{what: "restore", check: func(g *ManifestStorageGuard) error {
 			_, err := g.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String("b"),
-				Key: aws.String(atRoot)})
+				Key: aws.String(pruned)})
 			return err
 		}},
 	} {
@@ -144,7 +147,7 @@ func TestManifestStorageGuard_ARefusalSaysACompactedVersionsManifestIsNewerThanI
 		err := run.check(g)
 		require.ErrorIs(t, err, ErrManifestKeyNotTrusted, run.what)
 		msg := err.Error()
-		require.Contains(t, msg, "object "+atRoot, "%s: the test tests nothing otherwise", run.what)
+		require.Contains(t, msg, "object "+pruned, "%s: the test tests nothing otherwise", run.what)
 		for _, s := range []string{
 			"upload v2's manifest was stored on " + compacted.UTC().Format(time.DateOnly) + ", after its data (on " +
 				old.UTC().Format(time.DateOnly) + ")",
@@ -166,7 +169,7 @@ func TestManifestStorageGuard_ARefusalSaysACompactedVersionsManifestIsNewerThanI
 	g := NewManifestStorageGuard(f, "b", "p", "v3").Chain(NewReadChain("p", []*Manifest{v3, v2}, srcs))
 	require.NoError(t, g.CheckHead(context.Background()), "a manifest as old as its data excuses it")
 	f.objects[UploadKey("p", "v2", ManifestFileNameGZ)] = storedObject{bucketDefault, compacted}
-	delete(f.objects, atRoot)
+	delete(f.objects, pruned)
 	own := chunkOf("v2")
 	f.objects[own] = storedObject{bucketDefault, old}
 	v2.Chunks = []ChunkEntry{{S3Key: own}}
