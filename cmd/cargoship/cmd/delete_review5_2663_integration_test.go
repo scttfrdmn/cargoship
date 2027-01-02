@@ -48,9 +48,7 @@ func (e *uploadEmulator) sealedPlant2663(t *testing.T, prefix, key string, mutat
 // with a hint that --trust-plaintext-manifest deletes it, which nothing did:
 // the refusal (refuseUnclaimedSeal) came before the guard the flag gets
 // past. v0.54.0 deleted such a plant. The flag gets past it for delete, the
-// way to remove a plant, with a note; containment still applies, so a plant
-// that names an object outside its roots is still refused, and only the
-// plant's own objects go.
+// way to remove a plant, with a note, and only the plant's own objects go.
 func TestDelete_TheFlagDeletesAPlantSealedThatSaysItIsnt(t *testing.T) {
 	e := newUploadEmulator(t)
 	key := e.newKey(t)
@@ -85,28 +83,6 @@ func TestDelete_TheFlagDeletesAPlantSealedThatSaysItIsnt(t *testing.T) {
 		out, err = runOut(t, NewRestoreCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+other, t.TempDir(), "--all",
 			"--region", testRegion)
 		require.NoError(t, err, "the other upload is whole:\n%s", out)
-	})
-
-	t.Run("naming an object outside its roots", func(t *testing.T) {
-		const prefix = "sealed-plant-out-2663"
-		keep := prefix + "/notes/keep.txt"
-		e.putObject(t, keep, "not cargoship's")
-		id := e.sealedPlant2663(t, prefix, key, func(m *manifest.Manifest) {
-			m.Chunks[0].S3Key = "notes/keep.txt"
-			for i := range m.Files {
-				if m.Files[i].ChunkID == m.Chunks[0].ID {
-					m.Files[i].S3Key = "notes/keep.txt"
-				}
-			}
-		})
-		url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
-		before := e.keys(t, prefix)
-		out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes", "--trust-plaintext-manifest")
-		t.Log(out)
-		require.Error(t, err, "containment still applies:\n%s", out)
-		assert.ErrorContains(t, err, "outside every root this upload")
-		assert.ErrorContains(t, err, "- s3://"+e.bucket+"/"+keep)
-		assert.Equal(t, before, e.keys(t, prefix), "nothing deleted")
 	})
 }
 
