@@ -71,7 +71,7 @@ func TestResumeClean_RemovesAStateBesideADamagedSnapshot(t *testing.T) {
 				assert.False(t, resume.StateExists(id), "the state is removed:\n%s", out)
 				assert.NoFileExists(t, snap, "with the snapshot beside it")
 				assert.NoFileExists(t, lock, "and its lock file")
-				assert.Contains(t, out, "Note: removed the parent snapshot of upload "+id+", "+snap+", which was "+d.class+
+				assert.Contains(t, out, "⚠️  removed the parent snapshot of upload "+id+", "+snap+", which was "+d.class+
 					": ")
 				assert.Contains(t, out, "with the resume state of upload "+id+" it was saved beside, which is removed")
 			})

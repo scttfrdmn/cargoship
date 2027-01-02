@@ -191,7 +191,9 @@ this release gets past a final manifest it can't read yet
 ([#3226](https://github.com/scttfrdmn/cargoship/issues/3226),
 [#3227](https://github.com/scttfrdmn/cargoship/issues/3227)).
 A resume state and the parent snapshot beside it are
-one unit: a removal reads both, and keeps both when a read refuses either
+one unit: a removal reads both, and keeps both when a read refuses either,
+but for a snapshot that is this release's own older form, or damaged, which
+is removed with the state
 (see [What a write or a removal keeps](#what-a-write-or-a-removal-keeps-since-v0-58-0)).
 `resume clean`, an upload ID's included, keeps a later release's state with
 its parent snapshot, its lock file and its budget reservation, and fails.
@@ -320,9 +322,11 @@ beside it are one unit: a removal that keeps either keeps both. A snapshot
 that is this release's own older form, or damaged, doesn't keep the state:
 it is a cache record whose owner is going, so it is removed with the
 state, with a note. A `resume clean` that keeps a state, for any reason
-(a read refuses it, the snapshot beside it is kept, its budget
-reservation can't be marked or a run holds it, or its removal fails),
-leaves its lock file too.
+(a read refuses it, the read under its lock included, the read under its
+lock finds it is no longer one to clean, the snapshot beside it is kept,
+its budget reservation can't be marked or a run holds it, or its removal
+fails), leaves its lock file too: a lock file goes only with a state the
+clean removed.
 
 A cache record is replaced only by a sound replacement, written atomically
 (a temp file, synced, then renamed over it; nothing is removed first):
@@ -342,7 +346,9 @@ A cache record is replaced only by a sound replacement, written atomically
 
 Each replacement is said once, in the cycle it happens in: in a cycle's
 heartbeat (its source warning, which `fleet status` shows, a cycle that
-fails included), on stderr for a resume, an upload or a `resume clean`,
+fails included, and the agent's log at warn), the removal of a resume
+state a cycle makes included, on stderr for a resume, an upload or a
+`resume clean`,
 or in the agent's log for a ghostship agent's retire of a failed cycle's
 state. A cache record kept, a later release's or one
 the file system won't read, is in the heartbeat too, with its file and the

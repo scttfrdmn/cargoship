@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -26,6 +27,7 @@ import (
 	"github.com/scttfrdmn/cargoship/internal/keep"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/sourcefs"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
@@ -116,6 +118,14 @@ type syncRunParams struct {
 	// cycle re-uploads the whole source. nil disables the cache entirely.
 	manifestCache       *manifestcache.Store
 	manifestCacheMaxAge time.Duration // 0 = manifestcache.DefaultMaxAge
+	// stateNotes is where the cycle's removals of a local resume state, its
+	// own once its run completes and a pending version's once it is settled,
+	// say what they did beside the removal (resume.DeleteStateNoting), as a
+	// parent snapshot removed with the state. runOneSync makes it
+	// (startCycleNotes), and noteCacheReplaced puts it in the cycle's
+	// CacheReplaced, which its heartbeat carries and the agent logs at warn
+	// (#3170 review, round 6): it went to stderr, raw.
+	stateNotes *cycleNotes
 	// cacheKeyAsWritten is the source path an agent before v0.52.0 keyed the
 	// watch path's manifest cache entry by, when it isn't sourcePath: the
 	// path as written, for one given relative (#1939). "" otherwise. #3170:
@@ -266,7 +276,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		return nil, err
 	}
 	defer closeRoot()
-	defer noteCacheReplaced(&p, &rres) // #3170 review, round 4, rule C
+	defer startCycleNotes(&p, &rres)() // #3170 review, round 4, rule C, and round 6
 	// #2363: the key it stores the version under is the dataset's, for the
 	// check of the versions it builds on.
 	// #2363 review: and what the check notes, as a version accepted on
@@ -1236,11 +1246,18 @@ func cycleRoot(p syncRunParams) (*sourcefs.Root, func(), error) {
 // C). Each is said once, in the cycle's heartbeat, whether the cycle failed
 // or not: a failed cycle's heartbeat carries no ParentWarning, which held
 // it (round 4 review), so it is a field of its own. runOneSync defers it.
+//
+// Round 6: and what the cycle's removals of a local resume state said
+// beside the removal (p.stateNotes), as a parent snapshot removed with the
+// state.
 func noteCacheReplaced(p *syncRunParams, res **syncRunResult) {
-	if p.manifestCache == nil {
-		return
+	var notes []string
+	if p.manifestCache != nil {
+		notes = p.manifestCache.TakeReplaced(cacheKeyFor(*p))
 	}
-	notes := p.manifestCache.TakeReplaced(cacheKeyFor(*p))
+	if s := p.stateNotes.take(); s != "" {
+		notes = append(notes, s)
+	}
 	if len(notes) == 0 {
 		return
 	}
@@ -1248,6 +1265,57 @@ func noteCacheReplaced(p *syncRunParams, res **syncRunResult) {
 		*res = &syncRunResult{}
 	}
 	(*res).CacheReplaced = joinWarnings((*res).CacheReplaced, strings.Join(notes, "; "))
+}
+
+// startCycleNotes makes p's stateNotes, the sink of the cycle's removals of
+// a local resume state (#3170 review, round 6), and returns
+// noteCacheReplaced of p and res, for runOneSync to defer, so what the
+// cycle said is in its result whether it failed or not.
+func startCycleNotes(p *syncRunParams, res **syncRunResult) func() {
+	p.stateNotes = &cycleNotes{}
+	return func() { noteCacheReplaced(p, res) }
+}
+
+// cycleNotes is an io.Writer of a cycle's warning lines, which take gives
+// as a heartbeat carries them (noteLines). It is safe for concurrent use.
+// A nil one is of params no runOneSync made, a test's: sink is stderr for
+// it, and it keeps nothing.
+type cycleNotes struct {
+	mu    sync.Mutex
+	lines strings.Builder
+}
+
+// Write adds p, warning lines, to n.
+func (n *cycleNotes) Write(p []byte) (int, error) {
+	if n == nil {
+		return len(p), nil
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.lines.Write(p)
+}
+
+// sink is n, the io.Writer a removal of a local resume state says its
+// warning and its note on (resume.DeleteStateNoting,
+// pipeline.PipelineConfig.StateNotes), or stderr for a nil n.
+func (n *cycleNotes) sink() io.Writer {
+	if n == nil {
+		return termsafe.Stderr()
+	}
+	return n
+}
+
+// take returns the lines written to n since the last take, as noteLines
+// joins them, and forgets them.
+func (n *cycleNotes) take() string {
+	if n == nil {
+		return ""
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	lines := n.lines.String()
+	n.lines.Reset()
+	return noteLines(strings.TrimSpace(lines))
 }
 
 // clearRewrites clears the record of the versions k's writer found
@@ -5535,5 +5603,6 @@ func ghostshipPipelineParams(p syncRunParams, includeFiles []string, syncType, p
 		trackDeletes:     p.trackDeletes,
 		allowEmptySource: p.allowEmptySource, // #1959 review round 2
 		maxDeletePercent: p.maxDeletePercent, // #1959 review round 2
+		stateNotes:       p.stateNotes,       // #3170 review, round 6
 	}
 }

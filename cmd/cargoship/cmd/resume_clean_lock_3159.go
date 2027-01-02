@@ -23,6 +23,15 @@ import (
 // lock file, and so does one it can't take, which can't tell whether a run
 // holds it.
 // No run of an upload starts while the clean holds its lock.
+//
+// #3170 review, round 6: the lock file goes only with a state the clean
+// removed (removed, once the removal returned), and every other lock it
+// took is unlocked with its file kept (unlockAll, and fresh for a state it
+// skips). Rounds 4 and 5 released by default and kept by case (a later
+// release's state, one DeleteState kept, a failed mark, a held
+// reservation), so a case not listed, a state the read under the lock
+// found below the floor, incomplete, damaged or unreadable, or one that no
+// longer qualified, lost its lock file.
 type cleanLocks struct {
 	lock    cleanLocker
 	held    map[string]*resume.UploadLock
@@ -67,60 +76,53 @@ func (c *cleanLocks) take(warn io.Writer, id string) bool {
 // warn, as the listing skips one it can't read. #3166 review round 3: but
 // one the format floor refuses it keeps, and refusals names, as the
 // listing's refusal of one names it, so the clean fails: it said so on warn
-// alone, and the clean could exit 0. Round 4: and of one a later release
-// saved it keeps the lock file too (UploadLock.Unlock); releasing the lock
-// removed it.
+// alone, and the clean could exit 0. #3170 review, round 6: each it skips
+// it unlocks, with its lock file kept (unlock), whatever the read found.
 func (c *cleanLocks) fresh(warn io.Writer, id string, qualifies func(*resume.UploadState) bool) *resume.UploadState {
 	if !c.take(warn, id) {
 		return nil
 	}
 	s, err := resume.LoadState(id)
-	release := (*resume.UploadLock).Release
 	switch {
 	case err == nil && qualifies(s):
 		return s
 	case floor.Refused(err):
 		c.refused = append(c.refused, resume.FloorRefusal(id, err))
-		if errors.Is(err, floor.ErrNewer) {
-			release = (*resume.UploadLock).Unlock
-		}
 	case err != nil && !errors.Is(err, resume.ErrStateNotFound):
 		_, _ = fmt.Fprintf(warn, "⚠️  Kept the resume state of upload %s: it can't be read again under the lock of its "+
 			"runs: %s\n", termsafe.Line(id), termsafe.Line(err.Error()))
 	}
-	if l, ok := c.held[id]; ok {
-		_ = release(l)
-		delete(c.held, id)
-	}
+	c.unlock(id)
 	return nil
 }
 
-// kept unlocks the lock of upload id's runs that c holds, and keeps its
-// lock file, for a state the clean left (#3170 review, round 4, rule E): one
-// DeleteState kept as it is, or couldn't remove. Releasing it removed the
-// lock file of a state left in place, as cleanUploadState doesn't.
-func (c *cleanLocks) kept(id string) {
+// unlock unlocks the lock of upload id's runs that c holds, and keeps its
+// lock file.
+func (c *cleanLocks) unlock(id string) {
 	if l, ok := c.held[id]; ok {
 		_ = l.Unlock()
 		delete(c.held, id)
 	}
 }
 
-// keptAll unlocks each lock c holds, and keeps its lock file (kept), for a
-// clean that left every state it chose (#3170 review, round 4, rule E): one
-// whose reservations it couldn't mark.
-func (c *cleanLocks) keptAll() {
-	for id := range c.held {
-		c.kept(id)
+// removed releases the lock of upload id's runs that c holds, which removes
+// its lock file, for a state the clean removed: it is called only once the
+// state's removal returned (#3170 review, round 6). It is the one place a
+// clean of states lets a lock file go.
+func (c *cleanLocks) removed(id string) {
+	if l, ok := c.held[id]; ok {
+		_ = l.Release()
+		delete(c.held, id)
 	}
 }
 
-// release releases each lock c holds, which removes its lock file.
-func (c *cleanLocks) release() {
-	for _, l := range c.held {
-		_ = l.Release()
+// unlockAll unlocks each lock c still holds, and keeps its lock file: the
+// lock of each state the clean didn't remove, whatever kept it. A clean
+// defers it.
+func (c *cleanLocks) unlockAll() {
+	for id := range c.held {
+		c.unlock(id)
 	}
-	c.held = nil
 }
 
 // refusals is the refusal of the states the format floor refused on the

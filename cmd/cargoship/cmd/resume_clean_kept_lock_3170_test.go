@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -132,4 +134,77 @@ func TestResumeClean_KeepsTheLockFileOfAStateItCantRemove(t *testing.T) {
 	l, err := resume.LockUpload(id)
 	require.NoError(t, err, "and the clean released the lock of its runs")
 	require.NoError(t, l.Unlock())
+}
+
+// TestResumeClean_KeepsTheLockFileOfAStateTheReadUnderTheLockKeeps pins
+// #3170 review, round 6: each form of `resume clean` but the ID's reads a
+// state again under the lock of its runs (cleanLocks.fresh), and released
+// the lock, which removed the lock file, for every outcome it skipped but a
+// later release's state: one the read found below the floor, damaged, or
+// no longer chosen. The state was kept, and its lock file gone. A lock file
+// goes now only with a state the clean removed.
+func TestResumeClean_KeepsTheLockFileOfAStateTheReadUnderTheLockKeeps(t *testing.T) {
+	rewrite := func(edit func(m map[string]json.RawMessage) []byte) func(t *testing.T, path string) {
+		return func(t *testing.T, path string) {
+			data, err := os.ReadFile(path) // #nosec G304 -- the test's own state
+			require.NoError(t, err)
+			var m map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(data, &m))
+			require.NoError(t, os.WriteFile(path, edit(m), 0o600))
+		}
+	}
+	for _, d := range []struct {
+		name string
+		do   func(t *testing.T, path string)
+	}{
+		{"below the floor (no format_floor)", rewrite(func(m map[string]json.RawMessage) []byte {
+			delete(m, "format_floor")
+			data, _ := json.Marshal(m)
+			return data
+		})},
+		{"damaged ({)", func(t *testing.T, path string) { require.NoError(t, os.WriteFile(path, []byte("{"), 0o600)) }},
+		{"no longer chosen (resumed since)", rewrite(func(m map[string]json.RawMessage) []byte {
+			m["completed"] = json.RawMessage("false")
+			m["start_time"], _ = json.Marshal(time.Now())
+			data, _ := json.Marshal(m)
+			return data
+		})},
+	} {
+		for i, form := range []struct {
+			name  string
+			clean func(lock cleanLocker) (string, error)
+		}{
+			{"resume clean --completed", func(lock cleanLocker) (string, error) {
+				var warn bytes.Buffer
+				_, err := cleanCompletedStates(&warn, lock)
+				return warn.String(), err
+			}},
+			{"resume clean", func(lock cleanLocker) (string, error) {
+				var warn bytes.Buffer
+				_, err := cleanOldStates(context.Background(), &warn, os.Hostname, lock, 24*time.Hour)
+				return warn.String(), err
+			}},
+		} {
+			t.Run(form.name+", "+d.name, func(t *testing.T) {
+				cleanStore(t)
+				id := fmt.Sprintf("20261231-3170f0e5000%d%02d", i, len(d.name))
+				saveState3159(t, id, true, time.Now().Add(-48*time.Hour))
+				dir, err := resume.GetStateDir()
+				require.NoError(t, err)
+				state := filepath.Join(dir, id+resume.StateFileExtension)
+				t.Cleanup(func() { _ = os.Remove(state) })
+				lock := crashedRunsLock(t, id)
+
+				out, err := form.clean(beforeTake3159(func(string) { d.do(t, state) }))
+				if err != nil {
+					out += err.Error()
+				}
+				assert.FileExists(t, state, "the state is kept:\n%s", out)
+				assert.FileExists(t, lock, "and its lock file:\n%s", out)
+				l, err := resume.LockUpload(id)
+				require.NoError(t, err, "the clean released the lock of its runs")
+				require.NoError(t, l.Unlock())
+			})
+		}
+	}
 }

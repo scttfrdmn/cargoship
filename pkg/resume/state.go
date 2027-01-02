@@ -847,7 +847,10 @@ func DeleteState(uploadID string) error {
 }
 
 // DeleteStateNoting is DeleteState, saying its warning and its note on
-// warn, as `resume clean --completed` and RemoveStates do on theirs.
+// warn, as `resume clean --completed` and RemoveStates do on theirs, and a
+// cycle in its notes. #3170 review, round 6: each is a line in the CLI's
+// warning form (#1936), "⚠️  " and the text, as the note of a snapshot
+// replaced by a fresh one is; a cycle's heartbeat carries the text.
 func DeleteStateNoting(uploadID string, warn io.Writer) error {
 	state, snap, err := stateRecords(uploadID)
 	if err != nil {
@@ -866,9 +869,10 @@ func DeleteStateNoting(uploadID string, warn io.Writer) error {
 	replaced, err := snap.RemoveSound(nil)
 	switch {
 	case err != nil:
-		_, _ = fmt.Fprintf(warn, "Warning: the state of upload %s was deleted, but not its parent snapshot: %v\n", uploadID, err)
+		_, _ = fmt.Fprintf(warn, "⚠️  Warning: the state of upload %s was deleted, but not its parent snapshot: %v\n",
+			uploadID, err)
 	case replaced != "":
-		_, _ = fmt.Fprintf(warn, "Note: %s, with the resume state of upload %s it was saved beside, which is removed\n",
+		_, _ = fmt.Fprintf(warn, "⚠️  %s, with the resume state of upload %s it was saved beside, which is removed\n",
 			termsafe.Line(replaced), uploadID)
 	}
 	return nil
@@ -894,7 +898,7 @@ func RemoveStateAsAsked(uploadID string) error {
 		return fmt.Errorf("failed to delete state file: %w", err)
 	}
 	if err := snap.RemoveAsAsked(nil); err != nil {
-		_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: the state of upload %s was deleted, but not its parent snapshot: %v\n", uploadID, err)
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Warning: the state of upload %s was deleted, but not its parent snapshot: %v\n", uploadID, err)
 	}
 	return nil
 }

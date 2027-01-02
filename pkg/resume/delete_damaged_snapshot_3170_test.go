@@ -60,7 +60,7 @@ func TestDeleteState_RemovesADamagedSnapshotWithItsState(t *testing.T) {
 				assert.NoFileExists(t, statePath)
 				assert.NoFileExists(t, snapPath, "the snapshot's state, its owner, is removed")
 				if name == "RemoveStates" {
-					assert.Contains(t, said, "Note: removed the parent snapshot of upload "+id+", "+snapPath+", which was "+
+					assert.Contains(t, said, "⚠️  removed the parent snapshot of upload "+id+", "+snapPath+", which was "+
 						class+": ")
 					assert.Contains(t, said, "with the resume state of upload "+id+" it was saved beside, which is removed")
 				}

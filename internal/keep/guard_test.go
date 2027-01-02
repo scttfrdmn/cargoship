@@ -76,10 +76,24 @@ var soundMethods = []string{"ReplaceSound", "RemoveSound"}
 var mutatorPrefixes = []string{"Save", "Delete", "Remove", "Replace", "Record", "Update", "Mark", "Cleanup", "Clean",
 	"Refresh", "save", "delete", "remove", "replace"}
 
-// keepMutators are the keep package's own: a keep.Record's writes and
-// removals, and the check of records that are one unit.
+// keepMutators are the keep package's own whose error no caller may
+// discard: a keep.Record's writes and removals, and the checks of records
+// that are one unit. Whether each is a function or a method the guard reads
+// from internal/keep's declarations (ownerMutators), not from this list:
+// #3170 review, round 6: the list's split took every name but Check for a
+// method, so a discarded keep.CheckSound, a function, went unseen.
 var keepMutators = map[string]bool{"Replace": true, "ReplaceSound": true, "Remove": true, "RemoveSound": true,
 	"RemoveAsAsked": true, "Check": true, "CheckSound": true}
+
+// keepNotMutators are internal/keep's exported functions and methods that
+// return an error but write and remove nothing, each with what it does.
+// Every exported one that returns an error is named here or in
+// keepMutators, so a new one is classed before the guard passes.
+var keepNotMutators = map[string]string{
+	"AsOlder":   "tags an error as a read of this release's own older form of a record",
+	"AsDamaged": "tags an error as a read of a damaged record",
+	"Kept":      "builds the error of a write or a removal a record kept",
+}
 
 // notRecords are the calls, by the calling function and the receiver as
 // written, of a method another type shares a mutator's name with, each with
@@ -331,7 +345,9 @@ func TestLocalStateWritesGoThroughKeep(t *testing.T) {
 			}
 		}
 	}
-	discarded, matched := discards(files, ownerMutators(files))
+	ms, problems := ownerMutators(files)
+	discarded, matched := discards(files, ms)
+	bypasses = append(bypasses, problems...)
 	bypasses = append(bypasses, discarded...)
 	bypasses = append(bypasses, recordNames(t, files)...)
 	assert.Empty(t, bypasses, "a write over or a removal of a local state, a parent snapshot, a restore job or a "+
@@ -437,15 +453,19 @@ type mutatorSet struct {
 
 // ownerMutators finds, in files, each function and method of an owner that
 // returns an error and whose name has a mutatorPrefixes prefix, and adds the
-// keep package's (keepMutators).
-func ownerMutators(files []parsed) mutatorSet {
-	m := mutatorSet{funcs: map[string]map[string]bool{"internal/keep": {"Check": true}}, methods: map[string]bool{}}
-	for name := range keepMutators {
-		if name != "Check" {
-			m.methods[name] = true
-		}
-	}
+// keep package's (keepMutators), each a function or a method as
+// internal/keep declares it. problems names each keepMutators and
+// keepNotMutators name internal/keep doesn't declare, and each exported
+// function or method of internal/keep that returns an error and neither
+// names.
+func ownerMutators(files []parsed) (m mutatorSet, problems []string) {
+	m = mutatorSet{funcs: map[string]map[string]bool{"internal/keep": {}}, methods: map[string]bool{}}
+	keepDecls := map[string]bool{}
 	for _, pf := range files {
+		if pf.dir == "internal/keep" {
+			problems = append(problems, keepDeclMutators(pf, m, keepDecls)...)
+			continue
+		}
 		if !slices.Contains(owners, pf.dir) {
 			continue
 		}
@@ -466,7 +486,47 @@ func ownerMutators(files []parsed) mutatorSet {
 			m.funcs[pf.dir][d.Name.Name] = true
 		}
 	}
-	return m
+	for name := range keepMutators {
+		if !keepDecls[name] {
+			problems = append(problems, fmt.Sprintf("the guard's keepMutators names %s, which internal/keep doesn't "+
+				"declare as a function or method that returns an error", name))
+		}
+	}
+	for name := range keepNotMutators {
+		if !keepDecls[name] {
+			problems = append(problems, fmt.Sprintf("the guard's keepNotMutators names %s, which internal/keep "+
+				"doesn't declare as a function or method that returns an error", name))
+		}
+	}
+	return m, problems
+}
+
+// keepDeclMutators adds to m each keepMutators name pf, a file of
+// internal/keep, declares: as a method when it has a receiver, else as a
+// function. It records in decls each exported function or method pf
+// declares that returns an error, and returns a problem for each such one
+// that neither keepMutators nor keepNotMutators names.
+func keepDeclMutators(pf parsed, m mutatorSet, decls map[string]bool) []string {
+	var problems []string
+	for _, decl := range pf.file.Decls {
+		d, ok := decl.(*ast.FuncDecl)
+		if !ok || !d.Name.IsExported() || !returnsError(d) {
+			continue
+		}
+		name := d.Name.Name
+		decls[name] = true
+		_, not := keepNotMutators[name]
+		switch {
+		case keepMutators[name] && d.Recv != nil:
+			m.methods[name] = true
+		case keepMutators[name]:
+			m.funcs["internal/keep"][name] = true
+		case !not:
+			problems = append(problems, fmt.Sprintf("%s: internal/keep declares %s, which returns an error, and "+
+				"the guard's keepMutators and keepNotMutators name neither", pf.fset.Position(d.Pos()), name))
+		}
+	}
+	return problems
 }
 
 // returnsError reports whether d's last result is an error.
@@ -694,6 +754,37 @@ func f(store *restore.Store, rec keep.Record) error {
 	assert.Equal(t, []string{"as a statement of its own", "checked only for nil, by an if with no else",
 		"checked only for nil, by an if with no else", "deferred, unchecked", "in a goroutine, unchecked", "to _",
 		"to _"}, forms, "each discard, and none of the handled calls:\n%s", strings.Join(found, "\n"))
+}
+
+// TestGuard_FindsADiscardedErrorOfTheKeepPackage pins #3170 review, round
+// 6, on the guard's own set of mutators (ownerMutators): it took every
+// keepMutators name but Check for a method, so a discarded keep.CheckSound,
+// a function of the package, in either form, passed the guard. Each
+// function and method of internal/keep is classed as it is declared now.
+func TestGuard_FindsADiscardedErrorOfTheKeepPackage(t *testing.T) {
+	const src = `package p
+import "github.com/scttfrdmn/cargoship/internal/keep"
+func f(state, snap keep.Record) {
+	_ = keep.CheckSound("removed", state, snap)
+	keep.CheckSound("removed", state, snap)
+	_ = keep.Check("removed", state, snap)
+	_, _ = snap.RemoveSound(nil)
+	_ = keep.AsDamaged(nil)
+}`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", src, 0)
+	require.NoError(t, err)
+	ms, problems := ownerMutators(moduleFiles(t))
+	require.Empty(t, problems)
+	found, _ := discards([]parsed{{dir: "cmd/p", path: "p.go", file: f, fset: fset}}, ms)
+	var lines []string
+	for _, l := range found {
+		_, at, _ := strings.Cut(l, "p.go:")
+		lines = append(lines, at[:strings.Index(at, ":")])
+	}
+	slices.Sort(lines)
+	assert.Equal(t, []string{"4", "5", "6", "7"}, lines, "the discards of keep.CheckSound, in both forms, keep.Check "+
+		"and RemoveSound, and not of AsDamaged, which writes nothing:\n%s", strings.Join(found, "\n"))
 }
 
 // TestGuard_FindsAWriteOutsideAKeepRecord pins the guard's own rules on a
@@ -927,4 +1018,53 @@ func TestGuard_ParsesTheOwners(t *testing.T) {
 		require.NoError(t, err, o)
 		assert.True(t, seen[o], "the guard parses %s", o)
 	}
+}
+
+// cycleFiles reports whether pf is of a cycle's code: the pipeline, which a
+// cycle runs, and the commands' files of the sync and ghostship cycles.
+func cycleFiles(pf parsed) bool {
+	if pf.dir == "pkg/pipeline" {
+		return true
+	}
+	base := filepath.Base(pf.path)
+	return pf.dir == "cmd/cargoship/cmd" && (strings.HasPrefix(base, "sync") || strings.HasPrefix(base, "ghostship"))
+}
+
+// TestCycleCode_SaysWhatAStateRemovalDidInTheCycle pins #3170 review, round
+// 6: a cycle's removal of a local resume state, its own once its run
+// completes (the pipeline's) and a pending version's once it is settled,
+// said what it did beside the removal, as a parent snapshot it removed
+// with the state, on stderr (resume.DeleteState), which is neither the
+// cycle's heartbeat nor the agent's log. Each goes through
+// resume.DeleteStateNoting with the cycle's notes now, and the cycle's code
+// calls no resume.DeleteState.
+func TestCycleCode_SaysWhatAStateRemovalDidInTheCycle(t *testing.T) {
+	var plain []string
+	noting := 0
+	for _, pf := range moduleFiles(t) {
+		if !cycleFiles(pf) {
+			continue
+		}
+		imp := imports(pf.file)
+		ast.Inspect(pf.file, func(n ast.Node) bool {
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			if x, ok := sel.X.(*ast.Ident); !ok || imp[x.Name] != "pkg/resume" {
+				return true
+			}
+			switch sel.Sel.Name {
+			case "DeleteState":
+				plain = append(plain, fmt.Sprintf("%s: resume.DeleteState, which says its notes on stderr",
+					pf.fset.Position(sel.Pos())))
+			case "DeleteStateNoting":
+				noting++
+			}
+			return true
+		})
+	}
+	assert.Empty(t, plain, "a cycle's removal of a local resume state says its notes in the cycle "+
+		"(resume.DeleteStateNoting with the cycle's notes):\n%s", strings.Join(plain, "\n"))
+	assert.GreaterOrEqual(t, noting, 3, "the pipeline's removal, a pending version's and a retire's")
 }
