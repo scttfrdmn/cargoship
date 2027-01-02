@@ -38,7 +38,7 @@ func TestBaselineStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if got.Version != 4 || string(got.Config) != string(raw) || !got.Bound() {
+	if got.Version != 4 || string(got.Config) != string(raw) || got.Signature.Format != ConfigSigFormatBound {
 		t.Errorf("loaded %+v", got)
 	}
 	if runtime.GOOS != "windows" {
@@ -68,7 +68,7 @@ func TestBaselineStore(t *testing.T) {
 	if !errors.Is(err, ErrBaselineUnverified) || errors.Is(err, ErrNoBaseline) {
 		t.Errorf("rotated key: err = %v, want ErrBaselineUnverified", err)
 	}
-	if got == nil || got.Version != 4 || string(got.Config) != string(raw) || !got.Bound() {
+	if got == nil || got.Version != 4 || string(got.Config) != string(raw) || got.Signature.Format != ConfigSigFormatBound {
 		t.Errorf("rotated key: loaded %+v, want the saved baseline", got)
 	}
 

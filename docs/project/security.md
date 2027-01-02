@@ -1852,8 +1852,9 @@ unattended agents:
   last-good config; widening what a writer reads or deletes requires an explicit signed
   `allow_scope_expansion`. The signature binds the writer id and control prefix, so one
   writer's config doesn't verify for another. The last-good config is saved locally, so a
-  restart or a `--once` run still refuses a widening, a lower `version` (a replayed older
-  config), or an unbound old-format signature once a bound one was adopted.
+  restart or a `--once` run still refuses a widening or a lower `version` (a replayed older
+  config). A format-1 signature, which binds nothing but the bytes, is refused outright
+  (#3171).
 - **A signature proves who wrote a config, not that it's current.** Signed configs carry
   no time, so anyone who can write a writer's control prefix can withhold a newer config,
   or hold the agent on an older signed version it hasn't passed yet. The agent reports no

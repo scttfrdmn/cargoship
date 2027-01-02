@@ -566,10 +566,8 @@ the data or manifest it names is genuine, as that row says.
   [Configuration and the command line](/start/upgrading#v0-55-0-configuration-and-the-command-line)).
 - `ghostship scuttle` without `iam:GetUser` on the writer's IAM user, with
   nothing deleted, and, without `--purge-data`, of a writer ID whose IAM user
-  is another writer's under another case. That refusal revokes nothing of the
-  other writer's; it deletes only a policy of this writer's own name that no
-  principal holds, and names it. v0.54.0 deleted that other writer's access
-  keys and user
+  is another writer's under another case. That refusal deletes nothing.
+  v0.54.0 deleted that other writer's access keys and user
   ([#2711](https://github.com/scttfrdmn/cargoship/issues/2711);
   [Fleet](/start/upgrading#v0-55-0-fleet)).
 - A restore, under the default policy or `--skip-existing`, of a file whose

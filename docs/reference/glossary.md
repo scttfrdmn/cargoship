@@ -30,7 +30,7 @@ for upload or dataset.
 [signed config](#signed-config) it adopted, with its signature, under
 `~/.cargoship/fleet-baseline/` (`--config-baseline-dir`). Every pulled config is
 checked against it: no lower `version`, no different config under the same
-`version`, no return to the old signature format, and no
+`version`, and no
 [scope expansion](#scope-expansion) unless the new config allows it. It also
 keeps the writer's [pins](#pin). `ghostship validate-config --baseline` runs the
 same checks before you deploy. See

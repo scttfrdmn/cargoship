@@ -199,38 +199,6 @@ func TestEstimate_OfflinePricing(t *testing.T) {
 		got.Estimate.TotalMonthlyCost, 1e-9)
 }
 
-// TestEstimate_RealTimePricingIsDeprecated: --real-time-pricing is still
-// accepted, says it is deprecated (on stderr), and prices live, as it did.
-// --real-time-pricing=false, which priced from the table, still does.
-func TestEstimate_RealTimePricingIsDeprecated(t *testing.T) {
-	flag := NewEstimateCmd().Flags().Lookup("real-time-pricing")
-	require.NotNil(t, flag)
-	assert.NotEmpty(t, flag.Deprecated, "--real-time-pricing must be marked deprecated")
-
-	client := standardAt("0.1000000000")
-	withEstimatePricing(t, client, nil)
-	got, stderr, err := runEstimateJSON(t, "--real-time-pricing")
-	require.NoError(t, err)
-	assert.Contains(t, stderr, "Flag --real-time-pricing has been deprecated")
-	assert.Contains(t, stderr, "--offline-pricing")
-	assert.InEpsilon(t, got.Estimate.TotalSizeGB*0.1, got.Estimate.TotalMonthlyCost, 1e-9)
-
-	calls := client.callCount()
-	got, _, err = runEstimateJSON(t, "--real-time-pricing=false")
-	require.NoError(t, err)
-	assert.Equal(t, calls, client.callCount(), "--real-time-pricing=false must not call the Price List API")
-	assert.InEpsilon(t, got.Estimate.TotalSizeGB*pricingfallback.StoragePrice(config.StorageClassStandard),
-		got.Estimate.TotalMonthlyCost, 1e-9)
-}
-
-// TestEstimate_OfflineAndRealTimeIsUsage: the two flags contradict each other.
-func TestEstimate_OfflineAndRealTimeIsUsage(t *testing.T) {
-	withEstimatePricing(t, standardAt("0.1000000000"), nil)
-	_, _, err := runEstimateJSON(t, "--offline-pricing", "--real-time-pricing")
-	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrUsage)
-}
-
 // TestEstimate_NoPricingClient: when no Price List client can be made (the
 // AWS config doesn't load), estimate says so on stderr and prices from the
 // table; stdout stays one JSON object.

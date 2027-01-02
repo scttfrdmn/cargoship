@@ -18,8 +18,9 @@ func TestControlPrefix(t *testing.T) {
 	}
 }
 
-// signedConfigObjects returns a fakeReadAPI serving a signed config under
-// controlPrefix, plus the public key that verifies it.
+// signedConfigObjects returns a fakeReadAPI serving a config under
+// controlPrefix in bucket "bucket", signed for writer w1 there, plus the
+// public key that verifies it.
 func signedConfigObjects(t *testing.T, controlPrefix string, configBytes []byte) (*fakeReadAPI, []byte) {
 	t.Helper()
 	privPEM, pubPEM, err := GenerateConfigKeypair()
@@ -27,7 +28,7 @@ func signedConfigObjects(t *testing.T, controlPrefix string, configBytes []byte)
 		t.Fatal(err)
 	}
 	priv, _ := LoadConfigPrivateKey(privPEM)
-	sig := SignConfigBytes(priv, configBytes)
+	sig := SignBoundConfig(priv, configBytes, "w1", ControlLocation("bucket", controlPrefix))
 	sigBytes, _ := sig.Marshal()
 	api := &fakeReadAPI{objects: map[string][]byte{
 		ConfigKey(controlPrefix):    configBytes,
@@ -48,9 +49,6 @@ func TestPullSignedConfig_HappyPath(t *testing.T) {
 	}
 	if string(got.Raw) != string(want) {
 		t.Errorf("config bytes = %q, want %q", got.Raw, want)
-	}
-	if got.Bound {
-		t.Error("a format-1 signature is not bound")
 	}
 }
 
@@ -76,8 +74,8 @@ func TestPullSignedConfig_Bound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PullSignedConfig: %v", err)
 	}
-	if !got.Bound || string(got.Raw) != string(raw) {
-		t.Errorf("got bound=%v raw=%q", got.Bound, got.Raw)
+	if string(got.Raw) != string(raw) {
+		t.Errorf("got raw=%q", got.Raw)
 	}
 
 	for _, tc := range []struct {

@@ -347,8 +347,7 @@ uploads name isn't.
 Use --dry-run to preview what would be deleted without actually deleting.
 Use --yes to skip the confirmation prompt (for automation). It overrides none
 of the checks: --allow-dependents and --allow-unreadable each override one,
-and make whatever depends on the upload unrestorable. --force is a deprecated
-alias for --yes.
+and make whatever depends on the upload unrestorable.
 
 Examples:
   # Delete an upload (with confirmation)

@@ -32,7 +32,6 @@ var (
 	estimateStorageClass     string
 	showRecommendations      bool
 	estimateRegion           string
-	useRealTimePricing       bool // deprecated: live pricing is the default (#1391)
 	offlinePricing           bool
 	showParallelOptimization bool
 	estimateMaxPrefixes      int
@@ -78,7 +77,7 @@ for a run without AWS credentials or network. A price the API doesn't give
 monitoring fee) is priced from the table either way. Each price from the table
 is named on stderr, once per storage class and component (storage, requests,
 ...), with the reason and the date the table was last checked; --format json gives each price's source in
-price_sources. --real-time-pricing is deprecated: it is the default.
+price_sources.
 
 Costs are net of the config file's contract pricing (cost_control.pricing:
 discounts and price_overrides), as the budget gate prices them, with the list
@@ -109,8 +108,6 @@ Examples:
 	cmd.Flags().BoolVar(&showRecommendations, "show-recommendations", true, "Show cost optimization recommendations")
 	cmd.Flags().StringVar(&estimateRegion, "region", "", "AWS region for cost calculation (default: AWS_REGION / profile, else the config file's aws.region, else us-east-1)")
 	cmd.Flags().BoolVar(&offlinePricing, "offline-pricing", false, "Price from the built-in table, without calling the AWS Price List API (no credentials needed)")
-	cmd.Flags().BoolVar(&useRealTimePricing, "real-time-pricing", true, "Use live AWS pricing (the default)")
-	_ = cmd.Flags().MarkDeprecated("real-time-pricing", "live pricing is the default; pass --offline-pricing to price from the built-in table")
 	cmd.Flags().BoolVar(&showParallelOptimization, "show-parallel", true, "Show parallel upload optimization recommendations")
 	cmd.Flags().IntVar(&estimateMaxPrefixes, "max-prefixes", 0, "Cap on the prefix count the parallel upload analysis recommends (0 = no cap)")
 	cmd.Flags().BoolVar(&showUploadOptimization, "show-upload-optimization", true, "Show intelligent upload sizing recommendations")
@@ -177,17 +174,12 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	// #1391: live pricing is the default; --offline-pricing (or the deprecated
-	// --real-time-pricing=false) prices from the built-in table.
-	offline, err := estimateOffline(cmd)
-	if err != nil {
-		return err
-	}
-
 	// #986: price in --region, else AWS_REGION / the profile's region.
 	region := resolveRegion(context.Background(), estimateRegion)
 	var calculator *costs.Calculator
-	if offline {
+	// #1391: live pricing is the default; --offline-pricing prices from the
+	// built-in table.
+	if offlinePricing {
 		calculator = costs.NewOfflineCalculator(region)
 	} else {
 		calculator = createCalculatorWithRealTimePricing(context.Background(), "", region)
@@ -361,17 +353,6 @@ func estimateArchive(key string, size int64, storageClass config.StorageClass, c
 		AccessPattern:   "unknown",
 		RetentionDays:   365,
 	}
-}
-
-// estimateOffline reports whether estimate prices from the built-in table:
-// with --offline-pricing, or the deprecated --real-time-pricing=false. Both
-// --offline-pricing and --real-time-pricing is a usage error.
-func estimateOffline(cmd *cobra.Command) (bool, error) {
-	realTimeSet := cmd.Flags().Changed("real-time-pricing")
-	if offlinePricing && realTimeSet && useRealTimePricing {
-		return false, fmt.Errorf("%w: --offline-pricing and --real-time-pricing contradict each other; pass one", ErrUsage)
-	}
-	return offlinePricing || (realTimeSet && !useRealTimePricing), nil
 }
 
 // newLivePricingClient returns the AWS Price List client that estimate,

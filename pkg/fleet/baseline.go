@@ -17,8 +17,8 @@ import (
 )
 
 // Baseline is the last signed config a writer adopted from its control prefix
-// (#1027). The agent checks every pulled config against it: scope widening,
-// version rollback, and a return to an unbound signature are all refused. It
+// (#1027). The agent checks every pulled config against it: scope widening
+// and version rollback are refused. It
 // used to live in memory only, so `ghostship run --once` and every restart
 // adopted whatever the control prefix held.
 type Baseline struct {
@@ -72,10 +72,6 @@ type Repin struct {
 	NotALink bool      `json:"not_a_link,omitempty"`
 	At       time.Time `json:"at"`
 }
-
-// Bound reports whether the baseline's signature was bound to the writer and
-// control location (format 2). Once it is, an unbound config is refused.
-func (b *Baseline) Bound() bool { return b.Signature.Bound() }
 
 // BaselineStore keeps one Baseline per writer and control location, as a file
 // under dir.
@@ -163,7 +159,7 @@ func (s *BaselineStore) Load(control, writerID string, pub ed25519.PublicKey) (*
 		return nil, fmt.Errorf("fleet config baseline %s is for writer %q at %s, not writer %q at %s",
 			path, b.WriterID, b.Control, writerID, control)
 	}
-	if _, err := VerifyConfig(pub, b.Config, b.Signature, writerID, control); err != nil {
+	if err := VerifyConfig(pub, b.Config, b.Signature, writerID, control); err != nil {
 		return &b, fmt.Errorf("fleet config baseline %s %w: %w", path, ErrBaselineUnverified, err)
 	}
 	return &b, nil
@@ -182,14 +178,6 @@ var ErrBaselineSuperseded = errors.New("superseded by a newer baseline")
 // before it saves again, as for ErrBaselineSuperseded.
 var ErrBaselineVersionTaken = errors.New("another config is saved under that version")
 
-// ErrBaselineBound means the store holds a verified baseline whose signature
-// is bound to the writer and control location (format 2), and the one being
-// saved isn't (#2408): another process for the writer adopted a bound
-// config, and once a writer has, it refuses an unbound one (#1027). Save keeps
-// the bound one, and the caller reloads it before it saves again, as for
-// ErrBaselineSuperseded.
-var ErrBaselineBound = errors.New("the saved baseline's signature is bound, and this one's isn't")
-
 // Save records b as the baseline for its writer and control location. It writes a
 // temporary file and renames it over the old one, so a crash leaves either the
 // old baseline or the new one. Over a baseline that verifies against pub, it
@@ -197,14 +185,11 @@ var ErrBaselineBound = errors.New("the saved baseline's signature is bound, and 
 //   - b of a lower version, with an error wrapping ErrBaselineSuperseded
 //     (#1614): saving it would let a restart accept b's version again;
 //   - b of the same version with other config bytes, with an error wrapping
-//     ErrBaselineVersionTaken (#2408): a version names one config (#1337);
-//   - b with an unbound signature when the saved one is bound, with an error
-//     wrapping ErrBaselineBound (#2408): a writer that adopted a bound config
-//     refuses an unbound one (#1027).
+//     ErrBaselineVersionTaken (#2408): a version names one config (#1337).
 //
 // The caller checked b against the config it runs, which may be older than
 // the saved one, so these are the checks it couldn't make. The same bytes,
-// re-signed bound or with other pins, are saved. A saved baseline that
+// re-signed or with other pins, are saved. A saved baseline that
 // doesn't verify (a rotated key, or a signature format this build doesn't
 // know), or doesn't parse, is replaced, as the caller already decided what it
 // records.
@@ -229,11 +214,6 @@ func (s *BaselineStore) Save(b Baseline, pub ed25519.PublicKey) error {
 			return fmt.Errorf("fleet config baseline %s holds a different config at version %d (this config sha256 %s; saved baseline sha256 %s), "+
 				"so another process for writer %q adopted that version first, and a version names one config (#1337, #2408): %w",
 				s.Path(b.Control, b.WriterID), cur.Version, ConfigDigest(b.Config), ConfigDigest(cur.Config), b.WriterID, ErrBaselineVersionTaken)
-		case cur.Bound() && !b.Bound():
-			return fmt.Errorf("fleet config baseline %s holds version %d signed bound to writer %q and its control prefix, and "+
-				"version %d's signature isn't bound (the old format), so another process for the writer adopted a bound config, "+
-				"and a writer that has adopted one refuses an unbound one (#1027, #2408): %w",
-				s.Path(b.Control, b.WriterID), cur.Version, b.WriterID, b.Version, ErrBaselineBound)
 		}
 	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {

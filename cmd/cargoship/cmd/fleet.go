@@ -94,8 +94,8 @@ billed until 'cargoship delete s3://BUCKET/PREFIX/uploads/<id>' removes them.
 In --json, "failed_cycle_states" is HELD, "unfinished_upload_count" counts the
 UNFINISHED, and "unfinished_uploads" names the newest 100. The agent stops
 reporting an upload once nothing is left under it, or it has a final manifest,
-checking 25 at its first cycle and daily after (#1907). An agent before
-v0.52.0 reports neither, shown as "-".
+checking 25 at its first cycle and daily after (#1907). A writer with no
+usable heartbeat reports neither: "-", with neither field in --json.
 
 S3_URL is the prefix the agents' writers/<id>/ prefixes are under, not a
 writers/<id>/ sub-prefix itself. For agents run as 'ghostship run SOURCE_DIR
@@ -269,6 +269,12 @@ type fleetStatusRow struct {
 	// InvalidWriterID is why the writer id its key names is one no agent
 	// can have, for a "heartbeat": "invalid_writer_id" row (#2305).
 	InvalidWriterID string `json:"invalid_writer_id,omitempty"`
+	// UnfinishedUploadCount is the heartbeat's count of unfinished uploads,
+	// 0 included, over the one it embeds. #3171 review: nil, and omitted,
+	// for a writer with no usable heartbeat, which reported none: the
+	// embedded count, a plain value, said 0 there, where the table shows a
+	// dash.
+	UnfinishedUploadCount *int `json:"unfinished_upload_count,omitempty"`
 }
 
 // fleetStatusRows returns the --json rows: the heartbeats, each stale or not
@@ -278,7 +284,8 @@ func fleetStatusRows(statuses []fleet.WriterStatus, silent []fleet.SilentWriter,
 	rows := make([]fleetStatusRow, 0, len(statuses)+len(silent))
 	for _, st := range statuses {
 		stale := st.Stale(now, threshold)
-		row := fleetStatusRow{WriterStatus: st, Stale: &stale}
+		count := st.UnfinishedUploadCount
+		row := fleetStatusRow{WriterStatus: st, Stale: &stale, UnfinishedUploadCount: &count}
 		if !st.StoredAt.IsZero() {
 			stored := st.StoredAt
 			row.HeartbeatStoredAt = &stored
@@ -916,10 +923,10 @@ func renderFleetTable(cmd *cobra.Command, target string, statuses []fleet.Writer
 	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "WRITER\tHOST\tINSTANCE\tVERSION\tCONFIG\tAGE\tHEALTHY\tSOURCES\tUNFINISHED\tHELD\tLAST ERROR")
 	for _, st := range statuses {
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n",
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\t%s\n",
 			orDash(printable(st.WriterID)), orDash(printable(st.Hostname)), orDash(shortInstanceID(st.InstanceID)), orDash(printable(st.CargoshipVersion)),
 			configVersionLabel(st.ConfigVersion), humanizeAge(st.Age(now)), writerHealthLabel(st, now, threshold), len(st.Sources),
-			countLabel(st.Unfinished()), countLabel(st.HeldStates()), orDash(writerLastError(st)))
+			st.Unfinished(), countLabel(st.HeldStates()), orDash(writerLastError(st)))
 	}
 	// A writer with no usable heartbeat (#1342) has no known host, instance,
 	// version, config, age, sources, unfinished uploads or held states.
@@ -933,9 +940,9 @@ func renderFleetTable(cmd *cobra.Command, target string, statuses []fleet.Writer
 	return nil
 }
 
-// countLabel renders a count a heartbeat may not report, for the UNFINISHED
-// and HELD columns: a dash for an agent that doesn't report it, as one
-// before v0.52.0, rather than a 0 it never said (#1924 review round 2).
+// countLabel renders a count a heartbeat may not report, for the HELD
+// column: a dash when the agent doesn't report it, as when its listing of
+// the states failed, rather than a 0 it never said (#1924 review round 2).
 func countLabel(n int, reported bool) string {
 	if !reported {
 		return "-"

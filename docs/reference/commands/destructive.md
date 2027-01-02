@@ -64,8 +64,8 @@ same script.
   - `--allow-relocated` deletes only the copy of an upload that was copied or
     moved from another prefix.
   - A failed listing has no override.
-  - `--force` is a deprecated alias for `--yes`; before v0.44.0 it also bypassed
-    the guards.
+  - `--force`, before v0.44.0 a way past the guards and then a deprecated alias
+    for `--yes`, is gone since v0.58.0: passing it is an unknown flag, exit `2`.
 - **Objects the manifest doesn't name.** `delete` also removes every other object
   under the upload's own `uploads/<id>/`, such as a partial manifest whose delete
   failed or the chunks of an interrupted run. It counts them as `Not in manifest`.

@@ -62,31 +62,28 @@ type adoptedConfig struct {
 	fallbackKey string
 }
 
-func (a *adoptedConfig) bound() bool { return a.signature.Bound() }
-
 // reference is what a config pulled to replace a is checked against; nil for
 // a nil a.
 func (a *adoptedConfig) reference() *configReference {
 	if a == nil {
 		return nil
 	}
-	ref := newConfigReference(a.cfg, a.raw, a.signature)
+	ref := newConfigReference(a.cfg, a.raw)
 	ref.rootLinks, ref.dirPins = a.rootLinks, a.dirPins
 	ref.repinFrom, ref.repins = a.repinFrom, a.repins
 	return ref
 }
 
 // configReference is what every pulled config is checked against (#1027): the
-// version, signature format, content and scope of the config this writer last
+// version, content and scope of the config this writer last
 // adopted. It is kept apart from the config the writer can fall back to
 // (#1337): a saved config that can no longer run, because it has an unknown
 // key under --strict, fails a validation rule added since, or was signed by a
 // rotated key, still records what the writer adopted, so it still guards
-// against a rollback, a return to an unbound signature and a scope widening.
+// against a rollback and a scope widening.
 type configReference struct {
 	cfg    *launch.GhostShipConfig // the version and the scope
 	digest string                  // fleet.ConfigDigest of the exact config bytes
-	bound  bool                    // signed in a format bound to the writer
 	// rootLinks are the pins recorded with it (#1359), which a config that
 	// replaces it carries over (carryRootLinks), and repinFrom the
 	// directories of the pins it dropped, and repins the moves found since
@@ -97,22 +94,13 @@ type configReference struct {
 	dirPins   rootLinks // #2731
 }
 
-func newConfigReference(cfg *launch.GhostShipConfig, raw []byte, sig fleet.ConfigSignature) *configReference {
-	// Any format but the old one counts as bound, so a format this agent
-	// doesn't know never lets an unbound config back in.
-	bound := sig.Format != 0 && sig.Format != fleet.ConfigSigFormatBytes
-	return &configReference{cfg: cfg, digest: fleet.ConfigDigest(raw), bound: bound}
+func newConfigReference(cfg *launch.GhostShipConfig, raw []byte) *configReference {
+	return &configReference{cfg: cfg, digest: fleet.ConfigDigest(raw)}
 }
 
 // The rules below are the agent's (refusePulledConfig) and validate-config
 // --baseline's (#1354), so an operator learns before deploying what a writer
 // would refuse.
-
-// downgradesSignature reports whether sig is in the old, unbound format
-// although the referenced config was signed in a bound one (#1027).
-func (r *configReference) downgradesSignature(sig fleet.ConfigSignature) bool {
-	return r.bound && !sig.Bound()
-}
 
 // rollsBack reports whether next has a version below the referenced one
 // (#1027).
@@ -168,7 +156,7 @@ func (p *configPuller) baseline() (ref *configReference, fallback *adoptedConfig
 	case cfg.Version != b.Version:
 		return nil, nil, "", p.untrustedBaseline(fmt.Errorf("%s holds a config of version %d", what, cfg.Version))
 	}
-	ref = newConfigReference(cfg, b.Config, b.Signature)
+	ref = newConfigReference(cfg, b.Config)
 	// #1359: the pins guard even when the config can't run.
 	ref.rootLinks, ref.repinFrom, ref.repins, ref.dirPins = b.RootLinks, b.RepinFrom, b.Repins, b.DirPins
 	if unverified { // err names the file
@@ -188,7 +176,7 @@ func (p *configPuller) baseline() (ref *configReference, fallback *adoptedConfig
 // nothing trustworthy (#1337).
 func (p *configPuller) untrustedBaseline(err error) error {
 	return fmt.Errorf("%w; refusing the pulled config: without the last config this writer adopted it can't be checked "+
-		"for a rollback, a return to an unbound signature or a scope widening (#1337). To start over, remove %s: "+
+		"for a rollback or a scope widening (#1337). To start over, remove %s: "+
 		"the next start then adopts the pulled config, as a first start does", err, p.store.Path(p.control(), p.writerID))
 }
 
@@ -213,7 +201,7 @@ func (p *configPuller) floorBaseline(what string, err error) error {
 // can't run (#1337).
 func unrunnableBaselineNote(why string) string {
 	return why + ". It can't run, so it isn't a fallback, but every pulled config is still checked against it " +
-		"for a rollback, a return to an unbound signature and a scope widening (#1337)"
+		"for a rollback and a scope widening (#1337)"
 }
 
 // stoppedPullNote is what a refresh logs when the agent stopped during its
@@ -348,14 +336,10 @@ func (p *configPuller) unsavedRefusal(version int, ref *configReference, err err
 		instead = fmt.Sprintf("the saved one is another config of version %d", version)
 		fix = fmt.Sprintf("The next cycle reloads it first, and checks the pulled config against it; "+
 			"publish the change with a version above %d", version)
-	case errors.Is(err, fleet.ErrBaselineBound): // #2408
-		instead = "the saved one is signed bound to this writer, and this one isn't"
-		fix = "The next cycle reloads it first, and checks the pulled config against it; re-sign the config with " +
-			"`cargoship ghostship sign-config --config-url`"
 	}
 	return fmt.Errorf("refusing config version %d: could not save it as this writer's baseline (%w). A writer adopts "+
 		"only a config it can save, because every later start checks the pulled config against the saved one for a "+
-		"rollback, an unbound signature and a scope widening (#1027, #1419); %s. %s",
+		"rollback and a scope widening (#1027, #1419); %s. %s",
 		version, err, instead, fix)
 }
 
@@ -420,12 +404,10 @@ func (p *configPuller) savePins(a *adoptedConfig) error {
 
 // baselineTaken reports whether err, from saving a baseline, means another
 // process for this writer saved one this process hasn't checked against: a
-// newer one (#1614), another config of the same version, or a bound one where
-// this one is unbound (#2408). The next refresh reloads it, and checks the
-// pulled config against it.
+// newer one (#1614), or another config of the same version (#2408). The next
+// refresh reloads it, and checks the pulled config against it.
 func baselineTaken(err error) bool {
-	return errors.Is(err, fleet.ErrBaselineSuperseded) || errors.Is(err, fleet.ErrBaselineVersionTaken) ||
-		errors.Is(err, fleet.ErrBaselineBound)
+	return errors.Is(err, fleet.ErrBaselineSuperseded) || errors.Is(err, fleet.ErrBaselineVersionTaken)
 }
 
 // refusePulledConfig returns why a writer must not adopt next in place of prev,
@@ -435,11 +417,6 @@ func baselineTaken(err error) bool {
 func refusePulledConfig(prev *configReference, next *adoptedConfig) error {
 	if prev == nil {
 		return nil
-	}
-	if prev.downgradesSignature(next.signature) {
-		return fmt.Errorf("refusing config version %d: its signature isn't bound to this writer and control prefix "+
-			"(the old format), and this writer already adopted a bound one; re-sign it with "+
-			"`cargoship ghostship sign-config --config-url` (#1027)", next.cfg.Version)
 	}
 	if prev.rollsBack(next.cfg) {
 		return fmt.Errorf("refusing config version %d: this writer already adopted version %d, so it is a rollback "+
@@ -479,9 +456,3 @@ func scopeWidenings(prev, next *launch.GhostShipConfig, fallbackKey string) []st
 	}
 	return w
 }
-
-// unboundSignatureWarning is logged whenever a writer runs a config signed in
-// the old, unbound format.
-const unboundSignatureWarning = "config signature is in the old format, bound to neither this writer nor its control prefix, " +
-	"so a config signed for another writer would verify too; re-sign it with " +
-	"`cargoship ghostship sign-config --config-url` (#1027). Once this writer adopts a bound config, unbound ones are refused"

@@ -453,8 +453,9 @@ func TestDelete_ReChecksDependentsAfterThePrompt(t *testing.T) {
 // TestDelete_YesSkipsOnlyThePrompt is the #1026 regression. --force was
 // documented as "skip the confirmation prompt" but also disabled the dependents
 // and unreadable-manifest guards, so a script that used it only to skip the
-// prompt deleted an upload newer versions chain through. --force is now a
-// deprecated alias for --yes, and neither bypasses a guard.
+// prompt deleted an upload newer versions chain through. --yes skips only the
+// prompt, and bypasses no guard. (--force, its deprecated alias, is gone since
+// #3171, and its refusal is pinned in cmd's removed_flags_3171_test.go.)
 func TestDelete_YesSkipsOnlyThePrompt(t *testing.T) {
 	const bucket = "delete-yes-guards"
 	_, dest, ids, head := gcThreeVersions(t, bucket)
@@ -463,24 +464,19 @@ func TestDelete_YesSkipsOnlyThePrompt(t *testing.T) {
 	}
 	before := gcObjectsOf(t, bucket, "ds", ids[0])
 
-	for _, skip := range []string{"--force", "--yes"} {
-		out, err := gcRun(t, "", args(skip)...)
-		if err == nil {
-			t.Errorf("delete %s of an upload that v2 and v3 chain through went ahead:\n%s", skip, out)
-		}
-		if after := gcObjectsOf(t, bucket, "ds", ids[0]); len(after) != len(before) {
-			t.Fatalf("delete %s removed v1's objects (%d of %d left), stranding v2 and v3:\n%s", skip, len(after), len(before), out)
-		}
-		if skip == "--force" && !strings.Contains(out, "deprecated") {
-			t.Errorf("--force does not say it is deprecated:\n%s", out)
-		}
+	out, err := gcRun(t, "", args("--yes")...)
+	if err == nil {
+		t.Errorf("delete --yes of an upload that v2 and v3 chain through went ahead:\n%s", out)
+	}
+	if after := gcObjectsOf(t, bucket, "ds", ids[0]); len(after) != len(before) {
+		t.Fatalf("delete --yes removed v1's objects (%d of %d left), stranding v2 and v3:\n%s", len(after), len(before), out)
 	}
 	gcRestoreAll(t, head, dest, "--dataset-id", ids[0])
 
 	// #1891 review round 2: v2 and v3 no longer resolve without v1, so they
 	// keep none of its files, and their syncs don't track deletes, so
 	// --allow-dependents alone is refused too, and names the files it drops.
-	out, err := gcRun(t, "", args("--yes", "--allow-dependents")...)
+	out, err = gcRun(t, "", args("--yes", "--allow-dependents")...)
 	if err == nil || !strings.Contains(out, "--allow-dropping-files") {
 		t.Errorf("delete --yes --allow-dependents of the only version that holds v1's files wasn't refused (%v):\n%s", err, out)
 	}
