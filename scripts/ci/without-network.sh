@@ -9,9 +9,11 @@
 #
 # Before the command, it proves the namespace is in effect: internal/testenv's
 # TestNoNetworkButLoopback, run inside it, must see "network is unreachable"
-# for 192.0.2.1:443, a failed lookup for a public name, and loopback answer.
-# If the runner refuses the namespace, or that check fails, this fails: it
-# never runs the command with the network.
+# for 192.0.2.1:443 (TEST-NET-1), a lookup of a name under .invalid fail
+# because no resolver can be reached, and loopback answer. On the host, CI's
+# control gets a timeout and NXDOMAIN instead, with no real host reached in
+# either. If the runner refuses the namespace, or the check fails, this
+# fails: it never runs the command with the network.
 #
 # The namespace has no network, so the caller fills the module cache first
 # (go mod download), outside it. Inside, GOPROXY=off and GOTOOLCHAIN=local,

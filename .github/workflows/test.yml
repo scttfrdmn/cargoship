@@ -789,17 +789,18 @@ jobs:
       # (scripts/ci/without-network.sh), the OS-level backstop to
       # internal/testenv's network block. The namespace has no network, so
       # the caches are filled first, outside it. The namespace check,
-      # TestNoNetworkButLoopback, runs first inside it; here it is run once
-      # outside it too, where it must fail, so a pass inside means something.
+      # TestNoNetworkButLoopback, runs first inside it and requires "network
+      # is unreachable" for 192.0.2.1:443 and a resolver it can't reach. The
+      # control below runs it on the host, where it requires the dial to
+      # time out and NXDOMAIN for a name under .invalid: the two runs differ
+      # in exactly that way, so a pass inside means the namespace is in
+      # effect. Neither reaches a real host: TEST-NET-1 never routes, and
+      # .invalid has no answer but NXDOMAIN.
       - name: Fill the build cache for the run without network
         run: go build ./...
 
-      - name: Check the namespace check fails with the network up
-        run: |
-          if CARGOSHIP_CI_NETNS=1 go test -count=1 -run '^TestNoNetworkButLoopback$' ./internal/testenv/; then
-            echo "::error::TestNoNetworkButLoopback passed outside the namespace, so it can't show the namespace is in effect"
-            exit 1
-          fi
+      - name: Check the namespace check tells the host from the namespace
+        run: CARGOSHIP_CI_NETNS=outside go test -count=1 -v -run '^TestNoNetworkButLoopback$' ./internal/testenv/
 
       - name: Run tests with coverage
         run: bash scripts/ci/without-network.sh go test ./... -short -coverprofile=coverage.out -covermode=atomic -timeout=10m
