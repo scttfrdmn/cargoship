@@ -107,6 +107,7 @@ func TestUpload_ResumeAsTheVersionItStartedAs(t *testing.T) {
 			onV1(cfg)
 			cfg.DeletedPaths = []string{filepath.ToSlash(filepath.Join(src, "gone.dat"))}
 			cfg.SyncCycle = resume.CycleSync // as sync records it (#3170)
+			cfg.TrackDeletes = true          // a state that records deletions records this (#3170)
 		})
 		refused(t, id, "--incremental", "--prev-manifest", prev1)
 		_, err := e.upload(t, src, prefix, "--resume", "--incremental", "--prev-manifest", prev1)

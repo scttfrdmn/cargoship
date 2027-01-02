@@ -122,18 +122,24 @@ func TestResumeClean_RemovesADamagedOrphanedSnapshot(t *testing.T) {
 			snap := orphanedSnapshot3170(t, id, d.do)
 
 			var log bytes.Buffer
-			sweepOrphanedSnapshots(slog.New(slog.NewTextHandler(&log, nil)))
+			sweepOrphanedSnapshots(slog.New(slog.NewJSONHandler(&log, nil)))
 			assert.NoFileExists(t, snap, "the orphan is removed:\n%s", log.String())
 			assert.NotContains(t, log.String(), "couldn't remove")
 			assert.NotContains(t, log.String(), "is kept")
-			var line string
+			// A record's fields as logged, not as a text handler quotes them:
+			// on Windows it escapes each backslash of the path.
+			var rec map[string]any
 			for l := range strings.Lines(log.String()) {
-				if strings.Contains(l, `msg="removed a parent snapshot no resume state is left for"`) {
-					line = l
+				var r map[string]any
+				require.NoError(t, json.Unmarshal([]byte(l), &r), l)
+				if r["msg"] == "removed a parent snapshot no resume state is left for" {
+					rec = r
 				}
 			}
-			assert.Contains(t, line, "level=WARN")
-			assert.Contains(t, line, "removed the parent snapshot of upload "+id+", "+snap+", which was "+d.class)
+			require.NotNil(t, rec, "the sweep logs the note:\n%s", log.String())
+			assert.Equal(t, "WARN", rec["level"])
+			assert.Contains(t, fmt.Sprint(rec["note"]), "removed the parent snapshot of upload "+id+", "+snap+
+				", which was "+d.class)
 		})
 	}
 }
