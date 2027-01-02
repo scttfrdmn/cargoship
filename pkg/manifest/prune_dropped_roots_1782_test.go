@@ -14,7 +14,7 @@ import (
 // "/abs/src/". Compared whole, every one of the older version's paths was
 // dropped, and a prune that kept only the full version was refused.
 func TestDroppedPaths_ComparesFilesUnderEachRoot(t *testing.T) {
-	no := tracked(false)
+	no := false
 	for _, c := range []struct {
 		name           string
 		oldRoot, older string // the pruned version's root and the prefix of its files

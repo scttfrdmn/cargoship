@@ -60,15 +60,6 @@ func TestResumeChunkSettings(t *testing.T) {
 		{name: "a recorded strategy of none refuses another", settings: &resume.UploadSettings{FrameSize: pipeline.DefaultFrameSize},
 			asked: kept, changed: []string{"shard-strategy"},
 			refusal: "was started with --shard-strategy round-robin, and --shard-strategy hash"},
-		{name: "a recorded frame size below the minimum frames at the default",
-			settings: &resume.UploadSettings{FrameSize: 16}, asked: defaults, changed: []string{"frame-size"},
-			want: defaults},
-		{name: "a recorded frame size below the minimum refuses another",
-			settings: &resume.UploadSettings{FrameSize: 16},
-			asked:    chunkSettings{shardStrategy: pipeline.ShardStrategyRoundRobin, frameSize: pipeline.MinFrameSize},
-			changed:  []string{"frame-size"},
-			refusal: "was started with a frame size of 16 bytes, below the 64 KiB minimum, so a resume frames at " +
-				"16 MiB, and --frame-size 65536 (64 KiB) would frame"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := &resume.UploadState{UploadID: "u-2386", Settings: tc.settings}

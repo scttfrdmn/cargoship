@@ -3,7 +3,6 @@ package pipeline
 import (
 	"context"
 	"fmt"
-	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -19,14 +18,13 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
-// DefaultFrameSize is the upload command's --frame-size default (16 MiB). A
-// resume from a state that predates recorded settings uses it (#1011).
+// DefaultFrameSize is the upload command's --frame-size default (16 MiB).
 const DefaultFrameSize int64 = 16 << 20
 
 // MinFrameSize is the smallest frame size but 0 (#1627): 64 KiB. upload's
-// --frame-size is 0 (no frame index) or at least MinFrameSize, and a resume
-// of a state that records a smaller size frames at DefaultFrameSize (#2100).
-const MinFrameSize int64 = 64 << 10
+// --frame-size is 0 (no frame index) or at least MinFrameSize, and
+// resume.LoadState refuses a state that records a smaller size (#3170).
+const MinFrameSize = resume.MinFrameSize
 
 // NewUploadState returns the local resume state (#119) for an upload run with
 // config, including the settings `cargoship resume` needs to rebuild the same
@@ -45,7 +43,6 @@ func NewUploadState(config *PipelineConfig) *resume.UploadState {
 		KMSKeyID:        config.KMSKeyID,
 		EncryptManifest: config.EncryptManifest,
 		ChunkSizeMB:     config.ForceChunkSizeMB,
-		ChunkSizeFixed:  config.ForceChunkSizeMB > 0, // #1492
 		ShardCount:      config.ShardCount,
 		Settings:        UploadSettingsFromConfig(config),
 	}
@@ -71,7 +68,7 @@ func UploadSettingsFromConfig(config *PipelineConfig) *resume.UploadSettings {
 		SyncType:             config.SyncType,
 		PreviousUploadID:     config.PreviousUploadID,
 		DeletedPaths:         slices.Clone(config.DeletedPaths),
-		TrackDeletes:         cloneBool(config.TrackDeletes),    // #1757
+		TrackDeletes:         config.TrackDeletes,               // #1757
 		AllowEmptySource:     config.AllowEmptySource,           // #1959 review round 2
 		MaxDeletePercent:     config.MaxDeletePercent,           // #1959 review round 2
 		Replaces:             config.Replaces,                   // #1890 review round 3
@@ -103,20 +100,16 @@ func UploadSettingsFromConfig(config *PipelineConfig) *resume.UploadSettings {
 	return s
 }
 
-// ApplyUploadSettings sets the resumable settings of config from s (#1011). A
-// nil s comes from a state saved before settings were recorded; it applies the
-// upload command's defaults instead of Go zero values: per-file checksums on
-// and DefaultFrameSize frames. The frame size is ResumeFrameSize's, and warn,
-// which may be nil, gets its warning. `cargoship resume` and
-// `create upload --resume` call it.
-func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings, warn io.Writer) {
+// ApplyUploadSettings sets the resumable settings of config from s (#1011),
+// the settings of the state of the upload a run resumes, which every state
+// records (#3170); nil sets none. `cargoship resume` and `create upload
+// --resume` call it.
+func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings) {
 	if s == nil {
-		config.FileChecksums = true
-		config.FrameSize = DefaultFrameSize
 		return
 	}
 	config.FileChecksums = s.FileChecksums
-	config.FrameSize = ResumeFrameSize(config.ResumeUploadID, s.FrameSize, warn)
+	config.FrameSize = s.FrameSize
 	config.CompressionLevel = s.CompressionLevel
 	config.ShardStrategy = s.ShardStrategy
 	config.ExcludePatterns = slices.Clone(s.ExcludePatterns)
@@ -124,7 +117,7 @@ func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings, warn 
 	config.SyncType = s.SyncType
 	config.PreviousUploadID = s.PreviousUploadID
 	config.DeletedPaths = slices.Clone(s.DeletedPaths)
-	config.TrackDeletes = cloneBool(s.TrackDeletes)       // #1757
+	config.TrackDeletes = s.TrackDeletes                  // #1757
 	config.AllowEmptySource = s.AllowEmptySource          // #1959 review round 2
 	config.MaxDeletePercent = s.MaxDeletePercent          // #1959 review round 2
 	config.Replaces = s.Replaces                          // #1890 review round 3
@@ -155,27 +148,6 @@ func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings, warn 
 			FallbackToMtime: t.FallbackToMtime,
 		}
 	}
-}
-
-// ResumeFrameSize returns the frame size a resume of upload id frames the
-// chunks it stores at, recorded being the one the upload's state records:
-// recorded, or DefaultFrameSize for a size below MinFrameSize but 0, of which
-// warn, when not nil, gets one warning that names both sizes (#2100). A state
-// saved by v0.51.1 or earlier can record one, as --frame-size took any size
-// until #1627: `--frame-size 16`, meant as MiB, framed every 16 bytes, and its
-// resume did too. Every resume frames so (ApplyUploadSettings, and since
-// #2386 `upload --resume`), so none frames at a size --frame-size refuses.
-func ResumeFrameSize(id string, recorded int64, warn io.Writer) int64 {
-	if recorded <= 0 || recorded >= MinFrameSize {
-		return recorded
-	}
-	if warn != nil { // #2100 review
-		_, _ = fmt.Fprintf(warn, "⚠️  Warning: upload %s's state records a frame size of %d bytes, below the %d KiB "+
-			"minimum (#1627), so this resume frames the chunks it stores at %d MiB (%d bytes), the default; the "+
-			"chunks already stored keep their frames\n",
-			id, recorded, MinFrameSize>>10, DefaultFrameSize>>20, DefaultFrameSize)
-	}
-	return DefaultFrameSize
 }
 
 // KeepRecordedProvenance gives config, the pipeline of `upload --resume`, the

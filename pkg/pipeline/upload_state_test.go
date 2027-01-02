@@ -1,7 +1,6 @@
 package pipeline
 
 import (
-	"io"
 	"testing"
 	"time"
 
@@ -36,7 +35,7 @@ func TestUploadSettings_RoundTrip(t *testing.T) {
 	require.NotNil(t, st.Settings)
 
 	got := &PipelineConfig{FileChecksums: true, FrameSize: DefaultFrameSize}
-	ApplyUploadSettings(got, st.Settings, io.Discard)
+	ApplyUploadSettings(got, st.Settings)
 	assert.False(t, got.FileChecksums, "an explicit opt-out survives")
 	assert.Zero(t, got.FrameSize, "an explicit --frame-size 0 survives")
 	assert.Equal(t, orig.CompressionLevel, got.CompressionLevel)
@@ -68,14 +67,15 @@ func TestUploadSettings_RoundTrip(t *testing.T) {
 	// A disabled selector records no tier settings and restores none.
 	orig.TierSelector.Enabled = false
 	off := &PipelineConfig{TierSelector: &StorageTierSelector{Enabled: true}}
-	ApplyUploadSettings(off, UploadSettingsFromConfig(orig), io.Discard)
+	ApplyUploadSettings(off, UploadSettingsFromConfig(orig))
 	assert.Nil(t, off.TierSelector)
 
-	// No recorded settings (a pre-#1011 state): the upload command's defaults.
-	old := &PipelineConfig{}
-	ApplyUploadSettings(old, nil, io.Discard)
-	assert.True(t, old.FileChecksums)
-	assert.Equal(t, DefaultFrameSize, old.FrameSize)
+	// #3170: no recorded settings set none; a state saved before #1011 got
+	// the upload command's defaults.
+	none := &PipelineConfig{FrameSize: 12345}
+	ApplyUploadSettings(none, nil)
+	assert.False(t, none.FileChecksums)
+	assert.Equal(t, int64(12345), none.FrameSize)
 
 	// No shards when the count is unset (a make with a negative length panics).
 	assert.Empty(t, NewUploadState(&PipelineConfig{UploadID: "u", ShardCount: -1}).Shards)

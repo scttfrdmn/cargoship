@@ -35,18 +35,16 @@ type UploadState struct {
 	StorageClass    string `json:"storage_class,omitempty"`
 	KMSKeyID        string `json:"kms_key_id,omitempty"`
 	EncryptManifest bool   `json:"encrypt_manifest"`
-	ChunkSizeMB     int    `json:"chunk_size_mb,omitempty"`
-	// ChunkSizeFixed is true when the upload's chunks were sized to ChunkSizeMB
-	// (#1492). States saved before v0.51.0 recorded create upload's
-	// --chunk-size-mb, 200 by default, but nothing applied it, so those
-	// uploads were sized adaptively; a resume of one must be too, to group
-	// files the way the interrupted run did.
-	ChunkSizeFixed bool `json:"chunk_size_fixed,omitempty"`
-	ShardCount     int  `json:"shard_count,omitempty"`
+	// ChunkSizeMB is the fixed size, in MB, the upload's chunks were sized
+	// to, 0 for adaptive sizes (#1492). #3170: a state saved before v0.51.0
+	// recorded create upload's --chunk-size-mb, which nothing applied, and a
+	// mark, chunk_size_fixed, told the two apart.
+	ChunkSizeMB int `json:"chunk_size_mb,omitempty"`
+	ShardCount  int `json:"shard_count,omitempty"`
 
 	// Settings are the rest of the upload's options, which a resume must
-	// reproduce (#1011). Nil in a state saved before they were recorded; a
-	// resume then uses the upload command's defaults.
+	// reproduce (#1011). Every state records them, and LoadState refuses
+	// one that doesn't (#3170).
 	Settings *UploadSettings `json:"settings,omitempty"`
 
 	// Progress tracking. TotalFiles and TotalBytes are what the scan found;
@@ -97,6 +95,11 @@ type UploadState struct {
 	// couldn't make the state private (#1440), so a run, which saves its
 	// state every 30 s, warns once. It isn't saved.
 	notPrivateWarned bool
+
+	// lastWrite is what this process's last save of this state wrote (#3170
+	// review, round 3, item 5), so a save over a file that still holds those
+	// bytes reads no state before it writes over it. It isn't saved.
+	lastWrite writtenState
 }
 
 // UploadSettings records the upload options that decide what a resumed upload
@@ -126,9 +129,9 @@ type UploadSettings struct {
 	DatasetID        string   `json:"dataset_id,omitempty"`
 	VersionOrdinal   int      `json:"version_ordinal,omitempty"`
 	// TrackDeletes: whether the sync records deletions (#1757), so the
-	// resumed version's manifest records it too. Nil for an upload, and in a
-	// state saved before v0.52.0.
-	TrackDeletes *bool `json:"track_deletes,omitempty"`
+	// resumed version's manifest records it too. False for an upload. A
+	// state that records deletions records it true (#3170).
+	TrackDeletes bool `json:"track_deletes"`
 	// AllowEmptySource and MaxDeletePercent: the deletion guard the sync was
 	// run with (#1450), so a resume that works the version's deletions out
 	// again (#1959 review round 2) holds them to the same guard. Zero in a

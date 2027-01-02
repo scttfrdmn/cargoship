@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -23,8 +24,10 @@ import (
 	"github.com/dustin/go-humanize"
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
+	"github.com/scttfrdmn/cargoship/internal/keep"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/sourcefs"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
@@ -115,10 +118,21 @@ type syncRunParams struct {
 	// cycle re-uploads the whole source. nil disables the cache entirely.
 	manifestCache       *manifestcache.Store
 	manifestCacheMaxAge time.Duration // 0 = manifestcache.DefaultMaxAge
+	// stateNotes is where the cycle's removals of a local resume state, its
+	// own once its run completes and a pending version's once it is settled,
+	// say what they did beside the removal (resume.DeleteStateNoting), as a
+	// parent snapshot removed with the state. runOneSync makes it
+	// (startCycleNotes), and noteCacheReplaced puts it in the cycle's
+	// CacheReplaced, which its heartbeat carries and the agent logs at warn
+	// (#3170 review, round 6): it went to stderr, raw.
+	stateNotes *cycleNotes
 	// cacheKeyAsWritten is the source path an agent before v0.52.0 keyed the
 	// watch path's manifest cache entry by, when it isn't sourcePath: the
-	// path as written, for one given relative (#1939). The cycle moves that
-	// entry to its own key (adoptCacheEntryAsWritten). "" otherwise.
+	// path as written, for one given relative (#1939). "" otherwise. #3170:
+	// the cycle no longer moves that entry to its own key, but it still
+	// looks for it: one there is refused with the format floor's way on
+	// (refusedCacheRecords), as it was before the move, since a write-only
+	// writer that passed over it would fork a new dataset of the path.
 	cacheKeyAsWritten string
 
 	// rootCheck checks that sourcePath is still the directory the ghostship
@@ -199,6 +213,19 @@ type syncRunResult struct {
 	// couldn't confirm it stored (#1952): it builds on it, or stores its
 	// changes again. The agent logs it at INFO. Empty otherwise.
 	PendingNote string
+	// CacheReplaced names each record of the watch path's manifest cache
+	// that a sound replacement wrote over, or removed, in the cycle: this
+	// release's own older form of it, or a damaged one (#3170 review, round
+	// 4, rule C). It is the heartbeat's source warning, and the agent logs it
+	// at WARN, whether the cycle failed or not: a failed cycle has a result
+	// for it (noteCacheReplaced). Empty otherwise.
+	CacheReplaced string
+	// StateWarning is what the cycle's removals of a local resume state
+	// couldn't remove, as the parent snapshot beside a state removed, or a
+	// state the run's completion couldn't remove or mark completed (#3170
+	// review, round 7): its heartbeat carries it, and the agent logs it at
+	// warn as a local resume state's, not as a cache's. Empty otherwise.
+	StateWarning string
 	// PendingWarning is, for a cycle that failed, the warning of a version
 	// the last one couldn't confirm it stored, which this one didn't build
 	// on (#1952 review G2). The agent logs it at WARN and puts it in the
@@ -250,15 +277,12 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// with it, so a cycle that finds a swap still stops and says so. #2273
 	// review: a cycle with a check reads through no other handle, so one
 	// given none is refused, rather than open the path again.
-	root := p.root
-	if root == nil {
-		if p.rootCheck != nil {
-			return nil, fmt.Errorf("refusing to run the cycle of %s: it checks the directory against the one its "+
-				"check of the watch path found, but holds none open to read it through (#2273)", p.sourcePath)
-		}
-		root = sourcefs.Open(p.sourcePath)
-		defer func() { _ = root.Close() }()
+	root, closeRoot, err := cycleRoot(p)
+	if err != nil {
+		return nil, err
 	}
+	defer closeRoot()
+	defer startCycleNotes(&p, &rres)() // #3170 review, round 4, rule C, and round 6
 	// #2363: the key it stores the version under is the dataset's, for the
 	// check of the versions it builds on.
 	// #2363 review: and what the check notes, as a version accepted on
@@ -279,7 +303,6 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// (#1978).
 	var chain, listed []*manifest.Manifest
 	var read manifest.ManifestSource
-	adoptErr := adoptCacheEntryAsWritten(p) // #1939
 	prev := resolvePreviousManifest(p, func() (*manifest.Manifest, error) {
 		// #691: the newest manifest lists only ITS OWN increment, so diffing against it
 		// marks everything stored by earlier versions as New and re-uploads the dataset.
@@ -291,16 +314,6 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	})
 	if prev.err != nil {
 		return nil, prev.err
-	}
-	// #1939: an entry that couldn't be moved is the dataset the cycle would
-	// otherwise not continue; one that isn't an entry is only named.
-	if adoptErr != nil && prev.newDataset != "" && !errors.Is(adoptErr, manifestcache.ErrNotAnEntry) {
-		return nil, fmt.Errorf("%w. Without it this cycle would start a new dataset, as this writer can't read its "+
-			"manifests, so it is refused until the entry can be moved. Make %s writable by the agent's user",
-			adoptErr, p.manifestCache.Dir())
-	}
-	if adoptErr != nil {
-		prev.note = joinWarnings(prev.note, adoptErr.Error())
 	}
 	// #1952: the version the last cycle couldn't confirm it stored, when it
 	// recorded one, is looked for before the cycle builds on the cache.
@@ -732,10 +745,9 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// is known to be this writer's line: its own last version, as its
 	// manifest cache names it, or, when the cycle read its versions from S3,
 	// the dataset's only head among every manifest listed (as for `sync
-	// --force`), since in a fork it may be another writer's tip. An entry at
-	// an older schema gives only the dataset's identity, and a cycle of a
-	// chain with legacy chunks lists none, so either records none, and the
-	// full version continues nothing.
+	// --force`), since in a fork it may be another writer's tip. A cycle of a
+	// chain with legacy chunks lists none, so it records none, and the full
+	// version continues nothing.
 	// #3053: it records the time a read counts that version from, as
 	// not_before, when it is later than its own: a read counts it from
 	// there only while that version is stored. A cycle that didn't list its
@@ -1217,6 +1229,138 @@ func lastScanNote(what string, err error) string {
 	return what + ": " + err.Error()
 }
 
+// cycleRoot returns the handle a cycle of p reads its watch path through,
+// and what closes it at the cycle's end: p.root, which its caller closes, or
+// one opened on p.sourcePath here. A cycle with a check of its watch path
+// and no handle is refused (#2273 review).
+func cycleRoot(p syncRunParams) (*sourcefs.Root, func(), error) {
+	if p.root != nil {
+		return p.root, func() {}, nil
+	}
+	if p.rootCheck != nil {
+		return nil, nil, fmt.Errorf("refusing to run the cycle of %s: it checks the directory against the one its "+
+			"check of the watch path found, but holds none open to read it through (#2273)", p.sourcePath)
+	}
+	root := sourcefs.Open(p.sourcePath)
+	return root, func() { _ = root.Close() }, nil
+}
+
+// noteCacheReplaced records in the CacheReplaced of *res, a cycle of *p's
+// result, each record of the watch path's manifest cache that a sound
+// replacement wrote over, or removed, in the cycle: this release's own
+// older form of the record, or a damaged one (#3170 review, round 4, rule
+// C). Each is said once, in the cycle's heartbeat, whether the cycle failed
+// or not: a failed cycle's heartbeat carries no ParentWarning, which held
+// it (round 4 review), so it is a field of its own. runOneSync defers it.
+//
+// Round 6: and what the cycle's removals of a local resume state said
+// beside the removal (p.stateNotes), as a parent snapshot removed with the
+// state. Round 7: by kind, the notes of the records replaced in
+// CacheReplaced, and the warnings of what couldn't be removed in
+// StateWarning, each said under its own label.
+func noteCacheReplaced(p *syncRunParams, res **syncRunResult) {
+	var notes []string
+	if p.manifestCache != nil {
+		notes = p.manifestCache.TakeReplaced(cacheKeyFor(*p))
+	}
+	replaced, warnings := p.stateNotes.take()
+	if replaced != "" {
+		notes = append(notes, replaced)
+	}
+	if len(notes) == 0 && warnings == "" {
+		return
+	}
+	if *res == nil {
+		*res = &syncRunResult{}
+	}
+	if len(notes) > 0 {
+		(*res).CacheReplaced = joinWarnings((*res).CacheReplaced, strings.Join(notes, "; "))
+	}
+	(*res).StateWarning = joinWarnings((*res).StateWarning, warnings)
+}
+
+// startCycleNotes makes p's stateNotes, the sink of the cycle's removals of
+// a local resume state (#3170 review, round 6), and returns
+// noteCacheReplaced of p and res, for runOneSync to defer, so what the
+// cycle said is in its result whether it failed or not.
+func startCycleNotes(p *syncRunParams, res **syncRunResult) func() {
+	p.stateNotes = &cycleNotes{}
+	return func() { noteCacheReplaced(p, res) }
+}
+
+// cycleNotes are what a cycle's removals of a local resume state said
+// beside the removal, by kind (resume.Notes, #3170 review, round 7):
+// replaced, the note of a cache record a removal removed with the state as
+// a sound replacement, as a parent snapshot that was damaged, and warnings,
+// what one couldn't remove. It is safe for concurrent use. A nil one is of
+// params no runOneSync made, the sync command's, a dry run's and a test's:
+// notes is stderr for it, where the CLI says its warnings, and take gives
+// nothing.
+type cycleNotes struct {
+	replaced, warnings noteLinesBuffer
+}
+
+// noteLinesBuffer is an io.Writer of warning lines, which take gives as a
+// heartbeat carries them (noteLines). It is safe for concurrent use.
+type noteLinesBuffer struct {
+	mu    sync.Mutex
+	lines strings.Builder
+}
+
+// Write adds p, warning lines, to b.
+func (b *noteLinesBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.lines.Write(p)
+}
+
+// take returns the lines written to b since the last take, each as
+// noteText makes it with what, the prefix of its kind, trimmed, joined as
+// joinWarnings joins them, and forgets them.
+func (b *noteLinesBuffer) take(what string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	lines := b.lines.String()
+	b.lines.Reset()
+	var out string
+	for l := range strings.Lines(lines) {
+		out = joinWarnings(out, strings.TrimPrefix(noteText(l), what))
+	}
+	return out
+}
+
+// notes is n, where a removal of a local resume state says what it did
+// beside the removal, by kind (resume.DeleteStateNoting,
+// pipeline.PipelineConfig.StateNotes), or stderr for a nil n.
+func (n *cycleNotes) notes() resume.Notes {
+	if n == nil {
+		return resume.NotesTo(termsafe.Stderr())
+	}
+	return resume.Notes{Replaced: &n.replaced, Warnings: &n.warnings}
+}
+
+// take returns what n holds since the last take, by kind: the notes of
+// the records replaced, and the warnings, without their "Warning: ", each
+// as a heartbeat carries them, and forgets them.
+func (n *cycleNotes) take() (replaced, warnings string) {
+	if n == nil {
+		return "", ""
+	}
+	return n.replaced.take(""), n.warnings.take("Warning: ")
+}
+
+// clearRewrites clears the record of the versions k's writer found
+// rewritten, after a full version (#1758 round 4). sound is that the store
+// confirmed the full version: then ClearRewrites removes this release's own
+// older form of the record, and a damaged one, too, and notes it (#3170
+// review, round 4, rule C); otherwise SaveRewrites of none keeps them.
+func clearRewrites(c *manifestcache.Store, k manifestcache.Key, sound bool) error {
+	if sound {
+		return c.ClearRewrites(k)
+	}
+	return c.SaveRewrites(k, nil)
+}
+
 // recordScan records scanned, the count of a cycle of root that went ahead at
 // now, in the writer's LastScan (#1639 review). full is a full version: one
 // with no previous manifest. deleted is how many deletions the version
@@ -1380,6 +1524,13 @@ func cacheEffective(ctx context.Context, p syncRunParams, res *syncRunResult, m,
 	}
 	if sErr := p.manifestCache.Save(cacheKeyFor(p), effective, versionpkg.Version, opts...); sErr != nil {
 		res.CacheNote = joinWarnings(res.CacheNote, sErr.Error()) // #1939: after the cycle's own notes, not over them
+		// #3170 review, round 3, item 4: an entry kept as it is, one a
+		// later release wrote or one that can't be read, is the
+		// heartbeat's, with its file and the way on: while it is there, a
+		// write-only writer uploads a full version every cycle.
+		if errors.Is(sErr, keep.ErrKept) {
+			res.ParentWarning = joinWarnings(res.ParentWarning, sErr.Error())
+		}
 	}
 	// #1758 round 4: a full version builds on no earlier one, so the
 	// versions this writer found rewritten are out of its chain. A record
@@ -1387,14 +1538,31 @@ func cacheEffective(ctx context.Context, p syncRunParams, res *syncRunResult, m,
 	// #1758 round 5: one that can't be cleared, as a directory at its path
 	// can't, is the heartbeat's to say, not the log's alone: when it can't be
 	// read either, every cycle uploads a full version until it is removed.
+	// #3170 review, round 4, rule C: a full version S3's stamp confirms
+	// stored holds the record's place, so this release's own older form of
+	// it, and a damaged one, is removed too (ClearRewrites), and noted.
 	if previous == nil {
 		k := cacheKeyFor(p)
-		if err := p.manifestCache.SaveRewrites(k, nil); err != nil {
-			res.ParentWarning = joinWarnings(res.ParentWarning, fmt.Sprintf("the record of the versions this writer "+
-				"found rewritten, %s, couldn't be cleared after this full version (%v). Remove it: while it is there "+
-				"and can't be read, each cycle uploads every file again as a full version", p.manifestCache.RewritesPath(k), err))
+		if err := clearRewrites(p.manifestCache, k, stamp != nil); err != nil {
+			res.ParentWarning = joinWarnings(res.ParentWarning, rewritesNotCleared(p.manifestCache.RewritesPath(k),
+				"this full version", err))
 		}
 	}
+}
+
+// rewritesNotCleared is the warning of the record of the versions a writer
+// found rewritten, at path, that SaveRewrites couldn't clear, with err,
+// after a full version, after (#1758 round 5). #3170 review, round 3: one a
+// read refuses is kept, and err names it with the way on, which the
+// warning doesn't give again.
+func rewritesNotCleared(path, after string, err error) string {
+	if errors.Is(err, keep.ErrKept) {
+		return fmt.Sprintf("the record of the versions this writer found rewritten couldn't be cleared after %s: %v",
+			after, err)
+	}
+	return fmt.Sprintf("the record of the versions this writer found rewritten, %s, couldn't be cleared after %s (%v). "+
+		"Remove it: while it is there and can't be read, each cycle uploads every file again as a full version", path,
+		after, err)
 }
 
 // cachedParentCheck is what a cycle found about the version its manifest
@@ -4595,8 +4763,9 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 	default:
 		res := previousManifestResolution{source: deltaSourceNone, note: err.Error(), unlisted: unlisted}
 		// #1454: an entry refused only for its age still names the dataset, so
-		// the full re-upload continues it instead of starting a new one. So
-		// does an entry at an older schema (#1586).
+		// the full re-upload continues it instead of starting a new one.
+		// #3170: not one at an older schema, which the cache discards, as
+		// #1586 read it for its dataset.
 		id, idErr := p.manifestCache.LoadIdentity(cacheKeyFor(p))
 		if idErr == nil {
 			res.identity, res.own = id, true
@@ -4629,13 +4798,16 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 // the last scan, and writes over the other two.
 //
 // Round 3: the entry too, and the entry an agent before v0.52.0 kept under
-// the watch path as written (p.cacheKeyAsWritten), which the cycle would
-// move (adoptCacheEntryAsWritten). The entry was refused only where S3
-// denied the cycle its manifests, and the cache stood in for them
-// (refusedCacheEntry); on any other cycle, --force too, the cycle stored a
-// version and wrote its entry over the refused one, and exited 0. The
-// entry it would move it moved first, rewritten, and then refused it, under
-// the key it had moved it to.
+// the watch path as written (p.cacheKeyAsWritten, #1939). The entry was
+// refused only where S3 denied the cycle its manifests, and the cache stood
+// in for them (refusedCacheEntry); on any other cycle, --force too, the
+// cycle stored a version and wrote its entry over the refused one, and
+// exited 0. #3170: an entry of a newer schema is a later release's too,
+// refused here, and never written over. The entry as written is no longer
+// moved to the absolute path's key, which only that agent's release could
+// read it for, but it is still looked for: every one is a release's before
+// v0.58.0, and a write-only writer that passed over it would start a new
+// dataset of the path, which it names, without a word.
 func refusedCacheRecords(p syncRunParams) error {
 	if p.manifestCache == nil {
 		return nil
@@ -4728,17 +4900,14 @@ func belowUploadsStep(p syncRunParams) string {
 // expired entry too new. #3166: one the format floor refuses, as a release
 // before v0.58.0 wrote it, or a later release, is cacheFloorRefusal's,
 // whose way on from a later release's is to upgrade (#3166 review round 3:
-// it was #1582's, which says to remove it). refusedCacheRecords refuses
-// such an entry first. nil when none does, and the full sync goes on.
+// it was #1582's, which says to remove it). #3170: so is one of a newer
+// schema, the last that was #1582's alone (manifestcache's newerSchema).
+// refusedCacheRecords refuses such an entry first. nil when none does, and
+// the full sync goes on.
 func refusedCacheEntry(p syncRunParams, errs ...error) error {
 	for _, e := range errs {
 		if floor.Refused(e) {
 			return cacheFloorRefusal(p, e)
-		}
-	}
-	for _, e := range errs {
-		if errors.Is(e, manifestcache.ErrWrittenByNewerCargoship) {
-			return newerCacheEntryError(p, e)
 		}
 	}
 	return nil
@@ -4809,8 +4978,7 @@ func fleetTrustKeyWay(k *manifest.ManifestKeyError, full string) string {
 // --kms-key-id and --encrypt-manifest), and the agent has no --force. It
 // checks the version the cycle builds on, or, when the cache entry expired
 // and couldn't be re-validated, the dataset the entry names, which the cycle's full version continues
-// (#1454). An entry at an older schema names no encryption, so its full
-// version isn't checked. The manifest judged may be a cache entry no guard
+// (#1454). The manifest judged may be a cache entry no guard
 // judged this cycle, so the refusal names no key it records (#2844).
 func refuseFleetEncryptionDowngrade(p syncRunParams, prev previousManifestResolution) error {
 	m, version := prev.manifest, ""
@@ -5316,17 +5484,6 @@ func noManifestThere(err error) bool {
 	return err != nil && errors.Unwrap(err) == nil
 }
 
-// newerCacheEntryError is the refusal of a sync whose only record of its
-// dataset, its manifest cache entry, a newer cargoship wrote (#1582). #1784:
-// the way to start a new dataset on purpose is to remove the entry; a
-// `cargoship sync --force` left the cycles on it.
-func newerCacheEntryError(p syncRunParams, err error) error {
-	return fmt.Errorf("can't use the manifest cache entry for s3://%s/%s: %w. This writer can't read S3, so "+
-		"the entry is its only record of the dataset; a full sync would start a new dataset beside it, so "+
-		"this sync is refused. Run the cargoship that wrote the entry, or, to start that new dataset on purpose, %s",
-		p.bucket, p.prefix, err, removeCacheEntry(p))
-}
-
 // isAccessDenied reports whether err is S3 refusing the request: what a
 // write-only identity gets for a List or a Get. A KMS denial on an SSE-KMS object
 // also comes back from S3 as AccessDenied.
@@ -5390,32 +5547,6 @@ func cacheKeyFor(p syncRunParams) manifestcache.Key {
 		SourcePath: p.sourcePath,
 		WriterID:   p.writerID,
 	}
-}
-
-// adoptCacheEntryAsWritten moves the manifest cache entry an agent before
-// v0.52.0 kept of the watch path, keyed by the path as written
-// (p.cacheKeyAsWritten), to the key of the absolute path the cycle backs up
-// (#1939). That agent, run from this working directory, would have found it,
-// as a writer that reads its manifests finds the dataset in S3 by the root
-// they record made absolute from here. A file there that isn't an entry is
-// left, and the error wraps manifestcache.ErrNotAnEntry.
-//
-// #3166 review round 3: not while a record of the cache is one the format
-// floor refuses, that entry included, which resolvePreviousManifest then
-// refuses the cycle for (refusedCacheRecords); and Adopt refuses an entry
-// the floor refuses, and leaves it as it is.
-func adoptCacheEntryAsWritten(p syncRunParams) error {
-	if p.manifestCache == nil || p.cacheKeyAsWritten == "" || refusedCacheRecords(p) != nil {
-		return nil
-	}
-	from := cacheKeyFor(p)
-	from.SourcePath = p.cacheKeyAsWritten
-	if _, err := p.manifestCache.Adopt(from, cacheKeyFor(p)); err != nil {
-		return fmt.Errorf("could not move the manifest cache entry of watch path %s, which an agent before v0.52.0 "+
-			"keyed by the path as written, to the key of %s, the path it backs up now (#1939): %w",
-			p.cacheKeyAsWritten, p.sourcePath, err)
-	}
-	return nil
 }
 
 // newDatasetWarning says, for the heartbeat, that a cycle of a writer that
@@ -5503,5 +5634,6 @@ func ghostshipPipelineParams(p syncRunParams, includeFiles []string, syncType, p
 		trackDeletes:     p.trackDeletes,
 		allowEmptySource: p.allowEmptySource, // #1959 review round 2
 		maxDeletePercent: p.maxDeletePercent, // #1959 review round 2
+		stateNotes:       p.stateNotes,       // #3170 review, round 6
 	}
 }

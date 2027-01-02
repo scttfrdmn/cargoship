@@ -156,7 +156,7 @@ func framedManifest(key string, files []framedFile, frames []FrameEntry, offsets
 		m.Chunks[0].FilePaths = append(m.Chunks[0].FilePaths, f.name)
 		m.Files = append(m.Files, FileEntry{
 			Path: f.name, Size: int64(len(f.content)), ModTime: time.Now(),
-			ChunkID: 0, ShardID: 0, S3Key: key, ArchiveOffset: offsets[f.name],
+			ChunkID: 0, ShardID: 0, S3Key: key, ArchiveOffset: offsets[f.name], ObjectETag: "e", Mode: new(uint32(0o644)),
 		})
 	}
 	return m

@@ -15,7 +15,9 @@ import (
 // restore refuses rather than keep one of them silently.
 func TestSameBytes(t *testing.T) {
 	const chunk, next = "uploads/c1/shard-0/chunk-0.tar.zst", "uploads/c1/shard-0/chunk-1.tar.zst"
-	at := func(key string, off int64) FileEntry { return FileEntry{Size: 5, S3Key: key, ArchiveOffset: off} }
+	at := func(key string, off int64) FileEntry {
+		return FileEntry{Size: 5, S3Key: key, ArchiveOffset: off, ObjectETag: "e", Mode: new(uint32(0o644))}
+	}
 	with := func(f FileEntry, sum, md5 string) FileEntry {
 		f.Checksum, f.ContentHash = sum, md5
 		return f

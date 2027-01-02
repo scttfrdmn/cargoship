@@ -239,7 +239,7 @@ func TestDelete_RefusesOverADirectUploadBeforeV031InsideItsRoot(t *testing.T) {
 	legacy := n.bPrefix + "/legacy.txt" // outside B's root, inside A's
 	const body = "cargoship-test 2877 a file before v0.31.0"
 	e.putObject(t, legacy, body)
-	b.Files = append(b.Files, manifest.FileEntry{Path: "legacy.txt", Size: int64(len(body)), S3Key: legacy})
+	b.Files = append(b.Files, manifest.FileEntry{Path: "legacy.txt", Size: int64(len(body)), S3Key: legacy, ObjectETag: "e", Mode: new(uint32(0o644))})
 	b.TotalFiles = int64(len(b.Files))
 	require.NoError(t, b.UploadToS3(ctx, e.s3, true))
 

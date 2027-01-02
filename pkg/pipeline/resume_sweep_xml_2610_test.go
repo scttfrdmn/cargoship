@@ -109,7 +109,7 @@ func TestSweepWith_KeysXMLCantCarry(t *testing.T) {
 				m := &manifest.Manifest{}
 				var objs []types.Object
 				for _, n := range tc.named {
-					m.Files = append(m.Files, manifest.FileEntry{Path: n, S3Key: root + "files/" + n})
+					m.Files = append(m.Files, manifest.FileEntry{Path: n, S3Key: root + "files/" + n, ObjectETag: "e", Mode: new(uint32(0o644))})
 					objs = append(objs, object(root+"files/"+n, 1, old))
 				}
 				var wantDeleted []string

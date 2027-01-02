@@ -1,0 +1,18 @@
+# The keys every *manifestcache.Entry records (jsonkeys.Required), pinned to manifestcache.SchemaVersion (#3170).
+# A change to them comes with a step of manifestcache.SchemaVersion: see the jsonkeys package doc.
+schema 2
+cached_at
+format_floor
+key
+key.bucket
+key.prefix
+key.source_path
+key.writer_id
+manifest
+manifest_sha256
+schema_version
+stamps{}.etag
+stamps{}.key
+stamps{}.size
+upload_id
+

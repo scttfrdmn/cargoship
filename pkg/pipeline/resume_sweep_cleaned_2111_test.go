@@ -89,13 +89,13 @@ func cleanedSweep2111(started time.Time, more ...types.Object) (*prefixSweep, *m
 		object("x//y/uploads/u/"+manifest.ManifestFileNameGZ, 21, before), // the resume's own manifest
 	}, more...)}}
 	m := &manifest.Manifest{Files: []manifest.FileEntry{
-		{Path: "a.txt", S3Key: "x//y/uploads/u/files/a.txt"},
-		{Path: "b.txt", S3Key: "x/y/uploads/u/files/b.txt"},
+		{Path: "a.txt", S3Key: "x//y/uploads/u/files/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))},
+		{Path: "b.txt", S3Key: "x/y/uploads/u/files/b.txt", ObjectETag: "e", Mode: new(uint32(0o644))},
 	}}
 	p := sweepPipeline(started)
 	p.config.S3Prefix = "x//y"
 	p.directUploader = &DirectUploaderStage{}
-	p.replacedFiles = []manifest.FileEntry{{Path: "d.txt", S3Key: "x/y/uploads/u/files/d.txt", Size: 14}}
+	p.replacedFiles = []manifest.FileEntry{{Path: "d.txt", S3Key: "x/y/uploads/u/files/d.txt", Size: 14, ObjectETag: "e", Mode: new(uint32(0o644))}}
 	return f, m, p
 }
 
@@ -239,7 +239,7 @@ func TestSweepWith_ThePrefixCleaned(t *testing.T) {
 		const copied = "x/y/uploads/u/files/sub/uploads/C/c.txt"
 		f, m, p := cleanedSweep2111(started, object("x//y/uploads/u/files/sub/uploads/C/c.txt", 40, started.Add(-time.Hour)),
 			object(copied, 40, started.Add(-time.Hour)))
-		m.Files = append(m.Files, manifest.FileEntry{Path: "sub/uploads/C/c.txt", S3Key: "x//y/uploads/u/files/sub/uploads/C/c.txt"})
+		m.Files = append(m.Files, manifest.FileEntry{Path: "sub/uploads/C/c.txt", S3Key: "x//y/uploads/u/files/sub/uploads/C/c.txt", ObjectETag: "e", Mode: new(uint32(0o644))})
 		stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, m) })
 		assert.Equal(t, []string{leftover}, f.deleted)
 		assert.Equal(t, strings.NewReplacer("(11 B)", "(40 B)", "files/a.txt\n", "files/sub/uploads/C/c.txt\n").
@@ -301,7 +301,7 @@ func TestSweepWith_APrefixThatCleansToTheBucketRoot(t *testing.T) {
 		object("uploads/u/files/a.txt", 11, started.Add(-time.Hour)),
 		object("uploads/u/files/b.txt", 12, started.Add(-time.Hour)),
 	}}}
-	m := &manifest.Manifest{Files: []manifest.FileEntry{{Path: "a.txt", S3Key: "x/../uploads/u/files/a.txt"}}}
+	m := &manifest.Manifest{Files: []manifest.FileEntry{{Path: "a.txt", S3Key: "x/../uploads/u/files/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	p := sweepPipeline(started)
 	p.config.S3Prefix = "x/.."
 	p.directUploader = &DirectUploaderStage{}
@@ -397,7 +397,7 @@ func TestSweepWith_AnUploadWhoseManifestIsUnderAnotherSpelling(t *testing.T) {
 				object("p/uploads/u/files/s/./t/uploads/B/"+manifest.ManifestFileNameGZ, 31, before),
 				object("p/uploads/u/files/s/t/uploads/B/files/f.txt", 34, before),
 			}}}
-			m := &manifest.Manifest{Files: []manifest.FileEntry{{Path: "a.txt", S3Key: "p/uploads/u/files/a.txt"}}}
+			m := &manifest.Manifest{Files: []manifest.FileEntry{{Path: "a.txt", S3Key: "p/uploads/u/files/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 			p := sweepPipeline(started)
 			p.config.S3Prefix = "p"
 			p.directUploader = &DirectUploaderStage{}
@@ -424,7 +424,7 @@ func TestSweepWith_AnUploadWhoseManifestIsUnderAnotherSpelling(t *testing.T) {
 			object("p/uploads/u/files/a.txt", 11, before),
 			object(gone, 9, before),
 		}}}
-		m := &manifest.Manifest{Files: []manifest.FileEntry{{Path: "a.txt", S3Key: "p/uploads/u/files/a.txt"}}}
+		m := &manifest.Manifest{Files: []manifest.FileEntry{{Path: "a.txt", S3Key: "p/uploads/u/files/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 		p := sweepPipeline(started)
 		p.config.S3Prefix = "p"
 		p.directUploader = &DirectUploaderStage{}
@@ -456,7 +456,7 @@ func TestSweepWith_AnUploadStoredInsideFiles(t *testing.T) {
 			object(prefix+"/uploads/u/files/a.txt", 11, before),                  // the manifest's
 			object(prefix+"/uploads/u/files/sub/c.txt", 13, before),              // a stopped run's
 		}, nested2111(prefix+"/uploads/u/", before)...)}}
-		m := &manifest.Manifest{Files: []manifest.FileEntry{{Path: "a.txt", S3Key: prefix + "/uploads/u/files/a.txt"}}}
+		m := &manifest.Manifest{Files: []manifest.FileEntry{{Path: "a.txt", S3Key: prefix + "/uploads/u/files/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 		p := sweepPipeline(started)
 		p.config.S3Prefix = prefix
 		p.directUploader = &DirectUploaderStage{}

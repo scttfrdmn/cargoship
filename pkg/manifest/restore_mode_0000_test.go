@@ -78,6 +78,7 @@ func TestBatchRestore_DuplicatesOfMode0000File(t *testing.T) {
 		m.Files = append(m.Files, FileEntry{
 			Path: p, Size: int64(len(content)), S3Key: "chunk-0.tar.zst",
 			IsDuplicate: true, DuplicateOfHash: hash, Checksum: hash, OriginalS3Key: "chunk-0.tar.zst",
+			Mode: new(uint32(0)), // #3170: its own, as the scanner records it
 		})
 	}
 	m.TotalFiles = int64(len(m.Files))
@@ -106,9 +107,9 @@ func TestBatchRestore_DuplicatesOfMode0000File(t *testing.T) {
 }
 
 // TestBatchRestore_DirectObjectMode0000 pins #1342 for a direct upload: the
-// manifest records a 0000 file as "mode": 0, and restore applies it. An entry
-// with no "mode" (an upload before v0.47.0) still restores as before: the
-// mode of the file it replaces, else 0644.
+// manifest records a 0000 file as "mode": 0, and restore applies it. #3170:
+// an entry with no "mode", as an upload before v0.47.0 stored, is refused on
+// read (TestFromJSON_RefusesAnEntryWithoutWhatItsKindRecords).
 func TestBatchRestore_DirectObjectMode0000(t *testing.T) {
 	skipModesOnWindows(t)
 	content := []byte("cargoship-mode-0000-direct")
@@ -117,9 +118,8 @@ func TestBatchRestore_DirectObjectMode0000(t *testing.T) {
 		return fmt.Sprintf(`{"path":"/src/%s","size":%d,"mod_time":"2026-01-01T00:00:00Z","chunk_id":0,"shard_id":0,"s3_key":"files/%s","checksum":"%s"%s}`,
 			name, len(content), name, sum, mode)
 	}
-	raw := fmt.Sprintf(`{"version":%q,"bucket":"b","prefix":"p","source_path":"/src","checksum_algorithm":"sha256","total_files":3,`+
-		`"files":[%s,%s,%s],"chunks":[],"shards":[]}`,
-		ManifestVersion, entryJSON("shadow", `,"mode":0`), entryJSON("old.txt", ""), entryJSON("kept.pem", ""))
+	raw := fmt.Sprintf(`{"version":%q,"bucket":"b","prefix":"p","source_path":"/src","checksum_algorithm":"sha256","total_files":1,`+
+		`"files":[%s],"chunks":[],"shards":[]}`, ManifestVersion, entryJSON("shadow", `,"mode":0`))
 	var m Manifest
 	require.NoError(t, json.Unmarshal([]byte(raw), &m))
 
@@ -128,16 +128,11 @@ func TestBatchRestore_DirectObjectMode0000(t *testing.T) {
 		client.chunks["p/"+f.S3Key] = content
 	}
 	dest := t.TempDir()
-	kept := filepath.Join(dest, "kept.pem")
-	require.NoError(t, os.WriteFile(kept, []byte("old"), 0o600))
-
 	se := NewSelectiveExtractor(&m, client, 0).SetExisting(ExistingOverwrite)
-	stats, err := se.BatchRestore(restoreCtx(t), []string{"/src/shadow", "/src/old.txt", "/src/kept.pem"}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"/src/shadow"}, dest)
 	require.NoError(t, err)
-	require.Equal(t, int64(3), stats.Restored, "reasons: %v", stats.Errors)
+	require.Equal(t, int64(1), stats.Restored, "reasons: %v", stats.Errors)
 	assert.Equal(t, os.FileMode(0), fileMode(t, filepath.Join(dest, "shadow")).Perm(), `"mode": 0 must restore as 0000`)
-	assert.Equal(t, os.FileMode(0o644), fileMode(t, filepath.Join(dest, "old.txt")).Perm(), "no recorded mode: 0644, as before")
-	assert.Equal(t, os.FileMode(0o600), fileMode(t, kept).Perm(), "no recorded mode: an overwritten file keeps its mode, as before")
 	noTempFiles(t, dest)
 }
 

@@ -51,7 +51,7 @@ func TestSync_TheResumeStateSavesTheGuardItRanWith(t *testing.T) {
 	assert.Equal(t, 60, st.Settings.MaxDeletePercent, "the cap the sync ran with")
 	assert.True(t, st.Settings.AllowEmptySource, "--allow-empty-source")
 	if assert.NotNil(t, st.Settings.TrackDeletes) {
-		assert.True(t, *st.Settings.TrackDeletes)
+		assert.True(t, st.Settings.TrackDeletes)
 	}
 	assert.Equal(t, resume.CycleSync, st.Settings.Cycle)
 }

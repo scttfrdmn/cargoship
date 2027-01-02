@@ -95,9 +95,9 @@ func TestBatchRestore_ARefusedFileOfADirectObjectFailsAlone(t *testing.T) {
 	for _, refuse := range []string{"a.txt", "b.txt"} {
 		t.Run(refuse, func(t *testing.T) {
 			m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "none", SourcePath: "/src",
-				Files: []FileEntry{{Path: "/src/a.txt", Size: int64(len(content)), S3Key: "k"},
-					{Path: "/src/b.txt", Size: int64(len(content)), S3Key: "k"},
-					{Path: "/src/c.txt", Size: int64(len(content)), S3Key: "k"}}}
+				Files: []FileEntry{{Path: "/src/a.txt", Size: int64(len(content)), S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))},
+					{Path: "/src/b.txt", Size: int64(len(content)), S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))},
+					{Path: "/src/c.txt", Size: int64(len(content)), S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 			m.TotalFiles = int64(len(m.Files))
 			dest := t.TempDir()
 			se := NewSelectiveExtractor(m, &mockS3Client{chunks: map[string][]byte{"k": content}}, 0)

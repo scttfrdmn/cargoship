@@ -27,7 +27,7 @@ func oldPlainTarChunk(t *testing.T, n int) (*Manifest, []byte) {
 		require.NoError(t, tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: 1, Typeflag: tar.TypeReg}))
 		_, err := tw.Write([]byte{'c'})
 		require.NoError(t, err)
-		m.Files = append(m.Files, FileEntry{Path: name, Size: 1, S3Key: key})
+		m.Files = append(m.Files, FileEntry{Path: name, Size: 1, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))})
 	}
 	require.NoError(t, tw.Close())
 	m.Chunks = []ChunkEntry{{ID: 0, S3Key: key, FileCount: n, CompressedSize: int64(n), UncompressedSize: int64(n)}}
@@ -76,7 +76,7 @@ func TestReadLimit(t *testing.T) {
 			{S3Key: "trusted", CompressedSize: 100, Checksum: "abc"},
 			{S3Key: "estimate", CompressedSize: 100}, // no checksum or frames: an estimate
 		},
-		Files: []FileEntry{{Path: "/d", S3Key: "direct", Size: 50}}}
+		Files: []FileEntry{{Path: "/d", S3Key: "direct", Size: 50, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	se := NewSelectiveExtractor(m, nil, 0)
 	assert.Equal(t, objectReadLimit(100), se.readLimit("trusted", cl(5<<20)), "a trusted size wins over the server's")
 	assert.Equal(t, int64(5<<20), se.readLimit("estimate", cl(5<<20)))

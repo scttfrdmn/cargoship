@@ -138,35 +138,6 @@ func TestBatchRestore_OverwriteKeepsPrivateMode(t *testing.T) {
 	assert.Equal(t, files[0].content, got)
 }
 
-// TestBatchRestore_DirectObjectModes: a direct-upload object has no tar header
-// and the manifest records no mode, so an overwritten file keeps the mode it
-// had and a new one gets 0644.
-func TestBatchRestore_DirectObjectModes(t *testing.T) {
-	skipModesOnWindows(t)
-	content := []byte("cargoship-mode-direct-object")
-	sum := sha256.Sum256(content)
-	m := &Manifest{
-		Version: ManifestVersion, Bucket: "b", Prefix: "p", SourcePath: "/src",
-		ChecksumAlgorithm: ChecksumAlgorithmSHA256, TotalFiles: 2,
-		Files: []FileEntry{
-			{Path: "/src/kept.pem", Size: int64(len(content)), S3Key: "files/kept.pem", Checksum: hex.EncodeToString(sum[:])},
-			{Path: "/src/new.txt", Size: int64(len(content)), S3Key: "files/new.txt", Checksum: hex.EncodeToString(sum[:])},
-		},
-	}
-	client := &mockS3Client{chunks: map[string][]byte{"p/files/kept.pem": content, "p/files/new.txt": content}}
-	dest := t.TempDir()
-	kept := filepath.Join(dest, "kept.pem")
-	require.NoError(t, os.WriteFile(kept, []byte("old"), 0o600))
-
-	se := NewSelectiveExtractor(m, client, 0).SetExisting(ExistingOverwrite)
-	stats, err := se.BatchRestore(restoreCtx(t), []string{"/src/kept.pem", "/src/new.txt"}, dest)
-	require.NoError(t, err)
-	require.Equal(t, int64(2), stats.Restored, "reasons: %v", stats.Errors)
-	assert.Equal(t, os.FileMode(0o600), fileMode(t, kept).Perm(), "an overwritten direct object keeps the existing mode")
-	assert.Equal(t, os.FileMode(0o644), fileMode(t, filepath.Join(dest, "new.txt")).Perm())
-	noTempFiles(t, dest)
-}
-
 // TestBatchRestore_FrameRestoreAppliesMode: the random-access frame path reads
 // the mode from the member's header, which sits in the same frame.
 func TestBatchRestore_FrameRestoreAppliesMode(t *testing.T) {

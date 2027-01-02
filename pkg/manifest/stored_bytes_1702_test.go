@@ -15,11 +15,11 @@ import (
 // A direct upload's objects are its files, at their sizes.
 func TestUploadStoredBytes(t *testing.T) {
 	files := []FileEntry{
-		{Path: "a", Size: 1000, S3Key: "c0"},
-		{Path: "b", Size: 500, S3Key: "c0"},
-		{Path: "a-copy", Size: 1000, S3Key: "c0", IsDuplicate: true},
-		{Path: "big", Size: 4000, Offset: 0, Length: 3000, PartIndex: 0, S3Key: "c1"},
-		{Path: "big", Size: 4000, Offset: 3000, Length: 1000, PartIndex: 1, S3Key: "c2"},
+		{Path: "a", Size: 1000, S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))},
+		{Path: "b", Size: 500, S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))},
+		{Path: "a-copy", Size: 1000, S3Key: "c0", IsDuplicate: true, Mode: new(uint32(0o644))},
+		{Path: "big", Size: 4000, Offset: 0, Length: 3000, PartIndex: 0, S3Key: "c1", ObjectETag: "e", Mode: new(uint32(0o644))},
+		{Path: "big", Size: 4000, Offset: 3000, Length: 1000, PartIndex: 1, S3Key: "c2", ObjectETag: "e", Mode: new(uint32(0o644))},
 	}
 	chunks := func(c0 ChunkEntry) []ChunkEntry {
 		c0.S3Key = "c0"
@@ -44,7 +44,7 @@ func TestUploadStoredBytes(t *testing.T) {
 		},
 		"a direct upload's objects are its files": {
 			m: &Manifest{Version: ManifestVersion, Files: []FileEntry{
-				{Path: "a", Size: 1000, S3Key: "p/uploads/u/files/a"}, {Path: "b", Size: 500, S3Key: "p/uploads/u/files/b"}}},
+				{Path: "a", Size: 1000, S3Key: "p/uploads/u/files/a", ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "b", Size: 500, S3Key: "p/uploads/u/files/b", ObjectETag: "e", Mode: new(uint32(0o644))}}},
 			want: 1500,
 		},
 		"none": {m: &Manifest{Version: ManifestVersion}},

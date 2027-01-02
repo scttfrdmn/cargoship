@@ -18,6 +18,8 @@ import (
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/fsync"
+	"github.com/scttfrdmn/cargoship/internal/jsonkeys"
+	"github.com/scttfrdmn/cargoship/internal/keep"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 )
 
@@ -60,12 +62,14 @@ type Job struct {
 	Status JobStatus `json:"status"`
 	// S3URL is the original source URL (e.g. "s3://bucket/uploads/abc123").
 	S3URL string `json:"s3_url"`
-	// OutputDir is the local destination directory, absolute since #917. A job
-	// saved by an earlier version may hold a relative path, which is ambiguous.
+	// OutputDir is the local destination directory, absolute since #917.
+	// #3170: a job that records a relative one, as a release before v0.43.0
+	// saved it, is refused (Load, List), as where it meant is unknown.
 	OutputDir string `json:"output_dir"`
 	// Prefix and UploadID are the resolved location of the upload to restore
 	// (#917), so a --dataset-id restore downloads the version it selected.
-	// Empty in jobs saved before #917, which fall back to parsing S3URL.
+	// #3170: every job records UploadID, and one that doesn't is refused; a
+	// job saved before #917 recorded neither, and its S3 URL was parsed.
 	Prefix   string `json:"prefix,omitempty"`
 	UploadID string `json:"upload_id,omitempty"`
 	// Flatten and NoVerify repeat the restore's --flatten and --no-verify (#917).
@@ -232,8 +236,8 @@ func (e *UnreadableJobsError) text(name func(string) string) string {
 	descs := make([]string, len(e.Files), len(e.Files)+len(after))
 	for i, f := range e.Files {
 		descs[i] = f.describe(name)
-		if floor.Refused(f.Err) {
-			descs[i] = name(refusals[i]) // #3166: it names the job and its file
+		if floor.WayOn(f.Err) != "" {
+			descs[i] = name(refusals[i]) // #3166, #3170: it names the job and its file
 		}
 	}
 	for _, w := range after {
@@ -253,8 +257,8 @@ func (e *UnreadableJobsError) text(name func(string) string) string {
 // it, and its retrieval paid for again.
 func (f UnreadableJob) describe(name func(string) string) string {
 	why := name(fmt.Sprint(f.Err))
-	if floor.Refused(f.Err) {
-		return why // #3166: it names the job and its file
+	if floor.Refused(f.Err) || errors.Is(f.Err, ErrIncompleteJob) {
+		return why // #3166, #3170: it names the job and its file
 	}
 	if !f.Torn {
 		return fmt.Sprintf("restore job %s can't be read from %s: %s. Don't remove it: it may be a pending job's, "+
@@ -280,7 +284,10 @@ func (f UnreadableJob) describe(name func(string) string) string {
 type notAJobError struct{ err error }
 
 func (e *notAJobError) Error() string { return e.err.Error() }
-func (e *notAJobError) Unwrap() error { return e.err }
+
+// Unwrap returns the decode's error, and keep.ErrDamaged (#3170 review,
+// round 4, rule A).
+func (e *notAJobError) Unwrap() []error { return []error{e.err, keep.ErrDamaged} }
 
 // unreadable is the UnreadableJob of id, whose read failed with err.
 func (s *Store) unreadable(id string, err error) UnreadableJob {
@@ -300,7 +307,9 @@ func (s *Store) unreadable(id string, err error) UnreadableJob {
 //
 // #1245: with XDG_DATA_HOME set it used to return $XDG_DATA_HOME/restore-jobs,
 // straight in the shared data directory, unlike every other CargoShip store.
-// NewDefaultStore moves jobs saved there.
+// NewDefaultStore moved the jobs saved there into this directory until
+// #3170. It no longer does, and no command reads a job there; the `restore
+// jobs` commands warn of each (StrandedJobsWarning).
 func DefaultStoreDir() (string, error) {
 	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
 		return filepath.Join(xdg, "cargoship", "restore-jobs"), nil
@@ -312,13 +321,100 @@ func DefaultStoreDir() (string, error) {
 	return filepath.Join(home, ".cargoship", "restore-jobs"), nil
 }
 
-// legacyXDGStoreDir is where releases before #1245 kept restore jobs when
-// XDG_DATA_HOME was set, or "" when it isn't.
+// legacyXDGStoreDir is where releases before v0.47.0 (#1245) kept restore
+// jobs when XDG_DATA_HOME was set, or "" when it isn't.
 func legacyXDGStoreDir() string {
 	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
 		return filepath.Join(xdg, "restore-jobs")
 	}
 	return ""
+}
+
+// StrandedJobsWarning is the warning of the restore jobs a release before
+// v0.47.0 saved in $XDG_DATA_HOME/restore-jobs (#1245), with each name, and
+// each error, as name shows it; "" when there is none. A release from v0.47.0
+// to v0.57.0 moved each into the job store (DefaultStoreDir). #3170: this one
+// doesn't, and reads none there, but it still looks, so that such a job,
+// whose Glacier retrieval may have been requested, and billed, isn't passed
+// over without a word. The directory is shared, so a file there is taken
+// for a job only as the move took it: <id>.json, a regular file that holds
+// JSON whose id is <id> and whose s3_url is an S3 URL. Each is named with the
+// format floor's refusal of it, and the way on from it, each way on once
+// (floor.List). Nothing there is moved, removed or written.
+func StrandedJobsWarning(name func(string) string) string {
+	legacy := legacyXDGStoreDir()
+	if fi, err := os.Lstat(legacy); legacy == "" || err != nil || !fi.IsDir() {
+		return "" // nothing saved there, or not ours
+	}
+	entries, err := os.ReadDir(legacy)
+	if err != nil {
+		return name(fmt.Sprintf("can't look in %s for restore jobs a release before v0.47.0 saved there, outside "+
+			"the job store, which this release doesn't read: %v", legacy, err))
+	}
+	var refusals []error
+	for _, e := range entries {
+		id, ok := strings.CutSuffix(e.Name(), ".json")
+		p := filepath.Join(legacy, e.Name())
+		if !ok || !e.Type().IsRegular() {
+			continue
+		}
+		data, err := os.ReadFile(p) // #nosec G304 -- a file in the legacy job directory, read, never written
+		if err != nil || !isLegacyJob(data, id) {
+			continue
+		}
+		refusals = append(refusals, strandedJobRefusal(id, p, data))
+	}
+	if len(refusals) == 0 {
+		return ""
+	}
+	named, after := floor.List(refusals, len(refusals))
+	for i := range named {
+		named[i] = name(named[i])
+	}
+	for _, w := range after {
+		named = append(named, strings.ToUpper(w[:1])+w[1:])
+	}
+	store, err := DefaultStoreDir()
+	if err != nil {
+		store = "the job store"
+	}
+	return fmt.Sprintf("%s holds %d restore %s saved outside the job store, %s, which no command of this release "+
+		"reads there. %s", name(legacy), len(refusals), plural(len(refusals), "job", "jobs"), name(store),
+		strings.Join(named, ". "))
+}
+
+// strandedJobRefusal is the format floor's refusal of data, the job id saved
+// at path outside the job store (StrandedJobsWarning), with the way on. Every
+// job there is a release's before v0.58.0 (jobWayOn). One a later release
+// marks says to upgrade. One at this release's floor was moved there by hand,
+// and the way on is to move it back.
+func strandedJobRefusal(id, path string, data []byte) error {
+	what := fmt.Sprintf("restore job %s at %s", id, path)
+	if err := floor.CheckJSON(what, data); err != nil {
+		return jobFloorRefusal(err)
+	}
+	return floor.WithWay(errors.New(what+" is outside the job store"), "move it into the job store")
+}
+
+// isLegacyJob reports whether data, a file named for id, is a restore job's:
+// JSON whose id is id and whose s3_url is an S3 URL.
+func isLegacyJob(data []byte, id string) bool {
+	var job struct {
+		ID    string `json:"id"`
+		S3URL string `json:"s3_url"`
+	}
+	if json.Unmarshal(data, &job) != nil {
+		return false
+	}
+	return job.ID == id && strings.HasPrefix(job.S3URL, "s3://")
+}
+
+// plural is one when n is 1, and many otherwise.
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 // NewStore creates a Store rooted at dir, creating the directory if needed.
@@ -329,66 +425,13 @@ func NewStore(dir string) (*Store, error) {
 	return &Store{dir: dir}, nil
 }
 
-// NewDefaultStore creates a Store at the default directory. Jobs a release
-// before #1245 saved in $XDG_DATA_HOME/restore-jobs are moved into it first,
-// so a pending Glacier restore isn't stranded by the upgrade.
+// NewDefaultStore creates a Store at the default directory.
 func NewDefaultStore() (*Store, error) {
 	dir, err := DefaultStoreDir()
 	if err != nil {
 		return nil, err
 	}
-	s, err := NewStore(dir)
-	if err != nil {
-		return nil, err
-	}
-	if legacy := legacyXDGStoreDir(); legacy != "" {
-		if err := s.adoptLegacyJobs(legacy); err != nil {
-			return nil, err
-		}
-	}
-	return s, nil
-}
-
-// adoptLegacyJobs moves the restore jobs in legacy into s, once. legacy is in
-// the shared XDG data directory, so a file is moved only when it is a restore
-// job: JSON whose id is its file name and whose s3_url is an S3 URL. Anything
-// else is left where it is, and so is a job s already has under the same ID
-// (the copy in s is the newer one). legacy is removed once it is empty.
-func (s *Store) adoptLegacyJobs(legacy string) error {
-	if fi, err := os.Lstat(legacy); errors.Is(err, fs.ErrNotExist) || (err == nil && !fi.IsDir()) {
-		return nil // nothing saved there, or not ours
-	}
-	entries, err := os.ReadDir(legacy)
-	if err != nil {
-		return fmt.Errorf("read restore jobs saved in %s: %w", legacy, err)
-	}
-	for _, e := range entries {
-		id, ok := strings.CutSuffix(e.Name(), ".json")
-		if !ok || !e.Type().IsRegular() || !isLegacyJob(filepath.Join(legacy, e.Name()), id) {
-			continue
-		}
-		if _, err := os.Lstat(s.jobPath(id)); err == nil {
-			continue
-		}
-		if err := os.Rename(filepath.Join(legacy, e.Name()), s.jobPath(id)); err != nil {
-			return fmt.Errorf("move restore job %s from %s to %s: %w", id, legacy, s.dir, err)
-		}
-	}
-	_ = os.Remove(legacy) // only succeeds when nothing else is left in it
-	return nil
-}
-
-// isLegacyJob reports whether the file at p is a restore job saved under id.
-func isLegacyJob(p, id string) bool {
-	data, err := os.ReadFile(p)
-	if err != nil {
-		return false
-	}
-	var job Job
-	if json.Unmarshal(data, &job) != nil {
-		return false
-	}
-	return job.ID == id && strings.HasPrefix(job.S3URL, "s3://")
+	return NewStore(dir)
 }
 
 // Save writes a job to disk, creating or overwriting the job file.
@@ -397,16 +440,42 @@ func isLegacyJob(p, id string) bool {
 // over the job file, and syncs the directory (internal/fsync). It wrote the
 // job file in place, so a crash or a power loss during a save could leave
 // it torn. A save now leaves the job file as it was, or as saved.
+//
+// #3170 review, round 3: it reads the job file first, and keeps one a read
+// refuses as it is (keep.MustKeep), which is the error.
 func (s *Store) Save(job *Job) error {
 	job.Floor = floor.Mark // #3166
 	data, err := json.MarshalIndent(job, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal job %s: %w", job.ID, err)
 	}
+	return s.record(job.ID).Replace(func() error { return s.writeJob(job.ID, data) })
+}
+
+// record is the keep.Record of job id's file (#3170 review, round 3): read
+// as Load reads it. The way on from one kept is the one its refusal gives,
+// or else to remove the file, as `restore jobs clean` doesn't.
+func (s *Store) record(id string) keep.Record {
+	return keep.Record{Name: keep.RestoreJob, What: "restore job " + id, Path: s.jobPath(id),
+		Read: func() error {
+			_, err := s.read(id)
+			return err
+		},
+		WayOn: func(err error) string {
+			if floor.WayOn(err) != "" {
+				return ""
+			}
+			return "remove the file, once its restore is finished or no longer wanted"
+		}}
+}
+
+// writeJob writes data, job id's encoding, as its file: through a temp file
+// and a rename, synced (#3006). Save calls it through its keep.Record.
+func (s *Store) writeJob(id string, data []byte) error {
 	// Not a .json name, so List takes no temp file a crash left for a job.
-	f, err := os.CreateTemp(s.dir, "."+job.ID+".*.tmp")
+	f, err := os.CreateTemp(s.dir, "."+id+".*.tmp")
 	if err != nil {
-		return fmt.Errorf("write job %s: %w", job.ID, err)
+		return fmt.Errorf("write job %s: %w", id, err)
 	}
 	tmp := f.Name()
 	_, werr := f.Write(data)
@@ -418,14 +487,14 @@ func (s *Store) Save(job *Job) error {
 	}
 	if werr != nil {
 		_ = os.Remove(tmp)
-		return fmt.Errorf("write job %s: %w", job.ID, werr)
+		return fmt.Errorf("write job %s: %w", id, werr)
 	}
 	// #3006 review, item 1: on Windows the rename is refused while another
 	// handle holds the job file, as a reader's os.Open does, so it waits that
 	// out, as the budget store does (#1031).
-	if err := retryTransient(func() error { return os.Rename(tmp, s.jobPath(job.ID)) }); err != nil {
+	if err := retryTransient(func() error { return os.Rename(tmp, s.jobPath(id)) }); err != nil {
 		_ = os.Remove(tmp)
-		return fmt.Errorf("write job %s: %w", job.ID, err)
+		return fmt.Errorf("write job %s: %w", id, err)
 	}
 	// Best-effort once the job is in place (#2960 review round 2): the store
 	// has no channel for a warning, and the job is saved.
@@ -447,9 +516,11 @@ func (s *Store) Load(id string) (*Job, error) {
 }
 
 // read reads and parses the job file of id. Bytes that aren't a job's JSON
-// are a *notAJobError, and a job a release before v0.58.0 saved is refused
-// (floor.ErrBelow, the format floor, #3166). The read waits out a transient
-// sharing error, as a save's rename on Windows makes for a moment.
+// are a *notAJobError, a job a release before v0.58.0 saved is refused
+// (floor.ErrBelow, the format floor, #3166), and so is one that lacks what
+// every job NewJob saves records (ErrIncompleteJob, #3170). The read waits
+// out a transient sharing error, as a save's rename on Windows makes for a
+// moment.
 func (s *Store) read(id string) (*Job, error) {
 	var data []byte
 	err := retryTransient(func() error {
@@ -460,18 +531,99 @@ func (s *Store) read(id string) (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	var job Job
+	// #3170 review, round 4, rule A: the floor's check before the decode,
+	// so a job a later release saved is refused as that even where its body
+	// doesn't decode; what it lets through is this release's, and a body
+	// that doesn't decode is damage.
 	what := fmt.Sprintf("restore job %s at %s", id, s.jobPath(id))
+	if ferr := floor.CheckJSON(what, data); ferr != nil {
+		return nil, jobFloorRefusal(ferr)
+	}
+	var job Job
 	if err := json.Unmarshal(data, &job); err != nil {
-		if ferr := floor.CheckJSON(what, data); ferr != nil {
-			return nil, jobFloorRefusal(ferr)
-		}
 		return nil, &notAJobError{err: err}
 	}
 	if err := floor.Check(what, job.Floor); err != nil {
 		return nil, jobFloorRefusal(err)
 	}
+	missing, err := jsonkeys.Missing(data, &job)
+	if err != nil {
+		return nil, &notAJobError{err: err}
+	}
+	if err := refuseIncompleteJob(id, s.jobPath(id), &job, missing); err != nil {
+		return nil, err
+	}
 	return &job, nil
+}
+
+// incompleteJob says what job records that every job NewJob saves doesn't
+// (#3170): no upload_id, or a relative output_dir; "" for neither.
+func incompleteJob(job *Job) string {
+	switch {
+	case job.UploadID == "":
+		return "records no upload_id"
+	case !filepath.IsAbs(job.OutputDir):
+		return fmt.Sprintf("records the output_dir %q, which isn't absolute", job.OutputDir)
+	}
+	return ""
+}
+
+// JobSchema is the schema version of the keys every restore job this
+// release saves records (jsonkeys.Required of Job), which
+// testdata/required/job.golden pins (#3170 review, finding 2). Load and List
+// refuse a job without one of them, and the way on, running the restore
+// again, bills another retrieval, so a change to them steps it, with a
+// decision, made then, about the jobs saved at the old one; a field that
+// may be missing is optional, with its default stated where it is read.
+// See the jsonkeys package doc.
+const JobSchema = 1
+
+// ErrIncompleteJob is the error, wrapped, of a restore job Load and List
+// refuse for a field missing or out of range that every job NewJob saves
+// records (#3170).
+var ErrIncompleteJob = errors.New("a field every restore job records is missing or out of range")
+
+// incompleteJobError is a refusal that wraps ErrIncompleteJob.
+type incompleteJobError struct{ text string }
+
+func (e *incompleteJobError) Error() string { return e.text }
+
+// Is reports whether target is ErrIncompleteJob, or keep.ErrOlder: a job the
+// format floor let through, so this release's, that lacks a field is its
+// own older form (#3170 review, round 4, rule A).
+func (e *incompleteJobError) Is(target error) bool {
+	return target == ErrIncompleteJob || target == keep.ErrOlder
+}
+
+// refuseIncompleteJob returns the refusal of job, read from the job file
+// path of id, that lacks missing, the keys every job records
+// (jsonkeys.Missing), or records no upload_id or a relative output_dir
+// (#3170); nil when it records them all. restore saves every job with
+// NewJob, which makes the directory absolute, and records the upload it
+// resolved, and encoding/json writes each field whose tag has no omitempty.
+// Decoded, a missing key read as zero: a job without chunk_keys had no
+// object for `restore jobs check` to look at, which found it ready. A job
+// saved before #917
+// recorded no upload, and its download parsed the S3 URL; one saved before
+// v0.43.0 could record a relative directory, which its download refused
+// unless given --output. The format floor refuses such a job now, so one
+// that lacks them is damaged: it is refused with the file and the field
+// named, and the way on, once. Nothing is removed or written.
+func refuseIncompleteJob(id, path string, job *Job, missing []string) error {
+	why := incompleteJob(job)
+	if len(missing) > 0 {
+		why = "records no " + jsonkeys.List(missing)
+	}
+	if why == "" {
+		return nil
+	}
+	restoreOf := "its restore"
+	if job.S3URL != "" {
+		restoreOf = "its restore of " + job.S3URL
+	}
+	return floor.WithWay(&incompleteJobError{text: fmt.Sprintf("restore job %s can't be used: its file, %s, %s", id,
+		path, why)}, fmt.Sprintf("run %s again, which saves a new job and requests the retrieval only of the objects "+
+		"S3 has neither restored nor under way, then remove %s", restoreOf, path))
 }
 
 // jobWayOn is the way on from a restore job a release before v0.58.0 saved
@@ -528,19 +680,26 @@ func (s *Store) List() ([]*Job, error) {
 	return jobs, nil
 }
 
-// Delete removes a job file from disk.
+// Delete removes a job file from disk. #3170 review, round 3: it reads
+// the job first, and keeps one a read refuses as it is (keep.MustKeep),
+// which is the error.
 func (s *Store) Delete(id string) error {
-	err := retryTransient(func() error { return os.Remove(s.jobPath(id)) })
-	if err != nil && !os.IsNotExist(err) {
+	err := s.record(id).Remove(func(path string) error {
+		return retryTransient(func() error { return os.Remove(path) })
+	})
+	if err != nil && !errors.Is(err, keep.ErrKept) {
 		return fmt.Errorf("delete job %s: %w", id, err)
 	}
-	return nil
+	return err
 }
 
 // CleanCompleted removes all jobs with status Complete or Failed older than age.
 // A job file that can't be read is left as it is, and named by the
 // *UnreadableJobsError it returns with the count of the jobs it removed
-// (#3006): it may be a pending job's.
+// (#3006): it may be a pending job's. #3170 review, round 3: a finished job
+// its Delete didn't remove, as one whose file a read now refuses, which is
+// kept as it is, is named by the *NotRemovedJobsError it returns, with why;
+// errors.As finds each.
 func (s *Store) CleanCompleted(age time.Duration) (int, error) {
 	jobs, err := s.List()
 	var unreadable *UnreadableJobsError
@@ -549,19 +708,47 @@ func (s *Store) CleanCompleted(age time.Duration) (int, error) {
 	}
 	cutoff := time.Now().Add(-age)
 	removed := 0
+	var failed []error
 	for _, j := range jobs {
 		if (j.Status == JobStatusComplete || j.Status == JobStatusFailed) &&
 			j.CreatedAt.Before(cutoff) {
-			if err := s.Delete(j.ID); err == nil {
-				removed++
+			if err := s.Delete(j.ID); err != nil {
+				failed = append(failed, err)
+				continue
 			}
+			removed++
 		}
 	}
-	if unreadable != nil {
-		return removed, unreadable
+	var errs []error
+	if len(failed) > 0 {
+		errs = append(errs, &NotRemovedJobsError{Errs: failed})
 	}
-	return removed, nil
+	if unreadable != nil {
+		errs = append(errs, unreadable)
+	}
+	return removed, errors.Join(errs...)
 }
+
+// NotRemovedJobsError is CleanCompleted's error for the finished jobs it
+// was to remove and didn't (#3170 review, round 3): each one's Delete
+// error, in the order it listed them. A job file kept as it is says so,
+// and its way on is stated once (floor.List).
+type NotRemovedJobsError struct {
+	// Errs are the Delete errors, one to a job.
+	Errs []error
+}
+
+// Error names each job and why it wasn't removed.
+func (e *NotRemovedJobsError) Error() string {
+	named, after := floor.List(e.Errs, len(e.Errs))
+	if len(named) == 1 && len(after) == 0 {
+		return named[0]
+	}
+	return fmt.Sprintf("%d finished restore jobs weren't removed: %s", len(e.Errs), strings.Join(append(named, after...), "; "))
+}
+
+// Unwrap returns each Delete error, so errors.Is finds keep.ErrKept in e.
+func (e *NotRemovedJobsError) Unwrap() []error { return e.Errs }
 
 // jobPath returns the file path for job with the given ID.
 func (s *Store) jobPath(id string) string {
@@ -574,7 +761,8 @@ func (s *Store) jobPath(id string) string {
 // #3006: restore saved a job with NewJob, then filled in the upload it
 // resolved and its policies, and saved it again, so a second save that
 // failed left a job listed that would download another version, under none
-// of those policies. A NewJob whose save fails leaves no job.
+// of those policies. A NewJob whose save fails leaves no job. #3170: nor
+// does one whose fill records no upload (UploadID): Load refuses such a job.
 func (s *Store) NewJob(
 	s3URL, outputDir, region, tier string,
 	restoreDays int32,
@@ -610,6 +798,11 @@ func (s *Store) NewJob(
 	}
 	for _, f := range fill {
 		f(job)
+	}
+	// #3170: nor one Load would refuse. restore's fill records the upload
+	// it resolved.
+	if why := incompleteJob(job); why != "" {
+		return nil, fmt.Errorf("restore job %s isn't saved: it %s", id, why)
 	}
 	if err := s.Save(job); err != nil {
 		return nil, err

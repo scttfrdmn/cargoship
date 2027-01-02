@@ -31,7 +31,7 @@ func TestComputeDelta_ATrackedDirectoryThatIsNowNotRegular(t *testing.T) {
 	add := func(rel, key string, here bool) {
 		t.Helper()
 		prev.Files = append(prev.Files, FileEntry{Path: filepath.Join(root, filepath.FromSlash(rel)), Size: 1,
-			ModTime: mtime, S3Key: key})
+			ModTime: mtime, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))})
 		if here {
 			local = append(local, FileInfo{Path: filepath.FromSlash(rel), Size: 1, ModTime: mtime})
 		}

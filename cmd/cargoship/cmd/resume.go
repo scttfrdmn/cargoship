@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -19,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
+	"github.com/scttfrdmn/cargoship/internal/keep"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
@@ -214,11 +214,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			// #1959 review round 1 (F1): what the source holds now, not the
 			// interrupted run's plan, so a file renamed since is stored under
 			// its new name.
-			// #2100 review: a warning that the state's frame size is below the
-			// minimum is said once the resume's pipeline is set up, so a resume
-			// refused before it stores anything doesn't say how it frames.
-			var frameWarn bytes.Buffer
-			cfg := newResumePipelineConfig(state, incrementalGuard(parent, s3Client, role, numbered), kmsClient, &frameWarn)
+			cfg := newResumePipelineConfig(state, incrementalGuard(parent, s3Client, role, numbered), kmsClient)
 			cfg.ReadKMSClient, cfg.TrustFlags = readKMS, flags // #2381 review; #3154 review, round 4: the flags its errors name
 			if err := replanResume(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, cfg, state.SourceDir,
 				way, judged, trusted); err != nil {
@@ -239,7 +235,6 @@ Each state file contains upload progress, configuration, and file hashes.
 			// #3155 review, round 3: the lock of the upload's runs (#3137) is
 			// held past a refused version's delete (refusedRun), as upload's is.
 			defer func() { _ = pipe.Close() }()
-			_, _ = frameWarn.WriteTo(cmd.ErrOrStderr())
 			// #1628: SIGINT or SIGTERM stops the run as it stops upload's (#1244):
 			// it keeps what it stored and saves the partial manifest. It ran on a
 			// context nothing cancelled, so a signal killed it mid-run.
@@ -388,18 +383,8 @@ State files are read from ~/.cargoship/state/
 	return cmd
 }
 
-// newResumeCleanCmd creates the 'resume clean' subcommand
-func newResumeCleanCmd() *cobra.Command {
-	var (
-		olderThan      string
-		cleanCompleted bool
-	)
-
-	cmd := &cobra.Command{
-		Use:   "clean [upload-id]",
-		Args:  cobra.MaximumNArgs(1),
-		Short: "Clean up old or completed upload states",
-		Long: `Remove old state files to free up disk space.
+// resumeCleanLong is the help of `resume clean`.
+const resumeCleanLong = `Remove old state files to free up disk space.
 
 By default, cleans up state files older than 24 hours.
 Use --completed to remove only fully completed uploads, whatever their age.
@@ -412,9 +397,12 @@ forms leave: they clean the rest, then name it, and fail (exit 1). One a
 later release saved, which the floor refuses too, no form removes, an
 upload ID's included: each keeps it, its lock file and its budget
 reservation, names it, says to upgrade cargoship, and fails (exit 1). A
-state and the parent snapshot beside it, whichever release saved that, are
-kept or removed as one. A later release's snapshot no state is left for,
-the forms without an upload ID keep, name, and fail (exit 1).
+state and the parent snapshot beside it are kept or removed as one: a
+snapshot a later release saved keeps the state in every form, and one that
+can't be read, or that a release before v0.58.0 saved, keeps it in the
+forms without an upload ID. A snapshot no state is left for that can't be
+read, or that the floor refuses, the forms without an upload ID keep,
+name, and fail (exit 1).
 
 A run that stopped after it stored data leaves a budget reservation, which
 says to resume its upload. Removing an unfinished upload's state first marks
@@ -450,7 +438,20 @@ Examples:
 
 State files, typically 10-50 KB, and lock files are in ~/.cargoship/state/.
 It removes an upload's lock file with its state, under its lock, and keeps both while a run under this state directory holds it.
-`,
+`
+
+// newResumeCleanCmd creates the 'resume clean' subcommand
+func newResumeCleanCmd() *cobra.Command {
+	var (
+		olderThan      string
+		cleanCompleted bool
+	)
+
+	cmd := &cobra.Command{
+		Use:   "clean [upload-id]",
+		Args:  cobra.MaximumNArgs(1),
+		Short: "Clean up old or completed upload states",
+		Long:  resumeCleanLong,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var maxAge time.Duration
 			var err error
@@ -575,18 +576,23 @@ func cleanUploadState(ctx context.Context, w, warn io.Writer, hostname func() (s
 	if err != nil {
 		return fmt.Errorf("kept the resume state of upload %s: %w", id, err)
 	}
-	release := l.Release
+	// #3170 review, round 6: the lock file goes only with a state confirmed
+	// gone, once its removal returned (Release, below), or, round 7, when
+	// the read under the lock finds none; every other way out keeps it
+	// (Unlock), whatever kept the state.
+	release := l.Unlock
 	defer func() { _ = release() }()
 	state, err := resume.LoadState(id)
 	if err != nil {
 		if errors.Is(err, resume.ErrStateNotFound) {
+			release = l.Release // #3170 review, round 7: confirmed gone, and the take made the file
 			return fmt.Errorf("remove the resume state of upload %s: it was removed meanwhile: %w", id, err)
 		}
 		if err := keptNewerState(id, err); err != nil {
-			release = l.Unlock // #3166 review round 4: and its lock file, which Release removes
 			return err
 		}
-		_, _ = fmt.Fprintf(warn, "⚠️  The local resume state of upload %s can't be read (%v); removing it anyway\n", id, err)
+		_, _ = fmt.Fprintf(warn, "⚠️  The local resume state of upload %s can't be read (%v); removing it anyway\n", id,
+			floor.Fact(err)) // #3170: its way on is this
 	}
 	var marks stateMarks
 	if state == nil || !state.IsComplete() {
@@ -600,10 +606,13 @@ func cleanUploadState(ctx context.Context, w, warn io.Writer, hostname func() (s
 			return fmt.Errorf("kept the resume state of upload %s: %s", id, heldStateText(id, *held))
 		}
 	}
-	if err := resume.DeleteState(id); err != nil {
+	// #3170 review, round 3: as asked, the way on from a state a read
+	// refuses; a later release's snapshot beside it keeps both.
+	if err := resume.RemoveStateAsAsked(id, warn); err != nil {
 		err = fmt.Errorf("remove the resume state of upload %s: %w", id, err)
 		return errors.Join(err, marks.settle(warn, nil))
 	}
+	release = l.Release // #3159: and its lock file, the state removed
 	if err := marks.settle(warn, []string{id}); err != nil {
 		return err
 	}
@@ -693,7 +702,7 @@ func cleanOldStates(ctx context.Context, warn io.Writer, hostname func() (string
 	var remove []string
 	var unfinished []cost.RemovedResumeState
 	locks := cleanLocks{lock: lock}
-	defer locks.release()
+	defer locks.unlockAll() // #3170 review, round 6: each it didn't remove keeps its lock file
 	for _, listed := range states {
 		var s *resume.UploadState
 		if chosen(listed) {
@@ -721,6 +730,11 @@ func cleanOldStates(ctx context.Context, warn io.Writer, hostname func() (string
 		remove = append(remove, s.UploadID)
 	}
 	removed, err := resume.RemoveStates(remove, maxAge, warn)
+	// #3159: and the lock file of each state it removed; #3170 review, round
+	// 6: of those alone.
+	for _, id := range removed {
+		locks.removed(id)
+	}
 	return len(removed), floor.Join(err, marks.settle(warn, removed), locks.err(), refused, locks.refusals())
 }
 
@@ -1099,7 +1113,7 @@ func abandonResume(err error, state *resume.UploadState) error {
 	// refused resume leaves names it, which tells an upload another run
 	// completed (refusedDeleteWay).
 	del := "to delete what it stored, " + refusedDeleteWay(state.Bucket, state.Prefix, state.UploadID)
-	if derr := resume.DeleteState(state.UploadID); derr != nil {
+	if derr := resume.DeleteStateNoting(state.UploadID, resume.NotesTo(termsafe.Stderr())); derr != nil {
 		return fmt.Errorf("%w. Upload %s can't be resumed, and its local resume state couldn't be removed (%w); %s",
 			err, state.UploadID, derr, del)
 	}
@@ -1494,10 +1508,18 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 		local = nil
 	}
 	saved, err := resume.LoadParentSnapshot(state.UploadID)
+	if err == nil && saved != nil && saved.UploadID == id {
+		err = unrecordedUnlisted(state.UploadID, saved, state.Prefix, id)
+	}
 	var why string
 	switch {
 	case floor.Refused(err): // #3166 review round 4: a refusal, as keepResumedState's, not one to take anew
 		return nil, fmt.Errorf("can't resume upload %s: %w", state.UploadID, resume.ParentSnapshotFloorRefusal(state.UploadID, err))
+	case errors.Is(err, resume.ErrIncomplete):
+		// #3170 review, finding 2: taken anew, as one that can't be read.
+		// `resume clean <id>` would remove the upload's progress with it.
+		why = fmt.Sprintf("upload %s's snapshot of the version it builds on (upload %s), as it was when the upload "+
+			"started, can't be used (%v)", state.UploadID, id, err)
 	case err != nil:
 		// #1625 review: it failed every resume of the upload the same way.
 		why = fmt.Sprintf("upload %s's snapshot of the version it builds on (upload %s), as it was when the upload "+
@@ -1505,29 +1527,13 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 	case saved != nil && saved.UploadID != id:
 		why = fmt.Sprintf("upload %s's snapshot of the version it builds on is of upload %s, not of upload %s",
 			state.UploadID, saved.UploadID, id)
-	case saved == nil && role.cycle == cycleUnrecorded:
-		// #1848 item 1: it read as an upload's, though a cycle of then saved
-		// such a state too.
-		why = fmt.Sprintf("upload %s's resume state, saved before v0.52.0, records no snapshot of the version it builds on "+
-			"(upload %s) as it was when the upload started: `cargoship upload --incremental`, `cargoship sync` and a "+
-			"`cargoship ghostship run` cycle saved none then, nor which of them started an upload", state.UploadID, id)
-	case saved == nil && role.cycle == cycleUnknown:
-		// #1910 review round 2: a cycle is recorded only since v0.52.0, so
-		// one that isn't, but whose deletions show it, was saved before
-		// then, when a cycle saved no snapshot.
-		why = fmt.Sprintf("upload %s, started by %s, records no snapshot of the version it builds on (upload %s) as "+
-			"it was when the cycle started: its resume state was saved before v0.52.0, when a cycle saved none",
-			state.UploadID, cycleName(role.cycle), id)
 	case saved == nil && role.cycle != "":
 		// #1625 review: it blamed a state saved before v0.52.0. #1773: a
-		// cycle saves its snapshot now; it said that one saves none. #1910
-		// review round 2: a cycle recorded is one since v0.52.0.
+		// cycle saves its snapshot now; it said that one saves none.
 		why = fmt.Sprintf("upload %s, started by %s, records no snapshot of the version it builds on (upload %s) as "+
 			"it was when the cycle started (the cycle couldn't list that version or save the snapshot)",
 			state.UploadID, cycleName(role.cycle), id)
 	case saved == nil:
-		// #1910 review round 2: an upload's, with a parent, records
-		// --allow-mixed-roots, so it was saved since v0.52.0.
 		why = fmt.Sprintf("upload %s's resume state records no snapshot of the version it builds on (upload %s) as it "+
 			"was when the upload started (the upload couldn't list that version or save the snapshot)", state.UploadID, id)
 	}
@@ -1547,9 +1553,17 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 		}
 		// #1625 review: saved, so a resume interrupted too compares the
 		// version with how this one found it. It started with none again.
+		// #3170 review, round 4, rule C: a fresh snapshot, the sound
+		// replacement of one this release saved that can't be used, which
+		// it writes over, and says so; round 3 kept it, and the clean of
+		// the completed upload's state kept both.
 		snap := p.parentSnapshot()
 		snap.TakenByResume = true
-		if err := resume.SaveParentSnapshot(state.UploadID, snap); err != nil {
+		replaced, err := resume.ReplaceParentSnapshot(state.UploadID, snap)
+		if replaced != "" {
+			_, _ = fmt.Fprintf(warn, "⚠️  %s, with this resume's snapshot of %s\n", replaced, role.version(id))
+		}
+		if err != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  the snapshot of %s couldn't be saved (%v), so a resume after this one doesn't see a "+
 				"change to it made before then\n", role.version(id), err)
 		}
@@ -1630,24 +1644,20 @@ func (p *syncParent) parentSnapshot() *resume.ParentSnapshot {
 	return snap
 }
 
-// snapshotRecordsNone is why a resume can't tell a rewrite of a final
-// manifest a snapshot holds with "" and records nothing else of, as an
-// earlier v0.52.0 build saved it (#2081).
-const snapshotRecordsNone = "the snapshot, saved by an earlier build, records no ETag, size or time of it"
-
 // restoreUnlisted holds in p what saved, the snapshot p's objects are
 // from, records of each final manifest its listing gave no ETag for (#2081,
 // parentSnapshot): an ETag, which headUnlisted compares a HEAD with, at the
 // resume and at the write, as heads; or else why there is none, as
 // headless, and the size and the time listed, which sizeHeadless and
-// modifiedHeadless compare a listing with (#2101 review). One saved holds
-// with "" and records nothing of is headless, with no size or time.
+// modifiedHeadless compare a listing with (#2101 review). #3170: every
+// snapshot records each of them (parentSnapshot); resumedParent takes one
+// that doesn't anew (unrecordedUnlisted).
 func (p *syncParent) restoreUnlisted(saved *resume.ParentSnapshot) {
 	for _, k := range manifest.ManifestReadOrder(p.prefix, p.uploadID) {
 		if listed, ok := p.objects[k]; !ok || listed != "" {
 			continue
 		}
-		u, recorded := saved.Unlisted[k]
+		u := saved.Unlisted[k]
 		if u.Size != nil {
 			if p.sizes == nil {
 				p.sizes = make(map[string]int64)
@@ -1668,10 +1678,7 @@ func (p *syncParent) restoreUnlisted(saved *resume.ParentSnapshot) {
 			continue
 		}
 		why := u.Headless
-		switch {
-		case !recorded:
-			why = snapshotRecordsNone
-		case why == "":
+		if why == "" {
 			why = "no read or HEAD of it gave an ETag when the snapshot was taken"
 		}
 		if p.headless == nil {
@@ -1679,6 +1686,27 @@ func (p *syncParent) restoreUnlisted(saved *resume.ParentSnapshot) {
 		}
 		p.headless[k] = why
 	}
+}
+
+// unrecordedUnlisted is the fact (resume.IncompleteSnapshot) of saved, the
+// parent snapshot of upload resumed, of version id under prefix, when it
+// holds a final manifest of id with no ETag and records nothing else of it
+// (#2081, unlisted), which every snapshot this release saves records
+// (#3170), as an earlier v0.52.0 build saved it; nil otherwise. The review,
+// finding 2: resumedParent takes such a snapshot anew, with a warning, as
+// one it can't read; it was refused, and the way on, `resume clean <id>`,
+// removed the upload's progress.
+func unrecordedUnlisted(resumed string, saved *resume.ParentSnapshot, prefix, id string) error {
+	for _, k := range manifest.ManifestReadOrder(prefix, id) {
+		if listed, ok := saved.Objects[k]; !ok || listed != "" {
+			continue
+		}
+		if _, recorded := saved.Unlisted[k]; !recorded {
+			return resume.IncompleteSnapshot(resumed, fmt.Sprintf("holds the final manifest %s with no ETag, and "+
+				"records nothing else of it (unlisted)", k))
+		}
+	}
+	return nil
 }
 
 // untoldUnlisted returns, sorted, each final manifest of headless that now,
@@ -1736,7 +1764,6 @@ func (p *syncParent) tell(untold []string, modified map[string]time.Time) {
 func (p *syncParent) untoldWarning(key, version string, modified map[string]time.Time) string {
 	var untimed string
 	switch {
-	case p.headless[key] == snapshotRecordsNone: // it says so
 	case untimedListing(modified[key]):
 		untimed = ", nor does the store's listing give a time it was last modified"
 	case untimedListing(p.modified[key]):
@@ -1934,55 +1961,28 @@ func numberUnchecked(errs []error) error {
 	return nil
 }
 
-// cycleUnknown is cycleOf a cycle's state saved before the cycle was
-// recorded, which can't tell `cargoship sync` from a ghostship agent.
-const cycleUnknown = "unknown"
-
-// cycleUnrecorded is cycleOf a state saved before v0.52.0 that builds on a
-// version and records no deletions (#1848 item 1): `upload --incremental`,
-// `cargoship sync` and a ghostship agent's cycle each saved such a state
-// then, and none recorded which it was.
-const cycleUnrecorded = "unrecorded"
-
 // cycleOf returns the command whose cycle state's upload is (#1625 review):
-// the one the state records (resume.CycleSync, resume.CycleGhostship), or,
-// for a state saved before that was recorded, cycleUnknown when it records
-// deletions, which only a cycle records (resumeIncremental); "" for an
-// upload's. #1848 item 1: a state that builds on a version and records
-// neither a cycle nor --allow-mixed-roots, which every `upload
-// --incremental` records since v0.52.0 (#1827), was saved before then, by an
-// upload or a cycle: cycleUnrecorded. A v0.51 cycle that deleted nothing read
-// as an upload's. #1910 review round 2: so did a full version of a dataset
-// past its first, which builds on no version: a cycle of then saved it, by
-// `sync --force` or a ghostship full re-upload, since an upload numbers a
-// version only on a parent; cycleUnknown. Any other state that builds on no
-// version is an upload's.
+// the one the state records (resume.CycleSync, resume.CycleGhostship), or ""
+// for an upload's. #3170: every state records it, and LoadState refuses one
+// that records deletions, which only a cycle records, and no cycle. A state
+// saved before v0.52.0 recorded none, and a resume told a cycle's from an
+// upload's by what else it recorded; the format floor refuses such a state.
 func cycleOf(state *resume.UploadState) string {
-	s := state.Settings
-	switch {
-	case s == nil:
+	if state.Settings == nil {
 		return ""
-	case s.Cycle != "":
-		return s.Cycle
-	case len(s.DeletedPaths) > 0:
-		return cycleUnknown
-	case s.PreviousUploadID != "" && s.AllowMixedRoots == nil:
-		return cycleUnrecorded
-	case s.PreviousUploadID == "" && s.DatasetID != "" && s.VersionOrdinal > 1:
-		return cycleUnknown
 	}
-	return ""
+	return state.Settings.Cycle
 }
 
-// cycleName names the command whose cycle c is, for a message.
+// cycleName names the command whose cycle c, resume.CycleSync or
+// resume.CycleGhostship, is, for a message. #3170: a state records one of
+// the two or none (resume.LoadState); it named either for a cycle whose
+// state, saved before v0.52.0, didn't say which.
 func cycleName(c string) string {
-	switch c {
-	case resume.CycleSync:
-		return "`cargoship sync`"
-	case resume.CycleGhostship:
+	if c == resume.CycleGhostship {
 		return "a `cargoship ghostship run` cycle"
 	}
-	return "`cargoship sync` or a `cargoship ghostship run` cycle"
+	return "`cargoship sync`"
 }
 
 // versionTakenError is a resume refused because another upload is already
@@ -2074,11 +2074,9 @@ var newResumePipeline = pipeline.NewPipeline
 // closure is not). #1011: the upload's recorded settings (per-file checksums,
 // frame size, compression and shard settings, exclusions, change set, dataset
 // chain, writer, project, dedup, auto-tier) are restored with
-// pipeline.ApplyUploadSettings; a state saved before they were recorded gets the
-// upload command's defaults. warn gets its warning that a recorded frame size
-// below the minimum resumes at the default (#2100): the run's, or io.Discard
-// for a config built only to plan, so the resume warns once.
-func newResumePipelineConfig(state *resume.UploadState, s3Client *s3.Client, kmsClient *kms.Client, warn io.Writer) *pipeline.PipelineConfig {
+// pipeline.ApplyUploadSettings.
+func newResumePipelineConfig(state *resume.UploadState, s3Client *s3.Client,
+	kmsClient *kms.Client) *pipeline.PipelineConfig {
 	shardCount := state.ShardCount
 	if shardCount <= 0 {
 		shardCount = 8
@@ -2106,12 +2104,7 @@ func newResumePipelineConfig(state *resume.UploadState, s3Client *s3.Client, kms
 	cfg.ShardCount = shardCount
 	// #904: the interrupted run's chunk size, so the re-scan groups files the
 	// same way and matching chunks can be skipped (0 = adaptive, as before).
-	// #1492: only when the run applied it. A state saved before v0.51.0
-	// records create upload's --chunk-size-mb (200 by default), which nothing
-	// read, so that run was adaptive and its resume must be too.
-	if state.ChunkSizeFixed {
-		cfg.ForceChunkSizeMB = state.ChunkSizeMB
-	}
+	cfg.ForceChunkSizeMB = state.ChunkSizeMB
 	cfg.ArchiveBufferSize = 100
 	cfg.EnablePartialManifest = true
 
@@ -2130,7 +2123,7 @@ func newResumePipelineConfig(state *resume.UploadState, s3Client *s3.Client, kms
 	if kmsClient != nil {
 		cfg.KMSClient = kmsClient // a nil *kms.Client in the interface would look configured
 	}
-	pipeline.ApplyUploadSettings(cfg, state.Settings, warn)
+	pipeline.ApplyUploadSettings(cfg, state.Settings)
 	// #1825: the access times the first run tiered its files by.
 	pipeline.KeepRecordedAccesses(cfg.TierSelector, state)
 	return cfg
@@ -2156,17 +2149,22 @@ func keepResumedState(w io.Writer, st *resume.UploadState) error {
 			"watch path completes (#1907). Resuming it would save the state again without that snapshot. Stop the "+
 			"agent, and start the upload again", st.UploadID)
 	}
-	// #3166 review round 4: nor one the format floor refuses by now, nor one
-	// whose parent snapshot it refuses, which the resume reads
-	// (resumedParent), before this, its first write: the resume warned of
-	// the snapshot as one it couldn't read, and saved a new one over it.
-	if _, err := resume.LoadState(st.UploadID); floor.Refused(err) {
-		return fmt.Errorf("can't resume upload %s: %w", st.UploadID, resume.FloorRefusal(st.UploadID, err))
-	}
+	// #3166 review round 4: nor one whose parent snapshot the format floor
+	// refuses, which the resume reads (resumedParent), before this, its first
+	// write: the resume warned of the snapshot as one it couldn't read, and
+	// saved a new one over it.
 	if _, err := resume.LoadParentSnapshot(st.UploadID); floor.Refused(err) {
 		return fmt.Errorf("can't resume upload %s: %w", st.UploadID, resume.ParentSnapshotFloorRefusal(st.UploadID, err))
 	}
 	if err := resume.SaveState(st); err != nil {
+		// #3170 review, round 3: nor one a read refuses by now, which the
+		// save keeps (keep.MustKeep), as one that became incomplete since
+		// this run read it. This checked the floor's refusal alone, and
+		// saved over any other; the resume would run on with a state it
+		// can't save.
+		if errors.Is(err, keep.ErrKept) {
+			return fmt.Errorf("can't resume upload %s: %w", st.UploadID, err)
+		}
 		_, _ = fmt.Fprintf(w, "⚠️  Warning: could not save upload %s's resume state as the resume starts: %v\n",
 			st.UploadID, err)
 	}
@@ -2328,7 +2326,7 @@ func refuseBucketless(state *resume.UploadState) error {
 // upload --resume's and create upload --resume's gate (resumedLoad) is the
 // same.
 func resumeGateLoad(ctx context.Context, state *resume.UploadState) budgetLoad {
-	cfg := newResumePipelineConfig(state, nil, nil, io.Discard)
+	cfg := newResumePipelineConfig(state, nil, nil)
 	left := max(state.TotalFiles-state.CompletedFiles, 0)
 	leftBytes := max(state.TotalBytes-state.CompletedBytes, 0)
 	files, scanErr := gateScan(state.SourceDir, cfg)
@@ -2477,23 +2475,30 @@ func cleanCompletedStates(warn io.Writer, lock cleanLocker) (int, error) {
 	count, failed := 0, 0
 	var kept []error // #3166 review round 4: a later release's orphaned snapshot, which the clean keeps, and names
 	locks := cleanLocks{lock: lock}
-	defer locks.release()
+	defer locks.unlockAll() // #3170 review, round 6: each it didn't remove keeps its lock file
 	for _, state := range states {
 		if state.IsComplete() && locks.fresh(warn, state.UploadID, (*resume.UploadState).IsComplete) != nil {
-			if err := resume.DeleteState(state.UploadID); err != nil {
+			if err := resume.DeleteStateNoting(state.UploadID, resume.NotesTo(warn)); err != nil {
 				_, _ = fmt.Fprintf(warn, "⚠️  Warning: Failed to delete state %s: %v\n", state.UploadID, err)
 				failed++
 				continue
 			}
+			locks.removed(state.UploadID) // #3159: and its lock file
 			count++
 		}
 	}
 	// #1625: and the parent snapshots no state is left for. A day old, since a
 	// running upload saves its state only once its first chunk is stored.
-	if _, err := resume.CleanupOrphanedParentSnapshots(24 * time.Hour); err != nil {
+	// #3170 review, round 4: and says each it removed as damaged, or as
+	// this release's own older form.
+	_, notes, err := resume.CleanupOrphanedParentSnapshots(24 * time.Hour)
+	for _, note := range notes {
+		_, _ = fmt.Fprintf(warn, "⚠️  %s\n", termsafe.Line(note)) // the CLI's warning form (#1936)
+	}
+	if err != nil {
 		// #1936 review: a line for each snapshot it couldn't remove.
 		for _, e := range joinedErrors(err) {
-			if errors.Is(e, floor.ErrNewer) {
+			if floor.Refused(e) { // #3170 review, round 3: a release's before v0.58.0 too
 				kept = append(kept, e)
 				continue
 			}
@@ -2501,6 +2506,10 @@ func cleanCompletedStates(warn io.Writer, lock cleanLocker) (int, error) {
 			failed++
 		}
 	}
+	// #3170 review, round 7, finding 6: and the lock files no state is left
+	// for, a crashed run's, each under its lock. Each lock this clean still
+	// holds is beside a state it kept, which the sweep leaves.
+	resume.SweepOrphanedLocks(warn)
 
 	return count, floor.Join(resume.NotRemovedError(failed+locks.failed), refused, locks.refusals(),
 		floor.Join(kept...)) // #2319; #3166 review round 8: each way on once
@@ -2519,12 +2528,18 @@ func warnSkippedStates(w io.Writer, skipped []resume.SkippedState) {
 // each named with its file and the way on from it (resume.FloorRefusal), or
 // nil for none. #3166 review round 2: `resume list` and the `resume clean`
 // forms but `clean <id>` warned of those too, and exited 0. Round 3: the way
-// on from one a later release saved is to upgrade, not to remove it.
+// on from one a later release saved is to upgrade, not to remove it. #3170:
+// and one that lacks a field every state records (resume.ErrIncomplete),
+// whose refusal names its file and the field, and the way on.
 func refuseFloorStates(w io.Writer, skipped []resume.SkippedState) error {
 	var refused []error
 	for _, s := range skipped {
 		if r := resume.FloorRefusal(s.UploadID, s.Err); r != nil {
 			refused = append(refused, r)
+			continue
+		}
+		if errors.Is(s.Err, resume.ErrIncomplete) {
+			refused = append(refused, s.Err)
 			continue
 		}
 		_, _ = fmt.Fprintf(w, "⚠️  Warning: %s\n", s)

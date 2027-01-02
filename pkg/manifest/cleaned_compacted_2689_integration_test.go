@@ -137,7 +137,7 @@ func plantedFileAtTypedPrefix(t *testing.T, c *s3.Client, bucket, prefix, id, ro
 	sum := sha256.Sum256([]byte("owned"))
 	b.AddFile(FileEntry{Path: "/src/" + rel, Size: 5, ModTime: now})
 	b.RecordDirect("/src/"+rel, DirectFileRecord{S3Key: key, Size: 5, ModTime: now, Mode: 0o600,
-		Checksum: hex.EncodeToString(sum[:])})
+		Checksum: hex.EncodeToString(sum[:]), ETag: "e"})
 	m := b.Finalize()
 	m.DatasetID, m.VersionOrdinal, m.SyncType = root, 2, SyncTypeFull
 	require.NoError(t, m.UploadToS3(context.Background(), c, true))

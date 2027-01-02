@@ -12,7 +12,7 @@ import (
 func dupView2775(key string) *Manifest {
 	return &Manifest{Version: ManifestVersion, UploadID: "v2", DatasetID: "u", Prefix: "x//y", Bucket: "b",
 		SourcePath: "/src", ChecksumAlgorithm: ChecksumAlgorithmSHA256, Files: []FileEntry{
-			{Path: "/src/b.txt", S3Key: key, Size: 4, IsDuplicate: true, Checksum: sum2745, DuplicateOfHash: sum2745}}}
+			{Path: "/src/b.txt", S3Key: key, Size: 4, IsDuplicate: true, Checksum: sum2745, DuplicateOfHash: sum2745, Mode: new(uint32(0o644))}}}
 }
 
 // dupState2775 is a view state that marks dupView2775's entry, at key, read

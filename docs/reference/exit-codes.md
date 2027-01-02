@@ -618,8 +618,7 @@ unless the item says otherwise:
   ([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)).
   `--execute` and `--dry-run` refuse a compacted or incremental version, or
   one that lists another upload's entries, whose manifest names an object
-  whose key names no upload, or where a HEAD of its `.pre-compact.bak` can't
-  tell whether the backup is there ([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)).
+  whose key names no upload ([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)).
   `--repair` refuses when it can't tell how to store the repair: its HEAD of
   the data or the manifest object fails (S3's refusal included), either was
   stored again since the run read it, S3 reports no encryption for the

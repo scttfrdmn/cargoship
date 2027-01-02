@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -106,7 +107,7 @@ func TestRecordFoundCompleted_RecordsEachObjectAtTheClassMinimum(t *testing.T) {
 			m, sizes := tc.m()
 			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StorageClass: "STANDARD_IA",
 				Settings: &resume.UploadSettings{ProjectID: "p"}}))
-			t.Cleanup(func() { _ = resume.DeleteState(id) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 
 			var warn strings.Builder
 			recordFoundCompleted(context.Background(), &warn, nil, id, func() (*manifest.Manifest, error) { return m, nil },

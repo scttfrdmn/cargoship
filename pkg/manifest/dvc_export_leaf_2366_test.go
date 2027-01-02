@@ -41,7 +41,7 @@ func TestGenerateDVCFiles_RefusesWhatIsNotARegularFile(t *testing.T) {
 				before, err := os.Lstat(leaf)
 				require.NoError(t, err)
 
-				m := makeTestManifest([]FileEntry{{Path: "data.txt", Size: 5, ContentHash: "abc", S3Key: "k"}})
+				m := makeTestManifest([]FileEntry{{Path: "data.txt", Size: 5, ContentHash: "abc", S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))}})
 				var skipped []string
 				n, err := m.GenerateDVCFiles(dir, &DVCGenerateOptions{Overwrite: overwrite,
 					OnSkip: func(p string) { skipped = append(skipped, p) }})
@@ -67,12 +67,12 @@ func TestGenerateDVCFiles_ARefusalSaysHowFarItGot(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "b.txt.dvc"), []byte("outs: []\n"), 0o600))
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "d.txt.dvc"), 0o700))
 	m := makeTestManifest([]FileEntry{
-		{Path: "a.txt", Size: 1, ContentHash: "aa", S3Key: "k"},
-		{Path: "b.txt", Size: 1, ContentHash: "bb", S3Key: "k"},
-		{Path: "c.txt", Size: 1, ContentHash: "cc", S3Key: "k"},
-		{Path: "nohash.txt", Size: 1, S3Key: "k"},
-		{Path: "d.txt", Size: 1, ContentHash: "dd", S3Key: "k"},
-		{Path: "e.txt", Size: 1, ContentHash: "ee", S3Key: "k"},
+		{Path: "a.txt", Size: 1, ContentHash: "aa", S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))},
+		{Path: "b.txt", Size: 1, ContentHash: "bb", S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))},
+		{Path: "c.txt", Size: 1, ContentHash: "cc", S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))},
+		{Path: "nohash.txt", Size: 1, S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))},
+		{Path: "d.txt", Size: 1, ContentHash: "dd", S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))},
+		{Path: "e.txt", Size: 1, ContentHash: "ee", S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))},
 	})
 	n, err := m.GenerateDVCFiles(dir, &DVCGenerateOptions{OnSkip: func(string) {}})
 	require.Error(t, err)

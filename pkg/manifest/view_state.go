@@ -25,12 +25,16 @@ import (
 // FileEntry.unordered isn't kept: placeFiles sets it on the entry it places,
 // never on Files. Nor are UnstoredFiles: a merge reads them as entries with
 // no S3Key (withUnstored), which no key, and no depth, is read for.
+//
+// #3170: nor whether a backup showed the view compacted, which went with
+// the backup's HEAD (a compaction records itself, Manifest.Compaction). Only
+// a cache entry a release before v0.58.0 wrote records it, and the cache's
+// format floor refuses that entry.
 type viewState struct {
-	Version   int          `json:"version"`
-	Merged    bool         `json:"merged,omitempty"`
-	Compacted bool         `json:"compacted,omitempty"`
-	Files     []fileState  `json:"files,omitempty"`
-	Chunks    []chunkState `json:"chunks,omitempty"`
+	Version int          `json:"version"`
+	Merged  bool         `json:"merged,omitempty"`
+	Files   []fileState  `json:"files,omitempty"`
+	Chunks  []chunkState `json:"chunks,omitempty"`
 }
 
 // viewStateVersion is the version of what MarshalViewState encodes: 2 since
@@ -168,7 +172,7 @@ func MarshalViewState(m *Manifest) (json.RawMessage, error) {
 	if m == nil {
 		return nil, errors.New("manifest: view state: nil manifest")
 	}
-	s := viewState{Version: viewStateVersion, Merged: m.merged, Compacted: m.compacted}
+	s := viewState{Version: viewStateVersion, Merged: m.merged}
 	for i := range m.Files {
 		f := &m.Files[i]
 		fs := fileState{Index: i, Path: f.Path, S3Key: f.S3Key, ChainDepth: f.chainDepth, FullKey: f.fullKey,
@@ -187,7 +191,7 @@ func MarshalViewState(m *Manifest) (json.RawMessage, error) {
 			s.Chunks = append(s.Chunks, cs)
 		}
 	}
-	if !s.Merged && !s.Compacted && len(s.Files) == 0 && len(s.Chunks) == 0 {
+	if !s.Merged && len(s.Files) == 0 && len(s.Chunks) == 0 {
 		return nil, nil
 	}
 	data, err := json.Marshal(s)
@@ -196,6 +200,12 @@ func MarshalViewState(m *Manifest) (json.RawMessage, error) {
 	}
 	return data, nil
 }
+
+// ErrOlderViewState is the error, wrapped, of UnmarshalViewState's refusal
+// of a view state of an older version than this build writes: a cache's
+// own older record of what it read, which a read of the store replaces
+// (#3170 review, round 4).
+var ErrOlderViewState = errors.New("an older view state")
 
 // UnmarshalViewState sets on m, as decoded from the JSON of a view, what
 // data, as MarshalViewState encoded it of that view, records (#2704). Empty
@@ -223,7 +233,8 @@ func UnmarshalViewState(m *Manifest, data []byte) error {
 			"from its versions again", s.Version, viewStateVersion)
 	case s.Version < viewStateVersion:
 		return fmt.Errorf("manifest: view state: version %d, of a build before this one's %d, which kept no "+
-			"duplicate's binding: read the view from its versions again", s.Version, viewStateVersion)
+			"duplicate's binding: read the view from its versions again: %w", s.Version, viewStateVersion,
+			ErrOlderViewState)
 	}
 	prev := -1
 	for _, fs := range s.Files {
@@ -261,7 +272,7 @@ func UnmarshalViewState(m *Manifest, data []byte) error {
 		}
 		prev = cs.Index
 	}
-	m.merged, m.compacted = s.Merged, s.Compacted
+	m.merged = s.Merged
 	for _, fs := range s.Files {
 		f := &m.Files[fs.Index]
 		f.chainDepth, f.fullKey, f.cleanedKey, f.dupKey = fs.ChainDepth, fs.FullKey, fs.CleanedKey, fs.DupKey

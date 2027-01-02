@@ -122,7 +122,7 @@ func storedFeatures(t *testing.T, m *Manifest) (format, required []string) {
 // marker, last, in both.
 func TestToJSON_ListsTheFeaturesAReaderNeeds(t *testing.T) {
 	const floorF = FormatFeatureFloor
-	file := FileEntry{Path: "a.txt", Size: 4, S3Key: "uploads/x/files/a.txt"}
+	file := FileEntry{Path: "a.txt", Size: 4, S3Key: "uploads/x/files/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))}
 	chunk := ChunkEntry{ID: 0, S3Key: "uploads/x/shard-0/chunk-0.tar.zst", UncompressedSize: 1024, CompressedSize: 100}
 	framed := chunk
 	framed.Frames = []FrameEntry{{CompressedOffset: 0, CompressedSize: 100, UncompressedOffset: 0, UncompressedSize: 1024}}

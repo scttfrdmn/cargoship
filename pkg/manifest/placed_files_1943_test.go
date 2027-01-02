@@ -19,7 +19,7 @@ import (
 func bothSpellings1943(t *testing.T, mt time.Time) (*Manifest, []*Manifest) {
 	t.Helper()
 	entry := func(p string, size int64) FileEntry {
-		return FileEntry{Path: p, Size: size, ModTime: mt, S3Key: "uploads/u/" + p}
+		return FileEntry{Path: p, Size: size, ModTime: mt, S3Key: "uploads/u/" + p, ObjectETag: "e", Mode: new(uint32(0o644))}
 	}
 	chain := []*Manifest{
 		{UploadID: "u3", PreviousManifestID: "c1", SourcePath: "//SRV/share",
@@ -82,7 +82,7 @@ func TestComputeDelta_OfTwoEntriesAtOnePlaceTheNewestWins(t *testing.T) {
 func TestComputeDelta_AnOlderCopyAtTheNewerOnesPathIsNoDeletion(t *testing.T) {
 	mt := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	entry := func(p string, size int64) FileEntry {
-		return FileEntry{Path: p, Size: size, ModTime: mt, S3Key: "uploads/u/" + p}
+		return FileEntry{Path: p, Size: size, ModTime: mt, S3Key: "uploads/u/" + p, ObjectETag: "e", Mode: new(uint32(0o644))}
 	}
 	chain := []*Manifest{
 		{UploadID: "u4", PreviousManifestID: "u3", SourcePath: "//SRV/share",

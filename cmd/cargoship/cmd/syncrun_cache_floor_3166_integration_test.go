@@ -142,14 +142,16 @@ func assertCacheFloorWay(t *testing.T, err error, p syncRunParams, path, mark st
 	assert.Contains(t, err.Error(), "cargoship sync --force")
 }
 
-// TestRunOneSync_LeavesAnEntryAsWrittenTheFloorRefuses pins #3166 review
-// round 3, finding 3: the entry an agent before v0.52.0 kept under the
-// watch path as written (#1939) was moved to the key of the absolute path,
-// rewritten, before the cycle checked the floor of any record, so the
-// refusal named a file the cycle itself wrote, and the original was gone.
-// The cycle refuses it now, exit 1, before it moves or uploads anything,
-// and the file is as it was, where it was.
-func TestRunOneSync_LeavesAnEntryAsWrittenTheFloorRefuses(t *testing.T) {
+// TestRunOneSync_RefusesAnEntryAsWritten pins #3166 review round 3, finding
+// 3, and #3170's review, finding 5. The entry an agent before v0.52.0 kept
+// under the watch path as written (#1939) was moved to the key of the
+// absolute path; round 3 refused it first, before it moved or uploaded
+// anything. #3170 removed the move, and the look for it went with it, so a
+// write-only writer found no entry under the absolute path's key, and
+// started a new dataset of the path without a word. The cycle still looks,
+// and refuses it, exit 1, with the floor's way on, and the file is as it
+// was, where it was.
+func TestRunOneSync_RefusesAnEntryAsWritten(t *testing.T) {
 	for _, mark := range []string{"", laterMark} {
 		name := "v0.57.0"
 		if mark != "" {
@@ -180,7 +182,7 @@ func TestRunOneSync_LeavesAnEntryAsWrittenTheFloorRefuses(t *testing.T) {
 			require.NoError(t, os.WriteFile(asWritten, data, 0o600))
 			require.NoError(t, os.Remove(entry))
 			before := string(asFloorFile(t, asWritten, mark))
-			touchFile(t, src, "f0.txt", "cargoship-test 3166, changed\n", time.Now().Add(-time.Hour))
+			touchFile(t, src, "f0.txt", "cargoship-test 3170, changed\n", time.Now().Add(-time.Hour))
 			stored := e.keys(t, p.prefix+"/")
 
 			p.cacheKeyAsWritten = "data"

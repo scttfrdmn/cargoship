@@ -163,15 +163,15 @@ func TestDryRunRetrievalRefusal_GivesTheRestoresReasonOnAReadOnlyMount(t *testin
 	var cases []roRestore
 	tops := readOnlyTopDirs(t)
 	for _, ro := range readOnlyDirs(t) {
-		cases = append(cases, roRestore{ro, []FileEntry{{Path: "/src/cargoship-2476.txt", S3Key: "c0"}}})
+		cases = append(cases, roRestore{ro, []FileEntry{{Path: "/src/cargoship-2476.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}}})
 		for _, dir := range tops {
 			if filepath.Dir(dir) != ro {
 				continue
 			}
 			name := filepath.Base(dir)
 			cases = append(cases,
-				roRestore{ro, []FileEntry{{Path: "/src/" + name + "/cargoship-2476.txt", S3Key: "c0"}}},
-				roRestore{ro, []FileEntry{{Path: "/src/" + name + "/cargoship-2476-new/a.txt", S3Key: "c0"}}})
+				roRestore{ro, []FileEntry{{Path: "/src/" + name + "/cargoship-2476.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}}},
+				roRestore{ro, []FileEntry{{Path: "/src/" + name + "/cargoship-2476-new/a.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}}})
 		}
 	}
 	if len(cases) == 0 {

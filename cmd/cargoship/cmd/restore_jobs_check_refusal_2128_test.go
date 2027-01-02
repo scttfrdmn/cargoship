@@ -27,7 +27,7 @@ func jobRefusalCase(t *testing.T) (*restore.Job, manifestLoader) {
 	m := &manifest.Manifest{Version: manifest.ManifestVersion, Bucket: "b", SourcePath: "/src",
 		Chunks: []manifest.ChunkEntry{{ID: 0, S3Key: "c0.tar.zst"}},
 		Files:  []manifest.FileEntry{{Path: "/src/a.txt", Size: 1, ChunkID: 0, S3Key: "c0.tar.zst"}}}
-	job := &restore.Job{ID: "j1", S3URL: "s3://b/p/uploads/u1", Bucket: "b", OutputDir: dest,
+	job := &restore.Job{ID: "j1", S3URL: "s3://b/p/uploads/u1", UploadID: "u1", Prefix: "p", Bucket: "b", OutputDir: dest,
 		Selection: restore.SelectionCriteria{FilePaths: []string{"/src/a.txt"}}}
 	load := func(_ context.Context, bucket, prefix, uploadID string, _ bool) (*manifest.Manifest, error) {
 		if bucket != "b" || prefix != "p" || uploadID != "u1" {
@@ -70,12 +70,8 @@ func TestJobRefusal(t *testing.T) {
 		edit func(*restore.Job, *manifestLoader)
 		want string
 	}{
-		{"a destination saved relative, before v0.43.0", func(j *restore.Job, _ *manifestLoader) { j.OutputDir = "out" },
-			"was saved with the relative output directory"},
 		{"a job file that records both policies", func(j *restore.Job, _ *manifestLoader) { j.Overwrite, j.SkipExisting = true, true },
 			"records both --overwrite and --skip-existing"},
-		{"an S3 URL that names no upload", func(j *restore.Job, _ *manifestLoader) { j.S3URL = "s3://b" },
-			"names no upload"},
 		{"a manifest it can't read", func(_ *restore.Job, l *manifestLoader) {
 			*l = func(context.Context, string, string, string, bool) (*manifest.Manifest, error) {
 				return nil, errors.New("access denied")
@@ -269,7 +265,8 @@ func checkStore2128(t *testing.T, job *restore.Job) *restore.Store {
 // is recorded. Only a ready job's download takes them itself (#2128
 // review, nit): the error says where they go for each status.
 func TestRestoreJobsCheck_FlagsNeedAPendingJob(t *testing.T) {
-	job := &restore.Job{ID: "0123456789abcdef", Status: restore.JobStatusReady, S3URL: "s3://b/p/uploads/u1", OutputDir: t.TempDir()}
+	job := &restore.Job{ID: "0123456789abcdef", Status: restore.JobStatusReady, S3URL: "s3://b/p/uploads/u1",
+		UploadID: "u1", Prefix: "p", OutputDir: t.TempDir()}
 	store := checkStore2128(t, job)
 	jobs := []*restore.Job{job}
 	for i, status := range []restore.JobStatus{restore.JobStatusComplete, restore.JobStatusFailed, restore.JobStatusDownloading} {
@@ -323,10 +320,10 @@ func TestRestoreJobsCheck_KeepCopyHelp(t *testing.T) {
 }
 
 // TestRecordCheckFlags pins that a pending job's check records its flags
-// with the job, and says so (#2128 review, Low 2). A job saved with a
-// relative output directory, before v0.43.0, can't be checked with them,
-// and its download, which names a directory with --output, applies only
-// its own --overwrite or --skip-existing there (#2128 review, nit).
+// with the job, and says so (#2128 review, Low 2). #3170: a job saved with
+// a relative output directory, before v0.43.0, couldn't be checked with
+// them, and said so; every job records an absolute one now, and the store
+// refuses one that doesn't.
 func TestRecordCheckFlags(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -336,21 +333,10 @@ func TestRecordCheckFlags(t *testing.T) {
 	}{
 		{"its own directory", t.TempDir(), existingFileFlags{overwrite: true, keepCopies: []string{"c:/a"}},
 			"Recorded --overwrite, --keep-copy with job 0123456789abcdef, for its check and its download.\n"},
-		{"a relative directory", "out", existingFileFlags{overwrite: true, keepCopies: []string{"c:/a"}},
-			"Recorded --overwrite, --keep-copy with job 0123456789abcdef. It was saved with the relative output directory " +
-				"\"out\" (before v0.43.0), so its check can't make its download's checks, and its download must name a " +
-				"directory with --output, where it applies only its own --overwrite or --skip-existing: give it --overwrite too.\n"},
-		{"a relative directory, --skip-existing", "out", existingFileFlags{skip: true},
-			"Recorded --skip-existing with job 0123456789abcdef. It was saved with the relative output directory " +
-				"\"out\" (before v0.43.0), so its check can't make its download's checks, and its download must name a " +
-				"directory with --output, where it applies only its own --overwrite or --skip-existing: give it --skip-existing too.\n"},
-		{"a relative directory, --newest-name-wins", "out", existingFileFlags{newestNameWins: true},
-			"Recorded --newest-name-wins with job 0123456789abcdef. It was saved with the relative output directory " +
-				"\"out\" (before v0.43.0), so its check can't make its download's checks, and its download must name a " +
-				"directory with --output.\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			job := &restore.Job{ID: "0123456789abcdef", Status: restore.JobStatusPendingGlacier, S3URL: "s3://b/p/uploads/u1",
+			job := &restore.Job{ID: "0123456789abcdef", Status: restore.JobStatusPendingGlacier,
+				S3URL: "s3://b/p/uploads/u1", UploadID: "u1", Prefix: "p",
 				OutputDir: tc.output}
 			store := checkStore2128(t, job)
 			var w bytes.Buffer
@@ -403,7 +389,8 @@ func TestFailUnliftable(t *testing.T) {
 		{"two files at one path, on a probe that failed, beside copies of one", errors.Join(twoCopies, assumed), false, unprobed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			job := &restore.Job{ID: "0123456789abcdef", Status: restore.JobStatusPendingGlacier, S3URL: "s3://b/p/uploads/u1"}
+			job := &restore.Job{ID: "0123456789abcdef", Status: restore.JobStatusPendingGlacier,
+				S3URL: "s3://b/p/uploads/u1", UploadID: "u1", Prefix: "p", OutputDir: t.TempDir()}
 			store := checkStore2128(t, job)
 			refused := &downloadRefusedError{job: job.ID, frozen: 1, refusal: tc.refusal}
 			said := failUnliftable(store, job, refused)

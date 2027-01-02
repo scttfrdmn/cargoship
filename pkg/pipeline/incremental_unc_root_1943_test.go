@@ -26,7 +26,7 @@ func TestIncrementalScanner_AUNCRootInSlashFormKeepsNoCase(t *testing.T) {
 	mt := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	require.NoError(t, os.Chtimes(p, mt, mt))
 	entry := func(path string) manifest.FileEntry {
-		return manifest.FileEntry{Path: path, Size: 5, ModTime: mt, S3Key: "uploads/u/x"}
+		return manifest.FileEntry{Path: path, Size: 5, ModTime: mt, S3Key: "uploads/u/x", ObjectETag: "e", Mode: new(uint32(0o644))}
 	}
 	chain := []*manifest.Manifest{
 		{UploadID: "u2", PreviousManifestID: "u1", SourcePath: "//SRV/share", Files: []manifest.FileEntry{entry("//SRV/share/y.txt")}},
@@ -52,7 +52,7 @@ func TestIncrementalScanner_OfTwoEntriesAtOnePlaceTheNewestWins(t *testing.T) {
 	mt := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	require.NoError(t, os.Chtimes(p, mt, mt))
 	entry := func(path string, size int64) manifest.FileEntry {
-		return manifest.FileEntry{Path: path, Size: size, ModTime: mt, S3Key: "uploads/u/" + path}
+		return manifest.FileEntry{Path: path, Size: size, ModTime: mt, S3Key: "uploads/u/" + path, ObjectETag: "e", Mode: new(uint32(0o644))}
 	}
 	chain := []*manifest.Manifest{
 		{UploadID: "u3", PreviousManifestID: "c1", SourcePath: "//SRV/share",

@@ -15,7 +15,7 @@ func chain2151(p1, p2 string, three bool, old FileEntry, chunks ...ChunkEntry) [
 		SourcePath: "/src", Files: []FileEntry{old}, Chunks: chunks}
 	v2 := &Manifest{Version: ManifestVersion, UploadID: "20261209-0000000000000002", Bucket: "b", Prefix: p2,
 		SourcePath: "/src", PreviousManifestID: v1.UploadID, SyncType: SyncTypeIncremental,
-		Files: []FileEntry{{Path: "/src/new.txt", S3Key: UploadKey(p2, "20261209-0000000000000002", "files/new.txt"), Size: 1}}}
+		Files: []FileEntry{{Path: "/src/new.txt", S3Key: UploadKey(p2, "20261209-0000000000000002", "files/new.txt"), Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	if !three {
 		return []*Manifest{v2, v1}
 	}
@@ -38,7 +38,7 @@ func chain2151(p1, p2 string, three bool, old FileEntry, chunks ...ChunkEntry) [
 func TestMergeChain_ReadsEachEntryByItsOwnVersionsPrefix(t *testing.T) {
 	const v1 = "20261209-0000000000000001"
 	direct := func(p string) FileEntry {
-		return FileEntry{Path: "/src/old.txt", S3Key: UploadKey(p, v1, "files/old.txt"), Size: 1}
+		return FileEntry{Path: "/src/old.txt", S3Key: UploadKey(p, v1, "files/old.txt"), Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}
 	}
 	chunk := "uploads/" + v1 + "/shard-0/chunk-0.tar.zst"
 	for _, tc := range []struct {
@@ -58,7 +58,7 @@ func TestMergeChain_ReadsEachEntryByItsOwnVersionsPrefix(t *testing.T) {
 		// #2052: a direct upload before v0.52.0 to x//j stored its files
 		// under x/j, the prefix cleaned.
 		{name: "a parent whose files are under its prefix cleaned",
-			chain: chain2151("x//j", "y", false, FileEntry{Path: "/src/old.txt", S3Key: "x/j/uploads/" + v1 + "/files/old.txt", Size: 1}),
+			chain: chain2151("x//j", "y", false, FileEntry{Path: "/src/old.txt", S3Key: "x/j/uploads/" + v1 + "/files/old.txt", Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}),
 			read:  "y", oldKey: "y/uploads/" + v1 + "/files/old.txt"},
 		{name: "a chunked parent copied", read: "y", oldKey: "y/" + chunk,
 			chain: chain2151("x", "y", false, FileEntry{Path: "/src/old.txt", S3Key: chunk, Size: 1}, ChunkEntry{S3Key: chunk})},
@@ -86,7 +86,7 @@ func TestMergeChain_ReadsEachEntryByItsOwnVersionsPrefix(t *testing.T) {
 // prefix an entry's version records survives a merged view merged again,
 // as BuiltOnMisreads merges the chain under a stub of the next version.
 func TestMergeChain_KeepsAnEntrysPrefixThroughAnotherMerge(t *testing.T) {
-	chain := chain2151("x", "y", false, FileEntry{Path: "/src/old.txt", S3Key: "x/uploads/20261209-0000000000000001/files/old.txt", Size: 1})
+	chain := chain2151("x", "y", false, FileEntry{Path: "/src/old.txt", S3Key: "x/uploads/20261209-0000000000000001/files/old.txt", Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))})
 	next := &Manifest{Version: ManifestVersion, UploadID: "20261209-0000000000000003", Bucket: "b", Prefix: "y", SourcePath: "/src",
 		PreviousManifestID: chain[0].UploadID, DeletedPaths: []string{"/src/gone.txt"}}
 	again := MergeChain([]*Manifest{next, MergeChain(chain)})
@@ -104,13 +104,13 @@ func TestBuiltOnMisreads(t *testing.T) {
 	const v1 = "20261209-0000000000000001"
 	for name, chain := range map[string][]*Manifest{
 		"a direct parent copied": chain2151("x", "y", false, FileEntry{Path: "/src/old.txt",
-			S3Key: UploadKey("x", v1, "files/old.txt"), Size: 1}),
+			S3Key: UploadKey("x", v1, "files/old.txt"), Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}),
 		"a chain of three copied": chain2151("x", "y", true, FileEntry{Path: "/src/old.txt",
-			S3Key: UploadKey("x", v1, "files/old.txt"), Size: 1}),
+			S3Key: UploadKey("x", v1, "files/old.txt"), Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}),
 		"a parent whose files are under its prefix cleaned": chain2151("x//j", "y", false, FileEntry{Path: "/src/old.txt",
-			S3Key: "x/j/uploads/" + v1 + "/files/old.txt", Size: 1}),
+			S3Key: "x/j/uploads/" + v1 + "/files/old.txt", Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}),
 		"a chain at one prefix": chain2151("y", "y", false, FileEntry{Path: "/src/old.txt",
-			S3Key: UploadKey("y", v1, "files/old.txt"), Size: 1}),
+			S3Key: UploadKey("y", v1, "files/old.txt"), Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			assert.Empty(t, BuiltOnMisreads(chain, "b", "y"))
@@ -128,10 +128,10 @@ func TestBuiltOnMisreads(t *testing.T) {
 // V2 read on its own doesn't.
 func sharedKey2151(p1, p2, key string) []*Manifest {
 	v1 := &Manifest{Version: ManifestVersion, UploadID: "20261209-0000000000000001", Bucket: "b", Prefix: p1,
-		SourcePath: "/src", Files: []FileEntry{{Path: "/src/b.txt", S3Key: key, Size: 1}}}
+		SourcePath: "/src", Files: []FileEntry{{Path: "/src/b.txt", S3Key: key, Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	v2 := &Manifest{Version: ManifestVersion, UploadID: "20261209-0000000000000002", Bucket: "b", Prefix: p2,
 		SourcePath: "/src", PreviousManifestID: v1.UploadID, SyncType: SyncTypeIncremental,
-		Files: []FileEntry{{Path: "/src/a.txt", S3Key: key, Size: 1}}}
+		Files: []FileEntry{{Path: "/src/a.txt", S3Key: key, Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	return []*Manifest{v2, v1}
 }
 

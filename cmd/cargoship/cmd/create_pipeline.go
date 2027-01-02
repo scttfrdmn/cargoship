@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -750,10 +749,6 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 	// change set. The checks run again just before the manifest is written.
 	var resumed *resume.UploadState
 	role := parentRole{}
-	// #2100 review: the resume's warning that its state's frame size is below
-	// the minimum, said once its pipeline is set up, so a resume refused
-	// before then (replanResume, the budget gate) doesn't say how it frames.
-	var frameWarn bytes.Buffer
 	if resumeMode {
 		id := pipelineConfig.ResumeUploadID
 		if resumed, err = found.state(); err != nil {
@@ -780,7 +775,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			case err != nil:
 				return err
 			default:
-				pipeline.ApplyUploadSettings(pipelineConfig, resumed.Settings, &frameWarn)
+				pipeline.ApplyUploadSettings(pipelineConfig, resumed.Settings)
 				// #1957 review round 3: the project the resume kept, the state's
 				// or, for a state that records none, --project's. It gates and
 				// records the upload, and ApplyUploadSettings put the state's,
@@ -939,8 +934,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 		if err != nil {
 			return fmt.Errorf("failed to create pipeline for %s: %w", sourceDir, err)
 		}
-		_, _ = frameWarn.WriteTo(cmd.ErrOrStderr()) // --resume takes one directory
-		pipe.SetProgressCallback(progressCallback)  // nil when there is no progress to report
+		pipe.SetProgressCallback(progressCallback) // nil when there is no progress to report
 
 		if sig := caughtSignal(); sig != nil {
 			return notStartedDir(sig, args, i, dirConfig.ResumeUploadID, pipe)

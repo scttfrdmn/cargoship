@@ -5,6 +5,7 @@
   "completed_at": "2026-01-02T03:04:05Z",
   "source_path": "/src",
   "hostname": "test-host",
+  "track_deletes": false,
   "bucket": "test-bucket",
   "prefix": "archives",
   "region": "us-east-1",

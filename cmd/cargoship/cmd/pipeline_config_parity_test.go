@@ -4,7 +4,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -50,7 +49,8 @@ func TestPipelineConfigParity(t *testing.T) {
 	// sync with its default flags: --no-file-checksums=false.
 	assert.Equal(t, want, archiveFormatOf(newSyncPipelineConfig(syncPipelineParams{fileChecksums: true})), "sync")
 	// A resume whose state predates recorded settings gets the upload defaults (#1011).
-	assert.Equal(t, want, archiveFormatOf(newResumePipelineConfig(&resume.UploadState{UploadID: "u"}, &s3.Client{}, nil, io.Discard)), "resume")
+	assert.Equal(t, want, archiveFormatOf(newResumePipelineConfig(&resume.UploadState{UploadID: "u"}, &s3.Client{},
+		nil)), "resume")
 
 	// upload builds its config in its RunE closure from DefaultUploadConfig (the
 	// guard below), then sets these from flags; their defaults must agree.

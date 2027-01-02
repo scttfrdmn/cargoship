@@ -22,12 +22,13 @@ func TestRestoreJobs_AJobFileItCantReadIsNamed(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	store, err := restore.NewDefaultStore()
 	require.NoError(t, err)
-	done, err := store.NewJob("s3://b/p/uploads/done", t.TempDir(), "us-east-1", "Standard", 7, "b", nil, restore.SelectionCriteria{}, 0)
+	done, err := store.NewJob("s3://b/p/uploads/done", t.TempDir(), "us-east-1", "Standard", 7, "b", nil,
+		restore.SelectionCriteria{}, 0, func(j *restore.Job) { j.UploadID = "done" })
 	require.NoError(t, err)
 	done.Status, done.CreatedAt = restore.JobStatusComplete, time.Now().Add(-48*time.Hour)
 	require.NoError(t, store.Save(done))
 	torn, err := store.NewJob("s3://b/p/uploads/torn", t.TempDir(), "us-east-1", "Standard", 7, "b",
-		[]string{"p/uploads/torn/shard-0/chunk-0.tar.zst"}, restore.SelectionCriteria{}, 0.5)
+		[]string{"p/uploads/torn/shard-0/chunk-0.tar.zst"}, restore.SelectionCriteria{}, 0.5, func(j *restore.Job) { j.UploadID = "torn" })
 	require.NoError(t, err)
 	tornPath := filepath.Join(os.Getenv("XDG_DATA_HOME"), "cargoship", "restore-jobs", torn.ID+".json")
 	require.NoError(t, os.Truncate(tornPath, 30))

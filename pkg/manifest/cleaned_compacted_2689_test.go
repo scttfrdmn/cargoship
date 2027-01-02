@@ -40,7 +40,7 @@ func body2689(path string) string { return "cargoship-test 2689 " + path + "\n" 
 // and the SHA-256 of its content (body2689).
 func fileOf2689(path, key string) FileEntry {
 	sum := sha256.Sum256([]byte(body2689(path)))
-	return FileEntry{Path: path, S3Key: key, Size: int64(len(body2689(path))), Checksum: hex.EncodeToString(sum[:])}
+	return FileEntry{Path: path, S3Key: key, Size: int64(len(body2689(path))), Checksum: hex.EncodeToString(sum[:]), ObjectETag: "e", Mode: new(uint32(0o644))}
 }
 
 // TestCompactedAncestorKey pins which entries #2689 reads where the upload

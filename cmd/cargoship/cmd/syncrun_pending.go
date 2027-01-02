@@ -271,7 +271,10 @@ func settlePendingVersion(ctx context.Context, p syncRunParams, prev previousMan
 			listed.Size, listed.ETag, pend.Sent.Size, pend.Sent.ETag, second))
 	}
 	effective := m
-	opts := []manifestcache.SaveOption{manifestcache.WithStamp(listed.ObjectStamp), manifestcache.WithKMS(pend.KMS)}
+	// #3170 review, round 3, item 2: a listing's stamp, which ties the
+	// entry to the store only when its ETag is that of the bytes the
+	// record holds (pend.Sent), as it isn't under a KMS key.
+	opts := []manifestcache.SaveOption{manifestcache.WithListedStamp(listed.ObjectStamp, pend.Sent.ETag), manifestcache.WithKMS(pend.KMS)}
 	if m.PreviousManifestID != "" {
 		baseM, _, err := p.manifestCache.LoadExpired(k)
 		if err != nil || baseM.UploadID != m.PreviousManifestID {
@@ -293,18 +296,22 @@ func settlePendingVersion(ctx context.Context, p syncRunParams, prev previousMan
 		"on it", what, p.bucket, pend.Sent.Key)}
 	if m.PreviousManifestID == "" {
 		// #1952 review G6: a full version builds on no earlier one, as
-		// cacheEffective clears the record for one a cycle stores.
-		if err := p.manifestCache.SaveRewrites(k, nil); err != nil {
-			settled.warning = fmt.Sprintf("the record of the versions this writer found rewritten, %s, couldn't be "+
-				"cleared after %s a full version, was saved as the entry (%v). Remove it: while it is there and can't "+
-				"be read, each cycle uploads every file again as a full version", p.manifestCache.RewritesPath(k), what, err)
+		// cacheEffective clears the record for one a cycle stores. #3170
+		// review, round 4, rule C: and when the listing's ETag is that of
+		// the bytes the record holds, which confirms the store holds them,
+		// this release's own older form of the record, and a damaged one,
+		// goes too (ClearRewrites).
+		if err := clearRewrites(p.manifestCache, k, manifest.SameETag(listed.ETag, pend.Sent.ETag)); err != nil {
+			settled.warning = rewritesNotCleared(p.manifestCache.RewritesPath(k),
+				what+" a full version, was saved as the entry", err)
 		}
 	}
 	note := ""
 	if err := p.manifestCache.RemovePending(k); err != nil {
 		note = err.Error()
 	}
-	if err := resume.DeleteState(m.UploadID); err != nil {
+	// #3170 review, round 6: what the removal says, in the cycle's notes.
+	if err := resume.DeleteStateNoting(m.UploadID, p.stateNotes.notes()); err != nil {
 		note = joinWarnings(note, fmt.Sprintf("the local resume state of upload %s couldn't be removed (%v), but it is "+
 			"stored, so don't resume it", m.UploadID, err))
 	}

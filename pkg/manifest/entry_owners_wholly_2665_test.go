@@ -3,16 +3,18 @@ package manifest
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
 
 // compactedAs makes m what dataset prune's compaction stores of a version
 // (asCompaction): a full version that builds on nothing, of a dataset, at
-// the ordinal of the version it compacted, whose backup prune keeps beside
-// it (NoteCompactionBackup).
+// the ordinal of the version it compacted, that records its compaction
+// (Compaction; #3170: no longer told by the backup prune keeps beside it).
 func compactedAs(m *Manifest) *Manifest {
-	m.compacted = true
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	m.Compaction = &CompactionRecord{CompactedAt: at, CargoshipVersion: "0.58.0", NewestCreatedAt: at}
 	m.PreviousManifestID, m.SyncType = "", SyncTypeFull
 	if m.DatasetID == "" {
 		m.DatasetID = "d"
@@ -42,14 +44,14 @@ func TestEntryOwners_AManifestNoMergeWroteOwnsItsEntries(t *testing.T) {
 	}
 	withEntryOf := func(m *Manifest, id string) *Manifest {
 		key := "uploads/" + id + "/shard-0/chunk-0.tar.zst"
-		m.Files = append(m.Files, FileEntry{Path: "/s/old", Size: 10, ShardID: 0, S3Key: key})
+		m.Files = append(m.Files, FileEntry{Path: "/s/old", Size: 10, ShardID: 0, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))})
 		m.Chunks = append(m.Chunks, ChunkEntry{ID: 0, ShardID: 0, S3Key: key, FileCount: 1, UncompressedSize: 10,
 			CompressedSize: 5})
 		return m
 	}
 	withEntryOfLegacy := func(m *Manifest, id string) *Manifest {
 		key := "legacy/" + id + "/shard-0/chunk-0.tar.zst"
-		m.Files = append(m.Files, FileEntry{Path: "/s/old", Size: 10, ShardID: 0, S3Key: key})
+		m.Files = append(m.Files, FileEntry{Path: "/s/old", Size: 10, ShardID: 0, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))})
 		m.Chunks = append(m.Chunks, ChunkEntry{ID: 0, ShardID: 0, S3Key: key, FileCount: 1, UncompressedSize: 10,
 			CompressedSize: 5})
 		return m
@@ -76,7 +78,7 @@ func TestEntryOwners_AManifestNoMergeWroteOwnsItsEntries(t *testing.T) {
 	}
 	withDirectFile := func(m *Manifest) *Manifest {
 		// A direct file a release before v0.31.0 stored at <prefix>/<name>.
-		m.Files = append(m.Files, FileEntry{Path: "/s/notes.txt", Size: 10, S3Key: "p/notes.txt"})
+		m.Files = append(m.Files, FileEntry{Path: "/s/notes.txt", Size: 10, S3Key: "p/notes.txt", ObjectETag: "e", Mode: new(uint32(0o644))})
 		return m
 	}
 	merged := MergeChain([]*Manifest{legacy(chunkedVersion("v2", "v1", 2, "/s/a", "/s/e")),

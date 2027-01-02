@@ -16,8 +16,8 @@ import (
 func TestReplacedObjects_ACopyIsNotAFileTheSourceNoLongerHas(t *testing.T) {
 	p := &Pipeline{config: &PipelineConfig{S3Prefix: "p"},
 		replacedFiles: []manifest.FileEntry{
-			{Path: "/src/gone", Size: 9, S3Key: "p/uploads/u/files/gone"},
-			{Path: "/src/copy", Size: 4, S3Key: "p/uploads/u/files/copy"},
+			{Path: "/src/gone", Size: 9, S3Key: "p/uploads/u/files/gone", ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "/src/copy", Size: 4, S3Key: "p/uploads/u/files/copy", ObjectETag: "e", Mode: new(uint32(0o644))},
 		},
 		replacedCopies: map[string]bool{"p/uploads/u/files/copy": true}}
 	got := map[string]string{}

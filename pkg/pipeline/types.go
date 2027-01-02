@@ -576,6 +576,16 @@ type PipelineConfig struct {
 	// root itself.
 	SourceRoot *sourcefs.Root
 
+	// StateNotes is where the run's removal of its local resume state once
+	// the upload completes says what it did beside the removal, by kind
+	// (resume.Notes, #3170 review, round 7): Replaced, the note of a parent
+	// snapshot it removed with the state as a sound replacement, and
+	// Warnings, a snapshot it couldn't remove, and a state it couldn't
+	// remove or mark completed. A ghostship cycle's are its notes, which
+	// its heartbeat carries and the agent logs, each kind under its own
+	// label (#3170 review, round 6). A nil field is stderr, an upload's.
+	StateNotes resume.Notes
+
 	// ProbeSourceCase, when set, answers in place of
 	// manifest.ProbeSourceFoldsCase whether the source ignores case (#2297
 	// review): a hook for tests, which force an answer the filesystem they
@@ -603,7 +613,7 @@ type PipelineConfig struct {
 	SyncType         string   // "full" or "incremental" (for manifest)
 	PreviousUploadID string   // Previous upload ID (for manifest chaining)
 	DeletedPaths     []string // Paths removed in this incremental version (Issue #555; recorded in the manifest for the chain-merge tombstone set)
-	TrackDeletes     *bool    // Whether the sync writing this version records deletions (#1757, Manifest.TrackDeletes); nil for an upload that isn't a sync
+	TrackDeletes     bool     // Whether the writer of this version records deletions (#1757, Manifest.TrackDeletes): a sync's or cycle's --track-deletes; false for an upload
 	AllowEmptySource bool     // The sync's --allow-empty-source (#1450), saved so a resume that works its deletions out again guards them as the sync did (#1959 review round 2)
 	MaxDeletePercent int      // The sync's --max-delete-percent (#1450; 0 = manifest.DefaultMaxDeletePercent), saved as AllowEmptySource is; it caps the share of files a run may leave out too (#1766, DefaultMaxSkipPercent)
 	Replaces         string   // The upload a full version written in place of an incremental one replaced as HEAD (#1890 review round 3, Manifest.ReplacesManifestID); "" for any other upload

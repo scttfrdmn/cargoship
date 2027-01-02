@@ -20,7 +20,7 @@ import (
 // and before its compaction, marks nothing, and kept, it stops every later
 // prune from compacting the version (If-None-Match), while a writer that
 // can't read its manifests takes the version for compacted. One beside a
-// compaction marks it, and balance reads it. Every message now gives the
+// compaction marks it, and a writer's cycle reads it. Every message now gives the
 // one rule (backupRule): the branch of the manifest as prune read it, or
 // sent it, with the check that it is still that object (#3162), or, where
 // it couldn't tell, neither.

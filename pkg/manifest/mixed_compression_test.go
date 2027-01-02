@@ -92,7 +92,7 @@ func TestRestoreDecodesPlainTarChunkInMixedUpload(t *testing.T) {
 		Bucket:          "test-bucket",
 		CompressionType: "zstd", // mixed upload: the top-level field says zstd...
 		Chunks:          []ChunkEntry{{ID: 0, S3Key: key, FileCount: 1, FilePaths: []string{"data/x.bin"}}},
-		Files:           []FileEntry{{Path: "data/x.bin", Size: int64(len(content)), S3Key: key, ChunkID: 0}},
+		Files:           []FileEntry{{Path: "data/x.bin", Size: int64(len(content)), S3Key: key, ChunkID: 0, ObjectETag: "e", Mode: new(uint32(0o644))}},
 	}
 
 	dl := &rangeDownloader{object: buf.Bytes(), honorRange: false} // whole-object GET

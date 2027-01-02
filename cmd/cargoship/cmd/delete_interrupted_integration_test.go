@@ -131,7 +131,7 @@ func TestDelete_InterruptedUploadKeepsWhatAnotherUploadNames(t *testing.T) {
 		}
 	}
 	require.NotNil(t, b)
-	b.Files = append(b.Files, manifest.FileEntry{Path: "shared.txt", Size: int64(len("cargoship-test 1534 shared")), S3Key: shared})
+	b.Files = append(b.Files, manifest.FileEntry{Path: "shared.txt", Size: int64(len("cargoship-test 1534 shared")), S3Key: shared, ObjectETag: "e", Mode: new(uint32(0o644))})
 	b.TotalFiles = int64(len(b.Files))
 	require.NoError(t, b.UploadToS3(context.Background(), e.s3, true))
 

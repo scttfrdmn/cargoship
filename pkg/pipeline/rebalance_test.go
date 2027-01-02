@@ -381,7 +381,7 @@ func TestCreateRebalancePlan_SkipDuplicates(t *testing.T) {
 			// Original file
 			{Path: "file1.dat", Size: 2 * 1024 * 1024 * 1024, ShardID: 0, ChunkID: 0, IsDuplicate: false},
 			// Duplicate (should not be considered for moves)
-			{Path: "file1_dup.dat", Size: 2 * 1024 * 1024 * 1024, ShardID: 0, ChunkID: 0, IsDuplicate: true},
+			{Path: "file1_dup.dat", Size: 2 * 1024 * 1024 * 1024, ShardID: 0, ChunkID: 0, IsDuplicate: true, Mode: new(uint32(0o644))},
 			// Another file
 			{Path: "file2.dat", Size: 3 * 1024 * 1024 * 1024, ShardID: 0, ChunkID: 0, IsDuplicate: false},
 			{Path: "file3.dat", Size: 1 * 1024 * 1024 * 1024, ShardID: 1, ChunkID: 1, IsDuplicate: false},

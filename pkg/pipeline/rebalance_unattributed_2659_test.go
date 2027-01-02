@@ -100,8 +100,8 @@ func TestShardBalance_UnattributedNote(t *testing.T) {
 func TestRebalanceShards_ADirectUploadOfAReleaseBeforeV0310(t *testing.T) {
 	m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "d1", Bucket: "b", Prefix: "p", ShardCount: 2,
 		Shards: []manifest.ShardEntry{{ID: 0}, {ID: 1}},
-		Files: []manifest.FileEntry{{Path: "/s/notes.txt", Size: 34, S3Key: "p/notes.txt"},
-			{Path: "/s/data.bin", Size: 4096, S3Key: "p/data.bin"}}}
+		Files: []manifest.FileEntry{{Path: "/s/notes.txt", Size: 34, S3Key: "p/notes.txt", ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "/s/data.bin", Size: 4096, S3Key: "p/data.bin", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	require.True(t, m.IsDirectUpload())
 	result, err := RebalanceShards(context.Background(), m, &RebalanceConfig{ImbalanceThreshold: 1.5, DryRun: true})
 	require.NoError(t, err)

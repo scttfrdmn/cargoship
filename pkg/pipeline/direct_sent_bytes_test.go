@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -49,7 +50,7 @@ func (c *changingS3Client) PutObject(_ context.Context, in *s3.PutObjectInput, _
 	c.mu.Lock()
 	c.stored = body
 	c.mu.Unlock()
-	return &s3.PutObjectOutput{}, nil
+	return &s3.PutObjectOutput{ETag: aws.String(`"e"`)}, nil // #3170: as S3 gives one for every PUT
 }
 
 // sentBytesBuilder records what the direct uploader tells the manifest.
@@ -61,13 +62,6 @@ type sentBytesBuilder struct {
 	modTime     time.Time
 	mode        uint32
 	calls       int
-}
-
-func (b *sentBytesBuilder) UpdateFileS3KeyByPath(_ string, _ int, _, checksum string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.checksum = checksum
-	b.calls++
 }
 
 func (b *sentBytesBuilder) RecordDirect(_ string, r manifest.DirectFileRecord) {

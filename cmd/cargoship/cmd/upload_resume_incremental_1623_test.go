@@ -39,7 +39,7 @@ func TestResumeIncremental(t *testing.T) {
 		{"incremental with no parent recorded, resumed full", noParent, false, nil, "doesn't record the version"},
 		{"incremental with no parent recorded, resumed incremental", noParent, true, prev("p1"), "doesn't record the version"},
 		{"a sync's, resumed on its parent", fromSync, true, prev("p1"), "cargoship resume 20261205-r"},
-		// A state saved before #1011 records no settings: nothing to check.
+		// A state with no settings, as create upload records one it finds by its partial manifest alone: nothing to check.
 		{"no settings recorded", &resume.UploadState{UploadID: "20261205-old"}, true, prev("p2"), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

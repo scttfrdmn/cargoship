@@ -884,20 +884,10 @@ Examples:
 				// names the parent the OS takes. One that can't be read is left
 				// as written for the scan to name, since cleaning a ".." after
 				// a link could name a directory that exists (#1614).
-				if !filepath.IsAbs(dir) {
-					abs, aErr := absAsWritten(dir)
-					if _, lErr := os.Lstat(dir); lErr == nil {
-						abs, aErr = filepath.Abs(dir)
-					}
-					if aErr == nil {
-						dir = abs
-					}
-				}
+				dir = absWatchDir(dir)
 				watch := p.sourcePath
 				p.sourcePath = dir
-				if asWritten != dir {
-					p.cacheKeyAsWritten = asWritten // the cycle moves that entry to dir's key
-				}
+				p.cacheKeyAsWritten = otherCacheKey(asWritten, dir) // an entry there is refused (#3170: not moved)
 				// #2206: the cycle checks again, before and after its scan and
 				// before its upload, that it reads the directory checked here.
 				// #2273: it reads through one handle on it, opened here, to
@@ -1024,7 +1014,7 @@ Examples:
 						// #991: the writer's quota won't count this cycle.
 						srcLog.Warn("cost tracking failed", "err", res.CostNote)
 					}
-					logPreFloorLook(srcLog, res) // #3167 review
+					logEveryCycle(srcLog, res) // #3167 review; #3170 review, round 4
 					switch {
 					case res.NoChanges:
 						srcLog.Info("no changes; nothing to back up")
@@ -1696,15 +1686,24 @@ func logFailedCycle(srcLog *slog.Logger, res *syncRunResult) {
 	if res.PendingNote != "" {
 		srcLog.Info("unconfirmed version", "note", res.PendingNote) // #1952
 	}
-	logPreFloorLook(srcLog, res)
+	logEveryCycle(srcLog, res)
 }
 
-// logPreFloorLook logs res's look in the trees where a release before
-// v0.58.0 stored uploads that S3 denied (#3167 review), which the heartbeat
-// carries too (recordPreFloorLook).
-func logPreFloorLook(srcLog *slog.Logger, res *syncRunResult) {
+// logEveryCycle logs what res reports whether its cycle failed or not, as
+// the heartbeat carries it (recordEveryCycle): its look in the trees where
+// a release before v0.58.0 stored uploads that S3 denied (#3167 review),
+// and each record of the manifest cache the cycle replaced (#3170 review,
+// round 4), and, round 7, what its removals of a local resume state
+// couldn't remove, under a label of its own.
+func logEveryCycle(srcLog *slog.Logger, res *syncRunResult) {
 	if res.PreFloorWarning != "" {
 		srcLog.Warn("pre-floor look", "warning", res.PreFloorWarning)
+	}
+	if res.CacheReplaced != "" {
+		srcLog.Warn("manifest cache", "replaced", res.CacheReplaced)
+	}
+	if res.StateWarning != "" { // #3170 review, round 7: a state's, not a cache's
+		srcLog.Warn("local resume state", "warning", res.StateWarning)
 	}
 }
 
@@ -1726,18 +1725,24 @@ func recordCycleFailure(ss *fleet.SourceStatus, res *syncRunResult, err error) {
 	ss.PreFloorUnchecked = nil
 	if res != nil {
 		ss.Warning = joinWarnings(res.ModeWarning, res.PendingWarning)
-		recordPreFloorLook(ss, res) // #3167 review: the writer's policy's, whatever failed
+		recordEveryCycle(ss, res) // #3167 review: the writer's policy's, whatever failed
 	}
 }
 
-// recordPreFloorLook records in ss, a source's heartbeat entry, the look in
-// the trees where a release before v0.58.0 stored uploads that S3 denied
-// res's cycle (#3167 review): it is a warning, with the grant that ends it,
-// and the prefixes denied are kept as such, for fleet status --json. It
-// stands until the writer's policy grants the listing.
-func recordPreFloorLook(ss *fleet.SourceStatus, res *syncRunResult) {
+// recordEveryCycle records in ss, a source's heartbeat entry, what res
+// reports whether its cycle failed or not. The look in the trees where a
+// release before v0.58.0 stored uploads that S3 denied res's cycle (#3167
+// review): it is a warning, with the grant that ends it, and the prefixes
+// denied are kept as such, for fleet status --json. It stands until the
+// writer's policy grants the listing. And each record of the manifest
+// cache the cycle replaced (CacheReplaced, #3170 review, round 4), said in
+// the heartbeat of the cycle that replaced it, a failed one's too, and,
+// round 7, what its removals of a local resume state couldn't remove
+// (StateWarning).
+func recordEveryCycle(ss *fleet.SourceStatus, res *syncRunResult) {
 	ss.PreFloorUnchecked = res.PreFloorUnchecked
-	ss.Warning = joinWarnings(ss.Warning, res.PreFloorWarning)
+	ss.Warning = joinWarnings(joinWarnings(joinWarnings(ss.Warning, res.PreFloorWarning), res.CacheReplaced),
+		res.StateWarning)
 }
 
 // recordRepin records in ss, a source's heartbeat entry, after its cycle's
@@ -1784,7 +1789,7 @@ func recordCycleResult(ss *fleet.SourceStatus, res *syncRunResult, now time.Time
 	}
 	ss.Warning = joinWarnings(ss.Warning, res.ModeWarning) // #1854
 	ss.Note = res.ParentNote                               // #2016 review: kept beside a warning
-	recordPreFloorLook(ss, res)
+	recordEveryCycle(ss, res)
 	if res.Result != nil {
 		// #1766: a cycle that left files out stored the rest: amber, a
 		// warning beside OK, not red.
@@ -1835,9 +1840,14 @@ func (s *orphanSnapshotSweep) due(now time.Time) bool {
 // left alone: one is an interrupted cycle's, which `cargoship resume`
 // continues. #1906: a snapshot it can't remove is logged at warn, as the
 // state directory it can't read is; it was printed raw on stderr, outside
-// the agent's log. The ones it removed are logged too.
+// the agent's log. The ones it removed are logged too. #3170 review, round
+// 4: and each it removed as damaged, or as this release's own older form,
+// with the note of that.
 func sweepOrphanedSnapshots(logger *slog.Logger) {
-	n, err := resume.CleanupOrphanedParentSnapshots(orphanSnapshotAge)
+	n, notes, err := resume.CleanupOrphanedParentSnapshots(orphanSnapshotAge)
+	for _, note := range notes {
+		logger.Warn("removed a parent snapshot no resume state is left for", "note", note)
+	}
 	var failed []error
 	for _, e := range joinedErrors(err) {
 		if e == nil {
@@ -1855,6 +1865,21 @@ func sweepOrphanedSnapshots(logger *slog.Logger) {
 	if n > 0 {
 		logger.Info("removed the parent snapshots no resume state is left for", "removed", n,
 			"older_than", orphanSnapshotAge.String())
+	}
+	sweepOrphanedLocks(logger)
+}
+
+// sweepOrphanedLocks removes the lock files of the uploads' runs no resume
+// state is left for, a crashed cycle's, each under its lock, and logs what
+// it did (#3170 review, round 7, finding 6): what it kept, at warn, and how
+// many it removed.
+func sweepOrphanedLocks(logger *slog.Logger) {
+	n, err := resume.CleanupOrphanedLocks()
+	if err != nil {
+		logger.Warn("lock files: kept some no resume state is left for", "err", err)
+	}
+	if n > 0 {
+		logger.Info("removed the lock files no resume state is left for", "removed", n)
 	}
 }
 

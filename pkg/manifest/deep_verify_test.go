@@ -362,7 +362,7 @@ func TestVerifyFiles_VerifiesDuplicatesThroughOriginal(t *testing.T) {
 		Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0"}},
 		Files: []FileEntry{
 			{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(fileA)), Checksum: sha256hex(fileA)},
-			{Path: "dup.txt", ChunkID: 0, S3Key: "chunk-0", IsDuplicate: true, Checksum: sha256hex(fileA)},
+			{Path: "dup.txt", ChunkID: 0, S3Key: "chunk-0", IsDuplicate: true, Checksum: sha256hex(fileA), Mode: new(uint32(0o644))},
 		},
 	}
 	res, err := NewDeepVerifier(m, dl).VerifyFiles(context.Background())
@@ -447,9 +447,9 @@ func TestTarNameToFileKey(t *testing.T) {
 // file "v", where only the archiver's PAX record tells the members apart.
 func TestMemberEntry(t *testing.T) {
 	const key = "chunk-0"
-	wholeV := &FileEntry{Path: "v.part1", S3Key: key}
-	partV := &FileEntry{Path: "v", S3Key: key, PartIndex: 1, TotalParts: 2}
-	unsplit := &FileEntry{Path: "w", S3Key: key}
+	wholeV := &FileEntry{Path: "v.part1", S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}
+	partV := &FileEntry{Path: "v", S3Key: key, PartIndex: 1, TotalParts: 2, ObjectETag: "e", Mode: new(uint32(0o644))}
+	unsplit := &FileEntry{Path: "w", S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}
 	expected := map[entryKey]*FileEntry{
 		entryKeyOf(wholeV):  wholeV,
 		entryKeyOf(partV):   partV,
@@ -621,7 +621,7 @@ func TestVerifyFiles_ChainKeepsSupersededCopy(t *testing.T) {
 		m := merged()
 		m.Files = append(m.Files, FileEntry{
 			Path: "dup-of-old-a.txt", S3Key: "uploads/base/shard-0/chunk-0.tar.zst",
-			Size: int64(len(oldA)), IsDuplicate: true, Checksum: sha256hex(oldA),
+			Size: int64(len(oldA)), IsDuplicate: true, Checksum: sha256hex(oldA), Mode: new(uint32(0o644)),
 		})
 		dl := &fakeDownloader{objects: map[string][]byte{
 			"pfx/uploads/base/shard-0/chunk-0.tar.zst": base,

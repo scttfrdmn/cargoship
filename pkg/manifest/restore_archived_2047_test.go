@@ -128,7 +128,7 @@ func TestBatchRestore_AnArchivedAlternateKeepsItsKey(t *testing.T) {
 	const prior = "uploads/u1/shard-0/chunk-rebalance-0.tar.zst"
 	m := &Manifest{Version: ManifestVersion, UploadID: "u1", Bucket: "b", Prefix: "uploads",
 		Chunks: []ChunkEntry{{ID: 0, S3Key: prior, FileCount: 1, FilePaths: []string{"f.txt"}}},
-		Files:  []FileEntry{{Path: "f.txt", Size: 1, ChunkID: 0, S3Key: prior}}}
+		Files:  []FileEntry{{Path: "f.txt", Size: 1, ChunkID: 0, S3Key: prior, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	key := NewObjectKeys(m, m.Prefix).Key(prior)
 	require.Equal(t, "uploads/"+prior, key, "the chunk's key, with its prior key as an alternate")
 	const archived = `"` + prior + `" (not at "uploads/` + prior + `"): the object is in the GLACIER storage class and can't be ` +

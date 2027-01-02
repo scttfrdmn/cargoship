@@ -45,7 +45,7 @@ func skippedIn(t *testing.T, prefix, recorded string, objects []types.Object) (t
 			TierSelector: &StorageTierSelector{Enabled: true, DefaultClass: types.StorageClassStandard, HotDays: 30,
 				ColdDays: 90, ArchiveDays: 180}, Quiet: true},
 		resumeIdx: newResumeIndex(&manifest.Manifest{Files: []manifest.FileEntry{
-			{Path: "/src/a", Size: 3, ModTime: t0, S3Key: recorded, Mode: &mode}}}),
+			{Path: "/src/a", Size: 3, ModTime: t0, S3Key: recorded, Mode: &mode, ObjectETag: "e"}}}),
 	}
 	stage := &DirectUploaderStage{config: &DirectUploaderConfig{
 		Prefix: prefix, UploadID: "u", SourcePath: "/src",

@@ -39,9 +39,9 @@ func TestViewState_AViewReadBackReadsItsKeysAsItDid(t *testing.T) {
 	const v1 = "20261209-0000000000000001"
 	cleaned := []*Manifest{
 		{Version: "2.3", UploadID: "v2", DatasetID: "v1", VersionOrdinal: 2, PreviousManifestID: "v1", Bucket: "b",
-			Prefix: "x//y", SourcePath: "/src", Files: []FileEntry{{Path: "/src/b.txt", S3Key: "x/y/uploads/v2/files/b.txt", Size: 1}}},
+			Prefix: "x//y", SourcePath: "/src", Files: []FileEntry{{Path: "/src/b.txt", S3Key: "x/y/uploads/v2/files/b.txt", Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}}},
 		{Version: "2.3", UploadID: "v1", DatasetID: "v1", VersionOrdinal: 1, Bucket: "b", Prefix: "x//y",
-			SourcePath: "/src", Files: []FileEntry{{Path: "/src/a.txt", S3Key: "x/y/uploads/v1/files/a.txt", Size: 1}}},
+			SourcePath: "/src", Files: []FileEntry{{Path: "/src/a.txt", S3Key: "x/y/uploads/v1/files/a.txt", Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}}},
 	}
 	for _, tc := range []struct {
 		name  string
@@ -53,7 +53,7 @@ func TestViewState_AViewReadBackReadsItsKeysAsItDid(t *testing.T) {
 		{name: "a direct file stored under the prefix cleaned (#2052)", chain: cleaned, read: "x//y",
 			key: "x/y/uploads/v1/files/a.txt", want: "x/y/uploads/v1/files/a.txt"},
 		{name: "a parent copied from another prefix (#2151)", read: "y",
-			chain: chain2151("x", "y", false, FileEntry{Path: "/src/old.txt", S3Key: UploadKey("x", v1, "files/old.txt"), Size: 1}),
+			chain: chain2151("x", "y", false, FileEntry{Path: "/src/old.txt", S3Key: UploadKey("x", v1, "files/old.txt"), Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}),
 			key:   UploadKey("x", v1, "files/old.txt"), want: "y/uploads/" + v1 + "/files/old.txt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -76,9 +76,9 @@ func TestViewState_AViewReadBackReadsItsKeysAsItDid(t *testing.T) {
 // that its JSON doesn't keep is set again on the manifest read back (#2704).
 func TestViewState_KeepsWhatTheViewKnows(t *testing.T) {
 	view := &Manifest{Version: ManifestVersion, UploadID: "v3", Bucket: "b", Prefix: "/p", SourcePath: "/src",
-		Files:  []FileEntry{{Path: "/src/a", S3Key: "k/a"}, {Path: "/src/b", S3Key: "k/b"}, {Path: "/src/c", S3Key: "k/c"}},
+		Files:  []FileEntry{{Path: "/src/a", S3Key: "k/a", ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "/src/b", S3Key: "k/b", ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "/src/c", S3Key: "k/c", ObjectETag: "e", Mode: new(uint32(0o644))}},
 		Chunks: []ChunkEntry{{S3Key: "c/0"}, {S3Key: "c/1"}}}
-	view.merged, view.compacted = true, true
+	view.merged = true
 	a, c := &view.Files[0], &view.Files[2]
 	a.chainDepth, a.fullKey, a.cleanedKey, a.recordedIn = 2, true, true, entryPrefix{prefix: "q", bucket: "o", set: true}
 	c.chainDepth, c.ancestorKey, c.ancestorOf = 1, true, ancestorRoot{version: "v2", root: "v1"}
@@ -87,7 +87,6 @@ func TestViewState_KeepsWhatTheViewKnows(t *testing.T) {
 
 	back := readBackView(t, view)
 	assert.True(t, back.merged)
-	assert.True(t, back.compacted)
 	for i := range view.Files {
 		w, g := &view.Files[i], &back.Files[i]
 		assert.Equal(t, w.chainDepth, g.chainDepth, "file %d", i)
@@ -104,7 +103,7 @@ func TestViewState_KeepsWhatTheViewKnows(t *testing.T) {
 		assert.Equal(t, view.Chunks[i].recordedIn, back.Chunks[i].recordedIn, "chunk %d", i)
 	}
 
-	own := &Manifest{Version: ManifestVersion, UploadID: "v1", Files: []FileEntry{{Path: "/src/a", S3Key: "k/a"}}}
+	own := &Manifest{Version: ManifestVersion, UploadID: "v1", Files: []FileEntry{{Path: "/src/a", S3Key: "k/a", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	state, err := MarshalViewState(own)
 	require.NoError(t, err)
 	assert.Nil(t, state, "a version read on its own knows nothing more")
@@ -116,8 +115,8 @@ func TestViewState_KeepsWhatTheViewKnows(t *testing.T) {
 // 4), so it is refused for what it says.
 func TestViewState_RefusesAStateOfAnotherManifest(t *testing.T) {
 	m := func() *Manifest {
-		return &Manifest{Version: ManifestVersion, UploadID: "v3", Files: []FileEntry{{Path: "/src/a", S3Key: "k/a"},
-			{Path: "/src/b", S3Key: "k/b"}}, Chunks: []ChunkEntry{{S3Key: "c/0"}}}
+		return &Manifest{Version: ManifestVersion, UploadID: "v3", Files: []FileEntry{{Path: "/src/a", S3Key: "k/a", ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "/src/b", S3Key: "k/b", ObjectETag: "e", Mode: new(uint32(0o644))}}, Chunks: []ChunkEntry{{S3Key: "c/0"}}}
 	}
 	for _, tc := range []struct{ name, state string }{
 		{"not JSON", `{`},

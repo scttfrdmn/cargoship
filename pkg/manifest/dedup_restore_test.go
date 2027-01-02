@@ -60,7 +60,7 @@ func newDedupFixture(t *testing.T, framed bool) *dedupFixture {
 	hash := hex.EncodeToString(sum[:])
 	m.Files = append(m.Files, FileEntry{
 		Path: dedupDup, Size: int64(len(shared)), S3Key: "chunk-0.tar.zst",
-		IsDuplicate: true, DuplicateOfHash: hash, Checksum: hash, OriginalS3Key: "chunk-0.tar.zst",
+		IsDuplicate: true, DuplicateOfHash: hash, Checksum: hash, OriginalS3Key: "chunk-0.tar.zst", Mode: new(uint32(0o644)),
 	})
 	m.TotalFiles = int64(len(m.Files))
 	m.TotalChunks = 1
@@ -224,7 +224,7 @@ func TestDeepVerify_DirectDuplicateWhoseOriginalChangedLater(t *testing.T) {
 	const object = "uploads/v1/files/a.txt"
 	m := &Manifest{ChecksumAlgorithm: ChecksumAlgorithmSHA256, Files: []FileEntry{{
 		Path: "b.txt", Size: int64(len(content)), S3Key: object, IsDuplicate: true,
-		DuplicateOfHash: hash, Checksum: hash, OriginalS3Key: object,
+		DuplicateOfHash: hash, Checksum: hash, OriginalS3Key: object, Mode: new(uint32(0o644)),
 	}}, TotalFiles: 1}
 
 	res, err := NewDeepVerifier(m, &rangeDownloader{object: content}).VerifyFiles(context.Background())

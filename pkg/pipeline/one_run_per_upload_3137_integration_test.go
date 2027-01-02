@@ -76,7 +76,7 @@ func newOneRunFixture(t *testing.T, name string) *oneRunFixture {
 	writePrefixedFiles(t, f.src, "a", 200, 40<<10) // 8 MB: several chunks of 1 MiB
 	f.prefix = fmt.Sprintf("one-run-%s-%d", name, time.Now().UnixNano())
 	f.id = fmt.Sprintf("20261230-%016x", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(f.id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(f.id, io.Discard) })
 	f.base = PipelineConfig{
 		ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
 		S3Bucket: f.bucket, S3Prefix: f.prefix, S3Region: f.region,

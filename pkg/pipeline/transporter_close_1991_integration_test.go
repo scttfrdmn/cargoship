@@ -163,7 +163,7 @@ func runWith1991(t *testing.T, ctx context.Context, client *s3.Client, tr s3tran
 	writePrefixedFiles(t, src, "g", 2, 1<<20)
 	prefix := fmt.Sprintf("transporter-close-1991-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 	p, err := NewPipeline(&PipelineConfig{
 		ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
 		S3Bucket: bucket, S3Prefix: prefix, S3Region: region,

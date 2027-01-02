@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/scttfrdmn/cargoship/internal/fsync"
+	"github.com/scttfrdmn/cargoship/internal/keep"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
@@ -464,21 +465,23 @@ func (f *failedCycleStates) forget(id string) {
 // #1924 review round 2: the upload is listed and saved first, and the state
 // removed after. The state went first, so an agent stopped between the two
 // lost the record of the upload, and a list it couldn't save dropped it. An
-// upload whose list can't be saved keeps its state.
+// upload whose list can't be saved keeps its state. #3170 review, round 7,
+// finding 6: each is removed holding the lock of its upload's runs
+// (retireState).
 func retireCycleStates(ctx context.Context, r cycleRun, states *failedCycleStates, unfinished *unfinishedUploads,
 	now time.Time, deleteState func(string) error) (retired []unfinishedUpload, errs []error) {
 	if r.p.dryRun {
 		return nil, nil
 	}
-	keep := maxFailedCycleStates
+	spare := maxFailedCycleStates
 	if r.completed {
-		keep = 0
+		spare = 0
 	}
 	failed := states.of(r.p)
-	if len(failed) <= keep {
+	if len(failed) <= spare {
 		return nil, nil
 	}
-	for _, s := range failed[keep:] {
+	for _, s := range failed[spare:] {
 		if now.Sub(quietSince(s)) < retireQuietPeriod {
 			continue // a resume of it may be running, or its manifest's write land
 		}
@@ -499,21 +502,9 @@ func retireCycleStates(ctx context.Context, r cycleRun, states *failedCycleState
 				continue
 			}
 		}
-		// #1924 review round 4 (L1): a resume may have saved the state while
-		// its upload was listed and recorded, so its last save is read again
-		// just before the removal. One saved since within retireQuietPeriod is
-		// kept, and its upload isn't recorded.
-		if fresh, ferr := resume.LoadStateSummary(s.UploadID); ferr == nil && now.Sub(quietSince(fresh)) < retireQuietPeriod {
-			if added {
-				if err := unfinished.drop(up); err != nil {
-					errs = append(errs, fmt.Errorf("the upload of failed cycle %s, whose state a resume saved since, stays "+
-						"recorded as unfinished: %w", s.UploadID, err))
-				}
-			}
-			continue
-		}
-		if err := deleteState(s.UploadID); err != nil {
-			errs = append(errs, fmt.Errorf("retire the resume state of failed cycle %s: %w", s.UploadID, err))
+		removed, rerrs := retireState(s.UploadID, now, deleteState, unfinished, up, added)
+		errs = append(errs, rerrs...)
+		if !removed {
 			continue
 		}
 		states.forget(s.UploadID)
@@ -522,6 +513,116 @@ func retireCycleStates(ctx context.Context, r cycleRun, states *failedCycleState
 		}
 	}
 	return retired, errs
+}
+
+// retireState removes the state of failed cycle id with deleteState, and
+// the parent snapshot beside it, holding the lock of its runs (#3170
+// review, round 7, finding 6). The retire removed it with no lock, so a
+// `cargoship resume` of it that was going lost its state, and a crashed
+// cycle's lock file was left for good. One a run holds is a run's that is
+// going: it is kept, and the error says a later cycle retires it. One whose
+// lock it can't take is kept, as whether a run holds it can't be told, and
+// so is one keptSince keeps, read again holding the lock; for each, up, its
+// upload, is dropped from unfinished when the retire recorded it (added).
+// The lock file goes only with a state confirmed removed: every other way
+// out unlocks it, and keeps the file. It reports whether it removed the
+// state, and the errors of what it kept.
+func retireState(id string, now time.Time, deleteState func(string) error, unfinished *unfinishedUploads,
+	up unfinishedUpload, added bool) (removed bool, errs []error) {
+	l, why, err := lockFailedState(id)
+	if why != "" {
+		return false, appendNonNil(nil, err, unrecordKept(unfinished, up, added, why))
+	}
+	release := l.Unlock // nil-safe: no state directory, so no lock file to take
+	defer func() { _ = release() }()
+	if kept, why, err := keptSince(id, now); kept {
+		return false, appendNonNil(nil, err, unrecordKept(unfinished, up, added, why))
+	}
+	if err := deleteState(id); err != nil {
+		return false, notRetired(unfinished, up, added, err)
+	}
+	release = l.Release // the state is gone, and its lock file goes with it
+	return true, nil
+}
+
+// lockFailedState takes the lock of failed cycle id's runs, as a run takes
+// it, making no state directory (resume.LockUploadExisting). why is "" when
+// the retire may remove the state: the lock taken, or none to take, there
+// being no state directory. Otherwise it is why the state is kept, and err
+// names it.
+func lockFailedState(id string) (l *resume.UploadLock, why string, err error) {
+	l, err = resume.LockUploadExisting(id)
+	var locked *resume.UploadLockedError
+	var noDir *resume.NoStateDirError
+	switch {
+	case err == nil:
+		return l, "", nil
+	case errors.As(err, &noDir):
+		return nil, "", nil
+	case errors.As(err, &locked):
+		return nil, "whose state a run holds", fmt.Errorf("keep the resume state of failed cycle %s: a run of it %s "+
+			"is going, as %s holds the lock of its runs, %s; a later cycle retires it once that run is over", id,
+			locked.StateDir(), locked.Holder(), locked.Path)
+	}
+	return nil, "whose state's lock can't be taken", fmt.Errorf("keep the resume state of failed cycle %s: the lock "+
+		"of its runs %s can't be taken, so whether a run of it is going can't be told: %w", id,
+		resume.UnderThisStateDir(), err)
+}
+
+// keptSince reads the state of failed cycle id again just before its
+// removal, and reports whether the retire keeps it, why, and the error that
+// names it. #1924 review round 4 (L1): a resume may have saved the state
+// while its upload was listed and recorded, and one saved since within
+// retireQuietPeriod of now is kept. #3170 review, round 3: so is one that
+// read can't use, whatever the reason but none there (keep.MustKeep), and
+// the error names it with the way on: it was removed on any failure of the
+// read.
+func keptSince(id string, now time.Time) (kept bool, why string, err error) {
+	fresh, ferr := resume.LoadStateSummary(id)
+	switch {
+	case keep.MustKeep(ferr):
+		return true, "whose state is kept", fmt.Errorf("retire the resume state of failed cycle %s: %w", id,
+			resume.KeptState(id, "removed", ferr))
+	case ferr == nil && now.Sub(quietSince(fresh)) < retireQuietPeriod:
+		return true, "whose state a resume saved since", nil
+	}
+	return false, "", nil
+}
+
+// unrecordKept drops up, the upload of a failed cycle whose state the
+// retire keeps, why, from unfinished when the retire recorded it (added),
+// and returns the error of that, or nil.
+func unrecordKept(unfinished *unfinishedUploads, up unfinishedUpload, added bool, why string) error {
+	if !added {
+		return nil
+	}
+	if err := unfinished.drop(up); err != nil {
+		return fmt.Errorf("the upload of failed cycle %s, %s, stays recorded as unfinished: %w", up.UploadID, why, err)
+	}
+	return nil
+}
+
+// notRetired is the errors of the state of a failed cycle, up's, that the
+// retire couldn't remove, err. #3170 review, round 3: one the removal kept
+// (keep.ErrKept), as the parent snapshot beside it keeps it, drops its
+// upload from unfinished too, when the retire recorded it (added), as for a
+// state kept before the removal.
+func notRetired(unfinished *unfinishedUploads, up unfinishedUpload, added bool, err error) []error {
+	var derr error
+	if errors.Is(err, keep.ErrKept) {
+		derr = unrecordKept(unfinished, up, added, "whose state is kept")
+	}
+	return appendNonNil(nil, derr, fmt.Errorf("retire the resume state of failed cycle %s: %w", up.UploadID, err))
+}
+
+// appendNonNil appends to errs each of more that isn't nil.
+func appendNonNil(errs []error, more ...error) []error {
+	for _, err := range more {
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errs
 }
 
 // quietSince is when s, a failed cycle's state, last showed a sign of life:
@@ -580,14 +681,28 @@ func appendUnchecked(errs []error, id string, err error) []error {
 
 // retireFailedCycles runs retireCycleStates for each of a cycle's runs, logs
 // what it retired with the delete that removes what those cycles stored,
-// and adds their uploads to unfinished, for the heartbeat (#1907).
+// and adds their uploads to unfinished, for the heartbeat (#1907). #3170
+// review, round 4, finding 4: and logs the note of a parent snapshot a
+// retire removed with its state (resume.DeleteStateNoting), this release's
+// own older form or a damaged one, which went to stderr unlogged. Round 7:
+// as the cycle's heartbeat says it (noteText), and a snapshot it couldn't
+// remove as a warning, under a field of its own.
 func retireFailedCycles(ctx context.Context, logger *slog.Logger, runs []cycleRun, states *failedCycleStates,
 	unfinished *unfinishedUploads) {
 	for _, r := range runs {
-		retired, errs := retireCycleStates(ctx, r, states, unfinished, time.Now(), resume.DeleteState)
+		var notes, warnings strings.Builder
+		retired, errs := retireCycleStates(ctx, r, states, unfinished, time.Now(), func(id string) error {
+			return resume.DeleteStateNoting(id, resume.Notes{Replaced: &notes, Warnings: &warnings})
+		})
 		srcLog := logger.With("source", r.p.sourcePath, "dest", fmt.Sprintf("s3://%s/%s", r.p.bucket, r.p.prefix))
 		for _, err := range errs {
 			srcLog.Warn("failed cycle state", "err", err)
+		}
+		for line := range strings.Lines(notes.String()) {
+			srcLog.Warn("failed cycle state", "note", noteText(line))
+		}
+		for line := range strings.Lines(warnings.String()) {
+			srcLog.Warn("failed cycle state", "warning", strings.TrimPrefix(noteText(line), "Warning: "))
 		}
 		if len(retired) == 0 {
 			continue

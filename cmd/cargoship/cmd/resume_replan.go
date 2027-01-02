@@ -120,7 +120,7 @@ func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 	}
 	files := keptPlanned(plan.files, s.IncludeOnlyFiles, root)
 	var gone *sinceDeletions
-	if tracksDeletes(s) {
+	if s.TrackDeletes {
 		if gone, err = deletedSince(ctx, prev, fetch, root, s.ExcludePatterns); err != nil {
 			return fmt.Errorf("resume refused: upload %s tracks deletes, and what was deleted since upload %s can't be "+
 				"worked out: %w. Nothing was stored", state.UploadID, id, err)
@@ -137,7 +137,7 @@ func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 			if errors.As(err, &over) && !over.Full && over.LastScanRecord == "" {
 				return &deletionsOverCapError{err: over, uploadID: state.UploadID, prevUploadID: id,
 					upload: uploadURL(state.Bucket, state.Prefix, state.UploadID), again: way.again(state.UploadID),
-					cycle: s.Cycle, unsaved: s.TrackDeletes == nil}
+					cycle: s.Cycle}
 			}
 			return fmt.Errorf("resume refused: %w. A resume holds the deletions it works out again to the guard the "+
 				"sync ran with; nothing was stored or deleted, and the resume state is kept", err)
@@ -154,23 +154,10 @@ func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 	return nil
 }
 
-// tracksDeletes reports whether the upload whose settings s are records the
-// files deleted since the version it builds on: a sync's with
-// --track-deletes. A state saved before v0.52.0 records no TrackDeletes; one
-// that records deletions is such a sync's, and a resume that works them out
-// again would drop them otherwise (#1959 review round 2).
-func tracksDeletes(s *resume.UploadSettings) bool {
-	if s.TrackDeletes != nil {
-		return *s.TrackDeletes
-	}
-	return len(s.DeletedPaths) > 0
-}
-
 // resumeGuard is the deletion guard of the sync whose upload state resumes
-// (#1959 review round 2), as the state saved it; a state saved before v0.52.0
-// saved none, and gets the default. A resume takes no guard flags, so its
-// refusals say the guard is set on a new run, once the upload's state is
-// removed.
+// (#1959 review round 2), as the state saved it. A resume takes no guard
+// flags, so its refusals say the guard is set on a new run, once the
+// upload's state is removed.
 func resumeGuard(state *resume.UploadState) manifest.DeletionGuard {
 	s := state.Settings
 	empty, most := "--allow-empty-source", "--max-delete-percent"
@@ -319,11 +306,6 @@ type deletionsOverCapError struct {
 	upload       string // s3://bucket/prefix/uploads/<id>, for `cargoship delete`
 	again        string // the command to run again (incrementalWay.again)
 	cycle        string // the resume.UploadSettings.Cycle the state records
-	// unsaved: the state was saved before v0.52.0, so it records no cap, and
-	// the default applies (resumeGuard), whatever cap the sync ran with. A
-	// sync's state saved since records TrackDeletes, so one without it is
-	// such a state.
-	unsaved bool
 }
 
 func (e *deletionsOverCapError) Error() string {
@@ -333,10 +315,6 @@ func (e *deletionsOverCapError) Error() string {
 		most += " (max_delete_percent in a watch path's config)"
 	}
 	limit := fmt.Sprintf("over the %d%% cap the sync ran with", c.MaxPercent)
-	if e.unsaved {
-		limit = fmt.Sprintf("over the default %d%% cap; a resume state saved before v0.52.0 doesn't record the cap "+
-			"the sync ran with", c.MaxPercent)
-	}
 	return fmt.Sprintf("resume refused: upload %s would record %d of the %d files of upload %s, the version it builds "+
 		"on, deleted (%d%%, %s). A source that is partly missing, such as a share "+
 		"with a sub-mount gone, looks like a mass deletion, and a later dataset prune turns recorded deletions into "+

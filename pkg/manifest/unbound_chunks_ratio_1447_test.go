@@ -15,7 +15,7 @@ func TestWithoutUnboundChunks_RecordsTheRatioOfWhatStays(t *testing.T) {
 	const replaced, kept = "uploads/u/shard-0/chunk-1.tar.zst", "uploads/u/shard-0/chunk-2.tar.zst"
 	m := &Manifest{
 		TotalChunks: 2,
-		Files:       []FileEntry{{Path: "a", S3Key: kept}},
+		Files:       []FileEntry{{Path: "a", S3Key: kept, ObjectETag: "e", Mode: new(uint32(0o644))}},
 		Chunks: []ChunkEntry{
 			{ID: 1, S3Key: replaced, FileCount: 1, UncompressedSize: 1000, CompressedSize: 900},
 			{ID: 2, S3Key: kept, FileCount: 1, UncompressedSize: 1000, CompressedSize: 100},
@@ -32,7 +32,7 @@ func TestWithoutUnboundChunks_RecordsTheRatioOfWhatStays(t *testing.T) {
 	assert.InDelta(t, 0.5, m.CompressionRatio, 1e-12, "the input is unchanged")
 
 	t.Run("every chunk dropped", func(t *testing.T) {
-		only := &Manifest{TotalChunks: 1, Files: []FileEntry{{Path: "a", S3Key: "uploads/u/files/a"}},
+		only := &Manifest{TotalChunks: 1, Files: []FileEntry{{Path: "a", S3Key: "uploads/u/files/a", ObjectETag: "e", Mode: new(uint32(0o644))}},
 			Chunks: []ChunkEntry{{ID: 1, S3Key: replaced, UncompressedSize: 1000, CompressedSize: 900}}}
 		only.recordAchievedCompression(map[int]int{9: 1})
 		got, _ := only.WithoutUnboundChunks(map[string]bool{replaced: true})

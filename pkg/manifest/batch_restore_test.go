@@ -103,7 +103,7 @@ func build100FileManifest() *Manifest {
 				ChunkID:     chunkID,
 				ShardID:     0,
 				S3Key:       s3Key,
-				ContentHash: fmt.Sprintf("%032x", n),
+				ContentHash: fmt.Sprintf("%032x", n), ObjectETag: "e", Mode: new(uint32(0o644)),
 			}
 			// Tag every other file with a DVC stage.
 			if n%2 == 0 {
@@ -287,10 +287,10 @@ func TestBatchRestore_UnknownTarget_IncrementsFailed(t *testing.T) {
 // reaching the target's suffix match, failing ~46% of a real source-tree sample.
 func TestResolveEntry_UniquePathWinsOverAmbiguousBasename(t *testing.T) {
 	m := &Manifest{Files: []FileEntry{
-		{Path: "/root/a/dup.txt", S3Key: "k1"},
-		{Path: "/root/b/dup.txt", S3Key: "k2"},
-		{Path: "/root/c/dup.txt", S3Key: "k3"}, // target: two same-basename files precede it
-		{Path: "/root/x/only.txt", S3Key: "k4"},
+		{Path: "/root/a/dup.txt", S3Key: "k1", ObjectETag: "e", Mode: new(uint32(0o644))},
+		{Path: "/root/b/dup.txt", S3Key: "k2", ObjectETag: "e", Mode: new(uint32(0o644))},
+		{Path: "/root/c/dup.txt", S3Key: "k3", ObjectETag: "e", Mode: new(uint32(0o644))}, // target: two same-basename files precede it
+		{Path: "/root/x/only.txt", S3Key: "k4", ObjectETag: "e", Mode: new(uint32(0o644))},
 	}}
 	se := NewSelectiveExtractor(m, &mockS3Client{}, 0)
 
@@ -706,7 +706,7 @@ func TestBatchRestore_Direct_DetectsCorruption(t *testing.T) {
 		ChecksumAlgorithm: ChecksumAlgorithmSHA256, TotalChunks: 0,
 		Files: []FileEntry{{
 			Path: "/abs/src/file.txt", Size: int64(len(good)),
-			S3Key: "archives/file.txt", Checksum: sha256hex(good),
+			S3Key: "archives/file.txt", Checksum: sha256hex(good), ObjectETag: "e", Mode: new(uint32(0o644)),
 		}},
 	}
 	m.TotalFiles = 1
@@ -733,7 +733,7 @@ func TestBatchRestore_Direct_OptOutSkipsVerification(t *testing.T) {
 	m := &Manifest{
 		Version: ManifestVersion, Bucket: "b", CompressionType: "none",
 		ChecksumAlgorithm: ChecksumAlgorithmSHA256, TotalChunks: 0,
-		Files: []FileEntry{{Path: "/abs/src/file.txt", Size: int64(len(good)), S3Key: "k", Checksum: sha256hex(good)}},
+		Files: []FileEntry{{Path: "/abs/src/file.txt", Size: int64(len(good)), S3Key: "k", Checksum: sha256hex(good), ObjectETag: "e", Mode: new(uint32(0o644))}},
 	}
 	m.TotalFiles = 1
 	client := &mockS3Client{chunks: map[string][]byte{"k": tampered}}
@@ -753,7 +753,7 @@ func TestBatchRestore_Direct_NoChecksumRestores(t *testing.T) {
 	content := []byte("legacy file, no checksum recorded")
 	m := &Manifest{
 		Version: ManifestVersion, Bucket: "b", CompressionType: "none", TotalChunks: 0,
-		Files: []FileEntry{{Path: "/abs/src/legacy.txt", Size: int64(len(content)), S3Key: "k"}}, // no Checksum
+		Files: []FileEntry{{Path: "/abs/src/legacy.txt", Size: int64(len(content)), S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))}}, // no Checksum
 	}
 	m.TotalFiles = 1
 	client := &mockS3Client{chunks: map[string][]byte{"k": content}}
@@ -784,7 +784,7 @@ func TestBatchRestore_UnknownAlgorithm_FailsClosed(t *testing.T) {
 				Path: "/abs/src/file.txt", Size: int64(len(content)),
 				// A sha256 that matches the bytes: even a "correct" checksum must
 				// not pass under an algorithm we can't recompute.
-				S3Key: "k", Checksum: sha256hex(content),
+				S3Key: "k", Checksum: sha256hex(content), ObjectETag: "e", Mode: new(uint32(0o644)),
 			}},
 		}
 		m.TotalFiles = 1
@@ -828,7 +828,7 @@ func TestBatchRestore_UnknownAlgorithm_FailsClosed(t *testing.T) {
 		m := &Manifest{
 			Version: ManifestVersion, Bucket: "b", CompressionType: "none",
 			ChecksumAlgorithm: "md5-not-supported", TotalChunks: 0,
-			Files: []FileEntry{{Path: "/abs/src/file.txt", Size: int64(len(content)), S3Key: "k", Checksum: sha256hex(content)}},
+			Files: []FileEntry{{Path: "/abs/src/file.txt", Size: int64(len(content)), S3Key: "k", Checksum: sha256hex(content), ObjectETag: "e", Mode: new(uint32(0o644))}},
 		}
 		m.TotalFiles = 1
 		client := &mockS3Client{chunks: map[string][]byte{"k": content}}
@@ -949,7 +949,7 @@ func TestBatchRestore_TraversalIsContained(t *testing.T) {
 	// Manifest claims the file lives at a traversal path.
 	m := &Manifest{
 		Version: ManifestVersion, Bucket: "b", CompressionType: "none", TotalChunks: 0,
-		Files: []FileEntry{{Path: "../../../../tmp/evil.txt", Size: int64(len(content)), S3Key: "k"}},
+		Files: []FileEntry{{Path: "../../../../tmp/evil.txt", Size: int64(len(content)), S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))}},
 	}
 	m.TotalFiles = 1
 	client := &mockS3Client{chunks: map[string][]byte{"k": content}}
@@ -976,7 +976,7 @@ func TestBatchRestore_LayoutParity(t *testing.T) {
 	// Direct manifest.
 	directM := &Manifest{
 		Version: ManifestVersion, Bucket: "b", CompressionType: "none", TotalChunks: 0,
-		Files: []FileEntry{{Path: srcPath, Size: int64(len(content)), S3Key: "obj"}},
+		Files: []FileEntry{{Path: srcPath, Size: int64(len(content)), S3Key: "obj", ObjectETag: "e", Mode: new(uint32(0o644))}},
 	}
 	directM.TotalFiles = 1
 	directClient := &mockS3Client{chunks: map[string][]byte{"obj": content}}
@@ -1049,7 +1049,7 @@ func TestBatchRestore_SourceRelativeLayout(t *testing.T) {
 	m := &Manifest{
 		Version: ManifestVersion, Bucket: "b", CompressionType: "none", TotalChunks: 0,
 		SourcePath: "/data/project",
-		Files:      []FileEntry{{Path: "/data/project/sub/report.txt", Size: int64(len(content)), S3Key: "k"}},
+		Files:      []FileEntry{{Path: "/data/project/sub/report.txt", Size: int64(len(content)), S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))}},
 	}
 	m.TotalFiles = 1
 	client := &mockS3Client{chunks: map[string][]byte{"k": content}}
@@ -1073,7 +1073,7 @@ func TestBatchRestore_FlattenLayout(t *testing.T) {
 	m := &Manifest{
 		Version: ManifestVersion, Bucket: "b", CompressionType: "none", TotalChunks: 0,
 		SourcePath: "/data/project",
-		Files:      []FileEntry{{Path: "/data/project/sub/report.txt", Size: int64(len(content)), S3Key: "k"}},
+		Files:      []FileEntry{{Path: "/data/project/sub/report.txt", Size: int64(len(content)), S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))}},
 	}
 	m.TotalFiles = 1
 	client := &mockS3Client{chunks: map[string][]byte{"k": content}}
@@ -1104,7 +1104,7 @@ func TestBatchRestore_ChunkedTraversalIsContained(t *testing.T) {
 	m := &Manifest{
 		Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", TotalChunks: 1,
 		Chunks: []ChunkEntry{{ID: 0, S3Key: "c0", FileCount: 1, FilePaths: []string{evil}}},
-		Files:  []FileEntry{{Path: evil, Size: int64(len(content)), S3Key: "c0"}},
+		Files:  []FileEntry{{Path: evil, Size: int64(len(content)), S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}},
 	}
 	m.TotalFiles = 1
 	client := &mockS3Client{chunks: map[string][]byte{"c0": chunk}}
@@ -1135,7 +1135,7 @@ func TestBatchRestore_PreservesModTime(t *testing.T) {
 	t.Run("direct", func(t *testing.T) {
 		m := &Manifest{
 			Version: ManifestVersion, Bucket: "b", CompressionType: "none", TotalChunks: 0,
-			Files: []FileEntry{{Path: "a.txt", Size: int64(len(content)), S3Key: "obj", ModTime: want}},
+			Files: []FileEntry{{Path: "a.txt", Size: int64(len(content)), S3Key: "obj", ModTime: want, ObjectETag: "e", Mode: new(uint32(0o644))}},
 		}
 		m.TotalFiles = 1
 		client := &mockS3Client{chunks: map[string][]byte{"obj": content}}
@@ -1154,7 +1154,7 @@ func TestBatchRestore_PreservesModTime(t *testing.T) {
 		m := &Manifest{
 			Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", TotalChunks: 1,
 			Chunks: []ChunkEntry{{ID: 0, S3Key: "c0", FileCount: 1, FilePaths: []string{"a.txt"}}},
-			Files:  []FileEntry{{Path: "a.txt", Size: int64(len(content)), S3Key: "c0", ModTime: want}},
+			Files:  []FileEntry{{Path: "a.txt", Size: int64(len(content)), S3Key: "c0", ModTime: want, ObjectETag: "e", Mode: new(uint32(0o644))}},
 		}
 		m.TotalFiles = 1
 		client := &mockS3Client{chunks: map[string][]byte{"c0": chunk}}
@@ -1176,7 +1176,7 @@ func TestBatchRestore_ZeroModTimeLeavesFileAlone(t *testing.T) {
 	content := []byte("no mtime")
 	m := &Manifest{
 		Version: ManifestVersion, Bucket: "b", CompressionType: "none", TotalChunks: 0,
-		Files: []FileEntry{{Path: "a.txt", Size: int64(len(content)), S3Key: "obj"}},
+		Files: []FileEntry{{Path: "a.txt", Size: int64(len(content)), S3Key: "obj", ObjectETag: "e", Mode: new(uint32(0o644))}},
 	}
 	m.TotalFiles = 1
 	client := &mockS3Client{chunks: map[string][]byte{"obj": content}}
@@ -1343,7 +1343,7 @@ func TestBatchRestore_SymlinkedParentDirect(t *testing.T) {
 	m := &Manifest{
 		Version: ManifestVersion, Bucket: "b", CompressionType: "none", TotalChunks: 0,
 		SourcePath: "/src",
-		Files:      []FileEntry{{Path: "/src/cache/config.txt", Size: int64(len(content)), S3Key: "k"}},
+		Files:      []FileEntry{{Path: "/src/cache/config.txt", Size: int64(len(content)), S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))}},
 	}
 	m.TotalFiles = 1
 	client := &mockS3Client{chunks: map[string][]byte{"k": content}}
@@ -1368,7 +1368,7 @@ func TestBatchRestore_SymlinkedParentChunked(t *testing.T) {
 		Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", TotalChunks: 1,
 		SourcePath: "/src",
 		Chunks:     []ChunkEntry{{ID: 0, S3Key: "c0", FileCount: 1, FilePaths: []string{srcPath}}},
-		Files:      []FileEntry{{Path: srcPath, Size: int64(len(content)), S3Key: "c0"}},
+		Files:      []FileEntry{{Path: srcPath, Size: int64(len(content)), S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}},
 	}
 	m.TotalFiles = 1
 	client := &mockS3Client{chunks: map[string][]byte{"c0": chunk}}
@@ -1397,7 +1397,7 @@ func TestBatchRestore_SymlinkedLeafDirect(t *testing.T) {
 	m := &Manifest{
 		Version: ManifestVersion, Bucket: "b", CompressionType: "none", TotalChunks: 0,
 		SourcePath: "/src",
-		Files:      []FileEntry{{Path: "/src/config.txt", Size: int64(len(content)), S3Key: "k"}},
+		Files:      []FileEntry{{Path: "/src/config.txt", Size: int64(len(content)), S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))}},
 	}
 	m.TotalFiles = 1
 	client := &mockS3Client{chunks: map[string][]byte{"k": content}}
@@ -1431,7 +1431,7 @@ func TestBatchRestore_SymlinkedLeafChunked(t *testing.T) {
 		Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", TotalChunks: 1,
 		SourcePath: "/src",
 		Chunks:     []ChunkEntry{{ID: 0, S3Key: "c0", FileCount: 1, FilePaths: []string{srcPath}}},
-		Files:      []FileEntry{{Path: srcPath, Size: int64(len(content)), S3Key: "c0"}},
+		Files:      []FileEntry{{Path: srcPath, Size: int64(len(content)), S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}},
 	}
 	m.TotalFiles = 1
 	client := &mockS3Client{chunks: map[string][]byte{"c0": chunk}}
@@ -1455,7 +1455,7 @@ func TestBatchRestore_OrdinaryRestoreStillWorks(t *testing.T) {
 	m := &Manifest{
 		Version: ManifestVersion, Bucket: "b", CompressionType: "none", TotalChunks: 0,
 		SourcePath: "/src",
-		Files:      []FileEntry{{Path: "/src/a/b/c/report.txt", Size: int64(len(content)), S3Key: "k"}},
+		Files:      []FileEntry{{Path: "/src/a/b/c/report.txt", Size: int64(len(content)), S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))}},
 	}
 	m.TotalFiles = 1
 	client := &mockS3Client{chunks: map[string][]byte{"k": content}}
@@ -1483,7 +1483,7 @@ func TestBatchRestore_RealDirInDestStillWorks(t *testing.T) {
 	m := &Manifest{
 		Version: ManifestVersion, Bucket: "b", CompressionType: "none", TotalChunks: 0,
 		SourcePath: "/src",
-		Files:      []FileEntry{{Path: "/src/cache/config.txt", Size: int64(len(content)), S3Key: "k"}},
+		Files:      []FileEntry{{Path: "/src/cache/config.txt", Size: int64(len(content)), S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))}},
 	}
 	m.TotalFiles = 1
 	client := &mockS3Client{chunks: map[string][]byte{"k": content}}
@@ -1518,7 +1518,7 @@ func TestBatchRestore_InRootSymlinkedParent(t *testing.T) {
 	m := &Manifest{
 		Version: ManifestVersion, Bucket: "b", CompressionType: "none", TotalChunks: 0,
 		SourcePath: "/src",
-		Files:      []FileEntry{{Path: "/src/cache/config.txt", Size: int64(len(content)), S3Key: "k"}},
+		Files:      []FileEntry{{Path: "/src/cache/config.txt", Size: int64(len(content)), S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))}},
 	}
 	m.TotalFiles = 1
 	client := &mockS3Client{chunks: map[string][]byte{"k": content}}

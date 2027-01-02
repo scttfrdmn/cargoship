@@ -56,17 +56,17 @@ func names(t *testing.T, dir string) []string {
 
 var refusalCases = []refusalCase{
 	{name: "two files at one path under --flatten (#908)", flatten: true,
-		files: []FileEntry{{Path: "/src/a/config.txt", S3Key: "c0"}, {Path: "/src/b/config.txt", S3Key: "c1"}}},
+		files: []FileEntry{{Path: "/src/a/config.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "/src/b/config.txt", S3Key: "c1", ObjectETag: "e", Mode: new(uint32(0o644))}}},
 	{name: "two names one version holds that differ in case (#908)",
-		files: []FileEntry{{Path: "/src/x.txt", S3Key: "c0"}, {Path: "/src/X.txt", S3Key: "c1"}}},
+		files: []FileEntry{{Path: "/src/x.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "/src/X.txt", S3Key: "c1", ObjectETag: "e", Mode: new(uint32(0o644))}}},
 	{name: "an older version's name for a newer version's file (#1043)",
-		files: []FileEntry{{Path: "/src/Readme.md", S3Key: "c0", chainDepth: 1}, {Path: "/src/README.md", S3Key: "c1"}}},
+		files: []FileEntry{{Path: "/src/Readme.md", S3Key: "c0", chainDepth: 1, ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "/src/README.md", S3Key: "c1", ObjectETag: "e", Mode: new(uint32(0o644))}}},
 	{name: "a file already there, under the default policy (#915)", there: []string{"ok.txt"},
-		files: []FileEntry{{Path: "/src/ok.txt", S3Key: "c0"}}},
+		files: []FileEntry{{Path: "/src/ok.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}}},
 	{name: "a file already there, under --skip-existing", there: []string{"ok.txt"}, policy: ExistingSkip,
-		files: []FileEntry{{Path: "/src/ok.txt", S3Key: "c0"}}},
+		files: []FileEntry{{Path: "/src/ok.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}}},
 	{name: "nothing to refuse",
-		files: []FileEntry{{Path: "/src/a.txt", S3Key: "c0"}, {Path: "/src/b/c.txt", S3Key: "c1"}}},
+		files: []FileEntry{{Path: "/src/a.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "/src/b/c.txt", S3Key: "c1", ObjectETag: "e", Mode: new(uint32(0o644))}}},
 }
 
 // TestRestoreRefusal_AsBatchRestoreRefuses pins #2128's check of a restore

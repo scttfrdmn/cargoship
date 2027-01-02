@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -140,7 +142,7 @@ func startOn2081(t *testing.T, e *uploadEmulator, client *s3.Client, prefix, id 
 	require.NoError(t, checkIncrementalParentData(ctx, &warn, p, parentRole{}, local, storedVersion(store, id, false)),
 		warn.String())
 	saveParentSnapshot(&warn, resumed2081, p, "")
-	t.Cleanup(func() { _ = resume.DeleteParentSnapshot(resumed2081) })
+	t.Cleanup(func() { _ = resume.DeleteParentSnapshotNoting(resumed2081, io.Discard) })
 	mixed := false
 	return &resume.UploadState{UploadID: resumed2081, Bucket: e.bucket, Prefix: prefix,
 		Settings: &resume.UploadSettings{PreviousUploadID: id, AllowMixedRoots: &mixed}}
@@ -381,25 +383,39 @@ func TestResumedParent_OnAStoreWhoseListingsGiveNoETags(t *testing.T) {
 			assert.ErrorContains(t, err, "was rewritten")
 		})
 	}
-	t.Run("a snapshot an earlier build saved", func(t *testing.T) {
+	t.Run("a snapshot that records nothing of a final manifest it holds with no ETag", func(t *testing.T) {
+		// #3170: every snapshot records each of them (parentSnapshot). A
+		// resume took one that doesn't, as an earlier v0.52.0 build saved
+		// it, as holding nothing of it. The review, finding 2: it was then
+		// refused, and the way on, `resume clean <id>`, removed the upload's
+		// progress. It is taken anew, with the warning a snapshot that can't
+		// be read gets, which names its file and the manifest, and gives no
+		// advice that removes anything.
 		e := newUploadEmulator(t)
 		prefix, id, key, client := etaglessParent2081(t, e, true, false)
 		state := startOn2081(t, e, client, prefix, id)
 		snap, err := resume.LoadParentSnapshot(resumed2081)
 		require.NoError(t, err)
-		snap.Unlisted = nil // as a build before #2081 saved it
+		require.NotEmpty(t, snap.Unlisted, "this build's snapshot records it")
+		snap.Unlisted = nil
 		require.NoError(t, resume.SaveParentSnapshot(resumed2081, snap))
+		dir, err := resume.GetStateDir()
+		require.NoError(t, err)
+		path := filepath.Join(dir, resumed2081+resume.ParentSnapshotExtension)
+
 		var warn bytes.Buffer
 		p, err := resumedParent(context.Background(), &warn, client, nil, state, nil)
-		require.NoError(t, err)
-		require.NotNil(t, p)
-		assert.Contains(t, warn.String(), key)
-		assert.Contains(t, warn.String(), snapshotRecordsNone)
-		assert.Contains(t, warn.String(), "a manifest written over it since then "+untold2081,
-			"no size was recorded, and the sentence reads without one (#2101 review)")
-		assert.NotContains(t, warn.String(), "taken, can't")
-		assert.NotContains(t, warn.String(), "of the size it had then", "no size was recorded")
-		assert.NotContains(t, warn.String(), "time it was last modified", "the reason says no time was recorded")
+		require.NoError(t, err, warn.String())
+		assert.NotNil(t, p)
+		assert.Contains(t, warn.String(), "upload "+resumed2081+"'s snapshot of the version it builds on (upload "+id+
+			"), as it was when the upload started, can't be used (the parent snapshot of upload "+resumed2081+
+			" can't be used: its file, "+path+", holds the final manifest "+key+" with no ETag, and records nothing "+
+			"else of it (unlisted)), so a rewrite of it before this resume isn't seen")
+		assert.NotContains(t, warn.String(), "resume clean", "no advice removes the upload's progress")
+		again, err := resume.LoadParentSnapshot(resumed2081)
+		require.NoError(t, err, "the snapshot is taken anew")
+		assert.True(t, again.TakenByResume)
+		assert.NotEmpty(t, again.Unlisted, "and records the manifest")
 	})
 }
 

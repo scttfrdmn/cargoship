@@ -85,7 +85,9 @@ func TestResolvePreviousManifest_NewerCargoshipEntryFailsTheCycle(t *testing.T) 
 			store, p := seed(t, "2.3")
 			rewriteCacheEntryField(t, store, "schema_version", manifestcache.SchemaVersion+1)
 			return p
-		}, []string{"newer cargoship", "schema 3"}},
+			// #3170: a later release's refusal too, whose way on is to
+			// upgrade, with its file named.
+		}, []string{"newer cargoship", "schema 3", ".json was written by", floor.NewerWayOn}},
 		{"it is corrupt", func(t *testing.T) syncRunParams {
 			store, p := seed(t, "2.3")
 			rewriteCacheEntryField(t, store, "manifest_sha256", "cargoship-test-not-the-digest")

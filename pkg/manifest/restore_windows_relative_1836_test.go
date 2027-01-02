@@ -38,7 +38,7 @@ func windowsWriterArchive(t *testing.T, root string, files []string) (*Manifest,
 	m := &Manifest{Version: ManifestVersion, UploadID: "win", Bucket: "b", CompressionType: "zstd",
 		SourcePath: root, Chunks: []ChunkEntry{{ID: 0, S3Key: key}}}
 	for _, p := range files {
-		m.Files = append(m.Files, FileEntry{Path: p, Size: 64, S3Key: key})
+		m.Files = append(m.Files, FileEntry{Path: p, Size: 64, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))})
 	}
 	return m, &mockS3Client{chunks: map[string][]byte{key: buildZstdTar(t, m.Files)}}
 }

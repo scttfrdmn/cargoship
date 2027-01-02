@@ -33,7 +33,7 @@ func (d getsDenied) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...fun
 func typedUploadV() (*manifest.Manifest, *fakeBuckets) {
 	const t = "x//y/uploads/V/files/t.txt"
 	m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: "x//y", SourcePath: "/src",
-		Files: []manifest.FileEntry{{Path: "/src/t.txt", S3Key: t, Size: 5}}}
+		Files: []manifest.FileEntry{{Path: "/src/t.txt", S3Key: t, Size: 5, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	f := &fakeBuckets{pageSize: 1000}
 	f.put("b", t, 5, s3types.ObjectStorageClassStandard, cleanedAt)
 	return m, f
@@ -74,7 +74,7 @@ func TestListReconcileLocation_ListsTheCleanedRootBeforeTheManifest(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			m, f := typedUploadV()
 			if tc.records != "" {
-				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + tc.records, S3Key: tc.key, Size: 50})
+				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + tc.records, S3Key: tc.key, Size: 50, ObjectETag: "e", Mode: new(uint32(0o644))})
 			}
 			const key = "x//y/uploads/V/manifest.json.gz"
 			var c reconcileClient = f

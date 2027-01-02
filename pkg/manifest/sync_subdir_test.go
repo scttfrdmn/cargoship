@@ -24,7 +24,7 @@ func subdirSyncTree(t *testing.T) (src string, prev *Manifest) {
 		fi, err := os.Stat(p)
 		require.NoError(t, err)
 		prev.Files = append(prev.Files, FileEntry{Path: p, Size: fi.Size(), ModTime: fi.ModTime(),
-			S3Key: "uploads/v1/files/" + filepath.ToSlash(rel)})
+			S3Key: "uploads/v1/files/" + filepath.ToSlash(rel), ObjectETag: "e", Mode: new(uint32(0o644))})
 	}
 	return src, prev
 }
@@ -84,7 +84,7 @@ func TestMergeChain_SubdirectorySyncCycles(t *testing.T) {
 	v2 := &Manifest{Version: ManifestVersion, UploadID: "v2", PreviousManifestID: "v1", SourcePath: src, DeletedPaths: delta.Deleted}
 	for _, f := range delta.GetChangedFiles() {
 		v2.Files = append(v2.Files, FileEntry{Path: filepath.Join(src, f.Path), Size: f.Size, ModTime: f.ModTime,
-			S3Key: "uploads/v2/files/" + filepath.ToSlash(f.Path)})
+			S3Key: "uploads/v2/files/" + filepath.ToSlash(f.Path), ObjectETag: "e", Mode: new(uint32(0o644))})
 	}
 	eff := MergeChain([]*Manifest{v2, v1})
 	require.Len(t, eff.Files, 3, "the effective dataset must keep every file: %+v", eff.Files)
@@ -106,9 +106,9 @@ func TestMergeChain_SubdirectorySyncCycles(t *testing.T) {
 // separator mismatch produced) dropped the file, because tombstones were applied
 // before the manifest's own files.
 func TestMergeChain_ManifestNeverTombstonesWhatItStores(t *testing.T) {
-	v1 := &Manifest{UploadID: "v1", Files: []FileEntry{{Path: "/src/a", Size: 1, S3Key: "uploads/v1/files/a"}}}
+	v1 := &Manifest{UploadID: "v1", Files: []FileEntry{{Path: "/src/a", Size: 1, S3Key: "uploads/v1/files/a", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	v2 := &Manifest{UploadID: "v2", PreviousManifestID: "v1", DeletedPaths: []string{"/src/a"},
-		Files: []FileEntry{{Path: "/src/a", Size: 2, S3Key: "uploads/v2/files/a"}}}
+		Files: []FileEntry{{Path: "/src/a", Size: 2, S3Key: "uploads/v2/files/a", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	eff := MergeChain([]*Manifest{v2, v1})
 	require.Len(t, eff.Files, 1)
 	assert.Equal(t, "uploads/v2/files/a", eff.Files[0].S3Key)

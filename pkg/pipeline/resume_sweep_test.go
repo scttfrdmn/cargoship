@@ -157,8 +157,8 @@ func TestSweepObjects(t *testing.T) {
 		Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u/shard-0/chunk-0.tar.zst"}},
 		Files: []manifest.FileEntry{
 			{Path: "/src/a", S3Key: "uploads/u/shard-0/chunk-0.tar.zst"},
-			{Path: "/src/d", S3Key: "p/uploads/u/files/d"},
-			{Path: "/src/dup", S3Key: "p/uploads/u/files/d", OriginalS3Key: "p/uploads/u/files/orig"},
+			{Path: "/src/d", S3Key: "p/uploads/u/files/d", ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "/src/dup", S3Key: "p/uploads/u/files/d", OriginalS3Key: "p/uploads/u/files/orig", ObjectETag: "e", Mode: new(uint32(0o644))},
 		},
 	}
 	f := &fakeSweep{objects: []types.Object{
@@ -402,7 +402,7 @@ func TestSweepWith_AGhostshipCycleSaysWhatItLeft(t *testing.T) {
 	p = cycle()
 	p.replacedChunks = []manifest.ChunkEntry{{S3Key: "uploads/u/shard-1/chunk-3.tar.zst"}}
 	p.resumeIdx = &resumeIndex{perChunkBytes: map[string]int64{"uploads/u/shard-1/chunk-3.tar.zst": 40}}
-	p.replacedFiles = []manifest.FileEntry{{Path: "gone.txt", S3Key: "p/uploads/u/files/gone.txt", Size: 5}}
+	p.replacedFiles = []manifest.FileEntry{{Path: "gone.txt", S3Key: "p/uploads/u/files/gone.txt", Size: 5, ObjectETag: "e", Mode: new(uint32(0o644))}}
 	stderr = captureStderr(t, func() { p.sweepWith(context.Background(), f, m) })
 	assert.Equal(t, []string{"ListObjectsV2"}, f.calls)
 	assert.Equal(t, "⚠️  This writer's role can't delete, by design, what upload u leaves under s3://b/p/uploads/u/: "+
@@ -641,7 +641,7 @@ func TestSweepWith_APrefixWithAnInnerDoubleSlash(t *testing.T) {
 	before := started.Add(-time.Hour)
 	m := &manifest.Manifest{
 		Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u/shard-0/chunk-0.tar.zst"}},
-		Files:  []manifest.FileEntry{{Path: "a.txt", S3Key: "x//y/uploads/u/files/a.txt"}},
+		Files:  []manifest.FileEntry{{Path: "a.txt", S3Key: "x//y/uploads/u/files/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))}},
 	}
 	for _, cycle := range []string{"", resume.CycleGhostship} {
 		t.Run("cycle "+cycle, func(t *testing.T) {

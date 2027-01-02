@@ -37,7 +37,7 @@ func noRemoval2459(t *testing.T) string {
 // remove either, are named on its warnings, which the test reads, as the
 // #2523 review asked, and doesn't print (#2490).
 func TestRestoreRefusal_SaysWhatItCouldntRemove(t *testing.T) {
-	flatten := refusalCase{flatten: true, files: []FileEntry{{Path: "/src/a/x.txt", S3Key: "c0"}, {Path: "/src/b/x.txt", S3Key: "c1"}}}
+	flatten := refusalCase{flatten: true, files: []FileEntry{{Path: "/src/a/x.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "/src/b/x.txt", S3Key: "c1", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	t.Run("the destination it made", func(t *testing.T) {
 		dest := filepath.Join(noRemoval2459(t), "out")
 		se, targets := flatten.extractor()
@@ -55,7 +55,7 @@ func TestRestoreRefusal_SaysWhatItCouldntRemove(t *testing.T) {
 		ro := filepath.Join(dest, "ro")
 		require.NoError(t, os.Mkdir(ro, 0o500))
 		t.Cleanup(func() { _ = os.Chmod(ro, 0o700) })
-		c := refusalCase{files: []FileEntry{{Path: "/src/new/a.txt", S3Key: "c0"}, {Path: "/src/ro/b.txt", S3Key: "c1"}}}
+		c := refusalCase{files: []FileEntry{{Path: "/src/new/a.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "/src/ro/b.txt", S3Key: "c1", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 		se, targets := c.extractor()
 		var warn bytes.Buffer
 		se.warn = &warn
@@ -67,7 +67,7 @@ func TestRestoreRefusal_SaysWhatItCouldntRemove(t *testing.T) {
 	})
 	t.Run("a file the check of its writes created", func(t *testing.T) {
 		dest := noRemoval2459(t)
-		c := refusalCase{files: []FileEntry{{Path: "/src/a.txt", S3Key: "c0"}}}
+		c := refusalCase{files: []FileEntry{{Path: "/src/a.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 		se, targets := c.extractor()
 		var warn bytes.Buffer
 		se.warn = &warn

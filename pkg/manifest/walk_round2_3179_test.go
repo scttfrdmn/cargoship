@@ -91,7 +91,7 @@ func TestBatchRestore_AWalkTakesAtMostFourErrorEntries(t *testing.T) {
 		m.Chunks[id].FileCount++
 		m.Chunks[id].FilePaths = append(m.Chunks[id].FilePaths, f.name)
 		m.Files = append(m.Files, FileEntry{Path: f.name, Size: int64(len(f.content)), ModTime: time.Now(), ChunkID: id,
-			S3Key: key, Checksum: checksumOf([]byte("cargoship-test 3179: not this file's bytes"))})
+			S3Key: key, Checksum: checksumOf([]byte("cargoship-test 3179: not this file's bytes")), ObjectETag: "e", Mode: new(uint32(0o644))})
 		targets = append(targets, f.name)
 	}
 

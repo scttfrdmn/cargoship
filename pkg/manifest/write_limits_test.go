@@ -54,7 +54,7 @@ func lowerWriteLimits(t *testing.T, l manifestLimits) {
 func limitsManifest(enc *EncryptionMetadata) *Manifest {
 	m := &Manifest{Version: ManifestVersion, UploadID: "u-limits", Bucket: "b", Prefix: "p", Encryption: enc}
 	for i := range 3 {
-		m.Files = append(m.Files, FileEntry{Path: fmt.Sprintf("f%d.txt", i), Size: 1, ChunkID: i % 2, S3Key: "uploads/u-limits/c"})
+		m.Files = append(m.Files, FileEntry{Path: fmt.Sprintf("f%d.txt", i), Size: 1, ChunkID: i % 2, S3Key: "uploads/u-limits/c", ObjectETag: "e", Mode: new(uint32(0o644))})
 	}
 	for i := range 2 {
 		m.Chunks = append(m.Chunks, ChunkEntry{ID: i, S3Key: fmt.Sprintf("uploads/u-limits/c%d", i), FileCount: 1})

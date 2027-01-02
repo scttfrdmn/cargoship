@@ -15,14 +15,14 @@ import (
 func TestDroppedPaths_UnstoredEntries(t *testing.T) {
 	unstored := func(path string) FileEntry { return FileEntry{Path: path, Size: 1} }
 
-	v1 := datasetVersion(1, "", tracked(false), []FileEntry{fileEntry("a", "d1a", 1), fileEntry("b", "d1b", 1)})
-	v2 := datasetVersion(2, "", tracked(false), []FileEntry{fileEntry("a", "d2a", 2), unstored("b")})
+	v1 := datasetVersion(1, "", false, []FileEntry{fileEntry("a", "d1a", 1), fileEntry("b", "d1b", 1)})
+	v2 := datasetVersion(2, "", false, []FileEntry{fileEntry("a", "d2a", 2), unstored("b")})
 	plan, dropped := planOf(t, []*Manifest{v1, v2}, 1)
 	assert.Equal(t, []string{"b"}, dropped, "v1 holds the only stored b")
 	assert.Equal(t, []string{"b"}, plan.UnrecordedDrops(dropped))
 
-	v1 = datasetVersion(1, "", tracked(false), []FileEntry{fileEntry("a", "d1a", 1), unstored("c")})
-	v2 = datasetVersion(2, "", tracked(false), []FileEntry{fileEntry("a", "d2a", 2)})
+	v1 = datasetVersion(1, "", false, []FileEntry{fileEntry("a", "d1a", 1), unstored("c")})
+	v2 = datasetVersion(2, "", false, []FileEntry{fileEntry("a", "d2a", 2)})
 	_, dropped = planOf(t, []*Manifest{v1, v2}, 1)
 	assert.Empty(t, dropped, "v1 never stored c, so the prune deletes no copy of it")
 }
@@ -45,87 +45,77 @@ func TestUnrecordedDrops(t *testing.T) {
 		{
 			name: "deleted while tracked, then tracking stopped",
 			vs: []*Manifest{
-				datasetVersion(1, "", tracked(true), ab),
-				datasetVersion(2, "u1", tracked(true), nil, "b"),
-				datasetVersion(3, "u2", tracked(false), []FileEntry{fileEntry("c", "d3c", 3)}),
-				datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("e", "d4e", 4)}),
-			},
-			keep: 2, dropped: []string{"b"},
-		},
-		{
-			name: "deleted by a sync before v0.52.0, which recorded a tombstone only with --track-deletes (#555)",
-			vs: []*Manifest{
-				datasetVersion(1, "", nil, ab),
-				datasetVersion(2, "u1", nil, nil, "b"),
-				datasetVersion(3, "u2", tracked(false), []FileEntry{fileEntry("c", "d3c", 3)}),
-				datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("e", "d4e", 4)}),
+				datasetVersion(1, "", true, ab),
+				datasetVersion(2, "u1", true, nil, "b"),
+				datasetVersion(3, "u2", false, []FileEntry{fileEntry("c", "d3c", 3)}),
+				datasetVersion(4, "u3", false, []FileEntry{fileEntry("e", "d4e", 4)}),
 			},
 			keep: 2, dropped: []string{"b"},
 		},
 		{
 			name: "a tombstone spelled with slashes, of a file spelled with the OS separator (#1004)",
 			vs: []*Manifest{
-				datasetVersion(1, "", tracked(true), []FileEntry{fileEntry(native, "d1a", 1), fileEntry("b", "d1b", 1)}),
-				datasetVersion(2, "u1", tracked(true), nil, "d/a"),
-				datasetVersion(3, "u2", tracked(false), []FileEntry{fileEntry("c", "d3c", 3)}),
-				datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("e", "d4e", 4)}),
+				datasetVersion(1, "", true, []FileEntry{fileEntry(native, "d1a", 1), fileEntry("b", "d1b", 1)}),
+				datasetVersion(2, "u1", true, nil, "d/a"),
+				datasetVersion(3, "u2", false, []FileEntry{fileEntry("c", "d3c", 3)}),
+				datasetVersion(4, "u3", false, []FileEntry{fileEntry("e", "d4e", 4)}),
 			},
 			keep: 2, dropped: []string{native},
 		},
 		{
 			name: "a kept version's tombstone is newer than a pruned version's entry",
 			vs: []*Manifest{
-				datasetVersion(1, "", tracked(true), ab),
-				datasetVersion(2, "u1", tracked(true), nil, "b"),
+				datasetVersion(1, "", true, ab),
+				datasetVersion(2, "u1", true, nil, "b"),
 			},
 			keep: 1, dropped: []string{"b"},
 		},
 		{
 			name: "re-added after the tombstone, then left out by a full version",
 			vs: []*Manifest{
-				datasetVersion(1, "", tracked(true), ab),
-				datasetVersion(2, "u1", tracked(true), nil, "b"),
-				datasetVersion(3, "u2", tracked(false), []FileEntry{fileEntry("b", "d3b", 3)}),
-				datasetVersion(4, "", tracked(false), []FileEntry{fileEntry("a", "d4a", 4)}),
-				datasetVersion(5, "u4", tracked(false), []FileEntry{fileEntry("e", "d5e", 5)}),
+				datasetVersion(1, "", true, ab),
+				datasetVersion(2, "u1", true, nil, "b"),
+				datasetVersion(3, "u2", false, []FileEntry{fileEntry("b", "d3b", 3)}),
+				datasetVersion(4, "", false, []FileEntry{fileEntry("a", "d4a", 4)}),
+				datasetVersion(5, "u4", false, []FileEntry{fileEntry("e", "d5e", 5)}),
 			},
 			keep: 2, dropped: []string{"b"}, unrecorded: []string{"b"},
 		},
 		{
 			name: "a tombstone in a version that records it doesn't track deletes",
 			vs: []*Manifest{
-				datasetVersion(1, "", tracked(false), ab),
-				datasetVersion(2, "u1", tracked(false), nil, "b"),
-				datasetVersion(3, "u2", tracked(false), []FileEntry{fileEntry("c", "d3c", 3)}),
-				datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("e", "d4e", 4)}),
+				datasetVersion(1, "", false, ab),
+				datasetVersion(2, "u1", false, nil, "b"),
+				datasetVersion(3, "u2", false, []FileEntry{fileEntry("c", "d3c", 3)}),
+				datasetVersion(4, "u3", false, []FileEntry{fileEntry("e", "d4e", 4)}),
 			},
 			keep: 2, dropped: []string{"b"}, unrecorded: []string{"b"},
 		},
 		{
 			name: "a tombstone beside a stored entry of the path decides nothing (#1004)",
 			vs: []*Manifest{
-				datasetVersion(1, "", tracked(true), ab),
-				datasetVersion(2, "u1", tracked(true), []FileEntry{fileEntry("b", "d2b", 2)}, "b"),
-				datasetVersion(3, "", tracked(false), []FileEntry{fileEntry("a", "d3a", 3)}),
-				datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("e", "d4e", 4)}),
+				datasetVersion(1, "", true, ab),
+				datasetVersion(2, "u1", true, []FileEntry{fileEntry("b", "d2b", 2)}, "b"),
+				datasetVersion(3, "", false, []FileEntry{fileEntry("a", "d3a", 3)}),
+				datasetVersion(4, "u3", false, []FileEntry{fileEntry("e", "d4e", 4)}),
 			},
 			keep: 2, dropped: []string{"b"}, unrecorded: []string{"b"},
 		},
 		{
 			name: "an unstored entry after the tombstone isn't a mention (#902)",
 			vs: []*Manifest{
-				datasetVersion(1, "", tracked(true), ab),
-				datasetVersion(2, "u1", tracked(true), nil, "b"),
-				datasetVersion(3, "u2", tracked(false), []FileEntry{{Path: "b", Size: 3}, fileEntry("c", "d3c", 3)}),
-				datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("e", "d4e", 4)}),
+				datasetVersion(1, "", true, ab),
+				datasetVersion(2, "u1", true, nil, "b"),
+				datasetVersion(3, "u2", false, []FileEntry{{Path: "b", Size: 3}, fileEntry("c", "d3c", 3)}),
+				datasetVersion(4, "u3", false, []FileEntry{fileEntry("e", "d4e", 4)}),
 			},
 			keep: 2, dropped: []string{"b"},
 		},
 		{
 			name: "a full version left it out, and no version recorded it deleted",
 			vs: []*Manifest{
-				datasetVersion(1, "", tracked(false), ab),
-				datasetVersion(2, "", tracked(false), []FileEntry{fileEntry("a", "d2a", 2)}),
+				datasetVersion(1, "", false, ab),
+				datasetVersion(2, "", false, []FileEntry{fileEntry("a", "d2a", 2)}),
 			},
 			keep: 1, dropped: []string{"b"}, unrecorded: []string{"b"},
 		},

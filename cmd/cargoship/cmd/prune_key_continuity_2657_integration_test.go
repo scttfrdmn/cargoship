@@ -59,13 +59,18 @@ func (e *uploadEmulator) plantFull2657(t *testing.T, prefix string, head *manife
 		f := head.Files[i]
 		f.S3Key = strings.Replace(f.S3Key, head.UploadID, id, 1)
 		f.Path, f.Size, f.ModTime = "dummy.txt", 6, time.Now()
-		f.Checksum, f.ContentHash, f.ObjectETag = "", "", ""
+		f.Checksum, f.ContentHash = "", ""
 		planted.Files = []manifest.FileEntry{f}
 		planted.TotalFiles, planted.TotalBytes = 1, 6
-		e.putObject(t, manifest.NewObjectKeys(&planted, prefix).Key(f.S3Key), "dummy\n")
+		// #3170: with the ETag its PUT gave, as a direct upload records of
+		// each file it stores, so the plant reads as one this release wrote.
+		out, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+			Key: aws.String(manifest.NewObjectKeys(&planted, prefix).Key(f.S3Key)), Body: strings.NewReader("dummy\n")})
+		require.NoError(t, err)
+		planted.Files[0].ObjectETag = aws.ToString(out.ETag)
 	}
 	on := true
-	planted.TrackDeletes = &on
+	planted.TrackDeletes = on
 	planted.CreatedAt = time.Now()
 	body, err := planted.ToJSONCompressed()
 	require.NoError(t, err)

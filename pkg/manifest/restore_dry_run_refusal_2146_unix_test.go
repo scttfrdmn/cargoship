@@ -61,7 +61,7 @@ func TestDryRunRefusal_RefusesADestinationItCantMake(t *testing.T) {
 	dangling := filepath.Join(top, "dangling")
 	require.NoError(t, os.Symlink(filepath.Join(top, "nothere"), dangling))
 	collide, none := refusalCases[0], refusalCases[len(refusalCases)-1]
-	caseOnly := refusalCase{name: "names that differ only in case", files: []FileEntry{{Path: "/src/x.txt", S3Key: "c0"}, {Path: "/src/X.txt", S3Key: "c1"}}}
+	caseOnly := refusalCase{name: "names that differ only in case", files: []FileEntry{{Path: "/src/x.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "/src/X.txt", S3Key: "c1", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	before := names(t, top)
 	definite := mkdirCheckIsDefinite(t, top)
 

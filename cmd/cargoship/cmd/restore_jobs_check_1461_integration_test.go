@@ -16,15 +16,18 @@ import (
 )
 
 // savePendingJob saves a restore job waiting on Glacier for chunkKeys in
-// bucket, in a job store of the test's own.
+// bucket, in a job store of the test's own, of the file seedFrozenArchive
+// seeds. #3170: every job records its upload and an absolute destination,
+// so the check makes its download's checks first (#2128).
 func savePendingJob(t *testing.T, id, bucket string, chunkKeys ...string) {
 	t.Helper()
 	store, err := restore.NewDefaultStore()
 	require.NoError(t, err)
 	require.NoError(t, store.Save(&restore.Job{
 		ID: id, Status: restore.JobStatusPendingGlacier, S3URL: "s3://" + bucket + "/archive/uploads/u-frozen",
+		Prefix: "archive", UploadID: "u-frozen", OutputDir: t.TempDir(),
 		Region: testRegion, Tier: "Standard", RestoreDays: 1, ChunkKeys: chunkKeys, Bucket: bucket,
-		CreatedAt: time.Now(),
+		Selection: restore.SelectionCriteria{FilePaths: []string{"/src/frozen.txt"}}, CreatedAt: time.Now(),
 	}))
 }
 

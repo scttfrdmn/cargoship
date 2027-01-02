@@ -57,7 +57,7 @@ func TestComputeDelta_WholeSecondRewriteIsModified(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("cargoship-test v1"), 0o600))
 	require.NoError(t, os.Chtimes(path, recorded, recorded))
 	prev := &Manifest{Version: ManifestVersion, SourcePath: src,
-		Files: []FileEntry{{Path: path, Size: int64(len("cargoship-test v1")), ModTime: recorded, S3Key: "uploads/v1/files/a.txt"}}}
+		Files: []FileEntry{{Path: path, Size: int64(len("cargoship-test v1")), ModTime: recorded, S3Key: "uploads/v1/files/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 
 	rewritten := recorded.Add(time.Second)
 	require.NoError(t, os.WriteFile(path, []byte("cargoship-test v2"), 0o600))

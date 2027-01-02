@@ -56,6 +56,7 @@ func saveUnencryptedState(t *testing.T) string {
 	st := &resume.UploadState{
 		UploadID: "20261203-plain", SourceDir: src, Bucket: "b", Prefix: "p", Region: "us-east-1",
 		StorageClass: "STANDARD", StartTime: time.Now(), TotalFiles: 1, TotalBytes: 22,
+		Settings: &resume.UploadSettings{},
 	}
 	require.NoError(t, resume.SaveState(st))
 	return st.UploadID
@@ -75,6 +76,7 @@ func TestResume_RequireEncryption(t *testing.T) {
 	st := &resume.UploadState{
 		UploadID: "20261203-keyed", SourceDir: t.TempDir(), Bucket: "b", Prefix: "p", Region: "us-east-1",
 		KMSKeyID: "alias/lab", StartTime: time.Now(), TotalFiles: 1, TotalBytes: 22,
+		Settings: &resume.UploadSettings{},
 	}
 	require.NoError(t, resume.SaveState(st))
 	_, err = runRoot(t, "resume", st.UploadID, "--ignore-budget")

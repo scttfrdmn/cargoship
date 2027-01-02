@@ -56,7 +56,7 @@ func TestResumeIndexUnchanged_2369(t *testing.T) {
 			ix.entries[chunkFileKey(f.Path, 0)] = chunked
 			mode := uint32(0o600)
 			direct := manifest.FileEntry{Path: "/src/b", Size: 3, ModTime: f.ModTime, S3Key: directKey, Mode: &mode,
-				Checksum: sum}
+				Checksum: sum, ObjectETag: "e"}
 			ix.entries[chunkFileKey(direct.Path, 0)] = direct
 			ix.matched = map[string]recheckStat{
 				chunkFileKey(chunked.Path, 0): {id: identityHash("id-read")},

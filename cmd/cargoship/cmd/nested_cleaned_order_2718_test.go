@@ -46,7 +46,7 @@ func TestBudgetReconcile_AnUploadNestedUnderAPrefixCleanedIsCountedOnce(t *testi
 			f.put("b", file, 100, std, written)
 			storeManifest2095(t, f, "z/../c/uploads/"+outer2687+"/manifest.json.gz", &manifest.Manifest{Version: manifest.ManifestVersion,
 				UploadID: outer2687, Bucket: "b", Prefix: "z/../c", SourcePath: "/src",
-				Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: file, Size: 100}}})
+				Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: file, Size: 100, ObjectETag: "e", Mode: new(uint32(0o644))}}})
 			f.put("b", at+"/uploads/"+inner2687+"/shard-0/chunk-0.tar.zst", 200, ia, written)
 			f.put("b", at+"/uploads/"+inner2687+"/manifest.json.gz", 20, std, written)
 			recordUploadAt(t, "p", outer2687, "s3://b/z/../c", cargoconfig.StorageClassStandard, 100, 1)

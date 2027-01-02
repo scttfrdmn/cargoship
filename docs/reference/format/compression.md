@@ -146,10 +146,9 @@ have accumulated (`upload --frame-size N` changes the size, to at least 64 KiB;
 and decode just the frames that hold one file, instead of the whole chunk. A
 single-frame chunk (`--frame-size 0`, a plain `.tar` chunk, or a pre-2.1 archive)
 has no index, so restoring one file from it means reading the whole object.
-Chunks of one upload can differ in frame size: a state saved by v0.51.1 or
-earlier can record a size below 64 KiB, and a resume of it frames the chunks it
-stores at 16 MiB ([#2100](https://github.com/scttfrdmn/cargoship/issues/2100)).
-A reader takes each chunk's frames from that chunk's own index.
+Chunks of one upload can differ in frame size (one an upload before v0.58.0
+resumed at 16 MiB, [#2100](https://github.com/scttfrdmn/cargoship/issues/2100)),
+so a reader takes each chunk's frames from that chunk's own index.
 
 **A file of any size may span frames.** The archiver cuts a frame wherever it
 fills: at a file boundary, and since v0.24.4 *mid-entry* too, rather than

@@ -35,14 +35,14 @@ func TestCleanupOrphanedParentSnapshots_ReturnsTheOnesItCantRemove(t *testing.T)
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
 	var n int
-	raw := rawStderr(t, func() { n, err = CleanupOrphanedParentSnapshots(24 * time.Hour) })
+	raw := rawStderr(t, func() { n, _, err = CleanupOrphanedParentSnapshots(24 * time.Hour) })
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to delete orphaned parent snapshot "+id)
 	assert.Zero(t, n)
 	assert.Empty(t, raw, "nothing raw on the process's stderr")
 
 	require.NoError(t, os.Chmod(dir, 0o700))
-	n, err = CleanupOrphanedParentSnapshots(24 * time.Hour)
+	n, _, err = CleanupOrphanedParentSnapshots(24 * time.Hour)
 	require.NoError(t, err)
 	assert.Equal(t, 1, n, "removed once it can be")
 }

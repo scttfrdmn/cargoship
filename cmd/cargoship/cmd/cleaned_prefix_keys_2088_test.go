@@ -20,7 +20,7 @@ import (
 func claimsUploadV() (*manifest.Manifest, []string) {
 	files := []string{"x/y/uploads/V/files/a.txt", "x/y/uploads/V/files/b.txt"}
 	return &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: "x//y", SourcePath: "/src",
-		Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: files[0], Size: 1}, {Path: "/src/b.txt", S3Key: files[1], Size: 1}}}, files
+		Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: files[0], Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "/src/b.txt", S3Key: files[1], Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}}}, files
 }
 
 // victimRoots are the two cases claimsUploadV can be: the objects x/y holds
@@ -92,8 +92,8 @@ func claimsInFlightChunks() (*manifest.Manifest, []string) {
 	files := []string{"x/y/uploads/V/shard-0/chunk-0.tar.zst", "x/y/uploads/V/manifest.partial.json.gz"}
 	return &manifest.Manifest{Version: "2.2", UploadID: "V", Bucket: "b", Prefix: "x//y", SourcePath: "/src",
 		Files: []manifest.FileEntry{
-			{Path: "/src/shard-0/chunk-0.tar.zst", S3Key: files[0], Size: 1},
-			{Path: "/src/manifest.partial.json.gz", S3Key: files[1], Size: 1},
+			{Path: "/src/shard-0/chunk-0.tar.zst", S3Key: files[0], Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "/src/manifest.partial.json.gz", S3Key: files[1], Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))},
 		}}, files
 }
 

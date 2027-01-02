@@ -42,7 +42,7 @@ func TestRestore_AKeyAMergedEntrySharesWithAnUncheckedOneIsReadAsTyped(t *testin
 		p := "/src/" + f.rel
 		b.AddFile(manifest.FileEntry{Path: p, Size: int64(len(body)), ModTime: now})
 		b.RecordDirect(p, manifest.DirectFileRecord{S3Key: victim, Size: int64(len(body)), ModTime: now, Mode: 0o600,
-			Checksum: f.sum})
+			Checksum: f.sum, ETag: "e"})
 	}
 	m := b.Finalize()
 	m.DatasetID, m.VersionOrdinal, m.SyncType = ids[0], 2, manifest.SyncTypeFull

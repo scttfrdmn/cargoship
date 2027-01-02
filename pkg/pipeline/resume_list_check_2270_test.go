@@ -55,7 +55,7 @@ func slowDown() error {
 // waits for it to be closed, or for its context to end.
 type writeOnlyS3 struct {
 	sizes      map[string]int64  // the objects stored, by key
-	etags      map[string]string // their ETags, by key, where set (#2700)
+	etags      map[string]string // their ETags, by key, where set (#2700); "e" elsewhere, noETag for none
 	listErr    error             // every listing's answer, when set
 	failLists  int
 	block      chan struct{}
@@ -139,10 +139,16 @@ func (f *writeOnlyS3) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Inp
 // etag is the ETag f stores the object at key at, or nil where it sets none.
 func (f *writeOnlyS3) etag(key string) *string {
 	if e, ok := f.etags[key]; ok {
+		if e == noETag {
+			return nil
+		}
 		return aws.String(e)
 	}
-	return nil
+	return aws.String(`"e"`) // #3170: S3 gives one for every object, as a direct file records it
 }
+
+// noETag is the ETag of writeOnlyS3's etags for an object S3 gives none for.
+const noETag = "(none)"
 
 func (f *writeOnlyS3) state() (heads int, listed []string) {
 	f.mu.Lock()
@@ -342,8 +348,8 @@ func TestDirectFileStored_ListsEachRootOnce(t *testing.T) {
 			s3 := &writeOnlyS3{sizes: map[string]int64{tc.recorded: 1, tc.recorded + "-2": 2, tc.key + "-x": 1}, urlEncoded: true}
 			recorded := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "u", Prefix: tc.prefix,
 				Files: []manifest.FileEntry{
-					{Path: "/src/" + odd, Size: 1, ModTime: t0, S3Key: tc.recorded, Mode: &mode},
-					{Path: "/src/" + odd + "-2", Size: 2, ModTime: t0, S3Key: tc.recorded + "-2", Mode: &mode},
+					{Path: "/src/" + odd, Size: 1, ModTime: t0, S3Key: tc.recorded, Mode: &mode, ObjectETag: "e"},
+					{Path: "/src/" + odd + "-2", Size: 2, ModTime: t0, S3Key: tc.recorded + "-2", Mode: &mode, ObjectETag: "e"},
 				}}
 			p := &Pipeline{config: &PipelineConfig{ResumeMode: true, S3Prefix: tc.prefix, UploadID: "u"},
 				resumeIdx: newResumeIndex(recorded)}
@@ -640,7 +646,7 @@ func TestDirectListRoot_TheUploadsRootOfTheRecordedKey(t *testing.T) {
 		s3 := &writeOnlyS3{sizes: map[string]int64{"q/files/a": 1}, readable: true}
 		p := &Pipeline{config: &PipelineConfig{ResumeMode: true, S3Prefix: "pfx", UploadID: "u"},
 			resumeIdx: newResumeIndex(&manifest.Manifest{Files: []manifest.FileEntry{
-				{Path: "/src/a", Size: 1, ModTime: t0, S3Key: "q/files/a", Mode: &mode}}})}
+				{Path: "/src/a", Size: 1, ModTime: t0, S3Key: "q/files/a", Mode: &mode, ObjectETag: "e"}}})}
 		got, err := p.directFileStored(context.Background(), chunking.File{Path: "/src/a", Size: 1, ModTime: t0}, "q/files/a", s3, "bkt")
 		require.NoError(t, err)
 		assert.True(t, got)

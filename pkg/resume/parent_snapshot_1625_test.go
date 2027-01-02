@@ -1,6 +1,7 @@
 package resume
 
 import (
+	"io"
 	"os"
 	"runtime"
 	"testing"
@@ -27,7 +28,7 @@ func TestParentSnapshot(t *testing.T) {
 	assert.Nil(t, got, "none saved")
 
 	require.NoError(t, SaveParentSnapshot(id, snap))
-	t.Cleanup(func() { _ = DeleteState(id) })
+	t.Cleanup(func() { _ = RemoveStateAsAsked(id, io.Discard) })
 	got, err = LoadParentSnapshot(id)
 	require.NoError(t, err)
 	assert.Equal(t, snap, got)
@@ -42,7 +43,8 @@ func TestParentSnapshot(t *testing.T) {
 		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 	}
 
-	require.NoError(t, SaveState(&UploadState{UploadID: id, StartTime: time.Now(), SourceDir: t.TempDir(), Bucket: "b", Prefix: "p"}))
+	require.NoError(t, SaveState(&UploadState{UploadID: id, StartTime: time.Now(), SourceDir: t.TempDir(),
+		Bucket: "b", Prefix: "p", Settings: &UploadSettings{}}))
 	states, _, err := ListStates()
 	require.NoError(t, err)
 	seen := 0
@@ -53,11 +55,11 @@ func TestParentSnapshot(t *testing.T) {
 	}
 	assert.Equal(t, 1, seen, "the snapshot isn't a state")
 
-	require.NoError(t, DeleteState(id))
+	require.NoError(t, DeleteStateNoting(id, NotesTo(io.Discard)))
 	got, err = LoadParentSnapshot(id)
 	require.NoError(t, err)
 	assert.Nil(t, got, "removed with the state")
-	require.NoError(t, DeleteParentSnapshot(id), "removing none is no error")
+	require.NoError(t, DeleteParentSnapshotNoting(id, io.Discard), "removing none is no error")
 
 	require.NoError(t, os.WriteFile(path, []byte("{"), 0o600))
 	_, err = LoadParentSnapshot(id)

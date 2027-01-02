@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -90,7 +91,7 @@ func (e *uploadEmulator) interruptedCycleVia(t *testing.T, prefix string, next h
 	var id string
 	require.Eventually(t, func() bool { id = stateOf(); return hold.heldRequests() > 0 && id != "" }, 60*time.Second,
 		20*time.Millisecond, "the cycle must store its first chunk, and save its state, with a second chunk to hold")
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 	interrupt()
 	var err error
 	select {

@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,7 +29,7 @@ func TestResume_NoSnapshotParentWithLostDataIsRefused(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
 			u, prev := interruptedIncrementalCmd(t, e, fmt.Sprintf("resume-1761-lost-%d", i))
-			require.NoError(t, resume.DeleteParentSnapshot(u.id), "a state whose snapshot save failed")
+			require.NoError(t, resume.DeleteParentSnapshotNoting(u.id, io.Discard), "a state whose snapshot save failed")
 			t.Logf("dropped %v", dropUploadData(t, e, u.prefix, u.parent))
 
 			out, err := c.run(t, e, u, prev)

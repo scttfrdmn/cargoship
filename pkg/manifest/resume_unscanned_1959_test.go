@@ -95,7 +95,7 @@ func TestManifestWithoutEntries(t *testing.T) {
 func TestManifestWithTombstones(t *testing.T) {
 	dropped := []FileEntry{{Path: "gone"}, {Path: "big", PartIndex: 1}, {Path: "twice", PartIndex: 0},
 		{Path: "twice", PartIndex: 1}, {Path: "old"}}
-	version := func(track *bool, prev string) *Manifest {
+	version := func(track bool, prev string) *Manifest {
 		return &Manifest{PreviousManifestID: prev, TrackDeletes: track, DeletedPaths: []string{"old"},
 			Files: []FileEntry{{Path: "kept"}, {Path: "big", PartIndex: 0}}}
 	}
@@ -104,10 +104,9 @@ func TestManifestWithTombstones(t *testing.T) {
 		m    *Manifest
 		want []string // nil: m itself
 	}{
-		{"a sync that tracks deletes", version(new(true), "p"), []string{"old", "gone", "twice"}},
-		{"a sync that doesn't", version(new(false), "p"), nil},
-		{"an upload --incremental, which records none", version(nil, "p"), nil},
-		{"a full version", version(new(true), ""), nil},
+		{"a sync that tracks deletes", version(true, "p"), []string{"old", "gone", "twice"}},
+		{"a sync that doesn't, or an upload --incremental", version(false, "p"), nil},
+		{"a full version", version(true, ""), nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -121,7 +120,7 @@ func TestManifestWithTombstones(t *testing.T) {
 		})
 	}
 	t.Run("nothing to add", func(t *testing.T) {
-		m := version(new(true), "p")
+		m := version(true, "p")
 		assert.Same(t, m, m.WithTombstones(nil))
 		assert.Same(t, m, m.WithTombstones([]FileEntry{{Path: "old"}, {Path: "big", PartIndex: 1}}))
 	})

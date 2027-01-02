@@ -61,7 +61,7 @@ func TestRecheckStored_ARewriteAfterTheReReadIsStoredAgain_2369(t *testing.T) {
 				e := manifest.FileEntry{Path: filepath.ToSlash(path), Size: int64(len(old)), ModTime: mtime,
 					S3Key: chunkKey, Checksum: sha256Hex(old)}
 				if mode == "direct" {
-					e.S3Key, e.Mode = directKey, &mode0600
+					e.S3Key, e.Mode, e.ObjectETag = directKey, &mode0600, "e" // #3170: as a direct file records them
 				}
 				p := recheckPipeline(dir, e)
 				p.config.Quiet, p.config.S3Prefix, p.config.UploadID = true, "pfx", "u"

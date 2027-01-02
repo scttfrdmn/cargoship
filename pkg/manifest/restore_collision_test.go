@@ -23,8 +23,8 @@ func sameBasenameManifest(t *testing.T, a, b string) (*Manifest, *mockS3Client) 
 		Bucket: "test-bucket", CompressionType: "zstd",
 		Chunks: []ChunkEntry{{ID: 0, S3Key: key}},
 		Files: []FileEntry{
-			{Path: a, Size: 40, ChunkID: 0, S3Key: key},
-			{Path: b, Size: 40, ChunkID: 0, S3Key: key},
+			{Path: a, Size: 40, ChunkID: 0, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: b, Size: 40, ChunkID: 0, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))},
 		},
 	}
 	return m, &mockS3Client{chunks: map[string][]byte{key: buildZstdTar(t, m.Files)}}

@@ -50,18 +50,21 @@ func (e *uploadEmulator) plantKeyedHead2752(t *testing.T, prefix string, head *m
 	f := head.Files[i]
 	f.S3Key = strings.Replace(f.S3Key, head.UploadID, id, 1)
 	f.Path, f.Size, f.ModTime = "x.txt", int64(len(body)), time.Now()
-	f.Checksum, f.ContentHash, f.ObjectETag = "", "", ""
+	f.Checksum, f.ContentHash = "", ""
 	planted.Files = []manifest.FileEntry{f}
 	planted.TotalFiles, planted.TotalBytes, planted.TotalChunks = 1, int64(len(body)), 0
 	planted.Encryption = &manifest.EncryptionMetadata{Enabled: true, DataKMSKeyID: key}
 	planted.CreatedAt = time.Now()
-	put := func(at string, b []byte) {
-		_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+	put := func(at string, b []byte) string {
+		out, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
 			Key: aws.String(at), Body: bytes.NewReader(b), ServerSideEncryption: types.ServerSideEncryptionAwsKms,
 			SSEKMSKeyId: aws.String(key)})
 		require.NoError(t, err)
+		return aws.ToString(out.ETag)
 	}
-	put(manifest.NewObjectKeys(&planted, prefix).Key(f.S3Key), []byte(body))
+	// #3170: with the ETag its PUT gave, as a direct upload records of each
+	// file it stores, so the planted manifest reads as one this release wrote.
+	planted.Files[0].ObjectETag = put(manifest.NewObjectKeys(&planted, prefix).Key(f.S3Key), []byte(body))
 	m, err := planted.ToJSONCompressed()
 	require.NoError(t, err)
 	put(manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ), m)

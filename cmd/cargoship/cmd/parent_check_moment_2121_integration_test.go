@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -99,7 +100,7 @@ func TestParentCheck_SaysWhenItCouldntRun(t *testing.T) {
 				role := parentRole{}
 				if moment != atUploadWrite {
 					saveParentSnapshot(&warn, resumed2111, p, "")
-					t.Cleanup(func() { _ = resume.DeleteParentSnapshot(resumed2111) })
+					t.Cleanup(func() { _ = resume.DeleteParentSnapshotNoting(resumed2111, io.Discard) })
 					role = parentRole{resumed: resumed2111, again: fmt.Sprintf("run `cargoship resume %s` again", resumed2111)}
 				}
 				mixed := false

@@ -244,7 +244,7 @@ func newLostManifestUpload(t *testing.T, name string, direct bool) lostManifestU
 		direct:   direct,
 	}
 	writePrefixedFiles(t, u.src, "f", 8, 64<<10)
-	t.Cleanup(func() { _ = resume.DeleteState(u.uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(u.uploadID, io.Discard) })
 	return u
 }
 

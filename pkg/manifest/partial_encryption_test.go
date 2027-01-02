@@ -54,7 +54,7 @@ func (f *fakeKMS) Decrypt(_ context.Context, in *kms.DecryptInput, _ ...func(*km
 func TestEncryptedPartialManifest_RoundTripAndBinding(t *testing.T) {
 	ctx := context.Background()
 	k := &fakeKMS{}
-	m := &Manifest{Version: ManifestVersion, UploadID: "u1", Files: []FileEntry{{Path: "very/secret/name.txt", Size: 3, S3Key: "uploads/u1/c"}}}
+	m := &Manifest{Version: ManifestVersion, UploadID: "u1", Files: []FileEntry{{Path: "very/secret/name.txt", Size: 3, S3Key: "uploads/u1/c", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 
 	data, err := m.EncryptedPartialBytes(ctx, k, "arn:aws:kms:us-east-1:111122223333:key/k")
 	require.NoError(t, err)

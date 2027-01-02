@@ -19,10 +19,7 @@ copies of one file recorded under two spellings of its source root. Give it
 to the check of that job, as in 'cargoship restore jobs check &lt;job-id&gt;
 --overwrite'. The check records it with the job, as the restore records its
 own, makes the checks with it, and requests the retrieval again, and the
-job's download then applies it. These flags need the ID of a pending job. A
-job saved before v0.43.0 with a relative output directory can't be checked
-with them: its download names a directory with --output, and applies only
-its own --overwrite or --skip-existing there.
+job's download then applies it. These flags need the ID of a pending job.
 
 No flag lifts two of the job's files restoring to one path at its destination
 (with --flatten, or on a filesystem that ignores case), or a selection that

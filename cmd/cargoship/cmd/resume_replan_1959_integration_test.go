@@ -64,7 +64,7 @@ func interruptedThirdVersion(t *testing.T, e *uploadEmulator, prefix string, tra
 		cfg.DatasetID, cfg.VersionOrdinal = v.datasetID, 3
 		cfg.AllowMixedRoots = new(bool)
 		if trackDeletes {
-			cfg.TrackDeletes, cfg.SyncCycle = new(true), resume.CycleSync
+			cfg.TrackDeletes, cfg.SyncCycle = true, resume.CycleSync
 		}
 	})
 	return v.src, id, v.parent, second

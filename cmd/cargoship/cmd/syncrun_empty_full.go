@@ -29,11 +29,6 @@ import (
 // asks (prev.dropped), records nothing of an empty source either, while the
 // heartbeat said the cycle started one. It is checked the same way.
 //
-// #1929 review round 3: an entry at an older schema names the dataset alone
-// (#1586), with no upload and no files, so whether the dataset holds files
-// isn't known. It is checked as one that does: with track_deletes, the
-// dataset would still hold every file it holds now, whatever those are.
-//
 // #1929 review round 4: for a dataset of no files the cycle writes nothing
 // and changes nothing, so it returns "". warning said it uploads a full
 // version, of a new dataset or of every file again.
@@ -49,15 +44,12 @@ func emptyFullVersion(p syncRunParams, prev previousManifestResolution, expiry e
 	if dataset == nil {
 		return warning, nil
 	}
-	if len(dataset.Files) == 0 && !identityOnly(dataset) {
+	if len(dataset.Files) == 0 {
 		return "", nil
 	}
 	why, deleteWay := emptyFullCause(p, prev, expiry, otherRoot)
 	if p.trackDeletes {
 		of := "in place of upload " + dataset.UploadID
-		if identityOnly(dataset) {
-			of = "that continues " + datasetOf(dataset)
-		}
 		// #1929 review round 3: a cause that names its own fix, as a listing
 		// S3 denied does, isn't steered to a delete.
 		way := ""
@@ -100,11 +92,6 @@ func emptyDroppedVersion(p syncRunParams, m *manifest.Manifest) (string, error) 
 		datasetOf(m)), nil
 }
 
-// identityOnly reports that m is the dataset identity an entry at an older
-// schema gives (#1586), which names no upload and no files
-// (manifestcache.Store.LoadIdentity).
-func identityOnly(m *manifest.Manifest) bool { return m.UploadID == "" }
-
 // emptyFullCause says why a cycle's version is a full version that continues
 // its dataset, prev.identity, for emptyFullVersion, and whether deleting the
 // dataset's versions is the way to have the files gone from it: it isn't
@@ -134,9 +121,6 @@ func emptyFullCause(p syncRunParams, prev previousManifestResolution, expiry exp
 		}
 		return fmt.Sprintf("the manifest cache entry for this source, as of upload %s, had expired, and %s",
 			dataset.UploadID, why), expiry.denied == nil
-	case identityOnly(dataset):
-		return fmt.Sprintf("this source's manifest cache entry is at an older schema, so it names only %s, and not "+
-			"its files (%s)", datasetOf(dataset), prev.note), true
 	}
 	// Reached only by an expired entry read for its identity and not then for
 	// its re-validation, as when it changes between the two reads.

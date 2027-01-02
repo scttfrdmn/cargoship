@@ -115,12 +115,14 @@ func markCompactionChecked(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 // elsewhere and delete it. A compaction before v0.55.0 records nowhere else
 // that it is one (manifest.Manifest.Compaction), and once its backup was
 // gone, a balance took one whose merged entries are in a layout it doesn't
-// recognize for wholly its own, and deleted chunks a merged version names
-// (manifest.NoteCompactionBackup).
+// recognize for wholly its own, and deleted chunks a merged version names.
+// #3170: balance no longer reads the backup (the format floor refuses such
+// a compaction). A writer's cycle still reads it to tell the versions a
+// prune removed from deleted ones (balanceProofSince), and a prune its mark.
 func markCheckedAdvice(bucket, bakKey string) string {
 	return fmt.Sprintf("record on the backup that its compaction is checked, as prune does once its check passes, and "+
-		"keep it where it is: balance reads it to tell that the version is a compaction, which lists other versions' "+
-		"entries (`aws s3api copy-object --bucket %s --key %s --copy-source %s --metadata-directive REPLACE "+
+		"keep it where it is: a writer's cycle reads it to tell the versions a prune removed from deleted ones, and "+
+		"a prune reads its mark (`aws s3api copy-object --bucket %s --key %s --copy-source %s --metadata-directive REPLACE "+
 		"--metadata %s=%s --content-type application/json --content-encoding gzip`, adding the "+
 		"--server-side-encryption, --ssekms-key-id and --bucket-key-enabled that `aws s3api head-object --bucket %s "+
 		"--key %s` shows, so the copy keeps the backup's encryption)", shellArg(bucket), shellArg(bakKey),
@@ -218,8 +220,9 @@ func readCheck(bucket, key, etag string) string {
 // (the review of #2665, round 7). A backup beside a compaction, a manifest
 // that records no previous_manifest_id (and, from v0.55.0, a compaction
 // record), marks it: it is kept, marked checked (keep, markCheckedAdvice
-// when ""), as balance reads it to tell a compaction a release before
-// v0.55.0 stored. One beside a manifest that builds on the version before
+// when ""), as a writer's cycle reads it to tell the versions a prune
+// removed from deleted ones (balanceProofSince; #3170: balance no longer
+// reads it). One beside a manifest that builds on the version before
 // it, as when prune stopped after the backup and before the compaction, or
 // once the backup was stored over the compaction, marks nothing: it is
 // deleted, as while it is there no prune compacts the version (the

@@ -60,8 +60,8 @@ func (b *Builder) RecordDirect(path string, r DirectFileRecord) {
 	f.ModTime = r.ModTime
 	mode := r.Mode
 	f.Mode = &mode
-	// #2700: the object's, as this PUT stored it. "" too, as an ETag an
-	// earlier PUT returned doesn't describe this one's object.
+	// #2700: the object's, as this PUT stored it. #3170: the direct uploader
+	// refuses a PUT S3 gives none for, and FromJSON a file that records none.
 	f.ObjectETag = r.ETag
 }
 

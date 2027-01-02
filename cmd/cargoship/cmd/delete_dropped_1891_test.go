@@ -20,9 +20,9 @@ import (
 )
 
 // dropVersion is a version of dataset at /src for #1891's plans: a sync's,
-// recording track as whether it tracks deletes (nil, as before v0.52.0), with
-// a stored entry of each of files.
-func dropVersion(id, dataset string, ordinal int, parent, replaces string, track *bool, files ...string) *manifest.Manifest {
+// recording track as whether it tracks deletes, with a stored entry of each
+// of files.
+func dropVersion(id, dataset string, ordinal int, parent, replaces string, track bool, files ...string) *manifest.Manifest {
 	m := &manifest.Manifest{UploadID: id, DatasetID: dataset, VersionOrdinal: ordinal, PreviousManifestID: parent,
 		ReplacesManifestID: replaces, TrackDeletes: track, SourcePath: "/src",
 		CreatedAt: time.Date(2026, 12, 7, 0, ordinal, 0, 0, time.UTC)}
@@ -40,8 +40,7 @@ func dropVersion(id, dataset string, ordinal int, parent, replaces string, track
 // a version whose chain passes through the deleted one, and an entry that
 // names an object the delete removes, keep no file.
 func TestPlanDeleteDrops(t *testing.T) {
-	no, yes := new(bool), new(bool)
-	*yes = true
+	no, yes := false, true
 	for _, c := range []struct {
 		name     string
 		target   *manifest.Manifest
@@ -74,10 +73,6 @@ func TestPlanDeleteDrops(t *testing.T) {
 				m.DeletedPaths = []string{"/src/b"}
 				return m
 			}()}},
-		{name: "versions written before v0.52.0 promise nothing, so it only names them",
-			target: dropVersion("v1", "d1", 1, "", "", nil, "a", "b"),
-			others: []*manifest.Manifest{dropVersion("v2", "d1", 2, "", "", nil, "a")},
-			files:  []string{"/src/b"}, keepLast: 1},
 		{name: "the newest version's new file; no prune removes it alone",
 			target:   dropVersion("v2", "d1", 2, "v1", "", no, "c"),
 			others:   []*manifest.Manifest{dropVersion("v1", "d1", 1, "", "", no, "a")},
@@ -174,7 +169,7 @@ func TestPlanDeleteDrops(t *testing.T) {
 // said nothing, as of a chain that doesn't resolve, which drops nothing a
 // restore reads. It says so, and refuses nothing it can't tell.
 func TestPlanDeleteDrops_AChainThroughAnUnreadableManifest(t *testing.T) {
-	no := new(bool)
+	no := false
 	target := dropVersion("v2", "d1", 2, "u1", "", no, "a", "b")
 	g := &deleteGuard{finals: []*manifest.Manifest{target, dropVersion("v3", "d1", 3, "", "v2", no, "a")},
 		unreadable: []unreadableManifest{{UploadID: "u1", Err: errors.New("access denied")}}}
@@ -196,7 +191,7 @@ func TestPlanDeleteDrops_AChainThroughAnUnreadableManifest(t *testing.T) {
 // TestPlanDeleteDrops_ACancelledPlan pins that a delete whose drops can't be
 // planned stops before the prompt and after it, deleting nothing.
 func TestPlanDeleteDrops_ACancelledPlan(t *testing.T) {
-	no := new(bool)
+	no := false
 	target := dropVersion("v1", "d1", 1, "", "", no, "a", "b")
 	g := &deleteGuard{finals: []*manifest.Manifest{target, dropVersion("v2", "d1", 2, "", "v1", no, "a")}}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -216,11 +211,12 @@ func TestPlanDeleteDrops_ACancelledPlan(t *testing.T) {
 // promise to keep are named (review round 2, finding 5), while the drops the
 // prompt named aren't named again.
 func TestDropsAfterThePrompt(t *testing.T) {
-	no := new(bool)
+	no := false
 	target := dropVersion("v1", "d1", 1, "", "", no, "a", "b")
 	before := &deleteGuard{finals: []*manifest.Manifest{target}}
 	full := &deleteGuard{finals: []*manifest.Manifest{target, dropVersion("v2", "d1", 2, "", "v1", no, "a")}}
-	noPromise := &deleteGuard{finals: []*manifest.Manifest{target, dropVersion("v2", "d1", 2, "", "v1", nil, "a")}}
+	// #3170: a version that tracks deletes makes no promise to keep them.
+	noPromise := &deleteGuard{finals: []*manifest.Manifest{target, dropVersion("v2", "d1", 2, "", "v1", true, "a")}}
 
 	var out bytes.Buffer
 	prompt, err := dropsBeforeThePrompt(t.Context(), &out, target, "v1", before, "p", nil, false, nil)
@@ -261,7 +257,7 @@ func TestDropsAfterThePrompt(t *testing.T) {
 // entries the versions store.
 func TestPlanDeleteDrops_ManyVersionsTakeMemoryInTheirEntries(t *testing.T) {
 	const versions, files = 400, 20000
-	no := new(bool)
+	no := false
 	base := make([]string, files)
 	for i := range base {
 		base[i] = "f" + strconv.Itoa(i)

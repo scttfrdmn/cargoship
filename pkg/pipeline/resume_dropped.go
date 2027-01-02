@@ -354,7 +354,7 @@ func noteDropped(w io.Writer, m *manifest.Manifest, dropped []manifest.FileEntry
 	n := len(paths)
 	them := plural(n, "it", "them")
 	and := ""
-	if m.PreviousManifestID != "" && m.TrackDeletes != nil && *m.TrackDeletes {
+	if m.PreviousManifestID != "" && m.TrackDeletes {
 		and = ", and records " + them + " deleted"
 	}
 	_, _ = fmt.Fprintf(w, "⚠️  %d %s upload %s stored %s not in %s now, so the resume leaves %s out of the upload%s:\n",

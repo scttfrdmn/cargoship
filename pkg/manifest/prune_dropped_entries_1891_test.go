@@ -28,7 +28,7 @@ func randomDataset1891(r *rand.Rand, foreign bool) (vs []*Manifest, other *Manif
 	roots := []string{`C:\Data`, `c:\DATA`, `C:\data`}
 	names := []string{"a", "b", "c", "d", "e", "f", "g", "h"}
 	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	tds := []*bool{nil, tracked(true), tracked(false)}
+	tds := []bool{true, false}
 	entries := func(id, root string, chunked bool, picks []string) []FileEntry {
 		var out []FileEntry
 		for _, n := range picks {
@@ -48,7 +48,7 @@ func randomDataset1891(r *rand.Rand, foreign bool) (vs []*Manifest, other *Manif
 				if r.IntN(10) == 0 {
 					key = "" // never stored (#902)
 				}
-				out = append(out, FileEntry{Path: root + sep + n, S3Key: key, Size: int64(r.IntN(3)), PartIndex: p})
+				out = append(out, FileEntry{Path: root + sep + n, S3Key: key, Size: int64(r.IntN(3)), PartIndex: p, ObjectETag: "e", Mode: new(uint32(0o644))})
 			}
 		}
 		return out
@@ -102,9 +102,9 @@ func randomDataset1891(r *rand.Rand, foreign bool) (vs []*Manifest, other *Manif
 			m.Chunks = []ChunkEntry{{S3Key: "uploads/" + id + "/shard-0/chunk-0.tar.zst"}}
 		}
 		if i == 0 && foreign {
-			m.TrackDeletes = tds[r.IntN(2)] // a tombstone of the other dataset's file
+			m.TrackDeletes = true // a tombstone of the other dataset's file
 		}
-		if m.TrackDeletes == nil || *m.TrackDeletes {
+		if m.TrackDeletes {
 			for _, n := range pick(2) {
 				m.DeletedPaths = append(m.DeletedPaths, root+`\`+n)
 			}
@@ -238,8 +238,8 @@ func TestDroppedPathsByEntries_AChainIntoAnotherDatasetIsMerged(t *testing.T) {
 	x0 := &Manifest{UploadID: "x0", SourcePath: "/src",
 		Files: []FileEntry{fileEntry("/src/a", "x0a", 1), fileEntry("/src/b", "x0b", 1)}}
 	v1 := &Manifest{UploadID: "u1", DatasetID: "u1", VersionOrdinal: 1, PreviousManifestID: "x0", SourcePath: "/src",
-		TrackDeletes: tracked(true), Files: []FileEntry{fileEntry("/src/c", "u1c", 1)}, DeletedPaths: []string{"/src/b"}}
-	v2 := &Manifest{UploadID: "u2", DatasetID: "u1", VersionOrdinal: 2, SourcePath: "/src", TrackDeletes: tracked(true),
+		TrackDeletes: true, Files: []FileEntry{fileEntry("/src/c", "u1c", 1)}, DeletedPaths: []string{"/src/b"}}
+	v2 := &Manifest{UploadID: "u2", DatasetID: "u1", VersionOrdinal: 2, SourcePath: "/src", TrackDeletes: true,
 		Files: []FileEntry{fileEntry("/src/a", "u2a", 1), fileEntry("/src/b", "u2b", 1), fileEntry("/src/c", "u2c", 1)}}
 	plan := &PrunePlan{Keep: []*Manifest{v1}, Prune: []*Manifest{v2}}
 	dropped, err := plan.DroppedPathsByEntries(context.Background(), chainFetch(map[string]*Manifest{"x0": x0, "u1": v1}), nil)

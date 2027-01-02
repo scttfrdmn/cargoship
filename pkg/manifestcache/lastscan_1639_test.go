@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/internal/keep"
 )
 
 // TestLastScan_RoundTrip: a recorded count reads back for its key only, and
@@ -144,13 +146,17 @@ func TestLastScan_UnusableIsNoRecord(t *testing.T) {
 		assert.Error(t, err, "a link is not followed")
 		assert.False(t, ok)
 
-		require.NoError(t, s.SaveLastScan(scanOf(k, 3)))
+		// #3170 review, round 3: a record a read refuses is kept as it is, a
+		// link too: the save replaced it, and neither follows it.
+		require.ErrorIs(t, s.SaveLastScan(scanOf(k, 3)), keep.ErrKept)
 		got, err := os.ReadFile(target)
 		require.NoError(t, err)
-		assert.Equal(t, string(valid), string(got), "the save replaced the link and didn't write through it")
+		assert.Equal(t, string(valid), string(got), "the save didn't write through the link")
 		fi, err := os.Lstat(s.LastScanPath(k))
 		require.NoError(t, err)
-		assert.True(t, fi.Mode().IsRegular())
+		assert.Equal(t, os.ModeSymlink, fi.Mode().Type(), "and kept it")
+		require.NoError(t, os.Remove(s.LastScanPath(k)), "the way on")
+		require.NoError(t, s.SaveLastScan(scanOf(k, 3)))
 		ls, ok, err := s.LoadLastScan(k)
 		require.NoError(t, err)
 		require.True(t, ok)

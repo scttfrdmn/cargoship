@@ -326,9 +326,10 @@ func (p *Pipeline) recheckEntry(ctx context.Context, mounts *smbMounts, e manife
 // fileHasher). It reports false where f's modification time isn't e's, or
 // its size can't be the one e records.
 //
-// A split part's branch can't be reached today: NewPipeline refuses file
-// splitting (#1628), so no manifest records parts. It reads the part's
-// range, as the archiver would, for a manifest that records them.
+// A split part's branch can't be reached: NewPipeline refuses file
+// splitting (#1628), so no upload stores a part, and FromJSON refuses a
+// manifest that records one (#3170). It reads the part's range, as the
+// archiver would.
 func entryBytes(f *os.File, info os.FileInfo, e manifest.FileEntry) (io.Reader, bool) {
 	size := info.Size()
 	if !info.ModTime().Equal(e.ModTime) {

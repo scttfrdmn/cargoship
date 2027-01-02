@@ -53,7 +53,7 @@ func TestPlacedFiles_TheEntryThatPlacesFirstWins(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			m := &Manifest{SourcePath: c.root}
 			for _, f := range c.files {
-				m.Files = append(m.Files, FileEntry{Path: f.path, S3Key: f.key, chainDepth: f.depth, Checksum: f.sum})
+				m.Files = append(m.Files, FileEntry{Path: f.path, S3Key: f.key, chainDepth: f.depth, Checksum: f.sum, ObjectETag: "e", Mode: new(uint32(0o644))})
 			}
 			got := PlacedFiles(m)
 			if c.want == "" {
@@ -74,10 +74,10 @@ func TestPlacedFiles_TheEntryThatPlacesFirstWins(t *testing.T) {
 func TestPlaceFiles_ShadowedSpellings(t *testing.T) {
 	for _, sum := range []string{"", "s"} {
 		m := &Manifest{SourcePath: "//SRV/share", Files: []FileEntry{
-			{Path: "//SRV/share/x.txt", S3Key: "a", Checksum: "s"},
-			{Path: "//srv/share/x.txt", S3Key: "b1", Checksum: sum},
-			{Path: "//srv/share/x.txt", S3Key: "b2", Checksum: sum},
-			{Path: "//SRV/share/x.txt", S3Key: "a2", Checksum: "s"},
+			{Path: "//SRV/share/x.txt", S3Key: "a", Checksum: "s", ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "//srv/share/x.txt", S3Key: "b1", Checksum: sum, ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "//srv/share/x.txt", S3Key: "b2", Checksum: sum, ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "//SRV/share/x.txt", S3Key: "a2", Checksum: "s", ObjectETag: "e", Mode: new(uint32(0o644))},
 		}}
 		index, shadowed := placeFiles(m)
 		require.Len(t, index, 1)
@@ -91,8 +91,8 @@ func TestPlaceFiles_ShadowedSpellings(t *testing.T) {
 	}
 
 	m := &Manifest{SourcePath: "//SRV/share", Files: []FileEntry{
-		{Path: "//srv/share/x.txt", S3Key: "new"},
-		{Path: "//srv/share/x.txt", S3Key: "old", chainDepth: 1},
+		{Path: "//srv/share/x.txt", S3Key: "new", ObjectETag: "e", Mode: new(uint32(0o644))},
+		{Path: "//srv/share/x.txt", S3Key: "old", chainDepth: 1, ObjectETag: "e", Mode: new(uint32(0o644))},
 	}}
 	index, shadowed := placeFiles(m)
 	assert.Equal(t, "new", index["x.txt"].S3Key)

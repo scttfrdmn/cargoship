@@ -377,8 +377,8 @@ func TestBudgetReconcile_SaysWhyAnUploadAtAPrefixThatCleansToTheRootIsUnmeasured
 			f.put("b", "uploads/V/files/a.txt", 10, s3types.ObjectStorageClassStandard, written)
 			f.put("b", "uploads/V/files/b.txt", 20, s3types.ObjectStorageClassStandard, written)
 			m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: prefix, SourcePath: "/src",
-				Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: "uploads/V/files/a.txt", Size: 10},
-					{Path: "/src/b.txt", S3Key: "uploads/V/files/b.txt", Size: 20}}}
+				Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: "uploads/V/files/a.txt", Size: 10, ObjectETag: "e", Mode: new(uint32(0o644))},
+					{Path: "/src/b.txt", S3Key: "uploads/V/files/b.txt", Size: 20, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 			storeManifest2095(t, f, prefix+"/uploads/V/manifest.json.gz", m)
 			location := "s3://b/" + prefix
 			recordV2136(t, location)

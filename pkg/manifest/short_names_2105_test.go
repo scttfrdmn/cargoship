@@ -32,8 +32,8 @@ func shortNameChunk(t *testing.T) (*Manifest, *mockS3Client) {
 	const key = "uploads/u/shard-0/chunk-0.tar.zst"
 	m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
 		Chunks: []ChunkEntry{{ID: 0, S3Key: key}},
-		Files: []FileEntry{{Path: "/src/LONGFI~1.TXT", Size: 128, S3Key: key},
-			{Path: "/src/other.txt", Size: 128, S3Key: key}}}
+		Files: []FileEntry{{Path: "/src/LONGFI~1.TXT", Size: 128, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "/src/other.txt", Size: 128, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	return m, &mockS3Client{chunks: map[string][]byte{key: buildZstdTar(t, m.Files)}}
 }
 
@@ -169,8 +169,8 @@ func TestBatchRestore_NothingIsWrittenThroughAMountPoint(t *testing.T) {
 	const key = "uploads/u/shard-0/chunk-0.tar.zst"
 	m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
 		Chunks: []ChunkEntry{{ID: 0, S3Key: key}},
-		Files: []FileEntry{{Path: "/src/ok.txt", Size: 128, S3Key: key},
-			{Path: "/src/sub/LongFileName.txt", Size: 128, S3Key: key}}}
+		Files: []FileEntry{{Path: "/src/ok.txt", Size: 128, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "/src/sub/LongFileName.txt", Size: 128, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	client := &mockS3Client{chunks: map[string][]byte{key: buildZstdTar(t, m.Files)}}
 	dest, target := t.TempDir(), t.TempDir()
 	out, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(dest, "sub"), target).CombinedOutput()

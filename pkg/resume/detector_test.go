@@ -1,6 +1,7 @@
 package resume
 
 import (
+	"io"
 	"testing"
 	"time"
 
@@ -18,12 +19,13 @@ func TestDetectInterruptedUpload(t *testing.T) {
 		SourceDir: "/test/source",
 		Bucket:    "test-bucket",
 		Prefix:    "test-prefix",
+		Settings:  &UploadSettings{},
 	}
 
 	// Save the test state
 	err := SaveState(testState)
 	require.NoError(t, err)
-	defer func() { _ = DeleteState("test-detect-123") }()
+	defer func() { _ = RemoveStateAsAsked("test-detect-123", io.Discard) }()
 
 	tests := []struct {
 		name      string
@@ -111,6 +113,7 @@ func TestShouldPromptForResume(t *testing.T) {
 				TotalBytes:     1000000,
 				CompletedBytes: 1000000,
 				Completed:      true,
+				Settings:       &UploadSettings{},
 			},
 			want: false,
 		},
@@ -123,6 +126,7 @@ func TestShouldPromptForResume(t *testing.T) {
 				CompletedFiles: 100,
 				TotalBytes:     1000000,
 				CompletedBytes: 1000000,
+				Settings:       &UploadSettings{},
 			},
 			want: true,
 		},
@@ -134,6 +138,7 @@ func TestShouldPromptForResume(t *testing.T) {
 				CompletedFiles: 50,
 				TotalBytes:     1000000,
 				CompletedBytes: 500000,
+				Settings:       &UploadSettings{},
 			},
 			want: false,
 		},
@@ -144,7 +149,7 @@ func TestShouldPromptForResume(t *testing.T) {
 				TotalFiles:     1000,
 				CompletedFiles: 5,
 				TotalBytes:     1000000,
-				CompletedBytes: 5000, // 0.5%
+				CompletedBytes: 5000, // 0.5%, Settings: &UploadSettings{}
 			},
 			want: false,
 		},
@@ -156,6 +161,7 @@ func TestShouldPromptForResume(t *testing.T) {
 				CompletedFiles: 50,
 				TotalBytes:     1000000,
 				CompletedBytes: 500000,
+				Settings:       &UploadSettings{},
 			},
 			want: true,
 		},
@@ -166,7 +172,7 @@ func TestShouldPromptForResume(t *testing.T) {
 				TotalFiles:     100,
 				CompletedFiles: 5,
 				TotalBytes:     1000000,
-				CompletedBytes: 15000, // 1.5%
+				CompletedBytes: 15000, // 1.5%, Settings: &UploadSettings{}
 			},
 			want: true,
 		},
@@ -178,6 +184,7 @@ func TestShouldPromptForResume(t *testing.T) {
 				CompletedFiles: 99,
 				TotalBytes:     1000000,
 				CompletedBytes: 990000,
+				Settings:       &UploadSettings{},
 			},
 			want: true,
 		},
@@ -189,6 +196,7 @@ func TestShouldPromptForResume(t *testing.T) {
 				CompletedFiles: 50,
 				TotalBytes:     1000000,
 				CompletedBytes: 500000,
+				Settings:       &UploadSettings{},
 			},
 			want: true,
 		},

@@ -504,7 +504,7 @@ func TestFromJSON(t *testing.T) {
 		]
 	}`)
 
-	m, err := FromJSON(jsonData)
+	m, err := FromJSON(completeManifest(t, string(jsonData)))
 	require.NoError(t, err)
 	require.NotNil(t, m)
 

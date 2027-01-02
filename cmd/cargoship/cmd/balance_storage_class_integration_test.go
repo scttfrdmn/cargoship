@@ -195,7 +195,7 @@ func TestBalanceExecute_RefusesMixedStorageClasses(t *testing.T) {
 		m.Chunks = append(m.Chunks, manifest.ChunkEntry{ID: c, ShardID: 0, S3Key: rel, FileCount: 10, FilePaths: paths, UncompressedSize: 10 * 1024})
 		m.Shards[0].ChunkKeys = append(m.Shards[0].ChunkKeys, rel)
 		for _, p := range paths {
-			m.Files = append(m.Files, manifest.FileEntry{Path: p, Size: 1024, ShardID: 0, ChunkID: c, S3Key: rel})
+			m.Files = append(m.Files, manifest.FileEntry{Path: p, Size: 1024, ShardID: 0, ChunkID: c, S3Key: rel, ObjectETag: "e", Mode: new(uint32(0o644))})
 		}
 	}
 	require.NoError(t, m.UploadToS3(ctx, e.s3, true))

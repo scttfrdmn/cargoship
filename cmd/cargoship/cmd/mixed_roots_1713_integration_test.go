@@ -110,6 +110,7 @@ func (e *uploadEmulator) incrementalUpload(t *testing.T, src, prefix, id string,
 	cfg.S3StorageClass = "STANDARD"
 	cfg.UploadID, cfg.SourcePath = id, src
 	set(cfg)
+	asUploadIncremental(cfg)
 	p, err := pipeline.NewPipeline(cfg)
 	require.NoError(t, err)
 	defer func() { _ = p.Close() }() // #3155 review, round 3: the lock of its upload's runs

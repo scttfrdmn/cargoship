@@ -47,7 +47,7 @@ func fixture2615(t *testing.T, layout string, files []file2615) (*Manifest, S3Do
 			k := fmt.Sprintf("uploads/u2615/files/%d", i)
 			objects[k] = f.content
 			m.Files = append(m.Files, FileEntry{Path: f.path, Size: int64(len(f.content)), S3Key: k,
-				Checksum: sha256hexIndep(f.content)})
+				Checksum: sha256hexIndep(f.content), ObjectETag: "e", Mode: new(uint32(0o644))})
 		}
 		m.TotalFiles = int64(len(m.Files))
 		return m, &mockS3Client{chunks: objects}
@@ -56,7 +56,7 @@ func fixture2615(t *testing.T, layout string, files []file2615) (*Manifest, S3Do
 		ChecksumAlgorithm: ChecksumAlgorithmSHA256, Chunks: []ChunkEntry{{ID: 0, S3Key: key, FileCount: len(files)}}}
 	for _, f := range files {
 		m.Files = append(m.Files, FileEntry{Path: f.path, Size: int64(len(f.content)), S3Key: key,
-			Checksum: sha256hexIndep(f.content)})
+			Checksum: sha256hexIndep(f.content), ObjectETag: "e", Mode: new(uint32(0o644))})
 	}
 	m.TotalFiles, m.TotalChunks = int64(len(m.Files)), 1
 	return m, &mockS3Client{chunks: map[string][]byte{key: plainTarZst(t, ordered)}}

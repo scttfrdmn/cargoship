@@ -5,6 +5,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -55,7 +56,7 @@ func TestCreateUploadResume_ANonCanonicalPrefixIsRefused(t *testing.T) {
 			saved, err := os.ReadFile(state)
 			require.NoError(t, err)
 			if !tc.keepState {
-				require.NoError(t, resume.DeleteState(id))
+				require.NoError(t, resume.DeleteStateNoting(id, resume.NotesTo(io.Discard)))
 			}
 			before := e.bucketObjects3167(t)
 

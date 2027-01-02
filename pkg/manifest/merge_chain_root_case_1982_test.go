@@ -72,9 +72,8 @@ func TestMergeChain_ATombstoneUnderTheRootsOtherSpellingApplies(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, []string{c.root + c.sep + "x.txt"}, d.Deleted, "the sync records x.txt deleted as u3 stores it")
 
-			yes := true
 			u5 := &Manifest{Version: ManifestVersion, UploadID: "u5", PreviousManifestID: "u3", Bucket: "b",
-				SourcePath: c.other, DeletedPaths: d.Deleted, TrackDeletes: &yes}
+				SourcePath: c.other, DeletedPaths: d.Deleted, TrackDeletes: true}
 			merged := MergeChain([]*Manifest{u5, u3})
 			assert.Empty(t, sizesAt(merged, "x.txt"), "x.txt was deleted")
 			assert.Equal(t, []int64{20}, sizesAt(merged, "y.txt"))

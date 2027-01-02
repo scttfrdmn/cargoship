@@ -20,6 +20,7 @@
 package floor
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -159,9 +160,21 @@ type header struct {
 // release wrote is refused as that, not as damaged. It returns nil for data
 // that isn't a JSON object, which is damaged. A Key that isn't a string is
 // no marker.
+//
+// #3170 review, round 4, rule A: of data that isn't a whole JSON object,
+// as a file torn by a crash, it reads the top-level keys up to where the
+// data stops being JSON, and a Key among them, with a string value, is the
+// record's marker: one a later release wrote is refused as that, not taken
+// for damage, when its marker comes before the tear. Torn data with no
+// marker found is damage, and it returns nil: every release since v0.58.0
+// writes the marker, so what has none, and isn't whole, isn't a later
+// release's either.
 func CheckJSON(what string, data []byte) error {
 	var head header
 	if json.Unmarshal(data, &head) != nil {
+		if mark, ok := tornMark(data); ok {
+			return Check(what, mark)
+		}
 		return nil
 	}
 	var mark string
@@ -169,4 +182,32 @@ func CheckJSON(what string, data []byte) error {
 		mark = ""
 	}
 	return Check(what, mark)
+}
+
+// tornMark returns the marker of data, a JSON object that isn't whole, and
+// true, when the top-level keys it reads before the data stops being JSON
+// hold Key with a string value (CheckJSON). It returns false for data that
+// doesn't start as a JSON object, and for one whose marker, if any, is
+// past the tear.
+func tornMark(data []byte) (string, bool) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return "", false
+	}
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return "", false
+		}
+		if k, _ := t.(string); k == Key {
+			v, err := dec.Token()
+			mark, isString := v.(string)
+			return mark, err == nil && isString && mark != ""
+		}
+		var skip json.RawMessage
+		if dec.Decode(&skip) != nil {
+			return "", false
+		}
+	}
+	return "", false
 }

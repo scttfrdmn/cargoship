@@ -33,16 +33,16 @@ func TestDryRunRetrievalRefusal_ADirectoryItCanWriteInButNotRead(t *testing.T) {
 		ifs   string // what a refusal the restore may make is made for; "" for one it makes whatever
 	}{
 		{"files in a directory it can't read", map[string]os.FileMode{"wx": 0o333},
-			[]FileEntry{{Path: "/src/wx/a.txt", S3Key: "c0"}},
+			[]FileEntry{{Path: "/src/wx/a.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}},
 			"write in destination directory {dest}/wx: permission denied", writeIf},
 		{"a directory the restore makes in one it can't read", map[string]os.FileMode{"wx": 0o333},
-			[]FileEntry{{Path: "/src/wx/new/a.txt", S3Key: "c0"}},
+			[]FileEntry{{Path: "/src/wx/new/a.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}},
 			"create destination directory: mkdir {dest}/wx/new: permission denied", mkdirIf},
 		{"files under a directory it can't read", map[string]os.FileMode{"a": 0o333, "a/b": 0o755},
-			[]FileEntry{{Path: "/src/a/b/c.txt", S3Key: "c0"}},
+			[]FileEntry{{Path: "/src/a/b/c.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}},
 			"write in destination directory {dest}/a/b: permission denied", writeIf},
 		{"a destination it can't read", map[string]os.FileMode{"": 0o333},
-			[]FileEntry{{Path: "/src/a.txt", S3Key: "c0"}},
+			[]FileEntry{{Path: "/src/a.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}},
 			// DryRunRefusal opens it, as the restore does: refused whatever.
 			"open destination directory: open {dest}: permission denied", ""},
 	} {

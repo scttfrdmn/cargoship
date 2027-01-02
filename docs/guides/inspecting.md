@@ -607,22 +607,11 @@ its manifest (`compaction`), which `balance` reads, and says so where it
 changes whose an entry is: `🔗 dataset prune compacted <id> (its manifest
 records it, …)`. Nothing in a compaction
 before v0.55.0 says it was compacted but the keys of the merged versions'
-entries, so for a manifest with such a key that records no compaction,
-`balance` HEADs the `.pre-compact.bak` that `dataset prune` keeps beside a
-version it compacts, and says when it finds one: `🔗 dataset prune
-compacted <id> (its backup is s3://…), so its manifest may list other
-uploads' entries`. A HEAD that fails other than as a missing object's leaves
-that unknown, as a backup that may be there isn't taken as gone: the analysis
-warns, `⚠ couldn't tell whether dataset prune compacted upload <id> …`, and
-goes on as v0.54.0 did; a dry run says `⛔ This balance --execute would be
-REFUSED: …`, shows no plan, and exits `1`; `--execute` refuses, exit `1`. S3 answers a HEAD
-of a missing key with 403, as it answers one it denies, to a caller without
-`s3:ListBucket` on the bucket. So a role that balances, or dry-runs a balance
-of, a version whose manifest has such a key needs `s3:ListBucket`, beside the
-`s3:GetObject` it reads the manifest with. A compaction before v0.55.0 whose
-backup is gone, as prune's advice before v0.55.0 said to delete it, can't be
-told, and is taken for wholly its own: if prune compacted such a version (it
-printed `✅ Compacted upload …` for it), don't run `balance --execute` on it.
+entries and the `.pre-compact.bak` that `dataset prune` keeps beside it.
+Since v0.58.0 `balance` no longer HEADs that backup: the
+[format floor](/reference/format/#format-floor-since-v0-58-0) refuses such a
+compaction, as it refuses every manifest a release before v0.58.0 wrote
+([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)).
 
 To plan a redistribution without touching data, use `--dry-run`; to actually
 rewrite chunk placement, use `--execute`:

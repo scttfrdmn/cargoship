@@ -11,7 +11,7 @@ import (
 // on prev ("" for a full version), recording folds as whether its source
 // ignores case.
 func recaseVersion(n int, prev, root string, folds bool, files []FileEntry, deleted ...string) *Manifest {
-	m := datasetVersion(n, prev, tracked(true), files, deleted...)
+	m := datasetVersion(n, prev, true, files, deleted...)
 	m.SourcePath, m.SourceFoldsCase = root, &folds
 	return m
 }

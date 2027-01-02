@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -209,7 +210,7 @@ func (e *uploadEmulator) interruptedDirectUpload(t *testing.T, src, prefix, id s
 	p, err := pipeline.NewPipeline(cfg)
 	require.NoError(t, err)
 	defer func() { _ = p.Close() }() // #3155 review, round 3: the lock of its upload's runs
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 
 	ctx, interrupt := context.WithCancel(context.Background())
 	defer interrupt()

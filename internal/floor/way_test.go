@@ -70,6 +70,13 @@ func TestList(t *testing.T) {
 			[]string{unique.Error(), `x: its format_floor is "v0.59", not "v0.58": ` + ErrNewer.Error(),
 				`y: its format_floor is "v0.59", not "v0.58": ` + ErrNewer.Error()},
 			[]string{"for each one a later release wrote: " + NewerWayOn}},
+		// #3170 review, round 3: what no release's format refuses, as a job
+		// file a read kept (keep.Record.Kept), gives a way on too. It is
+		// stated once, and blames no release.
+		{"not a refusal, twice", []error{WithWay(errors.New("kept a"), "remove it"), WithWay(errors.New("kept b"),
+			"remove it")}, 5, []string{"kept a", "kept b"}, []string{"for each one: remove it"}},
+		{"not a refusal, counted", []error{other, WithWay(errors.New("kept a"), "remove it")}, 1,
+			[]string{"damaged"}, []string{"for the one: remove it"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			named, after := List(tc.items, tc.shown)

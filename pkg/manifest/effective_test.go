@@ -19,7 +19,12 @@ func chainFetch(store map[string]*Manifest) ChainFetcher {
 }
 
 func fileEntry(path, s3key string, size int64) FileEntry {
-	return FileEntry{Path: path, S3Key: s3key, Size: size}
+	e := FileEntry{Path: path, S3Key: s3key, Size: size, ObjectETag: "e", Mode: new(uint32(0o644))}
+	if s3key != "" {
+		// #3170: as a direct upload records a file it stores.
+		e.ObjectETag, e.Mode = "e", new(uint32(0o644))
+	}
+	return e
 }
 
 // TestResolveEffective_IncrementalChain is the #552 regression: restoring the

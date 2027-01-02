@@ -147,7 +147,7 @@ func TestReplacedObjects_StoredBytes(t *testing.T) {
 	m.Version = "2.1"
 	m.Chunks[0].Checksum = "sha256:00" // chunk 3 proves its 100 B
 	p := &Pipeline{config: &PipelineConfig{S3Prefix: "p"}, resumeIdx: newResumeIndex(m), replacedChunks: m.Chunks,
-		replacedFiles: []manifest.FileEntry{{Path: "/src/gone", Size: 9, S3Key: "p/uploads/u/files/gone"}}}
+		replacedFiles: []manifest.FileEntry{{Path: "/src/gone", Size: 9, S3Key: "p/uploads/u/files/gone", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	const chunk7 = "p/uploads/u/shard-1/chunk-7.tar.zst"
 	got := map[string]ClassTotal{}
 	for key, o := range p.replacedObjects() {

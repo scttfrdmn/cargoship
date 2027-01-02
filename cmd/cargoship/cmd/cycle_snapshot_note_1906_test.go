@@ -27,10 +27,11 @@ func TestResumableState(t *testing.T) {
 	}{
 		{"none", "20261207-1906000000000001", func(*testing.T, string) {}, false},
 		{"interrupted", "20261207-1906000000000002", func(t *testing.T, id string) {
-			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id}))
+			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Settings: &resume.UploadSettings{}}))
 		}, true},
 		{"marked completed", "20261207-1906000000000003", func(t *testing.T, id string) {
-			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Completed: true}))
+			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Completed: true,
+				Settings: &resume.UploadSettings{}}))
 		}, false},
 		{"unreadable", "20261207-1906000000000004", func(t *testing.T, id string) {
 			require.NoError(t, os.MkdirAll(dir, 0o700))

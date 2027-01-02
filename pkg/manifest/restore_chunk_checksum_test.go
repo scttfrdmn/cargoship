@@ -32,7 +32,7 @@ func uncheckedChunk(t *testing.T) (*Manifest, []byte, []byte) {
 		require.NoError(t, tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(files[name])), Typeflag: tar.TypeReg}))
 		_, err := tw.Write(files[name])
 		require.NoError(t, err)
-		m.Files = append(m.Files, FileEntry{Path: name, Size: int64(len(files[name])), S3Key: key})
+		m.Files = append(m.Files, FileEntry{Path: name, Size: int64(len(files[name])), S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))})
 	}
 	require.NoError(t, tw.Close())
 	good := obj.Bytes()

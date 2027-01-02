@@ -22,9 +22,9 @@ func TestHasChanges_CountsDeletions(t *testing.T) {
 // versions.
 func TestMergeChain_KeepsEverySplitPart(t *testing.T) {
 	part := func(key string, i int) FileEntry {
-		return FileEntry{Path: "/src/big", Size: 10, PartIndex: i, TotalParts: 3, S3Key: key}
+		return FileEntry{Path: "/src/big", Size: 10, PartIndex: i, TotalParts: 3, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}
 	}
-	v1 := &Manifest{UploadID: "v1", Files: []FileEntry{part("k1a", 0), part("k1b", 1), part("k1c", 2), {Path: "/src/x", Size: 1, S3Key: "k1x"}}}
+	v1 := &Manifest{UploadID: "v1", Files: []FileEntry{part("k1a", 0), part("k1b", 1), part("k1c", 2), {Path: "/src/x", Size: 1, S3Key: "k1x", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	v2 := &Manifest{UploadID: "v2", PreviousManifestID: "v1", Files: []FileEntry{part("k2a", 0), part("k2b", 1)}}
 
 	eff := MergeChain([]*Manifest{v1})
@@ -41,7 +41,7 @@ func TestMergeChain_KeepsEverySplitPart(t *testing.T) {
 	assert.Equal(t, int64(3), eff.TotalFiles)
 	assert.Equal(t, int64(21), eff.TotalBytes)
 
-	v3 := &Manifest{UploadID: "v3", PreviousManifestID: "v2", Files: []FileEntry{{Path: "/src/y", Size: 1, S3Key: "k3y"}}}
+	v3 := &Manifest{UploadID: "v3", PreviousManifestID: "v2", Files: []FileEntry{{Path: "/src/y", Size: 1, S3Key: "k3y", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	eff = MergeChain([]*Manifest{v3, v2, v1})
 	assert.Len(t, eff.Files, 4, "an unchanged split file keeps all its parts: k2a, k2b, x, y")
 }

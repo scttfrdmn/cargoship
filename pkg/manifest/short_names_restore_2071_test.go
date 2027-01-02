@@ -27,8 +27,8 @@ func TestBatchRestore_AShortNamePairIsRefused(t *testing.T) {
 	const key = "uploads/u/shard-0/chunk-0.tar.zst"
 	m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
 		Chunks: []ChunkEntry{{ID: 0, S3Key: key}},
-		Files: []FileEntry{{Path: "/src/LongFileName.txt", Size: 128, S3Key: key},
-			{Path: "/src/LONGFI~1.TXT", Size: 128, S3Key: key}}}
+		Files: []FileEntry{{Path: "/src/LongFileName.txt", Size: 128, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "/src/LONGFI~1.TXT", Size: 128, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	client := &mockS3Client{chunks: map[string][]byte{key: buildZstdTar(t, m.Files)}}
 	one := opensAsOne(t, "LongFileName.txt", "LONGFI~1.TXT")
 	t.Logf("the destination opens them as one: %v", one)
@@ -78,7 +78,7 @@ func TestBatchRestore_AShortNameOfTheRestoresTemporaryFiles(t *testing.T) {
 			Typeflag: tar.TypeReg}))
 		_, err := tw.Write([]byte(f.data))
 		require.NoError(t, err)
-		e := FileEntry{Path: f.name, Size: int64(len(f.data)), S3Key: key}
+		e := FileEntry{Path: f.name, Size: int64(len(f.data)), S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}
 		if f.checked {
 			sum := sha256.Sum256([]byte(f.data))
 			e.Checksum = hex.EncodeToString(sum[:])
@@ -118,7 +118,7 @@ func TestBatchRestore_AShortNameOverAFileThere(t *testing.T) {
 	const key = "uploads/u/shard-0/chunk-0.tar.zst"
 	m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
 		Chunks: []ChunkEntry{{ID: 0, S3Key: key}},
-		Files:  []FileEntry{{Path: "/src/LONGFI~1.TXT", Size: 128, S3Key: key}}}
+		Files:  []FileEntry{{Path: "/src/LONGFI~1.TXT", Size: 128, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	client := &mockS3Client{chunks: map[string][]byte{key: buildZstdTar(t, m.Files)}}
 	dest := t.TempDir()
 	there := filepath.Join(dest, "LongFileName.txt")

@@ -37,7 +37,7 @@ func TestSweepNamed_KeepsANestedOrSharedObjectAnotherUploadNames(t *testing.T) {
 		{
 			name: "a second copy under the prefix cleaned", prefix: "x//y",
 			m: &manifest.Manifest{Files: []manifest.FileEntry{
-				{Path: "/src/b.txt", S3Key: "x//y/uploads/u/files/b.txt"}}},
+				{Path: "/src/b.txt", S3Key: "x//y/uploads/u/files/b.txt", ObjectETag: "e", Mode: new(uint32(0o644))}}},
 			key: "x/y/uploads/u/files/b.txt", under: "s3://b/x/y/uploads/u/files/",
 		},
 		{

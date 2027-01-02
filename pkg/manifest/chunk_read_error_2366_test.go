@@ -34,7 +34,7 @@ func TestRestore_AChunkThatDoesntDecodeIsNamed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
 				Chunks: []ChunkEntry{{ID: 0, S3Key: tc.key}},
-				Files:  []FileEntry{{Path: "/src/a.txt", Size: 1, S3Key: tc.key}}}
+				Files:  []FileEntry{{Path: "/src/a.txt", Size: 1, S3Key: tc.key, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 			client := &mockS3Client{chunks: map[string][]byte{tc.key: tc.body}}
 			stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(restoreCtx(t), []string{"/src/a.txt"}, t.TempDir())
 			require.NoError(t, err)

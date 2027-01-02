@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -98,7 +99,7 @@ func TestCreateUploadResume_ChecksTheVersionAnIncrementalBuildsOn(t *testing.T) 
 	t.Run("a version with no local resume state", func(t *testing.T) {
 		e := newUploadEmulator(t)
 		u := newInterruptedIncremental(t, e, "create-resume-1740-nostate")
-		require.NoError(t, resume.DeleteState(u.id), "another host has no local state")
+		require.NoError(t, resume.DeleteStateNoting(u.id, resume.NotesTo(io.Discard)), "another host has no local state")
 		before := e.keys(t, u.prefix+"/uploads/"+u.id)
 
 		out, err := e.createUpload(t, u.src, "--prefix", u.prefix, "--resume", "--upload-id", u.id)
@@ -177,7 +178,7 @@ func TestCreateUpload_ResumeChunkedWithChunkFlags(t *testing.T) {
 				// 2, as for an upload started with adaptive sizes.
 				st, err := resume.LoadState(id)
 				require.NoError(t, err)
-				st.ChunkSizeMB, st.ChunkSizeFixed = 5, true
+				st.ChunkSizeMB = 5
 				require.NoError(t, resume.SaveState(st))
 			}
 			out, err := e.createUploadLoud(t, append([]string{src, "--prefix", prefix, "--resume", "--upload-id", id}, args...)...)

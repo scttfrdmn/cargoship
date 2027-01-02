@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -56,7 +57,7 @@ func (c *tearingS3Client) PutObject(_ context.Context, in *s3.PutObjectInput, _ 
 	c.mu.Lock()
 	c.stored = body
 	c.mu.Unlock()
-	return &s3.PutObjectOutput{}, nil
+	return &s3.PutObjectOutput{ETag: aws.String(`"e"`)}, nil // #3170: as S3 gives one for every PUT
 }
 
 // TestDirectUpload_ASameSizeRewriteWithItsMtimeSetBack pins #2235 item 5.

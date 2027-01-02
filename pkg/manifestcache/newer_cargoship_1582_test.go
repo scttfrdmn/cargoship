@@ -14,7 +14,7 @@ import (
 // ErrWrittenByNewerCargoship, which a caller must not answer with a full sync.
 // Every other refusal (corrupt, another destination's) is not one, and still
 // means a full sync. An older schema is pinned by
-// TestLoadIdentity_OlderSchemaNamesTheDataset (#1586). Load refuses an expired
+// TestStore_DiscardsAnOlderSchema (#3170). Load refuses an expired
 // entry for its age first; LoadIdentity, which skips the age, still finds it
 // too new.
 func TestLoad_TellsAnEntryANewerCargoshipWrote(t *testing.T) {

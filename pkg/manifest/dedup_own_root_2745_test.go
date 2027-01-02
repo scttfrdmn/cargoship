@@ -25,8 +25,8 @@ func dedupDirect2745(sum string) *Manifest {
 	const key = "x/y/uploads/u/files/a.txt"
 	return &Manifest{Version: "2.3", UploadID: "u", DatasetID: "u", Prefix: "x//y", Bucket: "b", SourcePath: "/src",
 		ChecksumAlgorithm: ChecksumAlgorithmSHA256, Files: []FileEntry{
-			{Path: "/src/a.txt", S3Key: key, Size: 4, Checksum: sum},
-			{Path: "/src/b.txt", S3Key: key, Size: 4, IsDuplicate: true, Checksum: sum, DuplicateOfHash: sum},
+			{Path: "/src/a.txt", S3Key: key, Size: 4, Checksum: sum, ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "/src/b.txt", S3Key: key, Size: 4, IsDuplicate: true, Checksum: sum, DuplicateOfHash: sum, Mode: new(uint32(0o644))},
 		}}
 }
 
@@ -36,10 +36,10 @@ func laterVersions2745() map[string]*Manifest {
 	return map[string]*Manifest{
 		"a later version changed the original": {Version: "2.4", UploadID: "v2", DatasetID: "u", Prefix: "x//y",
 			Bucket: "b", SourcePath: "/src", PreviousManifestID: "u", SyncType: "incremental",
-			Files: []FileEntry{{Path: "/src/a.txt", S3Key: "uploads/v2/files/a.txt", Size: 5}}},
+			Files: []FileEntry{{Path: "/src/a.txt", S3Key: "uploads/v2/files/a.txt", Size: 5, ObjectETag: "e", Mode: new(uint32(0o644))}}},
 		"a later version deleted the original": {Version: "2.4", UploadID: "v2", DatasetID: "u", Prefix: "x//y",
 			Bucket: "b", SourcePath: "/src", PreviousManifestID: "u", SyncType: "incremental",
-			DeletedPaths: []string{"/src/a.txt"}, Files: []FileEntry{{Path: "/src/c.txt", S3Key: "uploads/v2/files/c.txt", Size: 1}}},
+			DeletedPaths: []string{"/src/a.txt"}, Files: []FileEntry{{Path: "/src/c.txt", S3Key: "uploads/v2/files/c.txt", Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}}},
 	}
 }
 
@@ -169,19 +169,19 @@ func TestObjectKeys_ADuplicatesKeyAnUnboundEntrySharesIsReadAsTyped(t *testing.T
 	}{
 		"a duplicate with no SHA-256 once the original changed": {
 			m: MergeChain([]*Manifest{laterVersions2745()["a later version changed the original"],
-				unbound(dedupDirect2745(sum2745), FileEntry{Path: "/src/c.txt", S3Key: stored, Size: 4, IsDuplicate: true})}),
+				unbound(dedupDirect2745(sum2745), FileEntry{Path: "/src/c.txt", S3Key: stored, Size: 4, IsDuplicate: true, Mode: new(uint32(0o644))})}),
 			key: stored,
 		},
 		"an entry that isn't a duplicate once the original changed": {
 			m: MergeChain([]*Manifest{laterVersions2745()["a later version changed the original"],
-				unbound(dedupDirect2745(sum2745), FileEntry{Path: "/src/d.txt", S3Key: stored, Size: 4})}),
+				unbound(dedupDirect2745(sum2745), FileEntry{Path: "/src/d.txt", S3Key: stored, Size: 4, ObjectETag: "e", Mode: new(uint32(0o644))})}),
 			key: stored,
 		},
 		"a plant giving any 64 hex digits beside a duplicate with none": {
 			m: &Manifest{Version: ManifestVersion, UploadID: "u", DatasetID: "u", Prefix: "x//y", Bucket: "b", SourcePath: "/src",
 				ChecksumAlgorithm: ChecksumAlgorithmSHA256, Files: []FileEntry{
-					{Path: "/src/b.txt", S3Key: stored, Size: 4, IsDuplicate: true, Checksum: bogus},
-					{Path: "/src/c.txt", S3Key: stored, Size: 4, IsDuplicate: true},
+					{Path: "/src/b.txt", S3Key: stored, Size: 4, IsDuplicate: true, Checksum: bogus, Mode: new(uint32(0o644))},
+					{Path: "/src/c.txt", S3Key: stored, Size: 4, IsDuplicate: true, Mode: new(uint32(0o644))},
 				}},
 			key: stored,
 		},
@@ -195,7 +195,7 @@ func TestObjectKeys_ADuplicatesKeyAnUnboundEntrySharesIsReadAsTyped(t *testing.T
 	t.Run("every entry that records the key is bound", func(t *testing.T) {
 		m := MergeChain([]*Manifest{laterVersions2745()["a later version changed the original"],
 			unbound(dedupDirect2745(sum2745), FileEntry{Path: "/src/c.txt", S3Key: stored, Size: 4, IsDuplicate: true,
-				Checksum: sum2745, DuplicateOfHash: sum2745})})
+				Checksum: sum2745, DuplicateOfHash: sum2745, Mode: new(uint32(0o644))})})
 		assert.Equal(t, stored, NewObjectKeys(m, "x//y").Key(stored))
 	})
 }
@@ -215,7 +215,7 @@ func TestObjectKeys_ADuplicateIsReadInItsRootByItsFormatsLayoutAlone(t *testing.
 	dup := func(version, key string) *Manifest {
 		return &Manifest{Version: version, UploadID: "u", DatasetID: "u", Prefix: "x//y", Bucket: "b", SourcePath: "/src",
 			ChecksumAlgorithm: ChecksumAlgorithmSHA256, Files: []FileEntry{
-				{Path: "/src/b.txt", S3Key: key, Size: 4, IsDuplicate: true, Checksum: sum2745, DuplicateOfHash: sum2745},
+				{Path: "/src/b.txt", S3Key: key, Size: 4, IsDuplicate: true, Checksum: sum2745, DuplicateOfHash: sum2745, Mode: new(uint32(0o644))},
 			}}
 	}
 	for name, tc := range map[string]struct {

@@ -110,7 +110,7 @@ func TestVerifyFiles_StreamsTheChunk(t *testing.T) {
 		Version: ManifestVersion, Bucket: "bkt", CompressionType: "zstd", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
 		Chunks: []ChunkEntry{{ID: 0, S3Key: key, Checksum: chunkSHA, CompressedSize: whole.n}},
 		Files: []FileEntry{
-			{Path: "data/large.bin", S3Key: key, Size: streamMemberSize}, // no per-file checksum: the #548 norm
+			{Path: "data/large.bin", S3Key: key, Size: streamMemberSize, ObjectETag: "e", Mode: new(uint32(0o644))}, // no per-file checksum: the #548 norm
 		},
 	}
 	dl := &pipeDownloader{write: func(w io.Writer) error { _, err := writeLargeChunk(w, streamMemberSize); return err }}
@@ -184,7 +184,7 @@ func TestVerifyFiles_StreamedProofCoversTheWholeObject(t *testing.T) {
 			m := &Manifest{
 				Version: ManifestVersion, Bucket: "bkt", CompressionType: "zstd", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
 				Chunks: []ChunkEntry{{ID: 0, S3Key: tc.key, Checksum: sha256hex(tc.object)}},
-				Files:  []FileEntry{{Path: "a.txt", S3Key: tc.key, Size: int64(len(member))}},
+				Files:  []FileEntry{{Path: "a.txt", S3Key: tc.key, Size: int64(len(member)), ObjectETag: "e", Mode: new(uint32(0o644))}},
 			}
 			dl := &fakeDownloader{objects: map[string][]byte{tc.key: tc.object}}
 			res, err := NewDeepVerifier(m, dl).VerifyFiles(context.Background())

@@ -40,14 +40,16 @@ func savedSnapshot(t *testing.T, id string) string {
 	return snapshotFileOf(t, id)
 }
 
-// TestResumeClean_RemovesAStateWithTheParentSnapshotBesideIt pins #3166
-// review round 5: a state and the parent snapshot beside it are one, judged
-// by the state file's floor. Each form of `resume clean` removes a state
-// this release saved with the snapshot beside it, one a later release saved
-// included, and its lock file, and exits 0, as before the floor. Round 4
-// kept the two and failed, once the lock file was removed and the
-// reservation marked.
-func TestResumeClean_RemovesAStateWithTheParentSnapshotBesideIt(t *testing.T) {
+// TestResumeClean_KeepsAStateWithASnapshotALaterReleaseSaved pins #3166
+// review round 5, that a state and the parent snapshot beside it are one,
+// as the #3170 review, round 3, judges them: each form of `resume clean`
+// removed a state this release saved with the snapshot beside it, one a
+// later release saved included, unread, and exited 0. Each keeps both now,
+// names the snapshot with the way on, to upgrade, and fails, exit 1, with
+// the reservation left unmarked: round 4 kept the two and failed once the
+// reservation was marked. `resume clean <id>` removes them as asked, but
+// not a later release's.
+func TestResumeClean_KeepsAStateWithASnapshotALaterReleaseSaved(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		args func(id string) []string
@@ -68,17 +70,18 @@ func TestResumeClean_RemovesAStateWithTheParentSnapshotBesideIt(t *testing.T) {
 			leftRun(t, store, id, "x")
 			snapPath := savedSnapshot(t, id)
 			asV059File(t, snapPath)
-			lockFile := lockFileOf(t, id)
-			require.NoError(t, os.WriteFile(lockFile, nil, 0o600), "the lock file a run that crashed left")
+			snap := readFile3166(t, snapPath)
+			state := readFile3166(t, stateFileOf(t, id))
 
 			out, err := runResume3166(t, tc.args(id)...)
-			require.NoError(t, err, "%v of this release's state beside a later release's snapshot:\n%s", tc.args(id), out)
-			assert.NotContains(t, out, "format floor", "the snapshot goes unread")
-			assert.NoFileExists(t, stateFileOf(t, id), "the state is removed:\n%s", out)
-			assert.NoFileExists(t, snapPath, "with the snapshot beside it")
-			assert.NoFileExists(t, lockFile, "and its lock file")
-			assert.Equal(t, !tc.done, markedOf(t, store, id),
-				"its reservation is marked as any removed unfinished state's:\n%s", out)
+			require.Error(t, err, "%v of this release's state beside a later release's snapshot:\n%s", tc.args(id), out)
+			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+			assert.Contains(t, err.Error()+out, "kept the parent snapshot of upload "+id+", "+snapPath+
+				", as it is, not removed")
+			assert.Contains(t, err.Error()+out, "its file, "+snapPath+", is kept as it is; upgrade cargoship to read it")
+			assert.Equal(t, state, readFile3166(t, stateFileOf(t, id)), "the state is kept:\n%s", out)
+			assert.Equal(t, snap, readFile3166(t, snapPath), "with the snapshot beside it")
+			assert.False(t, markedOf(t, store, id), "its reservation isn't marked:\n%s", out)
 		})
 	}
 }
@@ -87,8 +90,9 @@ func TestResumeClean_RemovesAStateWithTheParentSnapshotBesideIt(t *testing.T) {
 // #3166 review round 4: `resume clean` and `resume clean --completed`
 // removed each parent snapshot no state is left for, a day old, unread, one
 // a later release saved included. Each keeps that one now, names it by the
-// floor, and fails; one a release before v0.58.0 saved it removes, as any
-// other.
+// floor, and fails. #3170 review, round 3: and one a release before
+// v0.58.0 saved, as every one a read refuses, whose way on is to remove the
+// file.
 func TestResumeClean_KeepsAnOrphanedParentSnapshotALaterReleaseSaved(t *testing.T) {
 	for _, args := range [][]string{{"clean"}, {"clean", "--completed"}} {
 		t.Run("resume "+args[len(args)-1], func(t *testing.T) {
@@ -104,16 +108,19 @@ func TestResumeClean_KeepsAnOrphanedParentSnapshotALaterReleaseSaved(t *testing.
 				return path, data
 			}
 			newer, newerData := orphan(laterMark)
-			below, _ := orphan("")
+			below, belowData := orphan("")
 
 			out, err := runResume3166(t, args...)
 			require.Error(t, err, "%v beside a later release's orphaned snapshot:\n%s", args, out)
 			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 			assert.ErrorIs(t, err, floor.ErrNewer)
-			assert.Contains(t, err.Error(), "upgrade cargoship to read it; its file, "+newer+", is kept as it is")
+			assert.Contains(t, err.Error(), "its file, "+newer+", is kept as it is; upgrade cargoship to read it")
+			assert.Contains(t, err.Error(), "kept the parent snapshot of upload ")
+			assert.Contains(t, err.Error(), "remove the file: no resume state is left for it")
 			assert.NotContains(t, err.Error(), "cargoship resume clean", "nothing says to remove it")
+			assert.NotContains(t, err.Error(), "not everything could be removed", "each is a refusal, not a failure")
 			assert.Equal(t, newerData, readFile3166(t, newer), "the later release's snapshot is kept:\n%s", out)
-			assert.NoFileExists(t, below, "one a release before v0.58.0 saved is removed")
+			assert.Equal(t, belowData, readFile3166(t, below), "and one a release before v0.58.0 saved")
 		})
 	}
 }
@@ -202,7 +209,7 @@ func TestSweepOrphanedSnapshots_KeepsOneALaterReleaseSaved(t *testing.T) {
 	require.NoError(t, json.Unmarshal(log.Bytes(), &rec), log.String())
 	assert.Equal(t, "the format floor refused a parent snapshot no resume state is left for, so it is kept", rec["msg"])
 	logged, _ := rec["err"].(string)
-	assert.Contains(t, logged, "upgrade cargoship to read it; its file, "+path+", is kept as it is")
+	assert.Contains(t, logged, "its file, "+path+", is kept as it is; upgrade cargoship to read it")
 	assert.NotContains(t, log.String(), "couldn't remove")
 	assert.Equal(t, data, readFile3166(t, path), "the snapshot is kept")
 }

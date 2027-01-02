@@ -599,7 +599,7 @@ func TestValidator_DirectUploadWarnings(t *testing.T) {
 // file key, each file as it is (#1310).
 func TestManifest_DirectObjects(t *testing.T) {
 	m := directUploadManifest()
-	m.Files = append(m.Files, FileEntry{Path: "dup.txt", Size: 1000, S3Key: m.Files[0].S3Key})
+	m.Files = append(m.Files, FileEntry{Path: "dup.txt", Size: 1000, S3Key: m.Files[0].S3Key, ObjectETag: "e", Mode: new(uint32(0o644))})
 	objects, bytes := m.DirectObjects()
 	assert.Equal(t, 3, objects)
 	assert.EqualValues(t, 3000, bytes)

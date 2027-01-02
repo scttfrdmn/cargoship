@@ -88,7 +88,7 @@ func mixedChainManifest(t *testing.T) (*Manifest, mixedStore, map[string][]byte)
 	})
 	for _, f := range plain {
 		m.Files = append(m.Files, FileEntry{Path: f.name, Size: int64(len(f.content)), ModTime: time.Now(),
-			ShardID: 1, S3Key: plainKey, Checksum: sha256hex(f.content)})
+			ShardID: 1, S3Key: plainKey, Checksum: sha256hex(f.content), ObjectETag: "e", Mode: new(uint32(0o644))})
 		want[f.name] = f.content
 	}
 
@@ -103,7 +103,7 @@ func mixedChainManifest(t *testing.T) (*Manifest, mixedStore, map[string][]byte)
 		key := "mixed/uploads/delta/files/" + f.name
 		store[key] = f.content
 		m.Files = append(m.Files, FileEntry{Path: f.name, Size: int64(len(f.content)), ModTime: time.Now(),
-			S3Key: key, Checksum: sha256hex(f.content)})
+			S3Key: key, Checksum: sha256hex(f.content), ObjectETag: "e", Mode: new(uint32(0o644))})
 		want[f.name] = f.content
 	}
 	m.TotalChunks = len(m.Chunks)

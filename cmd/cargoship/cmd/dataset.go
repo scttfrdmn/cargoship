@@ -956,8 +956,8 @@ func printableList(paths []string) string {
 func unrecordedDropsError(kept []string, changed []manifest.TypeChange) error {
 	var b strings.Builder
 	_, _ = fmt.Fprintf(&b, "refusing to prune: the kept versions record that this dataset's syncs don't track deletes "+
-		"(sync, or ghostship run, without --track-deletes, and since v0.54.0 upload --incremental on such a version, "+
-		"or one that stores a full version of the dataset), so a file deleted from the source stays in the "+
+		"(every upload, which records no deletion, a sync or ghostship run without --track-deletes, or one that "+
+		"stores a full version of the dataset), so a file deleted from the source stays in the "+
 		"backup. This prune would remove the last versions that hold %d file(s) that no kept version does and "+
 		"no version recorded deleted: %s. ", len(kept), printableList(kept))
 	if len(changed) > 0 {

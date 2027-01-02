@@ -23,9 +23,8 @@ import (
 // deleted only when the source no longer holds a file at its place.
 func TestComputeDelta_AShadowedSpellingOfALiveFileIsNoDeletion(t *testing.T) {
 	mt := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
-	yes := true
 	entry := func(p string, size int64) FileEntry {
-		return FileEntry{Path: p, Size: size, ModTime: mt, S3Key: "uploads/u/" + filepath.ToSlash(p)}
+		return FileEntry{Path: p, Size: size, ModTime: mt, S3Key: "uploads/u/" + filepath.ToSlash(p), ObjectETag: "e", Mode: new(uint32(0o644))}
 	}
 	holdsB := func(t *testing.T, m *Manifest, why string) {
 		t.Helper()
@@ -57,7 +56,7 @@ func TestComputeDelta_AShadowedSpellingOfALiveFileIsNoDeletion(t *testing.T) {
 			assert.Len(t, d.Same, 1, "the source holds B")
 			assert.Empty(t, d.Deleted, "the source still holds a file at x.txt")
 
-			u5 := &Manifest{UploadID: "u5", PreviousManifestID: "u3", SourcePath: c.next, DeletedPaths: d.Deleted, TrackDeletes: &yes}
+			u5 := &Manifest{UploadID: "u5", PreviousManifestID: "u3", SourcePath: c.next, DeletedPaths: d.Deleted, TrackDeletes: true}
 			holdsB(t, MergeChain([]*Manifest{u5, u3, c1}), "the sync's version")
 			u6 := &Manifest{UploadID: "u6", PreviousManifestID: "u5", SourcePath: c.later,
 				Files: []FileEntry{entry(c.later+"/y.txt", 2)}}
@@ -68,7 +67,7 @@ func TestComputeDelta_AShadowedSpellingOfALiveFileIsNoDeletion(t *testing.T) {
 			d, err = ComputeDelta(nil, dataset, &SyncOptions{TrackDeletes: true})
 			require.NoError(t, err)
 			assert.Equal(t, []string{c.newer}, d.Deleted)
-			u7 := &Manifest{UploadID: "u7", PreviousManifestID: "u3", SourcePath: c.next, DeletedPaths: d.Deleted, TrackDeletes: &yes}
+			u7 := &Manifest{UploadID: "u7", PreviousManifestID: "u3", SourcePath: c.next, DeletedPaths: d.Deleted, TrackDeletes: true}
 			assert.Empty(t, MergeChain([]*Manifest{u7, u3, c1}).Files, "no spelling of x.txt stays")
 		})
 	}

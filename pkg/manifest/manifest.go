@@ -206,9 +206,9 @@ func NewBuilderFromExisting(existing *Manifest) (*Builder, error) {
 		WriterID:           existing.WriterID,
 		SourceLink:         existing.SourceLink, // #1359
 		DeletedPaths:       append([]string(nil), existing.DeletedPaths...),
-		TrackDeletes:       cloneBool(existing.TrackDeletes), // #1757
-		ReplacesManifestID: existing.ReplacesManifestID,      // #1890 review round 3
-		NotBefore:          existing.NotBefore,               // #3053
+		TrackDeletes:       existing.TrackDeletes,       // #1757
+		ReplacesManifestID: existing.ReplacesManifestID, // #1890 review round 3
+		NotBefore:          existing.NotBefore,          // #3053
 		Encryption:         cloneEncryption(existing.Encryption),
 		Deduplication:      existing.Deduplication,
 		// #2297: so a resumed run records how its source compares names.
@@ -530,7 +530,7 @@ func (m *Manifest) WithoutEntries(keys map[string]bool) (*Manifest, []FileEntry)
 // wouldn't write. Since no version before m has the file, the tombstone
 // changes nothing a restore sees (MergeChain).
 func (m *Manifest) WithTombstones(dropped []FileEntry) *Manifest {
-	if len(dropped) == 0 || m.PreviousManifestID == "" || m.TrackDeletes == nil || !*m.TrackDeletes {
+	if len(dropped) == 0 || m.PreviousManifestID == "" || !m.TrackDeletes {
 		return m
 	}
 	skip := make(map[string]bool, len(m.Files)+len(m.DeletedPaths))
@@ -735,7 +735,7 @@ func (b *Builder) SetTrackDeletes(on bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	b.manifest.TrackDeletes = &on
+	b.manifest.TrackDeletes = on
 }
 
 // SetSourceFoldsCase records whether the source opens a name under another
@@ -1048,27 +1048,6 @@ func (b *Builder) AddFormatFeature(feature string) {
 	b.manifest.FormatFeatures = append(b.manifest.FormatFeatures, feature)
 }
 
-// UpdateFileS3KeyByPath updates the S3Key, ShardID, ChunkID and (when non-empty)
-// Checksum for the single FileEntry whose Path matches path. Used by direct
-// upload mode where each file has its own S3 key (unlike chunk-based mode where
-// all files in a chunk share the same key). checksum is the SHA-256 of the file
-// bytes as streamed to S3, so direct mode carries the same per-file integrity as
-// packed mode (CSH-SEC-002); pass "" when checksums are disabled.
-func (b *Builder) UpdateFileS3KeyByPath(path string, shardID int, s3Key, checksum string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	f := b.fileByPath(path)
-	if f == nil {
-		return
-	}
-	f.S3Key = s3Key
-	f.ShardID = shardID
-	f.ChunkID = 0 // direct mode: no chunking
-	if checksum != "" {
-		f.Checksum = checksum
-	}
-}
-
 // PatchDuplicateLocations fills in the real chunk/object location for every
 // duplicate FileEntry (#481). A duplicate is recorded at SCAN time with the
 // placeholder location the dedup index held then — an empty S3Key and ChunkID
@@ -1081,7 +1060,7 @@ func (b *Builder) UpdateFileS3KeyByPath(path string, shardID int, s3Key, checksu
 // The index maps a content hash to the first occurrence's PATH (set at scan
 // time, so it's available in both direct and chunked modes); the original's own
 // FileEntry has the real S3Key by now (patched by UpdateFileS3Keys /
-// UpdateFileS3KeyByPath). So we resolve each duplicate through the original
+// RecordDirect). So we resolve each duplicate through the original
 // entry, which works regardless of upload mode.
 //
 // #2309: a duplicate whose original was stored as it was after it changed
@@ -1352,6 +1331,9 @@ func FromJSON(data []byte) (*Manifest, error) {
 		return nil, err
 	}
 	if err := validateUnstoredFiles(m.UnstoredFiles); err != nil {
+		return nil, err
+	}
+	if err := refuseIncomplete(data, &m); err != nil { // #3170
 		return nil, err
 	}
 	return &m, nil

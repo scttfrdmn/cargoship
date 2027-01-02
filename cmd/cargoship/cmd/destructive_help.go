@@ -230,14 +230,14 @@ recorded deleted, as when a later full version (sync --force) left out the
 files deleted locally. A version that chains through it, which
 --allow-dependents leaves unrestorable, holds none of them after the delete.
 Delete names them, in a dry run too. When every other
-version records that its sync doesn't track deletes, the dataset promises
-that a file deleted from the source stays in the backup, so the delete is
-refused, as dataset prune refuses the same loss, and checked again after the
-prompt; --allow-dropping-files deletes it anyway. --allow-dependents doesn't
-override this refusal: with it, a delete also needs --allow-dropping-files when
-the dataset's syncs don't track deletes, since the dependents it leaves
-unrestorable keep none of the files. A version written before v0.52.0 records
-neither, so it only warns.
+version records that its writer doesn't track deletes (an upload, or a sync or
+ghostship run without --track-deletes), the dataset promises that a file
+deleted from the source stays in the backup, so the delete is refused, as
+dataset prune refuses the same loss, and checked again after the prompt;
+--allow-dropping-files deletes it anyway. --allow-dependents doesn't override
+this refusal: with it, a delete also needs --allow-dropping-files when the
+dataset's syncs don't track deletes, since the dependents it leaves
+unrestorable keep none of the files.
 
 A full version (sync --force, or a fleet cycle's after its cache expired)
 that records it replaced the upload counts, for restore --as-of, browse
@@ -695,10 +695,9 @@ same flag.
 A file that a pruned version holds and no kept version does leaves the backup
 with the prune, which names each one, in a dry run too: a file a version
 recorded deleted (sync --track-deletes), or one a full version left out. When
-every kept version records that its sync doesn't track deletes, the dataset
-promises that a file deleted from the source stays in the backup, so a prune
-that drops a file no version recorded deleted is refused, in a dry run too;
---allow-dropping-files prunes it anyway. A version written before v0.52.0
-records neither, so it only warns. Since v0.54.0 upload --incremental records
-it too, for a version built on one that records it, so such a dataset is held
-to the same promise; one built on any other records neither, as before.`
+every kept version records that its writer doesn't track deletes (an upload,
+or a sync or ghostship run without --track-deletes), the dataset promises that
+a file deleted from the source stays in the backup, so a prune that drops a
+file no version recorded deleted is refused, in a dry run too;
+--allow-dropping-files prunes it anyway. Every version records whether its
+writer tracks deletes.`

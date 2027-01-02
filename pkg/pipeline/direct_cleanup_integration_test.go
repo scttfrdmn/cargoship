@@ -61,7 +61,7 @@ func TestCleanupOnFailure_DirectUploadDeletesItsObjects(t *testing.T) {
 	writePrefixedFiles(t, src, "f", 6, 4*1024)
 	prefix := fmt.Sprintf("direct-cleanup-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 	deny := &denyDirectPut{next: http.DefaultTransport, suffix: "/files/f00005.dat"}
 	p, err := NewPipeline(&PipelineConfig{
 		ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
@@ -140,7 +140,7 @@ func TestCleanupOnFailure_ResumedDirectUploadKeepsRecordedFiles(t *testing.T) {
 	writePrefixedFiles(t, src, "r", files, 4*1024)
 	prefix := fmt.Sprintf("direct-cleanup-resume-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 	base := PipelineConfig{
 		ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
 		S3Bucket: f.bucket, S3Prefix: prefix, S3Region: f.region,
@@ -255,7 +255,7 @@ func TestResume_LegacyStateKeepsDirectMode(t *testing.T) {
 	writePrefixedFiles(t, src, "b", 4, 6<<20) // 6 MiB average: automatic mode packs
 	prefix := fmt.Sprintf("resume-legacy-direct-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 	base := PipelineConfig{
 		ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
 		S3Bucket: f.bucket, S3Prefix: prefix, S3Region: f.region,
@@ -293,7 +293,7 @@ func TestResume_LegacyStateKeepsChunkedMode(t *testing.T) {
 	writePrefixedFiles(t, src, "a", 200, 40*1024) // small: automatic mode picks direct
 	prefix := fmt.Sprintf("resume-legacy-chunked-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 	base := PipelineConfig{
 		ScannerWorkers: 2, ArchiverWorkers: 2, UploaderWorkers: 2,
 		S3Bucket: f.bucket, S3Prefix: prefix, S3Region: f.region,
@@ -432,7 +432,7 @@ func TestResume_LegacyStateFirstPutInFlightKeepsDirectMode(t *testing.T) {
 	writePrefixedFiles(t, src, "b", 4, 6<<20) // 6 MiB average: automatic mode packs
 	prefix := fmt.Sprintf("resume-legacy-inflight-direct-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 	base := PipelineConfig{
 		ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
 		S3Bucket: f.bucket, S3Prefix: prefix, S3Region: f.region,
@@ -470,7 +470,7 @@ func TestResume_LegacyStateFirstPutInFlightKeepsChunkedMode(t *testing.T) {
 	writePrefixedFiles(t, src, "a", 200, 40*1024) // small: automatic mode picks direct
 	prefix := fmt.Sprintf("resume-legacy-inflight-chunked-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 	base := PipelineConfig{
 		ScannerWorkers: 2, ArchiverWorkers: 2, UploaderWorkers: 2,
 		S3Bucket: f.bucket, S3Prefix: prefix, S3Region: f.region,

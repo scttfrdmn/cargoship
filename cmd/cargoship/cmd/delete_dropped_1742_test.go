@@ -59,7 +59,7 @@ func TestRemovedBy(t *testing.T) {
 // didn't say why, so the drops looked certain. The plan names the version and
 // the manifest it couldn't read, in the report and in the refusal.
 func TestPlanDeleteDrops_AKeptVersionWhoseChainCantBeRead(t *testing.T) {
-	no := new(bool)
+	no := false
 	target := dropVersion("v1", "d1", 1, "", "", no, "a", "b")
 	g := &deleteGuard{finals: []*manifest.Manifest{target, dropVersion("v2", "d1", 2, "", "v1", no, "a"),
 		dropVersion("v3", "d1", 3, "u1", "", no, "b")},

@@ -3,6 +3,7 @@ package resume
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -25,17 +26,19 @@ func TestListStateSummaries(t *testing.T) {
 	tag := fmt.Sprintf("%x", time.Now().UnixNano())
 	start := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	older := &UploadState{UploadID: "summary-old-" + tag, StartTime: start, SourceDir: "/data", Bucket: "b",
-		Prefix: "base/writers/w1", Settings: &UploadSettings{Cycle: CycleGhostship, WriterID: "w1"}}
+		Prefix: "base/writers/w1", Settings: &UploadSettings{Cycle: CycleGhostship, WriterID: "w1",
+			TrackDeletes: true}}
 	newer := &UploadState{UploadID: "summary-new-" + tag, StartTime: start.Add(time.Hour), SourceDir: "/other",
-		Bucket: "b2", Prefix: "p", Completed: true}
+		Bucket: "b2", Prefix: "p", Completed: true, Settings: &UploadSettings{}}
 	for _, s := range []*UploadState{older, newer} {
 		require.NoError(t, SaveState(s))
 		id := s.UploadID
-		t.Cleanup(func() { _ = DeleteState(id) })
+		t.Cleanup(func() { _ = RemoveStateAsAsked(id, io.Discard) })
 	}
 	dir, err := GetStateDir()
 	require.NoError(t, err)
-	other, err := json.Marshal(&UploadState{Floor: floor.Mark, UploadID: "summary-elsewhere-" + tag, StartTime: start})
+	other, err := json.Marshal(&UploadState{Floor: floor.Mark, UploadID: "summary-elsewhere-" + tag, StartTime: start,
+		Settings: &UploadSettings{}})
 	require.NoError(t, err)
 	for name, data := range map[string][]byte{
 		"summary-broken-" + tag + StateFileExtension:  []byte("{cargoship-test 1924"),
@@ -81,12 +84,12 @@ func TestListStateSummaries(t *testing.T) {
 // file list built from them.
 func TestListStateSummaries_DecodesOnlyTheSummary(t *testing.T) {
 	big := &UploadState{UploadID: fmt.Sprintf("summary-big-%x", time.Now().UnixNano()), StartTime: time.Now(),
-		SourceDir: "/elsewhere", Bucket: "b", Prefix: "p", FileHashes: map[string]string{}}
+		SourceDir: "/elsewhere", Bucket: "b", Prefix: "p", FileHashes: map[string]string{}, Settings: &UploadSettings{}}
 	for i := range 200000 {
 		big.FileHashes[fmt.Sprintf("/elsewhere/dir/file-%07d.dat", i)] = fmt.Sprintf("%064x", i)
 	}
 	require.NoError(t, SaveState(big))
-	t.Cleanup(func() { _ = DeleteState(big.UploadID) })
+	t.Cleanup(func() { _ = RemoveStateAsAsked(big.UploadID, io.Discard) })
 	dir, err := GetStateDir()
 	require.NoError(t, err)
 	fi, err := os.Stat(filepath.Join(dir, big.UploadID+StateFileExtension))

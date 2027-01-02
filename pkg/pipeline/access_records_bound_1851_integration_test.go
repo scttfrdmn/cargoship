@@ -5,6 +5,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -48,7 +49,7 @@ func newBoundUpload(t *testing.T, files int) *boundUpload {
 	}
 	u.prefix = fmt.Sprintf("resume-atimes-bound-%d", time.Now().UnixNano())
 	u.uploadID = fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(u.uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(u.uploadID, io.Discard) })
 	u.base = PipelineConfig{
 		ScannerWorkers: 2, ArchiverWorkers: 2, UploaderWorkers: 2,
 		S3Bucket: u.f.bucket, S3Prefix: u.prefix, S3Region: u.f.region,

@@ -17,7 +17,7 @@ func TestTypeChanges(t *testing.T) {
 		m.SourcePath = root
 		return m
 	}
-	off := tracked(false)
+	off := false
 	for _, tc := range []struct {
 		name    string
 		vs      []*Manifest

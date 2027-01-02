@@ -99,7 +99,8 @@ func TestPrinters_ANewlineInANameStaysInItsRow(t *testing.T) {
 		store, err := restore.NewDefaultStore()
 		require.NoError(t, err)
 		_, err = store.NewJob("s3://b/p/uploads/"+fakeRow2879, t.TempDir(), "us-east-1", "Standard", 7, "b", nil,
-			restore.SelectionCriteria{FilePaths: []string{name}, DVCStage: fakeRow2879, GitCommit: fakeRow2879}, 0)
+			restore.SelectionCriteria{FilePaths: []string{name}, DVCStage: fakeRow2879,
+				GitCommit: fakeRow2879}, 0, func(j *restore.Job) { j.UploadID = "u" })
 		require.NoError(t, err)
 		cmd := newRestoreJobsListCmd()
 		out := terminalStdout3008(t, func() { require.NoError(t, cmd.RunE(cmd, nil)) })
@@ -130,7 +131,7 @@ func TestPrinters_ANewlineInANameStaysInItsRow(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(filepath.Join(dir, fakeRow2879+".json"), []byte(`{"id": "torn`), 0o600))
 		require.NoError(t, store.Save(&restore.Job{ID: fakeRow2879 + "-pending", Status: restore.JobStatusPendingGlacier,
-			S3URL: "s3://b/p/uploads/u", OutputDir: t.TempDir(), Region: "us-east-1", Bucket: "b",
+			S3URL: "s3://b/p/uploads/u", UploadID: "u", Prefix: "p", OutputDir: t.TempDir(), Region: "us-east-1", Bucket: "b",
 			Tier: "Standard", RestoreDays: 7, CreatedAt: time.Now()}))
 		for _, tc := range []struct {
 			what string

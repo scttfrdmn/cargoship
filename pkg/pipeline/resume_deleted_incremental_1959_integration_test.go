@@ -20,6 +20,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // TestResume_AStoredFileDeletedFromAnIncrementalVersion pins #1959 for a
@@ -36,12 +37,12 @@ import (
 // stored twice.
 func TestResume_AStoredFileDeletedFromAnIncrementalVersion(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		track *bool
+		name        string
+		sync, track bool
 	}{
-		{"a sync that tracks deletes", new(true)},
-		{"a sync that doesn't", new(false)},
-		{"upload --incremental", nil},
+		{"a sync that tracks deletes", true, true},
+		{"a sync that doesn't", true, false},
+		{"upload --incremental", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newModeFixture(t)
@@ -84,11 +85,18 @@ func TestResume_AStoredFileDeletedFromAnIncrementalVersion(t *testing.T) {
 				require.NoError(t, os.Chtimes(filepath.Join(src, name), later, later))
 				changed = append(changed, name)
 			}
-			version := func(client *s3.Client, resume bool) *PipelineConfig {
+			version := func(client *s3.Client, resumed bool) *PipelineConfig {
 				c := cfg(client, id)
 				c.SyncType, c.PreviousUploadID, c.IncludeOnlyFiles = manifest.SyncTypeIncremental, parentID, changed
 				c.DatasetID, c.VersionOrdinal, c.TrackDeletes = parentID, 2, tc.track
-				if resume {
+				// #3170: as each records it: a sync its cycle, an upload
+				// --incremental its --allow-mixed-roots.
+				if tc.sync {
+					c.SyncCycle = resume.CycleSync
+				} else {
+					c.AllowMixedRoots = new(false)
+				}
+				if resumed {
 					c.ResumeMode, c.ResumeUploadID = true, id
 				}
 				return c
@@ -126,8 +134,7 @@ func TestResume_AStoredFileDeletedFromAnIncrementalVersion(t *testing.T) {
 			for _, fe := range m.Files {
 				assert.NotEqual(t, name, filepath.Base(fe.Path), "the version leaves the deleted file out")
 			}
-			tracks := tc.track != nil && *tc.track
-			assert.Equal(t, tracks, slices.Contains(m.DeletedPaths, deleted),
+			assert.Equal(t, tc.track, slices.Contains(m.DeletedPaths, deleted),
 				"the version records the file deleted only when its sync tracks deletes: %v", m.DeletedPaths)
 			listed := map[string]bool{}
 			for _, ch := range m.Chunks {
@@ -158,7 +165,7 @@ func TestResume_AStoredFileDeletedFromAnIncrementalVersion(t *testing.T) {
 					inDataset = append(inDataset, fe)
 				}
 			}
-			if tracks {
+			if tc.track {
 				assert.Empty(t, inDataset, "the dataset no longer has the deleted file")
 				return
 			}

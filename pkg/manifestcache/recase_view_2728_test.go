@@ -32,7 +32,7 @@ func TestSave_ARenameOnlyInCaseMergesOverTheCachedViewAsOverTheChain(t *testing.
 		m.SourceFoldsCase, m.Files = f, nil
 		for _, n := range names {
 			m.Files = append(m.Files, manifest.FileEntry{Path: m.SourcePath + "/" + n, Size: 1,
-				S3Key: "uploads/" + id + "/files/" + n})
+				S3Key: "uploads/" + id + "/files/" + n, ObjectETag: "e", Mode: new(uint32(0o644))})
 		}
 		return m
 	}

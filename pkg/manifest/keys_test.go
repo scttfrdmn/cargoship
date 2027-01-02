@@ -123,7 +123,7 @@ func TestRelocateUploadID(t *testing.T) {
 			m := &Manifest{
 				UploadID: "A", Bucket: "bkt", Prefix: tc.prefix,
 				Chunks: []ChunkEntry{{S3Key: tc.key}},
-				Files:  []FileEntry{{S3Key: tc.key, OriginalS3Key: tc.key}},
+				Files:  []FileEntry{{S3Key: tc.key, OriginalS3Key: tc.key, ObjectETag: "e", Mode: new(uint32(0o644))}},
 				Shards: []ShardEntry{{Prefix: tc.key, ChunkKeys: []string{tc.key}}},
 			}
 			RelocateUploadID(m, "B")

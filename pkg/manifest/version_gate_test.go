@@ -23,7 +23,7 @@ func TestFromJSON_RefusesNewerMajorVersion(t *testing.T) {
 		"2.0": damaged, "2.2": damaged, "1.0": damaged, "": damaged, "test": damaged, "v2.1": damaged,
 		"3.0": newer, "3": newer, "v3.1": newer, "10.0": newer,
 	} {
-		_, err := FromJSON([]byte(`{"version":"` + v + `","upload_id":"u","required_features":["floor-v0.58"],` +
+		_, err := FromJSON(completeManifest(t, `{"version":"`+v+`","upload_id":"u","required_features":["floor-v0.58"],`+
 			`"files":[],"chunks":[]}`))
 		switch want {
 		case reads:

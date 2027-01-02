@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -22,6 +23,7 @@ type mockS3Client struct {
 	putObjectCalls int
 	failAfter      int // Fail after N calls (for retry testing)
 	last           *s3.PutObjectInput
+	noETag         bool // #3170: answer a PUT with no ETag, as S3 never does
 }
 
 func (m *mockS3Client) PutObject(ctx context.Context, input *s3.PutObjectInput, opts ...func(*s3.Options)) (*s3.PutObjectOutput, error) {
@@ -39,7 +41,10 @@ func (m *mockS3Client) PutObject(ctx context.Context, input *s3.PutObjectInput, 
 	if input.Body != nil {
 		_, _ = io.Copy(io.Discard, input.Body)
 	}
-	return &s3.PutObjectOutput{}, nil
+	if m.noETag {
+		return &s3.PutObjectOutput{}, nil
+	}
+	return &s3.PutObjectOutput{ETag: aws.String(`"e"`)}, nil // #3170: as S3 gives one for every PUT
 }
 
 // captureBuilder records the args of the last RecordDirect call.

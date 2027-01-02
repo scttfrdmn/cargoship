@@ -380,7 +380,7 @@ func newMigrateInterruptedError(sig os.Signal, err error) error {
 // so `resume list` offered the upload as resumable for ever. It returns what
 // to tell the user, as a clause that follows "it can't be resumed".
 func dropSourcelessState(id string) string {
-	if err := resume.DeleteState(id); err != nil {
+	if err := resume.DeleteStateNoting(id, resume.NotesTo(termsafe.Stderr())); err != nil {
 		return fmt.Sprintf(", but its local resume state couldn't be removed (%v): `cargoship resume clean %s` "+
 			"removes it", err, shellArg(id))
 	}

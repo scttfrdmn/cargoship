@@ -5,6 +5,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"path/filepath"
 	"sync"
@@ -48,9 +49,10 @@ func TestRetireCycleStates_KeepsAStateSavedWhileItIsRetired(t *testing.T) {
 	p := retireParams1924(t, e, "gs-l1-1924")
 	id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
 	state := &resume.UploadState{UploadID: id, StartTime: time.Now(), SourceDir: p.sourcePath, Bucket: p.bucket,
-		Prefix: p.prefix, Settings: &resume.UploadSettings{Cycle: resume.CycleGhostship, WriterID: p.writerID}}
+		Prefix: p.prefix, Settings: &resume.UploadSettings{Cycle: resume.CycleGhostship, WriterID: p.writerID,
+			TrackDeletes: false}}
 	require.NoError(t, resume.SaveState(state))
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 	ageStates1924(t, id) // saved more than retireQuietPeriod ago
 	storeChunk1924(t, e, p, id)
 
@@ -71,7 +73,7 @@ func TestRetireCycleStates_KeepsAStateSavedWhileItIsRetired(t *testing.T) {
 	require.NoError(t, err)
 
 	retired, errs := retireCycleStates(context.Background(), cycleRun{p: p, completed: true}, states, u, time.Now(),
-		resume.DeleteState)
+		func(id string) error { return resume.DeleteStateNoting(id, resume.NotesTo(io.Discard)) })
 	require.Empty(t, errs)
 	assert.Empty(t, retired, "the state saved since isn't retired")
 	assert.True(t, resume.StateExists(id), "it is kept under the resume")

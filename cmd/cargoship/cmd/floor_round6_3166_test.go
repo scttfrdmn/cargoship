@@ -65,7 +65,8 @@ func TestFloorRefusals_EachKindGivesItsOwnWayOnOnce(t *testing.T) {
 	t.Run("a parent snapshot, a resume's first write", func(t *testing.T) {
 		emptyHome(t)
 		id := cleanID()
-		state := &resume.UploadState{UploadID: id, StartTime: time.Now(), Bucket: "b", Prefix: "p"}
+		state := &resume.UploadState{UploadID: id, StartTime: time.Now(), Bucket: "b", Prefix: "p",
+			Settings: &resume.UploadSettings{}}
 		require.NoError(t, resume.SaveState(state))
 		path := savedSnapshot(t, id)
 		asV057File(t, path)
@@ -79,7 +80,7 @@ func TestFloorRefusals_EachKindGivesItsOwnWayOnOnce(t *testing.T) {
 		store, err := restore.NewDefaultStore()
 		require.NoError(t, err)
 		old, err := store.NewJob("s3://b/p/uploads/old", t.TempDir(), "us-east-1", "Standard", 7, "b", nil,
-			restore.SelectionCriteria{}, 0)
+			restore.SelectionCriteria{}, 0, func(j *restore.Job) { j.UploadID = "old" })
 		require.NoError(t, err)
 		asV057File(t, filepath.Join(os.Getenv("XDG_DATA_HOME"), "cargoship", "restore-jobs", old.ID+".json"))
 		cmd := newRestoreJobsListCmd()

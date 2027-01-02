@@ -35,7 +35,7 @@ func breakStateDir1848(t *testing.T) (restore func()) {
 	var mu sync.Mutex
 	broken, moved, restored := false, false, false
 	save := saveSnapshot
-	saveSnapshot = func(id string, snap *resume.ParentSnapshot) error {
+	saveSnapshot = func(id string, snap *resume.ParentSnapshot) (string, error) {
 		mu.Lock()
 		if !broken && !restored {
 			moved = os.Rename(dir, aside) == nil

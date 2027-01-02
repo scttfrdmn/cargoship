@@ -12,7 +12,7 @@ import (
 // one file, at path, records key.
 func cleanedEntry(prefix, path, key string) *Manifest {
 	return &Manifest{Version: "2.3", UploadID: "u", Prefix: prefix, Bucket: "b", SourcePath: "/src",
-		Files: []FileEntry{{Path: path, S3Key: key}}}
+		Files: []FileEntry{{Path: path, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 }
 
 // TestObjectKeys_ADirectFileStoredBeforeTheFix pins #2052's readers. Before
@@ -161,10 +161,10 @@ func TestObjectKeys_ADirectFileStoredBeforeTheFixReadElsewhere(t *testing.T) {
 // compaction refuses it (UnrecordableCleanedKeys).
 func TestMergeChain_ADirectFileAnOlderVersionStoredBeforeTheFix(t *testing.T) {
 	root := &Manifest{Version: "2.3", UploadID: "v1", DatasetID: "v1", VersionOrdinal: 1, Bucket: "b", Prefix: "x//y",
-		SourcePath: "/src", Files: []FileEntry{{Path: "/src/a.txt", S3Key: "x/y/uploads/v1/files/a.txt", Size: 1}}}
+		SourcePath: "/src", Files: []FileEntry{{Path: "/src/a.txt", S3Key: "x/y/uploads/v1/files/a.txt", Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	delta := &Manifest{Version: "2.3", UploadID: "v2", DatasetID: "v1", VersionOrdinal: 2, PreviousManifestID: "v1",
 		Bucket: "b", Prefix: "x//y", SourcePath: "/src",
-		Files: []FileEntry{{Path: "/src/b.txt", S3Key: "x/y/uploads/v2/files/b.txt", Size: 1}}}
+		Files: []FileEntry{{Path: "/src/b.txt", S3Key: "x/y/uploads/v2/files/b.txt", Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 
 	assert.Nil(t, UnrecordableCleanedKeys(root), "read back, the version reads its own keys")
 	merged := MergeChain([]*Manifest{delta, root})

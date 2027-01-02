@@ -32,7 +32,7 @@ func TestPrune_PreCompactBackupKeepsSSEKMS(t *testing.T) {
 		for i, id := range []string{v1, v2} {
 			m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, DatasetID: v1, VersionOrdinal: i + 1,
 				Bucket: e.bucket, Prefix: prefix, Encryption: enc, CreatedAt: time.Date(2026, 1, 1+i, 0, 0, 0, 0, time.UTC),
-				Files: []manifest.FileEntry{{Path: fmt.Sprintf("/src/f%d", i), Size: 1, S3Key: prefix + "/uploads/" + id + "/files/f"}}}
+				Files: []manifest.FileEntry{{Path: fmt.Sprintf("/src/f%d", i), Size: 1, S3Key: prefix + "/uploads/" + id + "/files/f", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 			if i == 1 {
 				m.PreviousManifestID = v1
 			}

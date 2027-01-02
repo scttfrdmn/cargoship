@@ -18,8 +18,8 @@ func twoFileManifest() *manifest.Manifest {
 		Shards: []manifest.ShardEntry{{ID: 0, FileCount: 2, UncompressedSize: 2 * size}, {ID: 1}, {ID: 2}, {ID: 3}},
 		Chunks: []manifest.ChunkEntry{{ID: 0, S3Key: key}},
 		Files: []manifest.FileEntry{
-			{Path: "a", Size: size, ShardID: 0, ChunkID: 0, S3Key: key},
-			{Path: "b", Size: size, ShardID: 0, ChunkID: 0, S3Key: key},
+			{Path: "a", Size: size, ShardID: 0, ChunkID: 0, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "b", Size: size, ShardID: 0, ChunkID: 0, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))},
 		},
 	}
 }

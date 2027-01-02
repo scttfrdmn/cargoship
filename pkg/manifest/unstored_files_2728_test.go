@@ -33,7 +33,7 @@ func TestFromJSON_ChecksTheUnstoredFiles(t *testing.T) {
 		{name: "a Windows path", f: FileEntry{Path: `C:\src\A.txt`}},
 		{name: "a UNC path", f: FileEntry{Path: `\\srv\share\A.txt`}},
 		{name: "a relative path", f: FileEntry{Path: "src/A.txt"}},
-		{name: "one that names a stored object", f: FileEntry{Path: "/src/A.txt", S3Key: "uploads/u0/files/A.txt"},
+		{name: "one that names a stored object", f: FileEntry{Path: "/src/A.txt", S3Key: "uploads/u0/files/A.txt", ObjectETag: "e", Mode: new(uint32(0o644))},
 			want: `manifest field unstored_files[1].s3_key: an entry kept with no stored copy names the object "uploads/u0/files/A.txt"`},
 		{name: "an empty path", f: FileEntry{}, want: "manifest field unstored_files[1].path: empty"},
 		{name: "a path with a NUL", f: FileEntry{Path: "/src/A\x00.txt"},

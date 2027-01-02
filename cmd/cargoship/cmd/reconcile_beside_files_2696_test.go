@@ -144,7 +144,7 @@ func TestListReconcileLocation_HoldsWhatIsBesideTheCleanedFiles(t *testing.T) {
 				// As a release from v0.31.0 to v0.43.x stored it, under the
 				// prefix as path.Join cleaned it, with no files/ directory.
 				key := "x/y/uploads/V/" + tc.recorded
-				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + tc.recorded, S3Key: key, Size: 5})
+				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + tc.recorded, S3Key: key, Size: 5, ObjectETag: "e", Mode: new(uint32(0o644))})
 				storeManifest2095(t, f, "x//y/uploads/V/manifest.json.gz", m)
 				f.put("b", key, 5, s3types.ObjectStorageClassStandard, cleanedAt)
 			}

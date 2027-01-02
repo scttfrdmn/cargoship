@@ -73,7 +73,7 @@ func TestViewState_ADuplicatesBindingIsHeldToWhatBindsIt(t *testing.T) {
 			view := func() *Manifest {
 				return &Manifest{Version: ManifestVersion, UploadID: "v2", DatasetID: "u", Prefix: "x//y", Bucket: "b",
 					SourcePath: "/src", ChecksumAlgorithm: ChecksumAlgorithmSHA256, Files: []FileEntry{
-						{Path: "/src/b.txt", S3Key: tc.key, Size: 4, IsDuplicate: true, Checksum: tc.sum, DuplicateOfHash: tc.sum}}}
+						{Path: "/src/b.txt", S3Key: tc.key, Size: 4, IsDuplicate: true, Checksum: tc.sum, DuplicateOfHash: tc.sum, Mode: new(uint32(0o644))}}}
 			}
 			saved := view()
 			saved.merged, saved.Files[0].dupKey = true, true                         // as a state saved with the mark on it

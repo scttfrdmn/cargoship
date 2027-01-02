@@ -115,7 +115,7 @@ func (e *uploadEmulator) stopCreate(t *testing.T, h *heldChunks, prefix string, 
 	s := stopped{id: h.id, first: h.first[h.id]}
 	h.mu.Unlock()
 	require.NotEmpty(t, s.id)
-	t.Cleanup(func() { _ = resume.DeleteState(s.id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(s.id, io.Discard) })
 	// The run saves its partial manifest once it has recorded a chunk (#1244).
 	e.waitStored(t, manifest.UploadKey(prefix, s.id, manifest.PartialManifestFileNameGZ))
 

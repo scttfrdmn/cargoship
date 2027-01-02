@@ -16,7 +16,8 @@ import (
 // reads: the resume state of an interrupted `upload --incremental` records
 // whether it was run with --allow-mixed-roots, so a resume builds on a chain
 // of two source roots only when the upload could. An upload that builds on no
-// version records nothing, as a state saved before v0.52.0 doesn't.
+// version records nothing. #3170: resume.LoadState requires it of every
+// state that builds on a version and isn't a cycle's.
 func TestUpload_StateRecordsAllowMixedRoots(t *testing.T) {
 	e := newUploadEmulator(t)
 	yes, no := true, false

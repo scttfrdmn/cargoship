@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -97,7 +98,7 @@ func (f *fakeHead) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...fu
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &s3.HeadObjectOutput{ContentLength: aws.Int64(f.size)}, nil
+	return &s3.HeadObjectOutput{ContentLength: aws.Int64(f.size), ETag: aws.String(`"e"`)}, nil // #3170: S3 gives one
 }
 
 func TestAlreadyStored(t *testing.T) {
@@ -193,8 +194,9 @@ func TestRefuseCompletedResume_MarksTheKeptState(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := "refuse-1756-" + strings.ReplaceAll(tc.name, " ", "-")
-			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: time.Now()}))
-			t.Cleanup(func() { _ = resume.DeleteState(id) })
+			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: time.Now(),
+				Settings: &resume.UploadSettings{}}))
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 
 			err := refuseCompletedResume(ctx, tc.head, "b", "p", id)
 			if tc.refused {

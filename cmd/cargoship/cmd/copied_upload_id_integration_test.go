@@ -187,7 +187,7 @@ func TestDeleteGuard_ExcludesTheRequestedUpload(t *testing.T) {
 	a := &manifest.Manifest{
 		Version: manifest.ManifestVersion, UploadID: idA, Bucket: e.bucket, Prefix: "p",
 		TotalFiles: 1, TotalBytes: 5,
-		Files: []manifest.FileEntry{{Path: "data.bin", Size: 5, S3Key: "p/data.bin"}},
+		Files: []manifest.FileEntry{{Path: "data.bin", Size: 5, S3Key: "p/data.bin", ObjectETag: "e", Mode: new(uint32(0o644))}},
 	}
 	require.NoError(t, a.UploadToS3(ctx, e.s3, true))
 	_, err := e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String("p/data.bin"), Body: strings.NewReader("hello")})

@@ -42,9 +42,9 @@ func TestSweepWith_KeepsAndReportsTheCopiesADirectRunBefore1020Left(t *testing.T
 	started := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 	before := started.Add(-time.Hour)
 	m := &manifest.Manifest{Files: []manifest.FileEntry{
-		{Path: "/src/a.txt", S3Key: "p/uploads/u/files/a.txt"},
-		{Path: "/src/docs/b.txt", S3Key: "p/uploads/u/files/docs/b.txt"},
-		{Path: "/src/files", S3Key: "p/uploads/u/files/files"},
+		{Path: "/src/a.txt", S3Key: "p/uploads/u/files/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))},
+		{Path: "/src/docs/b.txt", S3Key: "p/uploads/u/files/docs/b.txt", ObjectETag: "e", Mode: new(uint32(0o644))},
+		{Path: "/src/files", S3Key: "p/uploads/u/files/files", ObjectETag: "e", Mode: new(uint32(0o644))},
 	}}
 	objects := []types.Object{
 		object("p/uploads/u/files/a.txt", 1, before),                              // the manifest's
@@ -402,9 +402,9 @@ func TestSweepWith_KeepsACopyADirectRunBefore1020StoredUnderFilesOrShard(t *test
 	// shard-notes.txt, which the resume stored under files/.
 	t.Run("a copy under files/ or shard- is kept", func(t *testing.T) {
 		m := &manifest.Manifest{Files: []manifest.FileEntry{
-			{Path: "/src/a.txt", S3Key: "p/uploads/u/files/a.txt"},
-			{Path: "/src/files/x.txt", S3Key: "p/uploads/u/files/files/x.txt"},
-			{Path: "/src/shard-notes.txt", S3Key: "p/uploads/u/files/shard-notes.txt"},
+			{Path: "/src/a.txt", S3Key: "p/uploads/u/files/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "/src/files/x.txt", S3Key: "p/uploads/u/files/files/x.txt", ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "/src/shard-notes.txt", S3Key: "p/uploads/u/files/shard-notes.txt", ObjectETag: "e", Mode: new(uint32(0o644))},
 		}}
 		f := &legacySweep{prefixSweep: &prefixSweep{fakeSweep: &fakeSweep{objects: []types.Object{
 			object("p/uploads/u/files/a.txt", 1, before),                  // the manifest's
@@ -456,7 +456,7 @@ func TestSweepWith_KeepsACopyADirectRunBefore1020StoredUnderFilesOrShard(t *test
 	// x.txt, the key a run before #2052 gave x.txt, in the root cleanedLeft
 	// sweeps.
 	t.Run("a prefix path.Join changes", func(t *testing.T) {
-		m := &manifest.Manifest{Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: "x//y/uploads/u/files/a.txt"}}}
+		m := &manifest.Manifest{Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: "x//y/uploads/u/files/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 		f := &legacySweep{prefixSweep: &prefixSweep{fakeSweep: &fakeSweep{objects: []types.Object{
 			object("x//y/uploads/u/files/a.txt", 1, before),             // the manifest's
 			object("x/y/uploads/u/files/x.txt", 20, before),             // the stopped run's copy of files/x.txt
@@ -572,9 +572,9 @@ func TestSweepWith_KeepsACopyItKeepsForAnotherReasonAsOne(t *testing.T) {
 			// holds as this upload's a.txt.
 			name: "a second copy under the prefix cleaned", prefix: "x//y",
 			m: &manifest.Manifest{Files: []manifest.FileEntry{
-				{Path: "/src/a.txt", S3Key: "x//y/uploads/u/files/a.txt"},
-				{Path: "/src/files/a.txt", S3Key: "x//y/uploads/u/files/files/a.txt"},
-				{Path: "/src/b.txt", S3Key: "x//y/uploads/u/files/b.txt"},
+				{Path: "/src/a.txt", S3Key: "x//y/uploads/u/files/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))},
+				{Path: "/src/files/a.txt", S3Key: "x//y/uploads/u/files/files/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))},
+				{Path: "/src/b.txt", S3Key: "x//y/uploads/u/files/b.txt", ObjectETag: "e", Mode: new(uint32(0o644))},
 			}},
 			copyKey: "x/y/uploads/u/files/a.txt", plain: "x/y/uploads/u/files/b.txt",
 			file:  "x/y/uploads/u/files/a.txt\n",
@@ -806,8 +806,8 @@ func TestRefuseOverLegacy(t *testing.T) {
 		f := newFake()
 		p := sweepPipeline(time.Time{})
 		p.resumeIdx = newResumeIndex(&manifest.Manifest{Prefix: "p", Files: []manifest.FileEntry{
-			{Path: filepath.Join(src, "a.txt"), S3Key: "p/uploads/u/files/a.txt"},
-			{Path: filepath.Join(src, "d/e.txt"), S3Key: "p/uploads/u/files/d/e.txt"},
+			{Path: filepath.Join(src, "a.txt"), S3Key: "p/uploads/u/files/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: filepath.Join(src, "d/e.txt"), S3Key: "p/uploads/u/files/d/e.txt", ObjectETag: "e", Mode: new(uint32(0o644))},
 		}})
 		require.NoError(t, p.refuseOverLegacyWith(context.Background(), f, src, true))
 		assert.Empty(t, f.asked())

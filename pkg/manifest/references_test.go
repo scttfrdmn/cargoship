@@ -37,12 +37,12 @@ func TestOwnObjectKeys(t *testing.T) {
 // TestReferencingUploads pins #1022: a compacted version has no parent, so the
 // chain guard can't see that it reads its former ancestor's objects; this does.
 func TestReferencingUploads(t *testing.T) {
-	v1 := &Manifest{UploadID: "u1", Prefix: "ds", Files: []FileEntry{{Path: "base", S3Key: "ds/uploads/u1/files/base"}}}
+	v1 := &Manifest{UploadID: "u1", Prefix: "ds", Files: []FileEntry{{Path: "base", S3Key: "ds/uploads/u1/files/base", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	v2 := &Manifest{UploadID: "u2", Prefix: "ds", Files: []FileEntry{ // compacted: no parent
-		{Path: "base", S3Key: "ds/uploads/u1/files/base"},
-		{Path: "a", S3Key: "ds/uploads/u2/files/a"},
+		{Path: "base", S3Key: "ds/uploads/u1/files/base", ObjectETag: "e", Mode: new(uint32(0o644))},
+		{Path: "a", S3Key: "ds/uploads/u2/files/a", ObjectETag: "e", Mode: new(uint32(0o644))},
 	}}
-	v3 := &Manifest{UploadID: "u3", Prefix: "ds", PreviousManifestID: "u2", Files: []FileEntry{{Path: "c", S3Key: "ds/uploads/u3/files/c"}}}
+	v3 := &Manifest{UploadID: "u3", Prefix: "ds", PreviousManifestID: "u2", Files: []FileEntry{{Path: "c", S3Key: "ds/uploads/u3/files/c", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	all := []*Manifest{v1, v2, nil, v3}
 
 	if deps := DependentUploads("u1", all); len(deps) != 0 {

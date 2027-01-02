@@ -41,7 +41,8 @@ func TestListStates_ReturnsTheStatesItSkipsAndPrintsNothing(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	const good, bad = "skipped-1906-good", "skipped-1906-bad"
-	require.NoError(t, SaveState(&UploadState{UploadID: good, SourceDir: "/src", Bucket: "b", StartTime: time.Now()}))
+	require.NoError(t, SaveState(&UploadState{UploadID: good, SourceDir: "/src", Bucket: "b", StartTime: time.Now(),
+		Settings: &UploadSettings{}}))
 	dir, err := GetStateDir()
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, bad+StateFileExtension), []byte("{not json"), 0o600))

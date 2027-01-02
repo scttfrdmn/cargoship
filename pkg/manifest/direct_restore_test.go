@@ -46,7 +46,7 @@ func buildDirectUploadManifest(paths map[string]string) (*Manifest, *mockS3Clien
 			ModTime: time.Now(),
 			ChunkID: 0, // no chunks exist; this is the direct-upload sentinel
 			ShardID: 0,
-			S3Key:   s3Key,
+			S3Key:   s3Key, ObjectETag: "e", Mode: new(uint32(0o644)),
 		})
 		client.chunks[s3Key] = []byte(content)
 	}

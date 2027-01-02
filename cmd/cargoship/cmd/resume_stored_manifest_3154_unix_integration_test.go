@@ -378,10 +378,10 @@ func TestCreateUploadResume_AFinalManifestStoredWhileItRanWithNoLocalState(t *te
 			}
 		}, true},
 		{"its savers lost to the final write", func(t *testing.T, id string, _ func()) {
-			assert.NoError(t, resume.DeleteState(id))
+			assert.NoError(t, resume.DeleteStateNoting(id, resume.NotesTo(io.Discard)))
 		}, false},
 		{"the state directory can't be read", func(t *testing.T, id string, _ func()) {
-			assert.NoError(t, resume.DeleteState(id))
+			assert.NoError(t, resume.DeleteStateNoting(id, resume.NotesTo(io.Discard)))
 			dir, err := resume.GetStateDir()
 			require.NoError(t, err)
 			require.NoError(t, os.Chmod(dir, 0))
@@ -420,11 +420,11 @@ func TestCreateUploadResume_AFinalManifestStoredWhileItRanWithNoLocalState(t *te
 
 			// Another host, with no local state. The earlier write lands
 			// just before this run's.
-			require.NoError(t, resume.DeleteState(id))
+			require.NoError(t, resume.DeleteStateNoting(id, resume.NotesTo(io.Discard)))
 			planted := plantAtKey3154(t, e, key, func() {
 				tc.before(t, id, func() {
 					assert.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Bucket: e.bucket, Prefix: prefix,
-						SourceDir: src}))
+						SourceDir: src, Settings: &resume.UploadSettings{}}))
 				})
 			}, func([]byte) []byte { return earlier })
 			all, err := allOutput3154(t, func() (string, error) {

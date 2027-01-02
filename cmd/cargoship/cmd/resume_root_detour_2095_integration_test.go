@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -32,8 +33,8 @@ func TestDelete_ADirectUploadAtARootDetourStoredBeforeTheFix(t *testing.T) {
 	const prefix = "x/.."
 	src := writeSourceTree(t, files2052)
 	id, stored := e.interruptedAtARootDetour(t, src, prefix)
-	require.NoError(t, resume.DeleteState(id)) // another host's
-	staleListing(t, nil)                       // a partial manifest saved long ago
+	require.NoError(t, resume.DeleteStateNoting(id, resume.NotesTo(io.Discard))) // another host's
+	staleListing(t, nil)                                                         // a partial manifest saved long ago
 
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
 	out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
@@ -73,7 +74,7 @@ func (e *uploadEmulator) interruptedAtARootDetourWith(t *testing.T, src, prefix 
 			Key: aws.String(key), Body: bytes.NewReader([]byte(files2052[name]))})
 		require.NoError(t, err)
 		b.AddFile(manifest.FileEntry{Path: p, Size: info.Size(), ModTime: info.ModTime()})
-		b.RecordDirect(p, manifest.DirectFileRecord{S3Key: key, Size: info.Size(), ModTime: info.ModTime(), Mode: 0o600})
+		b.RecordDirect(p, manifest.DirectFileRecord{S3Key: key, Size: info.Size(), ModTime: info.ModTime(), Mode: 0o600, ETag: "e"})
 		stored = append(stored, key)
 	}
 	data, err := b.Build().ToJSONCompressed()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"runtime"
@@ -86,8 +87,9 @@ func TestManifestWriteFailed_TakenInAResume(t *testing.T) {
 // ends.
 func saveState3154(t *testing.T, id string) {
 	t.Helper()
-	require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Bucket: "b", SourceDir: "/src"}))
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Bucket: "b", SourceDir: "/src",
+		Settings: &resume.UploadSettings{}}))
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 }
 
 // assertAdvice3154 asserts the #3154 review, round 6, rules of the advice
@@ -171,7 +173,7 @@ func TestStoredWhileResuming(t *testing.T) {
 				finalManifest: &manifest.Manifest{Prefix: "p", Chunks: []manifest.ChunkEntry{
 					{ID: 0, S3Key: "uploads/u/shard-0/chunk-0.tar.zst", CompressedSize: 10},
 					{ID: 1, S3Key: "uploads/u/shard-1/chunk-1.tar.zst", CompressedSize: 11}},
-					Files: []manifest.FileEntry{{Path: "x", S3Key: "p/uploads/u/files/x", Size: 5}}}}
+					Files: []manifest.FileEntry{{Path: "x", S3Key: "p/uploads/u/files/x", Size: 5, ObjectETag: "e", Mode: new(uint32(0o644))}}}}
 			p.uploadedKeys = tc.uploaded
 			err := p.storedWhileResuming("final manifest", manifest.ErrManifestExists)
 			var e *ManifestStoredWhileResumingError
@@ -320,30 +322,30 @@ func TestStoredWhileResuming_TheCycleIsTheOneTheRunStartedWith(t *testing.T) {
 		wantHere bool // a state is there as the error is built
 	}{
 		{name: "a ghostship cycle's state, which the run's start-over saves over",
-			state: &resume.UploadSettings{Cycle: resume.CycleGhostship}, over: true, want: resume.CycleGhostship,
+			state: &resume.UploadSettings{Cycle: resume.CycleGhostship, TrackDeletes: true}, over: true, want: resume.CycleGhostship,
 			wantHere: true},
 		{name: "a ghostship cycle's state, resumed by a run with no cycle",
-			state: &resume.UploadSettings{Cycle: resume.CycleGhostship}, want: resume.CycleGhostship, wantHere: true},
+			state: &resume.UploadSettings{Cycle: resume.CycleGhostship, TrackDeletes: true}, want: resume.CycleGhostship, wantHere: true},
 		{name: "a ghostship cycle's state, gone as the error is built",
-			state: &resume.UploadSettings{Cycle: resume.CycleGhostship}, gone: true, want: resume.CycleGhostship},
+			state: &resume.UploadSettings{Cycle: resume.CycleGhostship, TrackDeletes: true}, gone: true, want: resume.CycleGhostship},
 		{name: "a sync run, resuming a state that records no cycle", state: &resume.UploadSettings{},
 			run: resume.CycleSync, want: resume.CycleSync, wantHere: true},
-		{name: "a sync's state, resumed by upload --resume", state: &resume.UploadSettings{Cycle: resume.CycleSync},
+		{name: "a sync's state, resumed by upload --resume", state: &resume.UploadSettings{Cycle: resume.CycleSync, TrackDeletes: true},
 			want: resume.CycleSync, wantHere: true},
 		{name: "a state that records no settings", run: resume.CycleGhostship, want: resume.CycleGhostship,
 			wantHere: true},
 		{name: "no state", absent: true, run: resume.CycleSync, want: resume.CycleSync},
 		{name: "an upload's state", state: &resume.UploadSettings{}, wantHere: true},
 		{name: "a ghostship cycle's state, resumed by a sync run",
-			state: &resume.UploadSettings{Cycle: resume.CycleGhostship}, run: resume.CycleSync, want: resume.CycleSync,
+			state: &resume.UploadSettings{Cycle: resume.CycleGhostship, TrackDeletes: true}, run: resume.CycleSync, want: resume.CycleSync,
 			wantHere: true},
 		{name: "a ghostship cycle's state of another source and destination, resumed by a run with no cycle",
-			state: &resume.UploadSettings{Cycle: resume.CycleGhostship}, other: true, wantHere: true},
+			state: &resume.UploadSettings{Cycle: resume.CycleGhostship, TrackDeletes: true}, other: true, wantHere: true},
 		{name: "a ghostship cycle's state of another source and destination, resumed by a sync run",
-			state: &resume.UploadSettings{Cycle: resume.CycleGhostship}, other: true, run: resume.CycleSync,
+			state: &resume.UploadSettings{Cycle: resume.CycleGhostship, TrackDeletes: true}, other: true, run: resume.CycleSync,
 			want: resume.CycleSync, wantHere: true},
 		{name: "a ghostship cycle's state of another source and destination, which the run's start-over saves over",
-			state: &resume.UploadSettings{Cycle: resume.CycleGhostship}, other: true, over: true, wantHere: true},
+			state: &resume.UploadSettings{Cycle: resume.CycleGhostship, TrackDeletes: true}, other: true, over: true, wantHere: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !tc.absent {
@@ -353,7 +355,9 @@ func TestStoredWhileResuming_TheCycleIsTheOneTheRunStartedWith(t *testing.T) {
 				}
 				require.NoError(t, resume.SaveState(saved))
 			}
-			t.Cleanup(func() { _ = resume.DeleteState("u") })
+			// #3170 review, round 3: as asked, as one that records no
+			// settings is kept by a removal of it.
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked("u", io.Discard) })
 			cfg := &PipelineConfig{S3Bucket: "b", S3Prefix: "p", UploadID: "u", ResumeUploadID: "u",
 				ResumeMode: !tc.over, SourcePath: "/src", SyncCycle: tc.run}
 			p := &Pipeline{config: cfg}
@@ -364,7 +368,7 @@ func TestStoredWhileResuming_TheCycleIsTheOneTheRunStartedWith(t *testing.T) {
 				require.NoError(t, resume.SaveState(st), "as the run's savers save it")
 			}
 			if tc.gone {
-				require.NoError(t, resume.DeleteState("u"))
+				require.NoError(t, resume.DeleteStateNoting("u", resume.NotesTo(io.Discard)))
 			}
 			var e *ManifestStoredWhileResumingError
 			require.ErrorAs(t, p.storedWhileResuming("final manifest", manifest.ErrManifestExists), &e)

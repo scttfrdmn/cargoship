@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -58,7 +57,7 @@ func completedOnAnotherHost(t *testing.T, e *uploadEmulator, src, prefix, id str
 		pipeline.RequireChunkedUpload(cfg)
 		set(cfg)
 		cfg.ResumeMode, cfg.ResumeUploadID = true, id
-		pipeline.ApplyUploadSettings(cfg, st.Settings, io.Discard)
+		pipeline.ApplyUploadSettings(cfg, st.Settings)
 		p, err := pipeline.NewPipeline(cfg)
 		if err != nil {
 			return fmt.Errorf("the other host's resume: %w", err)

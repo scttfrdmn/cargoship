@@ -20,7 +20,7 @@ import (
 func tornJob3006(t *testing.T, s *Store, s3URL string, n int64) *Job {
 	t.Helper()
 	job, err := s.NewJob(s3URL, "/out", "us-east-1", "Standard", 7, "b",
-		[]string{"p/uploads/u/shard-0/chunk-0.tar.zst"}, SelectionCriteria{}, 0.5)
+		[]string{"p/uploads/u/shard-0/chunk-0.tar.zst"}, SelectionCriteria{}, 0.5, func(j *Job) { j.UploadID = "u" })
 	require.NoError(t, err)
 	require.NoError(t, os.Truncate(s.jobPath(job.ID), n))
 	return job
@@ -33,7 +33,8 @@ func tornJob3006(t *testing.T, s *Store, s3URL string, n int64) *Job {
 // reads, with an error naming each file it can't.
 func TestList_NamesAJobItCantRead(t *testing.T) {
 	s := newTestStore(t)
-	kept, err := s.NewJob("s3://b/p/uploads/kept", "/out", "us-east-1", "Standard", 7, "b", nil, SelectionCriteria{}, 0)
+	kept, err := s.NewJob("s3://b/p/uploads/kept", "/out", "us-east-1", "Standard", 7, "b", nil, SelectionCriteria{},
+		0, func(j *Job) { j.UploadID = "kept" })
 	require.NoError(t, err)
 	half := tornJob3006(t, s, "s3://b/p/uploads/half", 40)
 	empty := tornJob3006(t, s, "s3://b/p/uploads/empty", 0)
@@ -61,7 +62,8 @@ func TestList_NamesAJobItCantRead(t *testing.T) {
 // may be a pending one.
 func TestCleanCompleted_LeavesAJobItCantRead(t *testing.T) {
 	s := newTestStore(t)
-	old, err := s.NewJob("s3://b/p/uploads/old", "/out", "us-east-1", "Standard", 7, "b", nil, SelectionCriteria{}, 0)
+	old, err := s.NewJob("s3://b/p/uploads/old", "/out", "us-east-1", "Standard", 7, "b", nil, SelectionCriteria{}, 0,
+		func(j *Job) { j.UploadID = "old" })
 	require.NoError(t, err)
 	old.Status, old.CreatedAt = JobStatusComplete, time.Now().Add(-48*time.Hour)
 	require.NoError(t, s.Save(old))
@@ -82,7 +84,8 @@ func TestCleanCompleted_LeavesAJobItCantRead(t *testing.T) {
 // file, and syncs the directory, each time it saves.
 func TestSave_SyncsBeforeTheRename(t *testing.T) {
 	s := newTestStore(t)
-	job := &Job{ID: "0123456789abcdef", Status: JobStatusPendingGlacier, S3URL: "s3://b/p/uploads/u", CreatedAt: time.Now()}
+	job := &Job{ID: "0123456789abcdef", Status: JobStatusPendingGlacier, S3URL: "s3://b/p/uploads/u", UploadID: "u",
+		OutputDir: t.TempDir(), CreatedAt: time.Now()}
 	for _, status := range []JobStatus{JobStatusPendingGlacier, JobStatusReady} {
 		rec, ops := fsynctest.Watch(t, s.jobPath(job.ID))
 		s.fsync = ops
@@ -100,7 +103,8 @@ func TestSave_SyncsBeforeTheRename(t *testing.T) {
 // the job file as the last save wrote it, and no temp file (#3006).
 func TestSave_AFailedSaveLeavesTheJobAsItWas(t *testing.T) {
 	s := newTestStore(t)
-	job := &Job{ID: "0123456789abcdef", Status: JobStatusPendingGlacier, S3URL: "s3://b/p/uploads/u", CreatedAt: time.Now()}
+	job := &Job{ID: "0123456789abcdef", Status: JobStatusPendingGlacier, S3URL: "s3://b/p/uploads/u", UploadID: "u",
+		OutputDir: t.TempDir(), CreatedAt: time.Now()}
 	require.NoError(t, s.Save(job))
 
 	full := errors.New("no space left on device")

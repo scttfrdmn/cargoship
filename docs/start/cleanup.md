@@ -119,7 +119,8 @@ dataset to hold some files, as when a later `sync --force` left out the files
 deleted locally: the delete takes them out of the backup. It names them, in a
 `--dry-run` too. A version that chains through the upload, which
 `--allow-dependents` leaves unrestorable, holds none of them. When every other
-version records that its sync doesn't track deletes, which promises that a file
+version records that its writer doesn't track deletes (an upload, or a sync
+without `--track-deletes`), which promises that a file
 deleted from the source stays in the backup, `delete` refuses, before and again
 after the prompt, and exits `1`. Restore the files from the upload first if they
 matter; `--allow-dropping-files` deletes it anyway. `--allow-dependents` doesn't
