@@ -113,7 +113,7 @@ func TestMergeChain_ARenameOnlyInCaseMergesAlikeOverAView(t *testing.T) {
 		b, err := json.Marshal(m) // as manifestcache.Save stores it
 		require.NoError(t, err)
 		var out Manifest
-		require.NoError(t, json.Unmarshal(b, &out))
+		require.NoError(t, json.Unmarshal(b, (*rawManifest)(&out))) // its fields: json.Marshal records no floor
 		return &out
 	}
 	layouts := []struct {

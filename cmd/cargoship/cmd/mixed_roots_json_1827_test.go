@@ -40,7 +40,11 @@ func TestWithJSONField(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, bytes.HasPrefix(got, bytes.TrimSuffix(doc, []byte("\n}"))),
 		"the manifest's members come first, as ToJSON wrote them:\n%s", got)
-	var m manifest.Manifest
+	// Its members, not a manifest a reader reads: the fixture's keys aren't
+	// this release's forms (manifest.FromJSON refuses them).
+	var m struct {
+		UploadID string `json:"upload_id"`
+	}
 	require.NoError(t, json.Unmarshal(got, &m), "still the manifest")
 	assert.Equal(t, v2.UploadID, m.UploadID)
 	var field struct {

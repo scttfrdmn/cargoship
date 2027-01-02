@@ -350,7 +350,8 @@ func parseListedJSON(data []byte) (*Manifest, error) {
 	}
 	var whole Manifest
 	why := ""
-	switch derr := json.Unmarshal(data, &whole); {
+	switch derr := json.Unmarshal(data, (*rawManifest)(&whole)); { // its fields alone: FromJSON refused it
+
 	case derr != nil:
 		why = "doesn't decode as a manifest whole: " + derr.Error()
 	case whole.Version == "" || whole.UploadID == "":

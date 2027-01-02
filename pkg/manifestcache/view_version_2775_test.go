@@ -30,6 +30,17 @@ func chain2775() []*manifest.Manifest {
 	}
 }
 
+// relocatedDataset3168 is copiedChain2704 as the dataset it is, v1 its
+// first version: v2's entry is under y, and v1's under x, the prefix v1 was
+// written under before it was copied to y (#2151).
+func relocatedDataset3168() []*manifest.Manifest {
+	chain := copiedChain2704()
+	for i, m := range chain {
+		m.DatasetID, m.VersionOrdinal = chain[len(chain)-1].UploadID, len(chain)-i
+	}
+	return chain
+}
+
 // TestStore_AViewStateOfAnotherBuildIsntTrusted pins the #2775 review,
 // round 4, 2. An entry whose view state an earlier build saved, of another
 // version than this build's, isn't trusted: Load refuses it, and
@@ -42,23 +53,28 @@ func chain2775() []*manifest.Manifest {
 // again from S3, and no format of the manifest's.
 //
 // #3168: LoadIdentity reads the manifest without its state, which records
-// the prefix each entry's key is of. Of a view whose older version records
-// another (#2151), that is a key this read can't judge: it names no dataset,
-// and the refusal is the state's, no format floor's, so the writer uploads
-// a full version as a new dataset, and no cycle is refused.
+// the prefix each entry's key is of. #3251 review, finding 2: and so without
+// the check of its keys, which only the state lets be made. The view of a
+// dataset whose older version records another prefix (#2151) holds a key
+// under it, and with the keys judged under the view's prefix its identity
+// was refused. #3168 raised the state's version to 3, so every view an
+// earlier build saved was read so, and a write-only writer of such a
+// dataset started a new one beside it, as before #2848.
 func TestStore_AViewStateOfAnotherBuildIsntTrusted(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		chain     func() []*manifest.Manifest
 		read, key string
 		version   json.RawMessage
-		identity  string // the dataset LoadIdentity names, "" for none
+		identity  string // the dataset LoadIdentity names
 	}{
 		{name: "an earlier build's", chain: chain2775, read: "p", key: "p/uploads/u/files/b.txt", identity: "u"},
 		{name: "a later build's", chain: chain2775, read: "p", key: "p/uploads/u/files/b.txt",
 			version: json.RawMessage(`99`), identity: "u"},
-		{name: "a later build's, of a view a relocated version is in", chain: copiedChain2704, read: "y",
-			key: manifest.UploadKey("x", "20261209-0000000000000001", "files/old.txt"), version: json.RawMessage(`99`)},
+		{name: "a later build's, of a view a relocated version is in", chain: relocatedDataset3168, read: "y",
+			key: copiedKey2704, version: json.RawMessage(`99`), identity: "20261209-0000000000000001"},
+		{name: "an earlier build's, version 2, of a view a relocated version is in", chain: relocatedDataset3168,
+			read: "y", key: copiedKey2704, version: json.RawMessage(`2`), identity: "20261209-0000000000000001"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newTestStore(t)
@@ -96,14 +112,9 @@ func TestStore_AViewStateOfAnotherBuildIsntTrusted(t *testing.T) {
 			require.Error(t, err, "%s view state was trusted", tc.name)
 			assert.False(t, errors.Is(err, ErrWrittenByNewerCargoship), "LoadExpired: %v", err)
 			id, err := s.LoadIdentity(k)
-			if tc.identity == "" {
-				require.Error(t, err, "the identity of a view its keys can't be judged in was read")
-				assert.False(t, floor.Refused(err), "refused as below the format floor: %v", err)
-				assert.ErrorContains(t, err, "view can't be read")
-			} else {
-				require.NoError(t, err)
-				assert.Equal(t, tc.identity, id.DatasetID, "the entry still names its dataset")
-			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.identity, id.DatasetID, "the entry still names its dataset")
+			assert.Equal(t, view.VersionOrdinal, id.VersionOrdinal, "and its version")
 
 			require.NoError(t, s.Save(k, manifest.MergeView(tc.chain()), "test"))
 			got, err := s.Load(k, 0)

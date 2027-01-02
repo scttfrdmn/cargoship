@@ -954,10 +954,12 @@ func (s *Store) load(k Key, maxAge time.Duration, mode loadMode) (*manifest.Mani
 	}
 	if view != nil {
 		// Without its View, the manifest is read for its format, and for its
-		// identity alone. Its keys aren't judged: those of a view whose
-		// versions record other prefixes (#2151) are checked under them, which
-		// only the View records, so their refusal here would be this read's.
-		m, err = manifest.FromJSON(e.Manifest)
+		// identity alone (manifest.FromIdentityJSON). Its keys aren't judged:
+		// those of a view whose versions record other prefixes (#2151) are
+		// checked under them, which only the View records, so their refusal
+		// here would be this read's. #3251 review, finding 2: it was read
+		// through FromJSON, which judges them under the view's prefix.
+		m, err = manifest.FromIdentityJSON(e.Manifest)
 		switch {
 		case errors.Is(err, manifest.ErrNeedsNewerCargoship):
 		case mode == loadIdentity && err == nil:

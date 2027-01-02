@@ -41,7 +41,7 @@ func TestManifestV2Fields(t *testing.T) {
 	require.NoError(t, err)
 
 	var decoded Manifest
-	require.NoError(t, json.Unmarshal(data, &decoded))
+	require.NoError(t, json.Unmarshal(data, (*rawManifest)(&decoded))) // its fields: json.Marshal records no floor
 
 	require.NotNil(t, decoded.VersionInfo)
 	assert.Equal(t, "v1.0.0", decoded.VersionInfo.DataVersion)

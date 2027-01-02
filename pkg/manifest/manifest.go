@@ -1369,6 +1369,20 @@ func FromViewJSON(data []byte, state json.RawMessage) (*Manifest, error) {
 	return m, nil
 }
 
+// FromIdentityJSON is FromJSON of data, the JSON of a merged view of a
+// chain (MergeView), without its view state, and so without the check of
+// the keys its entries record (checkRecordedKeys), which only the state
+// lets be made: an entry of a version copied from another prefix (#2151) is
+// at a key under that prefix, which the view's JSON doesn't keep. Every
+// other check FromJSON makes, of its format, its counts and the prefix and
+// IDs it records, is made. It is the manifest cache's read of a view whose
+// state it doesn't trust, for the dataset identity it names alone
+// (manifestcache's LoadIdentity, #3251 review, finding 2): nothing else of
+// what it returns may be read, and a guard keeps it to manifestcache.
+func FromIdentityJSON(data []byte) (*Manifest, error) {
+	return decodeManifest(data)
+}
+
 // ViewStateError is FromViewJSON's error when the view state can't be set
 // on the view it decoded: it doesn't describe it, or is of another build's
 // version (unmarshalViewState). The view is read from its versions again.
@@ -1379,12 +1393,37 @@ func (e *ViewStateError) Error() string { return e.Err.Error() }
 // Unwrap returns the state's error.
 func (e *ViewStateError) Unwrap() error { return e.Err }
 
+// rawManifest is Manifest without its methods, UnmarshalJSON among them:
+// what decodeManifest decodes a manifest's JSON into, and parseListedJSON
+// the JSON FromJSON refused. A guard keeps it to those two
+// (TestManifestsAreDecodedOnlyThroughTheEntryPoints).
+type rawManifest Manifest
+
+// UnmarshalJSON decodes data, a manifest's JSON, as FromJSON reads it, with
+// every check it makes of what the manifest records (#3251 review, findings
+// 3 and 4): a JSON decode of any value that holds a Manifest, as a field, an
+// element or through a pointer, reads it through FromJSON, whatever names
+// it. JSON's null leaves m as it is, as encoding/json leaves a value it
+// decodes null into.
+func (m *Manifest) UnmarshalJSON(data []byte) error {
+	if string(bytes.TrimSpace(data)) == "null" {
+		return nil
+	}
+	d, err := FromJSON(data)
+	if err != nil {
+		return err
+	}
+	*m = *d
+	return nil
+}
+
 // decodeManifest is FromJSON but for the check of the keys its entries
 // record (checkRecordedKeys), which FromViewJSON makes once it has set the
-// view's state.
+// view's state. It decodes into rawManifest, whose decode is the one
+// encoding/json makes of the fields: Manifest's UnmarshalJSON is FromJSON.
 func decodeManifest(data []byte) (*Manifest, error) {
 	var m Manifest
-	if err := json.Unmarshal(data, &m); err != nil {
+	if err := json.Unmarshal(data, (*rawManifest)(&m)); err != nil {
 		if herr := checkFormatHeader(data); herr != nil {
 			return nil, herr
 		}

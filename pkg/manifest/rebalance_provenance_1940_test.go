@@ -122,7 +122,7 @@ func TestRebalanceProvenance_IsAdditive(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, problems)
 	var back Manifest
-	require.NoError(t, json.Unmarshal(data, &back))
+	require.NoError(t, json.Unmarshal(data, (*rawManifest)(&back))) // its fields: json.Marshal records no floor
 	assert.Equal(t, m.Files[0].RebalancedFrom, back.Files[0].RebalancedFrom)
 
 	// A release that doesn't know the field (here, a decode into a struct

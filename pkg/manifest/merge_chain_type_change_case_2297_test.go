@@ -25,7 +25,7 @@ func foldingVersion(t *testing.T, folds string, id string, files ...string) *Man
 	b, err = json.Marshal(raw)
 	require.NoError(t, err)
 	var out Manifest
-	require.NoError(t, json.Unmarshal(b, &out))
+	require.NoError(t, json.Unmarshal(b, (*rawManifest)(&out))) // its fields: json.Marshal records no floor
 	return &out
 }
 
