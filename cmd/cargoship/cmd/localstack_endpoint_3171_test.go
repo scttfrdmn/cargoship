@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/internal/testenv"
 )
 
 // TestLocalstackEndpoint_Refused_3171 pins #3171: LOCALSTACK_ENDPOINT, which
@@ -53,9 +55,13 @@ func TestLocalstackEndpoint_Refused_3171(t *testing.T) {
 // LOCALSTACK_ENDPOINT set alone too, exit 2; --validate-detailed refuses it
 // before its credentials check's request, which would go to AWS. STS's own
 // endpoint variable points that request at a server of the test's, and
-// every other host at a proxy that refuses it, so a run the refusal misses
-// reaches no AWS endpoint.
+// every other host meets the network block's dead proxy (#3235), so a run
+// the refusal misses reaches no AWS endpoint. Under a real-AWS opt-in the
+// block is off, so the test doesn't run.
 func TestConfigValidate_RefusesLocalstackEndpoint_3171(t *testing.T) {
+	if testenv.RealAWS() {
+		t.Skip("real-AWS opt-in set: the network block is off, and a missed refusal would reach AWS")
+	}
 	configHome(t, "aws:\n  region: us-east-1\n")
 	var calls atomic.Int32
 	sts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -66,9 +72,6 @@ func TestConfigValidate_RefusesLocalstackEndpoint_3171(t *testing.T) {
 	t.Setenv("AWS_ENDPOINT_URL", "")
 	t.Setenv("AWS_ENDPOINT_URL_STS", sts.URL)
 	t.Setenv("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "")
-	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
-	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
-	t.Setenv("NO_PROXY", "127.0.0.1,localhost")
 
 	// Without LOCALSTACK_ENDPOINT, the credentials check is made, to the server.
 	t.Setenv("LOCALSTACK_ENDPOINT", "")
