@@ -210,7 +210,15 @@ run_tests() {
             sandbox=()
             ;;
     esac
-    # The package list is made outside the sandbox, which has no network.
+    # The sandbox has no network, so the script prepares, outside it, the
+    # toolchain go.mod asks for and every module the tests need (#3249);
+    # before the timed run, so a cold cache's downloads don't count against
+    # the tests' budget. The run prepares again, which costs a second once
+    # warm. The package list is made outside too.
+    if [ ${#sandbox[@]} -gt 0 ] && ! "${sandbox[@]}" --prepare; then
+        log_error "Couldn't prepare the toolchain and the modules for the run without network (scripts/ci/without-network.sh --prepare)."
+        exit 1
+    fi
     local pkgs
     pkgs=$(go list ./... | grep -v '/examples/')
     # shellcheck disable=SC2086 # the package list is one word per package

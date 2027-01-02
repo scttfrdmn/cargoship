@@ -36,7 +36,8 @@
 # environment arguments of the process starters. It doesn't follow a
 # helper's parameters (scrub(cmd.Env)), nested selectors, index expressions
 # or pointers (x.cmd.Env, cmds[i].Env, (*p)[0] = …), or writes through a
-# shared backing array (append(env[:0], …), sort.Sort(sort.StringSlice(env))).
+# shared backing array (append(env[:0], …), sort.Sort(sort.StringSlice(env))),
+# or go or gh named by a constant from another file (const goBin = "go").
 # scripts/ci/without-network.sh runs a command where no packet leaves the
 # machine but to loopback, and first proves it with TestNoNetworkButLoopback:
 # a network namespace on Linux, sandbox-exec on macOS. CI's Linux unit and

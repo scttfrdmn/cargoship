@@ -93,9 +93,14 @@ const testenvPath = "github.com/scttfrdmn/cargoship/internal/testenv"
 //     cmds[i].Env, (*p)[0] = …;
 //   - writes through a backing array that another slice shares, other than
 //     by the in-place forms above: append(env[:0], …), and sort.Sort or
-//     sort.Stable over sort.StringSlice(env).
+//     sort.Stable over sort.StringSlice(env);
+//   - go or gh named by a constant declared in another file or package
+//     (const goBin = "go", then exec.Command(goBin, …) elsewhere): a file
+//     is type-checked only if it spells a trigger name, a proxy variable's
+//     name or the string "go" or "gh" itself (needsTypes).
 //
-// Those were found in review (#3249 round 3) and are left to the OS.
+// The first three were found in review (#3249 round 3), the last in round
+// 4; all are left to the OS.
 func TestChildEnvsComeFromTheEnvironment(t *testing.T) {
 	skipTypedGuardOnWindows(t)
 	if testing.Short() {
