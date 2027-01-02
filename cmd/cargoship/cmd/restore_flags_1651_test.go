@@ -62,12 +62,9 @@ func TestRestoreFlags_BadValuesAreUsageErrors(t *testing.T) {
 		{"restore --max-restore-cost 0", []string{"restore", restoreFlagUpload, "SRC", "--all", "--max-restore-cost", "0"}, "--max-restore-cost must be more than 0"},
 		{"restore --max-restore-cost -1", []string{"restore", restoreFlagUpload, "SRC", "--all", "--max-restore-cost", "-1"}, "--max-restore-cost must be more than 0"},
 		{"restore --max-restore-cost NaN", []string{"restore", restoreFlagUpload, "SRC", "--all", "--max-restore-cost", "NaN"}, "--max-restore-cost must be more than 0"},
-		{"restore --cache-gb -1", []string{"restore", restoreFlagUpload, "SRC", "--all", "--cache-gb", "-1"}, "--cache-gb has no effect on cargoship restore"},
 		{"browse --restore-days 0", []string{"browse", restoreFlagUpload, "SRC", "--restore-days", "0"}, "--restore-days must be 1 or more"},
 		{"browse --max-restore-cost 0", []string{"browse", restoreFlagUpload, "SRC", "--max-restore-cost", "0"}, "--max-restore-cost must be more than 0"},
-		{"browse --cache-gb -1", []string{"browse", restoreFlagUpload, "SRC", "--cache-gb", "-1"}, "--cache-gb has no effect on cargoship browse"},
 		{"shell --cache-gb -1", []string{"shell", restoreFlagUpload, "--cache-gb", "-1"}, "--cache-gb must be 0"},
-		{"restore jobs download --cache-gb -1", []string{"restore", "jobs", "download", "job1", "--cache-gb", "-1"}, "--cache-gb has no effect on cargoship restore jobs download"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reqs, err := runRestoreFlagCmd(t, tc.args...)
@@ -80,13 +77,11 @@ func TestRestoreFlags_BadValuesAreUsageErrors(t *testing.T) {
 }
 
 // TestRestoreFlags_DefaultsStillRun pins what #1651 keeps: an unset
-// --max-restore-cost is no cap, and --cache-gb 0 is the default size, as
-// restore's help says. Neither is a usage error; the run goes on to S3,
+// --max-restore-cost is no cap, as restore's help says. Neither is a usage error; the run goes on to S3,
 // which the fake refuses.
 func TestRestoreFlags_DefaultsStillRun(t *testing.T) {
 	for _, args := range [][]string{
 		{"restore", restoreFlagUpload, "SRC", "--all"},
-		{"restore", restoreFlagUpload, "SRC", "--all", "--cache-gb", "0"},
 		{"restore", restoreFlagUpload, "SRC", "--all", "--max-restore-cost", "0.01", "--restore-days", "1"},
 	} {
 		reqs, err := runRestoreFlagCmd(t, args...)
@@ -106,9 +101,7 @@ func TestRestoreFlags_HelpSaysWhatZeroMeans(t *testing.T) {
 		assert.Contains(t, c.Flags().Lookup("max-restore-cost").Usage, "default: no cap", "%v --max-restore-cost", path)
 		assert.Contains(t, c.Flags().Lookup("restore-days").Usage, "1 or more", "%v --restore-days", path)
 	}
-	for _, path := range [][]string{{"restore"}, {"browse"}, {"shell"}, {"restore", "jobs", "download"}} {
-		c, _, err := root.Find(path)
-		require.NoError(t, err)
-		assert.Contains(t, c.Flags().Lookup("cache-gb").Usage, "0 = default 10 GB", "%v --cache-gb", path)
-	}
+	sh, _, err := root.Find([]string{"shell"})
+	require.NoError(t, err)
+	assert.Contains(t, sh.Flags().Lookup("cache-gb").Usage, "0 = default 10 GB", "shell --cache-gb")
 }

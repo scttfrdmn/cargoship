@@ -12,12 +12,13 @@ import (
 )
 
 // TestCreateUpload_ResumeFlagsNeedResume pins #1648: `create upload
-// --upload-id X` and `--skip-existing` without --resume were accepted and
-// ignored, since the pipeline reads them only when it resumes, so the run was
-// a fresh upload under a new ID. They are usage errors without --resume,
-// raised before any AWS call (RunE never runs). #1834: set to a value that
-// asks for nothing (--skip-existing=false, --upload-id ""), they're accepted,
-// as a new upload doesn't need them.
+// --upload-id X` without --resume was accepted and ignored, since the
+// pipeline reads it only when it resumes, so the run was a fresh upload under
+// a new ID. It is a usage error without --resume, raised before any AWS call
+// (RunE never runs). #1834: set to a value that asks for nothing
+// (--upload-id ""), it's accepted, as a new upload doesn't need it. #3171:
+// --skip-existing, which #2201 made what every resume does, is gone
+// (TestRemovedFlags_3171).
 func TestCreateUpload_ResumeFlagsNeedResume(t *testing.T) {
 	src := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(src, "a.txt"), []byte("cargoship-test\n"), 0o600))
@@ -27,18 +28,12 @@ func TestCreateUpload_ResumeFlagsNeedResume(t *testing.T) {
 		want string // "" for no error
 	}{
 		{"--upload-id", []string{"--upload-id", "20261206-0000000000001648"}, "--upload-id applies only with --resume"},
-		{"--skip-existing", []string{"--skip-existing"}, "--skip-existing applies only with --resume"},
-		{"both", []string{"--upload-id", "20261206-0000000000001648", "--skip-existing"},
-			"--upload-id, --skip-existing apply only with --resume"},
 		{"--upload-id with --resume", []string{"--resume", "--upload-id", "20261206-0000000000001648"}, ""},
-		{"--skip-existing with --resume", []string{"--resume", "--skip-existing"}, ""},
 		// #1834: a value that asks for nothing is no request to resume.
-		{"--skip-existing=false", []string{"--skip-existing=false"}, ""},
 		{"--upload-id empty", []string{"--upload-id", ""}, ""},
-		{"--upload-id= and --skip-existing=false", []string{"--upload-id=", "--skip-existing=false"}, ""},
-		{"--upload-id with --skip-existing=false", []string{"--upload-id", "20261206-0000000000001648", "--skip-existing=false"},
+		{"--upload-id=", []string{"--upload-id="}, ""},
+		{"--resume=false with --upload-id", []string{"--resume=false", "--upload-id", "20261206-0000000000001648"},
 			"--upload-id applies only with --resume"},
-		{"--resume=false with --skip-existing", []string{"--resume=false", "--skip-existing"}, "--skip-existing applies only with --resume"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cmd := NewCreatePipelineCmd()

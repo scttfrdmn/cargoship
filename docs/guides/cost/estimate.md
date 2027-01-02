@@ -213,9 +213,9 @@ from the table directly:
 cargoship estimate ./my-data --offline-pricing
 ```
 
-`--real-time-pricing` is deprecated: live pricing is the default. It still works,
-and `--real-time-pricing=false` still prices from the table. Passing it with
-`--offline-pricing` is a usage error (exit 2).
+Live pricing is the default. `--real-time-pricing`, deprecated for it, is gone
+since v0.58.0: passing it is an unknown flag (exit 2). Use `--offline-pricing`
+where `--real-time-pricing=false` was.
 
 `--format json` gives each price's source in `cost_estimate.price_sources`
 (`aws_pricing_api`, `fallback_pricing`, or `custom_pricing` for a

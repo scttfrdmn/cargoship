@@ -34,7 +34,6 @@ func NewRestoreCmd() *cobra.Command {
 		gitCommit      string
 		dvcStage       string
 		region         string
-		cacheGB        int64
 		jsonOutput     bool
 		tier           string
 		wait           bool
@@ -153,9 +152,6 @@ Examples:
 				return fmt.Errorf("%w: --tier: %w", ErrUsage, err)
 			}
 			if err := checkGlacierFlags(cmd, restoreDays, maxRestoreCost); err != nil { // #1651
-				return err
-			}
-			if err := checkCacheGB(cmd, cacheGB); err != nil {
 				return err
 			}
 			if err := checkEmptyRestoreModes(cmd, filePaths); err != nil { // #3027
@@ -549,8 +545,6 @@ Examples:
 	cmd.Flags().StringVar(&dvcStage, "dvc-stage", "", "Restore all files produced by this DVC pipeline stage")
 	cmd.Flags().BoolVar(&all, "all", false, "Restore every file recorded in the upload's manifest (disaster recovery); cannot be combined with --hash/--file/--git-commit/--dvc-stage")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
-	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, cacheGBUsage)
-	deprecateCacheGB(cmd)
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output restore statistics as JSON")
 	cmd.Flags().StringVar(&tier, "tier", "", "Glacier retrieval tier: expedited (1-5 min; not for DEEP_ARCHIVE), standard (default; 3-5 h, Deep Archive within 12 h), bulk (5-12 h, Deep Archive within 48 h)")
 	cmd.Flags().BoolVar(&wait, "wait", false, "Block until Glacier restoration completes before downloading")
@@ -1099,21 +1093,12 @@ const maxCacheGB = math.MaxInt64 >> 30
 
 // checkCacheGB refuses a --cache-gb the chunk cache can't use (#1651): one
 // below 0, or so large its bytes overflow (past maxCacheGB), became the
-// default 10 GB (manifest.NewChunkCache). 0 is the default. Where cmd's flag
-// is deprecated, because its restore keeps no cache (#2008), a bad value is
-// still refused, as v0.51.1 refused it, but the refusal says the flag has no
-// effect there rather than what size the cache must be (#2024).
-func checkCacheGB(cmd *cobra.Command, gb int64) error {
+// default 10 GB (manifest.NewChunkCache). 0 is the default. Only shell keeps
+// a cache: restore, browse and restore jobs download, whose restore is one
+// call, kept none (#2008), and lost their deprecated --cache-gb (#3171).
+func checkCacheGB(gb int64) error {
 	if gb >= 0 && gb <= maxCacheGB {
 		return nil
-	}
-	if f := cmd.Flags().Lookup("cache-gb"); f != nil && f.Deprecated != "" {
-		bound := "0 or more"
-		if gb > maxCacheGB {
-			bound = fmt.Sprintf("%d or less", int64(maxCacheGB))
-		}
-		return fmt.Errorf("%w: --cache-gb has no effect on %s, which keeps no chunk cache (#2008); omit the flag (got %d, and a value given must still be %s)",
-			ErrUsage, cmd.CommandPath(), gb, bound)
 	}
 	if gb < 0 {
 		return fmt.Errorf("%w: --cache-gb must be 0 (the default, 10 GB) or more, got %d", ErrUsage, gb)
@@ -1126,10 +1111,6 @@ const (
 	restoreDaysUsage    = "Days to keep a Glacier restored copy available (1 or more)"
 	maxRestoreCostUsage = "Abort if the estimated retrieval cost exceeds this USD amount (more than 0; default: no cap)"
 	cacheGBUsage        = "LRU chunk cache size in GB (0 = default 10 GB)"
-	// cacheGBDeprecated is --cache-gb's deprecation where a restore is one
-	// call (#2008): restore, browse and restore jobs download.
-	cacheGBDeprecated = "it has no effect: a restore reads each object it needs once, and keeps none in memory once " +
-		"its files are written (#2008); shell's --cache-gb still sizes its cache"
 )
 
 // oneCallExtractor is the extractor of a command whose restore is one call:
@@ -1139,13 +1120,6 @@ const (
 // with the restore, up to --cache-gb (10 GB by default).
 func oneCallExtractor(m *manifest.Manifest, storage manifest.S3Downloader) *manifest.SelectiveExtractor {
 	return manifest.NewSelectiveExtractor(m, storage, 0)
-}
-
-// deprecateCacheGB marks cmd's --cache-gb deprecated (#2008): its restore is
-// one call, and keeps no cache. The flag is still accepted, and checked, so a
-// script that passes it runs, with a warning on stderr.
-func deprecateCacheGB(cmd *cobra.Command) {
-	_ = cmd.Flags().MarkDeprecated("cache-gb", cacheGBDeprecated)
 }
 
 // dryRunUnchecked ends a dry run's summary (#2128). A restore is refused as
