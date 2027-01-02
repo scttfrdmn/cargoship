@@ -99,7 +99,8 @@ func TestPrune_ABalanceDuringTheLegacyRemovalIsntOverwritten(t *testing.T) {
 	assert.NotContains(t, err.Error(), "store that backup at", "the backup would name what the balance deleted")
 	// #1858 review round 7, N3: and what to do when the check fails.
 	assert.Contains(t, err.Error(), "If it reports a file CORRUPTED")
-	assert.Contains(t, err.Error(), "cargoship/issues/1940")
+	assert.Contains(t, err.Error(), "upload them again from their source") // #3169
+	assert.NotContains(t, err.Error(), "repaired")
 	assert.Len(t, e.backups(t, prefix), 1, "the compaction is unchecked, so its backup is kept")
 	require.Contains(t, anyVersionsUnder(t, e, prefix), pruned, "v1 is kept")
 }

@@ -179,6 +179,14 @@ func (e *uploadEmulator) pruneKeeping(t *testing.T, prefix, dataset string, keep
 		"--dataset-id", dataset, "--keep-last", fmt.Sprint(keep), "--force", "--region", testRegion)
 }
 
+// pruneOut runs dataset prune --keep-last 1 of dataset under prefix, with
+// args, and returns what it printed and its error.
+func (e *uploadEmulator) pruneOut(t *testing.T, prefix, dataset string, args ...string) (string, error) {
+	t.Helper()
+	return runOut(t, NewDatasetCmd(), append([]string{"prune", "s3://" + e.bucket + "/" + prefix,
+		"--dataset-id", dataset, "--keep-last", "1", "--region", testRegion}, args...)...)
+}
+
 // manifestOf reads upload id's stored manifest at the emulator.
 func (e *uploadEmulator) manifestOf(t *testing.T, prefix, id string) *manifest.Manifest {
 	t.Helper()

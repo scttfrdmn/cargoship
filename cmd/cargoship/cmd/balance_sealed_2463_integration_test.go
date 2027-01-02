@@ -18,8 +18,8 @@ import (
 // by how it was read: a manifest read from its encrypted object whose
 // content records no encryption, which only someone other than CargoShip
 // seals, was planned by --dry-run, and --execute wrote its new chunks before
-// the manifest's write failed. --execute, --dry-run and --repair refuse it,
-// with the writers' refusal (ErrManifestDowngrade), before anything is
+// the manifest's write failed. --execute and --dry-run refuse it, with the
+// writers' refusal (ErrManifestDowngrade), before anything is
 // written. The analysis, which writes nothing, still reports.
 func TestBalance_RefusesAManifestReadSealedThatSaysItIsnt(t *testing.T) {
 	e := newUploadEmulator(t)
@@ -42,7 +42,7 @@ func TestBalance_RefusesAManifestReadSealedThatSaysItIsnt(t *testing.T) {
 	before := objectsUnder2090(t, e.s3, e.bucket, prefix)
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
 
-	for _, args := range [][]string{{"--dry-run"}, {"--execute", "--yes"}, {"--repair"}, {"--repair", "--execute"}} {
+	for _, args := range [][]string{{"--dry-run"}, {"--execute", "--yes"}} {
 		out, err := runOut(t, NewBalanceCmd(), slices.Concat([]string{url, "--region", testRegion}, args)...)
 		require.Error(t, err, "%v:\n%s", args, out)
 		assert.ErrorIs(t, err, manifest.ErrManifestDowngrade, "%v", args)

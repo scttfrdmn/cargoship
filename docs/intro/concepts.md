@@ -38,9 +38,6 @@ any version gives back the whole dataset as it was at that version. A single
   removes it, and the commands that build versions store a full version
   instead of building on it (a resume of one refuses), but `dataset prune`
   refuses it.
-- **MISBALANCED** is what `verify --deep` reports for a file an older
-  `balance --execute` stored with another version's bytes; `balance --repair`
-  fixes it.
 
 The [glossary](/reference/glossary) defines each, with the commands that
 check them.

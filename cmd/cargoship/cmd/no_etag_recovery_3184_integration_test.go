@@ -55,8 +55,7 @@ func (e *uploadEmulator) balanceDryVia(t *testing.T, prefix, id string, rt http.
 // (#3150) only when it would store a manifest, so one of a balanced upload,
 // which moves nothing and stores nothing, isn't. It was refused, exit 1,
 // --execute before it planned and a dry run after, where it exited 0,
-// "Nothing moved", as balance --repair does of a repair that changes
-// nothing.
+// "Nothing moved".
 func TestBalance_ThatMovesNothingIsntRefusedForAReadWithNoETag(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "no-etag-balanced-3184"

@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -125,4 +127,34 @@ func TestNoteCompactionBackup(t *testing.T) {
 			assert.Empty(t, s.heads, "nothing is read")
 		})
 	}
+}
+
+// checkStore is an in-memory bucket of the objects NoteCompactionBackup
+// HEADs: objects by key, with when each was stored, and the HEADs made.
+type checkStore struct {
+	objects  map[string][]byte
+	modified map[string]time.Time
+	failHead map[string]error // by key: what a HEAD of it returns
+	heads    []string
+}
+
+func newCheckStore() *checkStore {
+	return &checkStore{objects: map[string][]byte{}, modified: map[string]time.Time{}, failHead: map[string]error{}}
+}
+
+func (s *checkStore) put(key string, body []byte, at time.Time) {
+	s.objects[key], s.modified[key] = body, at
+}
+
+func (s *checkStore) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
+	key := aws.ToString(in.Key)
+	s.heads = append(s.heads, key)
+	if err := s.failHead[key]; err != nil {
+		return nil, err
+	}
+	body, ok := s.objects[key]
+	if !ok {
+		return nil, &smithy.GenericAPIError{Code: "NoSuchKey", Message: "The specified key does not exist."}
+	}
+	return &s3.HeadObjectOutput{ContentLength: aws.Int64(int64(len(body))), LastModified: aws.Time(s.modified[key])}, nil
 }
