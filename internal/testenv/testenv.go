@@ -102,10 +102,20 @@ var (
 // then refused at once, whatever endpoint a test sets, clears or forgets; the
 // emulator and httptest servers, on loopback, are unaffected. It records each
 // one's value first, or that it was unset, for the one exemption,
-// UseFetchToolEnv, which the go and gh a test runs get. It leaves
+// UseFetchToolEnv, which the go and gh commands that fetch and run nothing
+// of the test's (go build, go list, go mod download, go version, go env and
+// gh release download) get. It leaves
 // AWS_ENDPOINT_URL alone. With an opt-in, it sets none of them. Isolate runs
 // from init, before any transport reads the proxy variables, which net/http
 // reads once per process.
+//
+// The block holds for code that takes its proxy from those variables, and
+// for children whose environment test code builds the ways
+// TestChildEnvsComeFromTheEnvironment, a source guard, allows. In CI, the
+// Linux unit and integration lanes also run in a network namespace with
+// loopback alone (scripts/ci/without-network.sh), which stops any packet
+// whatever the code does. Local runs, macOS included, have the block and the
+// source guard only.
 //
 // It also clears the variables that point git at another
 // repository (gitRepoVars), so a test's git call can't reach the developer's

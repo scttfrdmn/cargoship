@@ -255,6 +255,13 @@ jobs:
       # with go list's own error when it fails; read from a process
       # substitution, a failure was an empty list and "cmd is not one of
       # ./...'s packages".
+      # #3235: the tests run in a network namespace with loopback alone
+      # (scripts/ci/without-network.sh), the OS-level backstop to
+      # internal/testenv's network block; the emulator is on loopback. The
+      # namespace has no network, so the caches are filled first, outside it.
+      - name: Fill the build cache for the run without network
+        run: go build -tags integration ./...
+
       - name: Run integration tests (every package but cmd/cargoship/cmd)
         run: |
           set -euo pipefail
@@ -267,7 +274,7 @@ jobs:
             exit 1
           fi
           echo "Testing ${#rest[@]} of ./...'s ${#all[@]} packages: integration-cmd runs $cmd"
-          go test -tags integration -short -timeout 15m "${rest[@]}"
+          bash scripts/ci/without-network.sh go test -tags integration -short -timeout 15m "${rest[@]}"
 
   # #2098: cmd/cargoship/cmd's integration tests took 860 s of go test's 15m
   # in the integration job, at 37955e6a, and a run went past it on #2094. It
@@ -309,11 +316,16 @@ jobs:
           bash scripts/ci/race-shards.sh entry "$LABEL" "$INDEX" "$SHARDS"
           bash scripts/ci/race-shards.sh check "$SHARDS" ./cmd/cargoship/cmd/ -tags integration
 
+      # #3235: in a network namespace with loopback alone, as in the
+      # integration job.
+      - name: Fill the build cache for the run without network
+        run: go build -tags integration ./...
+
       - name: Run cmd/cargoship/cmd's integration tests (one shard)
         env:
           INDEX: ${{ strategy.job-index }}
           SHARDS: ${{ strategy.job-total }}
-        run: bash scripts/ci/race-shards.sh run "$((INDEX + 1))" "$SHARDS" ./cmd/cargoship/cmd/ -tags integration -short -timeout 15m
+        run: bash scripts/ci/without-network.sh bash scripts/ci/race-shards.sh run "$((INDEX + 1))" "$SHARDS" ./cmd/cargoship/cmd/ -tags integration -short -timeout 15m
 
   # #2098: main's ruleset requires a check named "Integration (emulator)",
   # which was the one job that ran every package. This job has that name, and
@@ -458,8 +470,13 @@ jobs:
           test "$(grep -c -- '    --- PASS: TestProbes_NameWhatTheyCouldntRemove/' test-append.log)" -eq 4
           test "$(grep -c -- '    --- PASS: TestRestore_NamesATemporaryFileItCouldntRemove/' test-append.log)" -eq 7
 
+      # #3235: in a network namespace with loopback alone, as in the
+      # integration job. The steps above need the real host and run outside.
+      - name: Fill the build cache for the run without network
+        run: go build ./...
+
       - name: Run tests with race detector
-        run: go test ./... -short -race -timeout=15m
+        run: bash scripts/ci/without-network.sh go test ./... -short -race -timeout=15m
 
   # #1299: the race job above has no integration tag and the integration job
   # has no -race, so the emulator suites, the only tests that push concurrent
@@ -486,8 +503,13 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
+      # #3235: in a network namespace with loopback alone, as in the
+      # integration job.
+      - name: Fill the build cache for the run without network
+        run: go build -tags integration ./...
+
       - name: Run upload-path integration tests with race detector
-        run: go test -tags integration -short -race -timeout 15m ./pkg/aws/s3/ ./pkg/pipeline/
+        run: bash scripts/ci/without-network.sh go test -tags integration -short -race -timeout 15m ./pkg/aws/s3/ ./pkg/pipeline/
 
   # #1862: under -race, cmd/cargoship/cmd outgrew go test's 25m limit (1501 s
   # at 82408a7a; #1804 had already raised the job from 15m), and at c583c206
@@ -532,11 +554,16 @@ jobs:
           bash scripts/ci/race-shards.sh entry "$LABEL" "$INDEX" "$SHARDS"
           bash scripts/ci/race-shards.sh check "$SHARDS" ./cmd/cargoship/cmd/ -tags integration -race
 
+      # #3235: in a network namespace with loopback alone, as in the
+      # integration job.
+      - name: Fill the build cache for the run without network
+        run: go build -tags integration ./...
+
       - name: Run cmd/cargoship/cmd's integration tests with race detector (one shard)
         env:
           INDEX: ${{ strategy.job-index }}
           SHARDS: ${{ strategy.job-total }}
-        run: bash scripts/ci/race-shards.sh run "$((INDEX + 1))" "$SHARDS" ./cmd/cargoship/cmd/ -tags integration -short -race -timeout 20m
+        run: bash scripts/ci/without-network.sh bash scripts/ci/race-shards.sh run "$((INDEX + 1))" "$SHARDS" ./cmd/cargoship/cmd/ -tags integration -short -race -timeout 20m
 
   fuzz:
     name: Fuzz (short burst)
@@ -758,8 +785,24 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
+      # #3235: the unit lane runs in a network namespace with loopback alone
+      # (scripts/ci/without-network.sh), the OS-level backstop to
+      # internal/testenv's network block. The namespace has no network, so
+      # the caches are filled first, outside it. The namespace check,
+      # TestNoNetworkButLoopback, runs first inside it; here it is run once
+      # outside it too, where it must fail, so a pass inside means something.
+      - name: Fill the build cache for the run without network
+        run: go build ./...
+
+      - name: Check the namespace check fails with the network up
+        run: |
+          if CARGOSHIP_CI_NETNS=1 go test -count=1 -run '^TestNoNetworkButLoopback$' ./internal/testenv/; then
+            echo "::error::TestNoNetworkButLoopback passed outside the namespace, so it can't show the namespace is in effect"
+            exit 1
+          fi
+
       - name: Run tests with coverage
-        run: go test ./... -short -coverprofile=coverage.out -covermode=atomic -timeout=10m
+        run: bash scripts/ci/without-network.sh go test ./... -short -coverprofile=coverage.out -covermode=atomic -timeout=10m
 
       # Per-package coverage ratchet (#238 Phase 6): enforce that no package
       # regressed below its floor in .coverage-baseline. Reuses the profile just

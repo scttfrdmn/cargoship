@@ -21,6 +21,16 @@
 # does: it has no build constraint and no GOOS/GOARCH file-name suffix, or it
 # has the one build constraint every test file of the package has.
 #
+# Isolate's network block is a set of proxy variables, so it holds for code
+# that honours them, and for children whose environment test code builds the
+# ways the source guard below (TestChildEnvsComeFromTheEnvironment) allows.
+# The OS-level backstop is CI's: the Linux unit and integration lanes, and
+# their race-detector twins, run in a network namespace with loopback alone
+# (scripts/ci/without-network.sh), which first proves itself with
+# TestNoNetworkButLoopback; the compat lane, which downloads releases with
+# gh, and the real-AWS workflow don't. Local runs have the block and the
+# guard only.
+#
 # Two packages are exempt, each for its reason:
 #   internal/testenv: its tests check Isolate itself, each in a fresh child
 #     process that a test starts before Isolate has run.
@@ -155,9 +165,10 @@ fi
 # it starts, sends to a host outside loopback leaves the machine. A test that
 # set, unset or cleared one, for itself or in a child's environment, would let
 # its requests reach real AWS. Only internal/testenv names them:
-# UseFetchToolEnv, the one exemption, gives a go or gh command the variables
-# the test binary was started with, and SealedEnv points them at a loopback
-# trap of the test's own.
+# UseFetchToolEnv, the one exemption, gives go build, go list, go mod
+# download, go version, go env and gh release download the variables the
+# test binary was started with, and SealedEnv points them at a loopback trap
+# of the test's own.
 #
 # Flagged: a line of a _test.go file outside internal/testenv that names one,
 # in any case, other than a comment. Naming it is enough: a name held in a
@@ -180,10 +191,12 @@ fi
 # test-helper package, gets an environment that comes from os.Environ() or a
 # testenv helper (#3235): one built from nothing, or filtered by hand, can run
 # outside the block. No test calls os.Clearenv, and UseFetchToolEnv's
-# environment goes to go and gh alone. The Go guard parses every module's test
-# code, which a grep can't read closely enough; its table test pins each form
-# it flags.
-if ! out=$(go test -count=1 -run '^(TestChildEnvsComeFromTheEnvironment|TestEnvBypasses)$' ./internal/testenv/ 2>&1); then
+# environment goes to go build, go list, go mod download, go version, go env
+# and gh release download alone, with no -exec or -toolexec. The Go guard
+# type-checks every module's test code (go/types, on go list's export data),
+# which a grep can't read closely enough; its table test pins each form it
+# flags. It runs here, without -short: the -short lanes skip it.
+if ! out=$(go test -count=1 -run '^(TestChildEnvsComeFromTheEnvironment|TestEnvBypasses|TestNeedsTypesSeesAliases)$' ./internal/testenv/ 2>&1); then
   echo "check-test-home-isolation: a child process's environment can run outside the network block (#3235):" >&2
   sed 's/^/  /' <<<"$out" >&2
   exit 1
