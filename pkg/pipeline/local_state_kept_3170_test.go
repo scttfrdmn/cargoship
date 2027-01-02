@@ -74,3 +74,43 @@ func statFile3170(t *testing.T, path string) string {
 	require.NoError(t, os.Chmod(path, fi.Mode().Perm()))
 	return fi.Mode().String() + " " + string(data)
 }
+
+// TestNewPipeline_RefusesAVersionThatNamesNeitherItsCycleNorItsRoots pins
+// #3170 review, round 3: a run whose config builds on a version and names
+// neither the cycle it is nor whether it allows mixed roots saved a resume
+// state resume.LoadState refuses, which every removal of it then kept, as
+// the state of a completed upload. No command gives such a config; a run
+// whose state no read takes (resume.Unreadable) is refused before it writes
+// anything. One that names either is not, nor one that saves no state.
+func TestNewPipeline_RefusesAVersionThatNamesNeitherItsCycleNorItsRoots(t *testing.T) {
+	allow := false
+	for _, tc := range []struct {
+		name    string
+		set     func(*PipelineConfig)
+		refused string // what the refusal says the state records; "" for none
+	}{
+		{"neither", func(*PipelineConfig) {}, "records settings.previous_upload_id and neither settings.cycle nor " +
+			"settings.allow_mixed_roots"},
+		{"a cycle that doesn't say whether it tracks deletes", func(c *PipelineConfig) { c.SyncCycle = resume.CycleSync },
+			"records settings.cycle and no settings.track_deletes"},
+		{"a cycle", func(c *PipelineConfig) { c.SyncCycle, c.TrackDeletes = resume.CycleSync, &allow }, ""},
+		{"--allow-mixed-roots=false", func(c *PipelineConfig) { c.AllowMixedRoots = &allow }, ""},
+		{"no local state", func(c *PipelineConfig) { c.EnableLocalState = false }, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultUploadConfig()
+			cfg.UseRealS3, cfg.EnableLocalState = true, true
+			cfg.S3Bucket, cfg.S3Prefix, cfg.SourcePath = "b", "p", t.TempDir()
+			cfg.UploadID, cfg.PreviousUploadID = fmt.Sprintf("neither-3170-%x", time.Now().UnixNano()), "20261231-parent"
+			tc.set(cfg)
+			err := refuseConfig(cfg)
+			if tc.refused == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, resume.ErrIncomplete)
+			assert.Contains(t, err.Error(), "refusing the run: the resume state of upload "+cfg.UploadID+" would be "+
+				"saved so that no read takes it: it "+tc.refused)
+		})
+	}
+}

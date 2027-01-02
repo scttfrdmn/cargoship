@@ -186,7 +186,10 @@ func TestRunOneSync_RewrittenParentThatLosesDataGivesAFullVersion(t *testing.T) 
 // listings that can't be read can't vouch for the versions this writer
 // found rewritten, so the cycle uploads a full version, and says why
 // (#1758 round 4). #1802: the full version clears the record, so the next
-// cycle is back to normal, not another full version.
+// cycle is back to normal, not another full version. #3170 review, round 3:
+// one that can't be read is kept as it is, and the warning names it, with
+// the way on once: remove it. Once it is removed, the next cycle builds on
+// the full version.
 func TestRunOneSync_UnusableRewriteRecordGivesAFullVersion(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
@@ -195,7 +198,8 @@ func TestRunOneSync_UnusableRewriteRecordGivesAFullVersion(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, res.NoChanges)
 
-	require.NoError(t, os.WriteFile(rewritesRecordPath(t, p), []byte("{not json"), 0o600))
+	record := rewritesRecordPath(t, p)
+	require.NoError(t, os.WriteFile(record, []byte("{not json"), 0o600))
 	res, err = runOneSync(ctx, p)
 	require.NoError(t, err)
 	t.Logf("parent warning: %s", res.ParentWarning)
@@ -203,7 +207,14 @@ func TestRunOneSync_UnusableRewriteRecordGivesAFullVersion(t *testing.T) {
 	assert.Contains(t, res.ParentWarning, "can't be used")
 	assertFullVersion(t, e, p, 2, want)
 
-	assert.Empty(t, recordedRewrites(t, p), "the full version clears the record")
+	assert.Contains(t, res.ParentWarning, "couldn't be cleared after this full version: manifestcache: remove rewrites: "+
+		"kept the manifest cache's record of the versions found rewritten, "+record+", as it is, not removed")
+	assert.Equal(t, 1, strings.Count(res.ParentWarning, "while it is there and can't be read, each cycle uploads every "+
+		"file again as a full version"), "the way on, once")
+	data, err := os.ReadFile(record) // #nosec G304 -- the test's own record
+	require.NoError(t, err)
+	assert.Equal(t, "{not json", string(data), "the record is kept as it is")
+	require.NoError(t, os.Remove(record))
 	res, err = runOneSync(ctx, p)
 	require.NoError(t, err)
 	assert.True(t, res.NoChanges, "the next cycle builds on the full version")

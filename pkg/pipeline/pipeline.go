@@ -305,6 +305,17 @@ func refuseConfig(config *PipelineConfig) error {
 		return fmt.Errorf("file splitting isn't supported: ChunkingConfig.EnableFileSplitting is set, and an " +
 			"upload stores each file whole, in one chunk (#1628)")
 	}
+	// #3170 review, round 3: nor one whose resume state, the one it saves
+	// (NewUploadState), no read takes (resume.Unreadable): a version that
+	// builds on another and names neither its cycle nor whether it allows
+	// mixed roots, say. No command gives such a config (upload.go, sync.go);
+	// a run of one saved a state that every removal of it then kept, as a
+	// completed upload's.
+	if config.EnableLocalState && config.UseRealS3 {
+		if err := resume.Unreadable(NewUploadState(config)); err != nil {
+			return fmt.Errorf("refusing the run: %w", err)
+		}
+	}
 	return refusedLocalState(config)
 }
 

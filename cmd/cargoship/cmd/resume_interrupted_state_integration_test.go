@@ -104,6 +104,19 @@ func (e *uploadEmulator) interruptedPipelineUpload(t *testing.T, src, prefix, id
 	e.interruptedUploadWith(t, src, prefix, id, func(cfg *pipeline.PipelineConfig) { cfg.ProjectID = project })
 }
 
+// asUploadIncremental gives cfg, set up by a test, what `upload
+// --incremental` records of a version that builds on another: a set that
+// gives a parent alone, and no cycle, is its run without
+// --allow-mixed-roots (upload.go). #3170: resume.LoadState refuses a state
+// that records a parent and neither, and NewPipeline a config that gives
+// neither (#3170 review, round 3).
+func asUploadIncremental(cfg *pipeline.PipelineConfig) {
+	if cfg.PreviousUploadID != "" && cfg.SyncCycle == "" && cfg.AllowMixedRoots == nil {
+		allow := false
+		cfg.AllowMixedRoots = &allow
+	}
+}
+
 // interruptedUploadWith is interruptedPipelineUpload with set applied to the
 // run's pipeline config, for an interrupted upload with other settings.
 func (e *uploadEmulator) interruptedUploadWith(t *testing.T, src, prefix, id string, set func(*pipeline.PipelineConfig)) {
@@ -123,14 +136,7 @@ func (e *uploadEmulator) interruptedUploadWith(t *testing.T, src, prefix, id str
 	cfg.EnablePartialManifest = true
 	pipeline.RequireChunkedUpload(cfg)
 	set(cfg)
-	if cfg.PreviousUploadID != "" && cfg.SyncCycle == "" && cfg.AllowMixedRoots == nil {
-		// #3170: a version that builds on another records a cycle or
-		// --allow-mixed-roots, and resume.LoadState refuses one that records
-		// neither. upload --incremental records the flag (upload.go), so a set
-		// that gives a parent alone is its run without the flag.
-		allow := false
-		cfg.AllowMixedRoots = &allow
-	}
+	asUploadIncremental(cfg)
 	if cfg.SyncCycle != "" && cfg.TrackDeletes == nil {
 		// #3170 review, finding 3: and every cycle records whether it
 		// tracks deletes (sync.go), which resume.LoadState requires of it.

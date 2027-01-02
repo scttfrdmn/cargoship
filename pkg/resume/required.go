@@ -2,6 +2,7 @@ package resume
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -96,6 +97,42 @@ func requiredOf(data []byte, state *UploadState) (requiredFields, error) {
 // the file and the field named, and the way on, `cargoship resume clean
 // <id>`, which removes it. Nothing is removed or written.
 func refuseIncomplete(uploadID, file string, f requiredFields) error {
+	why := incompleteWhy(f)
+	if why == "" {
+		return nil
+	}
+	return floor.WithWay(&incompleteError{text: fmt.Sprintf("%s can't be used: its file, %s, %s", stateWhat(uploadID),
+		file, why)}, CleanWayOn(uploadID))
+}
+
+// Unreadable returns the refusal of state, one a writer is about to save,
+// that the read of it once saved would give (refuseIncomplete), or nil when
+// the read takes it (#3170 review, round 3). A writer that saved one no read
+// takes left a state every removal of it then kept (keep.MustKeep), as the
+// state of an upload it completed.
+func Unreadable(state *UploadState) error {
+	data, err := json.Marshal(state)
+	if err != nil {
+		return fmt.Errorf("marshal the resume state of upload %s: %w", state.UploadID, err)
+	}
+	var saved UploadState
+	if err := json.Unmarshal(data, &saved); err != nil {
+		return fmt.Errorf("read the resume state of upload %s back: %w", state.UploadID, err)
+	}
+	f, err := requiredOf(data, &saved)
+	if err != nil {
+		return err
+	}
+	if why := incompleteWhy(f); why != "" {
+		return &incompleteError{text: fmt.Sprintf("the resume state of upload %s would be saved so that no read "+
+			"takes it: it %s", state.UploadID, why)}
+	}
+	return nil
+}
+
+// incompleteWhy is what f, a state's required fields, lacks or records out
+// of range, as refuseIncomplete names it, or "" for none.
+func incompleteWhy(f requiredFields) string {
 	var why string
 	switch {
 	case len(f.missing) > 0:
@@ -115,11 +152,8 @@ func refuseIncomplete(uploadID, file string, f requiredFields) error {
 	case f.frameSize != 0 && f.frameSize < MinFrameSize:
 		why = fmt.Sprintf("records a settings.frame_size of %d bytes, which is neither 0 nor at least %d KiB", f.frameSize,
 			MinFrameSize>>10)
-	default:
-		return nil
 	}
-	return floor.WithWay(&incompleteError{text: fmt.Sprintf("%s can't be used: its file, %s, %s", stateWhat(uploadID),
-		file, why)}, CleanWayOn(uploadID))
+	return why
 }
 
 // CleanWayOn is the way on from a local resume state of upload uploadID

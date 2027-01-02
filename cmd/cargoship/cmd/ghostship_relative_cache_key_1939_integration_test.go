@@ -63,6 +63,8 @@ func relativeDataset1939(t *testing.T, e *uploadEmulator, cache string) (src, pr
 // v0.51.0, can list its prefix but read none of its manifests, so it can't
 // check how the versions stored there are encrypted either. With no key it
 // goes ahead, and the heartbeat says that too, and what its role lacks.
+// #3170 review, round 3: an entry it can't read is kept as it is, and each
+// cycle says so, until it is removed; the next cycle wrote over it.
 func TestGhostshipRun_ANewDatasetOfAWriteOnlyWriterIsNamed(t *testing.T) {
 	clearCache := func(t *testing.T, cache string) {
 		require.NoError(t, os.RemoveAll(cache), "the cache directory cleared")
@@ -71,30 +73,40 @@ func TestGhostshipRun_ANewDatasetOfAWriteOnlyWriterIsNamed(t *testing.T) {
 		name, why string
 		lose      func(t *testing.T, cache string)
 		args      []string
+		// kept is set for an entry the cache keeps as it is, as it can't
+		// read it (#3170 review, round 3: keep.MustKeep): the path of its
+		// file, once lose has made it so.
+		kept *string
 	}{
 		{name: "the entry lost", why: "its manifest cache has no entry for this watch path", lose: clearCache},
 		{name: "the entry unreadable", why: "its manifest cache entry for this watch path can't be used, nor read " +
-			"for the dataset it names", lose: func(t *testing.T, cache string) {
-			entries, err := filepath.Glob(filepath.Join(cache, "*.json"))
-			require.NoError(t, err)
-			require.Len(t, entries, 1)
-			require.NoError(t, os.WriteFile(entries[0], []byte("{"), 0o600))
-		}},
+			"for the dataset it names", kept: new(string), lose: nil},
 		{name: "no manifest cache", why: "it keeps no manifest cache (--no-manifest-cache)", lose: clearCache,
 			args: []string{"--no-manifest-cache"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.kept != nil {
+				tc.lose = func(t *testing.T, cache string) {
+					entries, err := filepath.Glob(filepath.Join(cache, "*.json"))
+					require.NoError(t, err)
+					require.Len(t, entries, 1)
+					require.NoError(t, os.WriteFile(entries[0], []byte("{"), 0o600))
+					*tc.kept = entries[0]
+				}
+			}
 			e := newUploadEmulator(t)
 			prefix := pipeline.WriterPrefix("ro", "w1")
 			writeOnlyEndpoint(t, prefix)
 			src := writeSourceTree(t, files1782)
 			cache := filepath.Join(t.TempDir(), "cache")
+			var out string
 			cycle := func(change string) (fleet.SourceStatus, []*manifest.Manifest) {
 				t.Helper()
 				if change != "" {
 					touchFile(t, src, "a.txt", change, time.Now().Add(-time.Hour))
 				}
-				out, err := runGhostship(t, append([]string{"run", src, "s3://" + e.bucket + "/ro", "--writer-id", "w1",
+				var err error
+				out, err = runGhostship(t, append([]string{"run", src, "s3://" + e.bucket + "/ro", "--writer-id", "w1",
 					"--once", "--ignore-budget", "--region", testRegion, "--manifest-cache-dir", cache}, tc.args...)...)
 				require.NoError(t, err, out)
 				t.Log(out)
@@ -132,10 +144,28 @@ func TestGhostshipRun_ANewDatasetOfAWriteOnlyWriterIsNamed(t *testing.T) {
 
 			ss, vs = cycle("cargoship-test 1939 a, v3\n")
 			require.Len(t, vs, 3)
-			if tc.args == nil {
+			switch {
+			case tc.kept != nil:
+				// #3170 review, round 3: an entry that doesn't decode is kept
+				// as it is, as a later release's format may not, so each cycle
+				// is a miss, and says so, until it is removed. Then the next
+				// cycle records the entry anew, and the one after continues it.
+				assert.NotEqual(t, vs[1].DatasetID, vs[2].DatasetID, "while the entry is kept, every cycle starts one")
+				assert.Contains(t, ss.Warning, tc.why, "and says so")
+				assert.Contains(t, out, "kept the manifest cache entry, "+*tc.kept+", as it is, not written over")
+				assert.Contains(t, out, "remove it, and the next cycle that reads the store records the entry anew")
+				assert.Equal(t, "{", string(readFile3166(t, *tc.kept)), "the entry is kept as it is")
+				require.NoError(t, os.Remove(*tc.kept))
+				_, vs = cycle("cargoship-test 1939 a, v4\n")
+				require.Len(t, vs, 4)
+				ss, vs = cycle("cargoship-test 1939 a, v5\n")
+				require.Len(t, vs, 5)
+				assert.Equal(t, vs[3].DatasetID, vs[4].DatasetID, "once it is removed, the next cycles continue a dataset")
+				assert.Empty(t, ss.Warning, "and say nothing of it")
+			case tc.args == nil:
 				assert.Equal(t, vs[1].DatasetID, vs[2].DatasetID, "the next cycle continues the new dataset")
 				assert.Empty(t, ss.Warning, "and says nothing of it")
-			} else {
+			default:
 				assert.NotEqual(t, vs[1].DatasetID, vs[2].DatasetID, "without a cache every cycle starts one")
 				assert.Contains(t, ss.Warning, tc.why, "and says so")
 			}
