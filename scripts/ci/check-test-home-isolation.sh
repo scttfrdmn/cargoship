@@ -50,8 +50,8 @@ build_line() {
 suffixed() {
   local base=${1##*/}
   base=${base%_test.go}
-  local IFS=_
-  read -ra parts <<<"$base"
+  local parts
+  IFS=_ read -ra parts <<<"$base"
   local n=${#parts[@]}
   [ "$n" -ge 2 ] && [[ "$known" == *" ${parts[n - 1]} "* ]]
 }
