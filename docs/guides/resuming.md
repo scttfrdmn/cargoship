@@ -942,9 +942,9 @@ cache of the version's listing, so the new snapshot replaces the file, and
 the resume says so once, naming it. So does one that isn't JSON. One the
 file system won't read is kept: the new snapshot isn't saved over it, and
 the upload's state is kept with it when it would be removed, until you
-remove the file the warning names, or run `cargoship resume clean
-<upload-id>`. A resume refuses one the format floor refuses, a later
-release's included, before it writes anything.
+remove the file the warning names, or run
+`cargoship resume clean <upload-id>`. A resume refuses one the format floor
+refuses, a later release's included, before it writes anything.
 
 ### What a resume keeps
 
