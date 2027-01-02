@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fail if a test package can reach the developer's home directory without
-# isolating it first (#1048).
+# isolating it first (#1048), or a test can lift Isolate's network block
+# (#3235).
 #
 # Why this exists: `go test ./...` used to write ~/.cargoship.yaml,
 # ~/.cargoship-context and ~/.cargoship/state on the machine running it — a
@@ -97,6 +98,32 @@ if [ -n "$git_config_calls" ]; then
   sed 's/^/  /' <<<"$git_config_calls" >&2
   echo "Set the identity with GIT_AUTHOR_*/GIT_COMMITTER_* instead, or pass --file; if the call is safe" >&2
   echo "(a temp GIT_DIR), add a 'git-config-ok: <reason>' comment on that line." >&2
+  exit 1
+fi
+
+# No test may lift the network block (#3235). Without a real-AWS opt-in,
+# testenv.Isolate points HTTPS_PROXY and HTTP_PROXY at a dead loopback port
+# and NO_PROXY at loopback alone, so no request the test binary, or a process
+# it starts, sends to a host outside loopback leaves the machine. A test that
+# set, unset or cleared one, for itself or in a child's environment, would let
+# its requests reach real AWS. Only internal/testenv names them: GoToolEnv, the
+# one exemption, drops them for the go tool, and ProxyTrapEnv points them at a
+# loopback trap of the test's own.
+#
+# Flagged: a line of a _test.go file outside internal/testenv that names one,
+# in any case, other than a comment. Naming it is enough: a name held in a
+# variable, or an env entry ("HTTPS_PROXY=..."), sets it as surely as a
+# Setenv does.
+proxy_names=$(
+  git grep -nIiE '(^|[^a-z0-9_])(https?|no)_proxy($|[^a-z0-9_])' -- '*_test.go' ':!internal/testenv/' 2>/dev/null |
+    grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+)
+if [ -n "$proxy_names" ]; then
+  echo "check-test-home-isolation: test code names a proxy variable, which can lift the network block (#3235):" >&2
+  sed 's/^/  /' <<<"$proxy_names" >&2
+  echo "Leave HTTPS_PROXY, HTTP_PROXY and NO_PROXY to testenv.Isolate. Run the go tool with" >&2
+  echo "testenv.GoToolEnv(), point a child at a proxy trap of the test's own with testenv.ProxyTrapEnv," >&2
+  echo "and let a test that needs a real host run only under a real-AWS opt-in." >&2
   exit 1
 fi
 echo "check-test-home-isolation: OK"

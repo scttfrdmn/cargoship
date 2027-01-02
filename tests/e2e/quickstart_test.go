@@ -40,12 +40,6 @@ var (
 )
 
 func TestMain(m *testing.M) {
-	// The fixture generator's proxy self-test re-runs this binary as a helper
-	// (crossversion_gen_test.go), with a released binary's environment: it
-	// needs neither the emulator nor a build, and its PATH has no go.
-	if os.Getenv(proxyHelperEnv) != "" {
-		os.Exit(m.Run())
-	}
 	url, cancel, err := launchSubstrate()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "e2e: start emulator: %v\n", err)
@@ -204,6 +198,8 @@ func buildCargoship() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", "build", "-o", bin, "../../cmd/cargoship")
+	// Outside the network block, so a cold module cache can download (#3235).
+	cmd.Env = testenv.GoToolEnv()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		_ = os.RemoveAll(dir)

@@ -60,6 +60,8 @@ import (
 	"time"
 
 	substrate "github.com/scttfrdmn/substrate/emulator"
+
+	"github.com/scttfrdmn/cargoship/internal/testenv"
 )
 
 var (
@@ -111,11 +113,15 @@ func run(m *testing.M) int {
 	return m.Run()
 }
 
-// buildCargoship builds this tree's cargoship binary at bin.
+// buildCargoship builds this tree's cargoship binary at bin. The go tool runs
+// with GoToolEnv, outside the network block, so a cold module cache can
+// download (#3235).
 func buildCargoship(bin string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "go", "build", "-o", bin, "../../cmd/cargoship").CombinedOutput()
+	cmd := exec.CommandContext(ctx, "go", "build", "-o", bin, "../../cmd/cargoship")
+	cmd.Env = testenv.GoToolEnv()
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w\n%s", err, out)
 	}

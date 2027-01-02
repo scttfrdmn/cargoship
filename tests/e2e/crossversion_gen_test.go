@@ -173,7 +173,7 @@ func TestGenerateArchiveFixtures(t *testing.T) {
 
 	front := startEmulatorFront(t, substrateURL)
 	trap := startProxyTrap(t)
-	trap.selfTest(t, front.url)
+	trap.selfTest(t)
 	frontBefore := front.count()
 	// The last check, after every set: an attempt recorded late still fails
 	// the run.
@@ -500,8 +500,13 @@ func isolatedEnv(t *testing.T, endpoint, proxy string) []string {
 	if err := os.WriteFile(empty, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	const local = "127.0.0.1,localhost"
-	return []string{
+	// Every spelling of the proxy variables, at the trap, and NO_PROXY at
+	// loopback alone. Only internal/testenv names them (#3235).
+	trap, err := testenv.ProxyTrapEnv(proxy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append([]string{
 		// No magika and no aws CLI: nothing for the binary to run that
 		// reaches anything.
 		"PATH=/usr/bin:/bin",
@@ -519,13 +524,7 @@ func isolatedEnv(t *testing.T, endpoint, proxy string) []string {
 		"AWS_REGION=us-east-1",
 		"AWS_EC2_METADATA_DISABLED=true",
 		"AWS_ENDPOINT_URL=" + endpoint,
-		"HTTPS_PROXY=" + proxy,
-		"HTTP_PROXY=" + proxy,
-		"https_proxy=" + proxy,
-		"http_proxy=" + proxy,
-		"NO_PROXY=" + local,
-		"no_proxy=" + local,
-	}
+	}, trap...)
 }
 
 // run runs the binary with args and returns its stdout and stderr. It fails
@@ -1167,76 +1166,51 @@ func (p *proxyTrap) since(n int) []string {
 
 func (p *proxyTrap) all() []string { return p.since(0) }
 
-// selfTest shows a released binary's environment sends anything bound off
-// the loopback to the trap, so the trap's zero count means nothing was. It
-// re-runs this test binary as TestFixtureProxyHelper with isolatedEnv's
-// environment, and the helper sends a request to a name that can't resolve
-// through Go's default transport, which reads the proxy variables as a
-// released binary's does. The trap must record that CONNECT and fail it. A
-// misspelt proxy variable, or a NO_PROXY that covers the name, would let the
-// request go direct and fail this. It then clears the record.
-func (p *proxyTrap) selfTest(t *testing.T, endpoint string) {
+// selfTest shows the trap records a request sent to it and fails it, so its
+// zero count means nothing was. It sends a request to a name that can't
+// resolve through a transport with the trap as its proxy, and the trap must
+// record that CONNECT and fail it. That isolatedEnv's proxy entries, from
+// testenv.ProxyTrapEnv, send a released binary's requests bound off the
+// loopback to the trap, and its requests to the emulator straight there, is
+// TestProxyTrapEnvSendsToTheTrap's to show: this test binary can't, as
+// testenv.Isolate points its own proxy variables at a dead port (#3235). It
+// then clears the record.
+func (p *proxyTrap) selfTest(t *testing.T) {
 	t.Helper()
-	self, err := os.Executable()
+	proxy, err := url.Parse(p.url)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, self, "-test.run=^TestFixtureProxyHelper$", "-test.count=1", "-test.v")
-	cmd.Env = append(isolatedEnv(t, endpoint, p.url), proxyHelperEnv+"=1")
-	cmd.Dir = t.TempDir()
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("the proxy self-test's helper failed: %v\n%s", err, out)
-	}
-	if !bytes.Contains(out, []byte("--- PASS: TestFixtureProxyHelper")) {
-		t.Fatalf("the proxy self-test's helper didn't run:\n%s", out)
-	}
-	got := p.all()
-	if len(got) != 1 || !strings.Contains(got[0], "CONNECT egress-check.invalid:443") {
-		t.Fatalf("in a released binary's environment, a request to egress-check.invalid reached the proxy trap as %v; want one CONNECT", got)
-	}
-	p.mu.Lock()
-	p.attempts = nil
-	p.mu.Unlock()
-	t.Logf("proxy trap at %s: in a released binary's environment, a request bound off the loopback goes to it and fails (%s)", p.url, got[0])
-}
-
-// proxyHelperEnv marks a run of this test binary as the proxy self-test's
-// helper. TestMain then starts no emulator and builds nothing.
-const proxyHelperEnv = "CARGOSHIP_FIXTURE_PROXY_HELPER"
-
-// TestFixtureProxyHelper is selfTest's helper, not a test of its own: it skips
-// unless selfTest runs it. It sends a request to a name that can't resolve
-// through http.DefaultClient, which honours HTTPS_PROXY and NO_PROXY, and
-// requires it to fail.
-func TestFixtureProxyHelper(t *testing.T) {
-	if os.Getenv(proxyHelperEnv) == "" {
-		t.Skip("the proxy self-test's helper; selfTest runs it")
-	}
+	transport := &http.Transport{Proxy: http.ProxyURL(proxy)}
+	defer transport.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://egress-check.invalid/", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := (&http.Client{Transport: transport}).Do(req)
 	if err == nil {
 		_ = resp.Body.Close()
-		t.Fatal("a request to egress-check.invalid succeeded")
+		t.Fatal("a request to egress-check.invalid through the proxy trap succeeded")
 	}
-	t.Logf("a request to egress-check.invalid failed, as it must: %v", err)
+	got := p.all()
+	if len(got) != 1 || !strings.Contains(got[0], "CONNECT egress-check.invalid:443") {
+		t.Fatalf("a request to egress-check.invalid through the proxy trap reached it as %v; want one CONNECT", got)
+	}
+	p.mu.Lock()
+	p.attempts = nil
+	p.mu.Unlock()
+	t.Logf("proxy trap at %s: a request sent to it is recorded and fails (%s; %v)", p.url, got[0], err)
 }
 
 // TestFixtureIsolationSelfTest runs the generator's isolation checks without a
-// released binary, so CI keeps them working: the proxy trap's self-test in a
-// released binary's environment, and the front's record of who signed a
-// request.
+// released binary, so CI keeps them working: the proxy trap's self-test, and
+// the front's record of who signed a request.
 func TestFixtureIsolationSelfTest(t *testing.T) {
 	front := startEmulatorFront(t, substrateURL)
 	trap := startProxyTrap(t)
-	trap.selfTest(t, front.url)
+	trap.selfTest(t)
 	if n := trap.count(); n != 0 {
 		t.Fatalf("the self-test left %d attempt(s) recorded", n)
 	}
