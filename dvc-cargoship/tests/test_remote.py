@@ -7,6 +7,7 @@ import tempfile
 from unittest.mock import MagicMock, patch
 
 import pytest
+from fsspec.spec import AbstractFileSystem
 
 from dvc_cargoship.cli import CargoShipCLIError
 from dvc_cargoship.remote import CargoShipFileSystem
@@ -342,66 +343,29 @@ class TestNotSupported:
 
 
 # ---------------------------------------------------------------------------
-# list_cache_paths() — DVC 2.x compat
+# The DVC 2.x interface is gone (#3171): dvc is pinned >=3
 # ---------------------------------------------------------------------------
 
 
-class TestListCachePaths:
-    def test_returns_all_paths(self):
-        fs = _make_fs()
-        fs.cli.list_files.return_value = [
-            _entry("a.txt"),
-            _entry("b/c.txt"),
-        ]
-        paths = fs.list_cache_paths()
-        assert set(paths) == {"a.txt", "b/c.txt"}
+class TestNoDVC2Interface:
+    def test_list_cache_paths_is_gone(self):
+        # DVC 3 lists a remote with ls/find; nothing calls it.
+        with pytest.raises(AttributeError):
+            _make_fs().list_cache_paths()
 
-    def test_filters_by_prefix(self):
-        fs = _make_fs()
-        fs.cli.list_files.return_value = [
-            _entry("data/a.txt"),
-            _entry("meta/b.txt"),
-        ]
-        paths = fs.list_cache_paths(prefix="data/")
-        assert paths == ["data/a.txt"]
+    def test_remove_refuses_as_rm_does(self):
+        # A patched DVC that uses this class directly as the odb fs calls
+        # odb.fs.remove(paths) in `dvc gc -c` (dvc_data/hashfile/gc.py).
+        # It must get the immutability refusal, not an AttributeError.
+        assert CargoShipFileSystem.remove is CargoShipFileSystem.rm
+        with pytest.raises(NotImplementedError, match="CargoShip archives are immutable"):
+            _make_fs().remove(["ab/cdef", "12/3456"])
 
-    def test_invokes_progress_callback(self):
-        fs = _make_fs()
-        fs.cli.list_files.return_value = [_entry("a.txt"), _entry("b.txt")]
-        counts = []
-        fs.list_cache_paths(progress_callback=lambda n: counts.append(n))
-        assert counts == [1, 2]
-
-    def test_skips_entries_with_empty_path(self):
-        fs = _make_fs()
-        fs.cli.list_files.return_value = [{"path": "", "size": 0}]
-        assert fs.list_cache_paths() == []
-
-
-# ---------------------------------------------------------------------------
-# DVC 2.x upload / download / remove compat wrappers
-# ---------------------------------------------------------------------------
-
-
-class TestDVC2Compat:
-    def test_upload_delegates_to_put_file(self):
-        fs = _make_fs()
-        fs.put_file = MagicMock()
-        fs.upload("/local/file.txt", "cargoship://b/p/file.txt")
-        fs.put_file.assert_called_once_with("/local/file.txt", "cargoship://b/p/file.txt")
-
-    def test_download_delegates_to_get_file(self):
-        fs = _make_fs()
-        fs.get_file = MagicMock()
-        fs.download("cargoship://b/p/file.txt", "/local/file.txt")
-        fs.get_file.assert_called_once_with("cargoship://b/p/file.txt", "/local/file.txt")
-
-    def test_remove_delegates_to_rm(self):
-        fs = _make_fs()
-        fs.rm = MagicMock(side_effect=NotImplementedError)
-        with pytest.raises(NotImplementedError):
-            fs.remove("cargoship://b/p/file.txt")
-        fs.rm.assert_called_once_with("cargoship://b/p/file.txt")
+    @pytest.mark.parametrize("name", ["upload", "download"])
+    def test_fsspec_alias_is_not_overridden(self, name):
+        # DVC 2.x's upload(from_file, to_info, name, no_progress_bar) shadowed
+        # fsspec's upload/download (put/get aliases); fsspec's are back.
+        assert getattr(CargoShipFileSystem, name) is getattr(AbstractFileSystem, name)
 
 
 # ---------------------------------------------------------------------------

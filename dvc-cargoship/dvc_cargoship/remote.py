@@ -442,66 +442,13 @@ class CargoShipFileSystem(AbstractFileSystem):
             "supported.  Create a new upload that omits the file you want to remove."
         )
 
+    # A patched DVC that uses this class directly as the odb fs calls
+    # odb.fs.remove(paths) in `dvc gc -c` (dvc_data/hashfile/gc.py), so it
+    # gets rm's refusal rather than an AttributeError.
+    remove = rm
+
     def copy(self, path1: str, path2: str, **kwargs: Any) -> None:
         """Not supported — copying within a CargoShip remote is not implemented."""
         raise NotImplementedError(
             "copy() is not supported for CargoShip remotes."
         )
-
-    # ------------------------------------------------------------------
-    # DVC 2.x compatibility helpers
-    # ------------------------------------------------------------------
-
-    def list_cache_paths(
-        self,
-        prefix: Optional[str] = None,
-        progress_callback: Any = None,
-    ) -> List[str]:
-        """Return all cached file paths in this remote.
-
-        Used by ``dvc gc`` and ``dvc status -c`` to reconcile the remote cache
-        against the local DVC cache.
-
-        Parameters
-        ----------
-        prefix:
-            Optional path prefix filter.
-        progress_callback:
-            Optional callable ``(count: int) -> None`` invoked periodically
-            with the number of paths yielded so far.
-        """
-        paths: List[str] = []
-        for entry in self._entries().values():
-            p = entry.get("path", "")
-            if not p:
-                continue
-            if prefix and not p.startswith(prefix):
-                continue
-            paths.append(p)
-            if progress_callback is not None:
-                progress_callback(len(paths))
-        return paths
-
-    def upload(
-        self,
-        from_file: str,
-        to_info: Any,
-        name: Optional[str] = None,
-        no_progress_bar: bool = False,
-    ) -> None:
-        """DVC 2.x upload interface — delegates to :meth:`put_file`."""
-        self.put_file(from_file, str(to_info))
-
-    def download(
-        self,
-        from_info: Any,
-        to_file: str,
-        name: Optional[str] = None,
-        no_progress_bar: bool = False,
-    ) -> None:
-        """DVC 2.x download interface — delegates to :meth:`get_file`."""
-        self.get_file(str(from_info), to_file)
-
-    def remove(self, path_info: Any) -> None:
-        """DVC 2.x remove interface — delegates to :meth:`rm`."""
-        self.rm(str(path_info))

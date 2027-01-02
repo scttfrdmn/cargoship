@@ -143,10 +143,12 @@ class TestUpload:
         cli.run.return_value.stderr = out
         assert cli.upload("/data", "s3://b") == "u-9"
 
-    def test_upload_id_after_log_lines(self):
-        # A CLI before v0.47.0 logged to stdout (#894).
+    def test_log_lines_before_the_json_are_refused(self):
+        # A CLI before v0.47.0 logged to stdout (#894); its output is refused
+        # (#3171), not searched for the JSON.
         out = "10:46PM INFO cargoship: First run detected\n" + _UPLOADED
-        assert self._cli(stdout=out).upload("/data", "s3://b/p") == "20261201-abcd1234"
+        with pytest.raises(CargoShipCLIError, match="is not JSON.*v0.47.0 or later"):
+            self._cli(stdout=out).upload("/data", "s3://b/p")
 
     def test_no_upload_id_is_an_error(self):
         # An incremental upload with nothing to upload makes none.
@@ -154,7 +156,7 @@ class TestUpload:
             self._cli(stdout=_upload_result("", unchanged=True)).upload("/data", "s3://b/p")
 
     def test_no_json_is_an_error(self):
-        with pytest.raises(CargoShipCLIError, match="no JSON"):
+        with pytest.raises(CargoShipCLIError, match="is not JSON"):
             self._cli(stdout="done\n").upload("/data", "s3://b/p")
 
     def test_cli_without_upload_json_names_the_version(self):
@@ -232,13 +234,18 @@ class TestParseJSON:
     def test_plain(self):
         assert parse_json('{"a": 1}') == {"a": 1}
 
-    def test_after_log_lines(self):
-        # #894: a first run in a fresh home logs to stdout before the JSON.
+    def test_surrounding_whitespace(self):
+        assert parse_json('\n  [{"a": 1}]\n') == [{"a": 1}]
+
+    def test_log_lines_before_the_json_are_refused(self):
+        # #894: a CLI before v0.47.0 logged to stdout before the JSON. Its
+        # output is refused (#3171), naming the release that fixed it.
         out = '10:46PM INFO cargoship: First run detected, creating default context\n[{"a": 1}]\n'
-        assert parse_json(out) == [{"a": 1}]
+        with pytest.raises(CargoShipCLIError, match=r"(?s)is not JSON.*v0\.47\.0 or later.*First run detected"):
+            parse_json(out)
 
     def test_no_json(self):
-        with pytest.raises(CargoShipCLIError, match="no JSON"):
+        with pytest.raises(CargoShipCLIError, match="is not JSON"):
             parse_json("nothing here")
 
 
