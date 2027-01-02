@@ -2,7 +2,6 @@ package config
 
 import (
 	"errors"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -63,37 +62,22 @@ func TestReadFileSettings_UnknownPricingKeyRefused_3022(t *testing.T) {
 }
 
 // TestReadFileSettings_KnownUnreadPricingKeys_3022: the keys under
-// cost_control.pricing that are known and not read stay warnings, as before
-// #3022: the old discount keys, which each run names with what replaces them
-// (#1391), and the cargoship-cost tool's use_aws_pricing_api, currency and
-// pricing_cache_duration, which the reference lists as not read. Neither
-// widens a price: unread, a discount or a currency changes nothing.
+// cost_control.pricing that are known and not read stayed warnings after
+// #3022: the old discount keys (#1391), and the cargoship-cost tool's
+// use_aws_pricing_api, currency and pricing_cache_duration. Since #3171 each
+// is refused as any other key under cost_control.pricing that CargoShip
+// doesn't read is, naming it and what the section takes.
 func TestReadFileSettings_KnownUnreadPricingKeys_3022(t *testing.T) {
-	s, err := readSettingsFromText(t, `cost_control:
-  pricing:
-    global_discount: 0.1
-    enterprise_discount: {enabled: true, percent: 5}
-    use_aws_pricing_api: false
-    currency: USD
-    pricing_cache_duration: 24h
-    discounts:
-      - {name: EDP, percent: 5}
-`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{
-		"cost_control.pricing.currency",
-		"cost_control.pricing.enterprise_discount.enabled",
-		"cost_control.pricing.enterprise_discount.percent",
-		"cost_control.pricing.global_discount",
-		"cost_control.pricing.pricing_cache_duration",
-		"cost_control.pricing.use_aws_pricing_api",
-	}
-	if !reflect.DeepEqual(s.CostControl, want) {
-		t.Errorf("CostControl = %v\nwant          %v", s.CostControl, want)
-	}
-	if len(s.Pricing.Discounts) != 1 {
-		t.Errorf("Discounts = %+v", s.Pricing.Discounts)
+	for _, key := range []string{
+		"global_discount: 0.1", "enterprise_discount: {enabled: true, percent: 5}", "use_aws_pricing_api: false",
+		"currency: USD", "pricing_cache_duration: 24h", "service_discounts: {s3: 5}", "custom_pricing: {}",
+		"reserved_instance_discounts: {}", "savings_plans_discounts: {}",
+	} {
+		_, err := readSettingsFromText(t, "cost_control:\n  pricing:\n    "+key+"\n    discounts:\n      - {name: EDP, percent: 5}\n")
+		k, _, _ := strings.Cut(key, ":")
+		assertRefusedKeys(t, err, "cost_control.pricing."+k)
+		if err != nil && !strings.Contains(err.Error(), "takes discounts, price_overrides, egress_waiver") {
+			t.Errorf("%s: the refusal doesn't say what the section takes: %v", k, err)
+		}
 	}
 }

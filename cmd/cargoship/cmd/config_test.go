@@ -218,9 +218,11 @@ func TestValidateConfig(t *testing.T) {
 	assert.Contains(t, output, "Configuration Validation")
 	assert.Contains(t, output, "AWS Configuration:")
 	assert.Contains(t, output, "Storage Configuration:")
-	assert.Contains(t, output, "Upload Configuration:")
-	assert.Contains(t, output, "Metrics Configuration:")
-	assert.Contains(t, output, "Logging Configuration:")
+	// #3171: the sections no command reads, shown "(not read)" until then,
+	// are refused in a file, so not shown.
+	for _, unread := range []string{"Upload Configuration:", "Metrics Configuration:", "Logging Configuration:"} {
+		assert.NotContains(t, output, unread)
+	}
 }
 
 // Tests use real config.Manager for integration testing
@@ -400,7 +402,7 @@ func TestEditConfigWithEditor(t *testing.T) {
 	initialConfig := `aws:
   region: us-west-2
 storage:
-  default_bucket: test
+  default_storage_class: STANDARD
 `
 	err := os.WriteFile(testConfig, []byte(floored(initialConfig)), 0644)
 	require.NoError(t, err)
@@ -678,7 +680,7 @@ func TestRunConfigWithEdit(t *testing.T) {
 	initialConfig := `aws:
   region: us-west-2
 storage:
-  default_bucket: test
+  default_storage_class: STANDARD
 `
 	err := os.WriteFile(testConfig, []byte(floored(initialConfig)), 0644)
 	require.NoError(t, err)
@@ -753,7 +755,7 @@ func TestRunConfigWithValidFileLoad(t *testing.T) {
   region: us-east-1
   profile: default
 storage:
-  default_bucket: test-bucket
+  default_storage_class: GLACIER_IR
 `
 	err := os.WriteFile(testConfig, []byte(floored(validConfig)), 0644)
 	require.NoError(t, err)
@@ -826,7 +828,9 @@ func TestRunConfigFlagPrecedence(t *testing.T) {
 // TestShowConfigYAMLIsReadOnly pins #891: `config --show` must print the config,
 // never write it. It used to call SaveConfig, which re-marshalled the struct
 // over ~/.cargoship.yaml and silently deleted comments and every key the struct
-// doesn't model — including the documented cost_control budget block.
+// doesn't model — including the documented cost_control budget block. That
+// block is refused since #3171; cost_control's keys the commands read stand
+// in for it here, and a file --show refuses is left as it was too.
 func TestShowConfigYAMLIsReadOnly(t *testing.T) {
 	originalFormat := configFormat
 	defer func() { configFormat = originalFormat }()
@@ -835,7 +839,8 @@ func TestShowConfigYAMLIsReadOnly(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	path := filepath.Join(home, ".cargoship.yaml")
-	original := "# my comment\naws:\n  region: eu-west-1 # keep\ncost_control:\n  enabled: true\n  max_budget: 10000.0\n"
+	original := "# my comment\naws:\n  region: eu-west-1 # keep\ncost_control:\n  require_live_pricing: true\n" +
+		"  pricing:\n    discounts:\n      - {name: EDP, percent: 5}\n"
 	require.NoError(t, os.WriteFile(path, []byte(floored(original)), 0o600))
 
 	originalFile := configFile
@@ -859,6 +864,14 @@ func TestShowConfigYAMLIsReadOnly(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, floored(original), string(after), "config --show must not modify the config file")
 	assert.Contains(t, out.String(), "region: eu-west-1", "the effective config must still be printed")
+
+	refused := "# my comment\naws:\n  region: eu-west-1 # keep\ncost_control:\n  enabled: true\n  max_budget: 10000.0\n"
+	require.NoError(t, os.WriteFile(path, []byte(floored(refused)), 0o600))
+	_, err = readShownConfig(config.NewManager())
+	require.ErrorIs(t, err, config.ErrUnreadKeys)
+	after, err = os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, floored(refused), string(after), "a refused config --show must not modify the config file")
 
 	// And it must not create one where none existed.
 	require.NoError(t, os.Remove(path))

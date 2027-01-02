@@ -19,9 +19,6 @@ func TestReadFileSettings_EgressWaiver(t *testing.T) {
 	if w := s.Pricing.EgressWaiver; w == nil || w.Program != awsconfig.EgressWaiverGDEW || w.Percent != nil || w.WaivedPercent() != 100 {
 		t.Errorf("EgressWaiver = %+v", w)
 	}
-	if len(s.CostControl) != 0 {
-		t.Errorf("CostControl = %v, want none", s.CostControl)
-	}
 	if !strings.Contains(strings.Join(ReadKeys(), ","), "cost_control.pricing.egress_waiver") {
 		t.Errorf("ReadKeys() = %v", ReadKeys())
 	}
@@ -30,8 +27,8 @@ func TestReadFileSettings_EgressWaiver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := s.Pricing.EgressWaiver.WaivedPercent(); got != 60 || len(s.CostControl) != 0 {
-		t.Errorf("percent %v, unread %v", got, s.CostControl)
+	if got := s.Pricing.EgressWaiver.WaivedPercent(); got != 60 {
+		t.Errorf("percent %v, want 60", got)
 	}
 
 	const head = "cost_control:\n  pricing:\n    egress_waiver:"

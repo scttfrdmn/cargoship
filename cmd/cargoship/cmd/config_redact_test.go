@@ -15,7 +15,9 @@ import (
 // aws.secret_access_key and aws.session_token verbatim, into terminals, logs
 // and support tickets, while the troubleshooting docs said they were redacted.
 // #1042 redacted them. Since #2896 --show prints only the keys the commands
-// read, and no command reads a credential from the file, so neither is shown.
+// read, and no command reads a credential from the file. Since #3171 --show
+// refuses a file that sets a key nothing reads, exit 2, naming each key and
+// printing no value.
 func TestShowConfig_PrintsNoSecret(t *testing.T) {
 	const (
 		secret  = "cargoshipTestSecretAccessKey"
@@ -29,12 +31,17 @@ func TestShowConfig_PrintsNoSecret(t *testing.T) {
 
 	for _, format := range []string{"yaml", "json"} {
 		t.Run(format, func(t *testing.T) {
-			out := runRootStdout(t, "config", "--show", "--file", path, "--format", format)
-			assert.NotContains(t, out, secret)
-			assert.NotContains(t, out, session)
-			assert.NotContains(t, out, "secret_access_key")
-			assert.NotContains(t, out, "session_token")
-			assert.Contains(t, out, "us-east-1")
+			out, err := runRootAll(t, "config", "--show", "--file", path, "--format", format)
+			require.Error(t, err, out)
+			assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+			all := out + err.Error()
+			for _, key := range []string{"aws.access_key_id (line 3)", "aws.secret_access_key (line 4)",
+				"aws.session_token (line 5)"} {
+				assert.Contains(t, err.Error(), key)
+			}
+			for _, value := range []string{"AKIACARGOSHIPTEST", secret, session} {
+				assert.NotContains(t, all, value, "a refusal printed a credential")
+			}
 		})
 	}
 }

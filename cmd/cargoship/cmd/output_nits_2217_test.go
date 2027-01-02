@@ -50,31 +50,3 @@ func TestWindowAccrued_ATinyAccrualIsntZero(t *testing.T) {
 	assert.Equal(t, "$0.00 accrued so far", windowAccrued(w, &pricingpkg.Amount{}))
 	assert.False(t, strings.Contains(tiny, "$0.0000 accrued"), tiny)
 }
-
-// TestConfigValidate_ListsOnlyTheKeysTheFileSets pins #2217 item 5: config
-// --validate listed a "(not read)" line for every upload, metrics, logging
-// and cargohold key, defaults the file never set included. It now lists the
-// keys the file sets, and a section the file sets none of says so.
-func TestConfigValidate_ListsOnlyTheKeysTheFileSets(t *testing.T) {
-	configHome(t, "aws:\n  region: eu-west-2\nmetrics:\n  enabled: true\n")
-	out, err := runRootAll(t, "config", "--validate")
-	require.NoError(t, err, out)
-	checks, _, _ := strings.Cut(out, "Validation Summary:")
-	assert.Contains(t, checks, "Enabled: true (not read)", "metrics.enabled is set")
-	for _, unset := range []string{"Max Concurrency:", "Adaptive Sizing:", "Shard Count:", "Shard Strategy:",
-		"Compression Level:", "Level:", "Namespace:"} {
-		assert.NotContains(t, checks, unset, "a key the file doesn't set is listed")
-	}
-	assert.Equal(t, 3, strings.Count(checks, "None set (no command reads these keys)"), checks)
-
-	configHome(t, "cargohold:\n  shard_count: 12\nlogging:\n  level: debug\n")
-	out, err = runRootAll(t, "config", "--validate")
-	require.NoError(t, err, out)
-	checks, _, _ = strings.Cut(out, "Validation Summary:")
-	assert.Contains(t, checks, "Shard Count: 12 (not read)")
-	assert.Contains(t, checks, "Level: debug (not read)")
-	for _, unset := range []string{"Shard Strategy:", "Compression Level:", "Enabled:"} {
-		assert.NotContains(t, checks, unset, "a key the file doesn't set is listed")
-	}
-	assert.Equal(t, 2, strings.Count(checks, "None set (no command reads these keys)"), checks)
-}

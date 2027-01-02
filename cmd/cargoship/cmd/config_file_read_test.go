@@ -279,33 +279,38 @@ func TestConfigFile_RequireEncryptionRefuses(t *testing.T) {
 	})
 }
 
-// TestConfigValidate_ListsUnreadKeys pins #989: `config --validate` lists the
-// keys the file sets that CargoShip doesn't read, and still exits 0, so an
-// existing config isn't broken. #3063: its cost_control key sets no budget;
-// max_budget, the old docs' global budget, is refused as one, exit 2.
-func TestConfigValidate_ListsUnreadKeys(t *testing.T) {
+// TestConfigValidate_RefusesUnreadKeys pins #989 as #3171 left it:
+// `config --validate` listed the keys the file sets that CargoShip doesn't
+// read, and exited 0. Since #3171 it refuses them, exit 2, naming each, and
+// names no key it reads.
+func TestConfigValidate_RefusesUnreadKeys(t *testing.T) {
 	configHome(t, "aws:\n  region: eu-west-1\n  max_retries: 5\nupload:\n  chunk_size: 32MB\n"+
 		"cost_control:\n  auto_optimize: true\n")
 	prev := configValidate
 	t.Cleanup(func() { configValidate = prev })
-	var err error
-	out := captureStdout(t, func() { _, err = runWithConfig(t, "config", "--validate") })
-	require.NoError(t, err, "unread keys must not fail validation; output:\n%s", out)
-	for _, key := range []string{"aws.max_retries", "upload.chunk_size", "cost_control.auto_optimize", "budget set"} {
-		assert.Contains(t, out, key)
+	out, err := runWithConfig(t, "config", "--validate")
+	require.Error(t, err, "unread keys must fail validation; output:\n%s", out)
+	assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+	for _, key := range []string{"aws.max_retries (line 3)", "upload.chunk_size (line 5)", "cost_control.auto_optimize (line 7)",
+		"budget set"} {
+		assert.Contains(t, err.Error(), key)
 	}
-	assert.NotContains(t, out, "aws.region (not read")
+	assert.NotContains(t, err.Error(), "aws.region")
 }
 
-// TestConfigFile_UnreadKeysWarn: a run with a config that sets unread keys says
-// so on stderr, once.
-func TestConfigFile_UnreadKeysWarn(t *testing.T) {
-	configHome(t, "aws:\n  region: eu-west-1\nupload:\n  chunk_size: 32MB\n  max_concurrency: 4\ncost_control:\n  max_budget: 100\n")
-	stderr := captureStderr(t, func() { _, _ = runWithConfig(t, "info", configUploadID) })
-	assert.Equal(t, 1, strings.Count(stderr, "upload.chunk_size"), "stderr:\n%s", stderr)
-	assert.Contains(t, stderr, "upload.max_concurrency")
-	assert.Contains(t, stderr, "budget set")
-	assert.NotContains(t, stderr, "aws.region")
+// TestConfigFile_UnreadKeysStopTheRun: a run with a config that sets unread
+// keys said so on stderr, once, and ran. Since #3171 it refuses, exit 2,
+// naming each key once, before any request.
+func TestConfigFile_UnreadKeysStopTheRun(t *testing.T) {
+	fake := configHome(t, "aws:\n  region: eu-west-1\nupload:\n  chunk_size: 32MB\n  max_concurrency: 4\ncost_control:\n  max_budget: 100\n")
+	out, err := runWithConfig(t, "info", configUploadID)
+	require.Error(t, err, out)
+	assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+	assert.Equal(t, 1, strings.Count(err.Error(), "upload.chunk_size"), "%v", err)
+	assert.Contains(t, err.Error(), "upload.max_concurrency")
+	assert.Contains(t, err.Error(), "budget set")
+	assert.NotContains(t, err.Error(), "aws.region")
+	assert.Empty(t, fake.seen(), "a refused run made a request")
 }
 
 // captureStderr runs fn and returns everything it wrote to os.Stderr.

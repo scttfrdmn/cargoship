@@ -187,7 +187,7 @@ Not every line an agent writes is logfmt, and these lines aren't part of the for
 
 - [ ] IAM policy applied and verified (`aws sts get-caller-identity`).
 - [ ] The bucket exists, and its region is the one you pass (or leave to the bucket).
-- [ ] `cargoship config --validate-detailed` passes, with no unread keys you meant to set.
+- [ ] `cargoship config --validate-detailed` passes.
 - [ ] A test upload round-trips: `upload`, then `verify --deep` (plain `verify` reads only
       the manifest), then `restore --all` into an empty directory.
 - [ ] Budget and alerts configured if spend needs bounding

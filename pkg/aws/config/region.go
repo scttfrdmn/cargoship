@@ -100,8 +100,12 @@ type RegionalConfigOptions struct {
 
 // LoadRegionalConfig loads the AWS config with its Region resolved by the
 // order in the package comment, and reports which step chose it. The returned
-// Region is never empty.
+// Region is never empty. It refuses LOCALSTACK_ENDPOINT set alone
+// (CheckEndpointEnv, #3171).
 func LoadRegionalConfig(ctx context.Context, o RegionalConfigOptions) (aws.Config, RegionSource, error) {
+	if err := CheckEndpointEnv(); err != nil {
+		return aws.Config{}, "", err
+	}
 	opts := append([]func(*awsconfig.LoadOptions) error(nil), o.LoadOptions...)
 	if o.Profile != "" {
 		opts = append(opts, awsconfig.WithSharedConfigProfile(o.Profile))

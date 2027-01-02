@@ -80,7 +80,7 @@ func mergeFanIn(n, k int) string {
 // yamlkeys.Lookup, which searched a merged mapping each time a merge named
 // it. So 30 mappings, each merging the next twice, with no cycle, were 2^29
 // searches: every command but config reads the file first, and hung on it.
-// The file is refused, exit 2, as yaml.v3 refuses it.
+// The file is refused, exit 2, in bounded time.
 //
 // #1945: the limit only catches a check that doesn't return, so it is 5 s,
 // as the other does-not-hang checks allow. The check takes about 1 ms, but
@@ -88,13 +88,14 @@ func mergeFanIn(n, k int) string {
 // the short suite at 154. The search the bug made doubles with each level: 24
 // levels of it took 0.33 s at that load, so 30 take some 20 s.
 func TestCheckConfigFile_MergeChainDoesNotHang(t *testing.T) {
-	chain := mergeChain(30)
-	// #3022: the settings refuse a key cost_control.pricing doesn't read,
-	// before viper's read of the file refuses the aliasing. So there the
-	// chain's one key is one the section takes (pricingUnreadKeys).
-	pricingChain := strings.Replace(chain, "{z: 1}", "{currency: 1}", 1)
-	// #3048: and one cost_control doesn't read, before the aliasing too.
-	costChain := strings.Replace(chain, "{z: 1}", "{auto_optimize: 1}", 1)
+	// #3171: the settings refuse a key CargoShip doesn't read before viper's
+	// read of the file refuses the aliasing, so each chain's one key is one
+	// read where the chain is merged. #3171 review: the chain's mappings are
+	// under names nothing reads (m1 to m30), so it is refused for them, once
+	// the pricing reader has read cost_control through the merges.
+	chain := strings.Replace(mergeChain(30), "{z: 1}", "{aws: {region: us-east-1}}", 1)
+	pricingChain := strings.Replace(chain, "{aws: {region: us-east-1}}", "{discounts: []}", 1)
+	costChain := strings.Replace(chain, "{aws: {region: us-east-1}}", "{budget_store_location: /b.json}", 1)
 	for _, tc := range []struct{ name, chain, use string }{
 		{"merged at the top level", chain, "<<: *m1\n"},
 		{"merged into cost_control", costChain, "cost_control:\n  <<: *m1\n"},
@@ -104,8 +105,8 @@ func TestCheckConfigFile_MergeChainDoesNotHang(t *testing.T) {
 			start := time.Now()
 			err := checkConfigWithin(t, tc.chain+tc.use, 5*time.Second)
 			t.Logf("refused in %s", time.Since(start))
-			if !errors.Is(err, ErrUnreadableConfig) || !strings.Contains(err.Error(), "excessive aliasing") {
-				t.Errorf("CheckConfigFile = %v, want ErrUnreadableConfig (exit 2) for excessive aliasing", err)
+			if !errors.Is(err, ErrUnreadableConfig) || !errors.Is(err, ErrUnreadKeys) || !strings.Contains(err.Error(), "m30.") {
+				t.Errorf("CheckConfigFile = %v, want ErrUnreadableConfig (exit 2) for the chain's keys", err)
 			}
 		})
 	}

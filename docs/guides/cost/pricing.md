@@ -256,10 +256,11 @@ Before v0.57.0 such a key was dropped, and only `config --validate` named it
 whose `storage_classes` was misspelled applied to every class, and the budget
 gate counted less than the file said. The older discount keys under
 `cost_control.pricing` (`global_discount`, `service_discounts`, `custom_pricing`,
-and the rest) were never read, and each run names them with what replaces them.
-So are `use_aws_pricing_api`, `currency` and `pricing_cache_duration`, the
-`cargoship-cost` tool's keys, which the CLI doesn't read. None of these is
-refused. See
+and the rest) were never read, and neither are `use_aws_pricing_api`, `currency`
+and `pricing_cache_duration`, the `cargoship-cost` tool's keys. Since v0.58.0
+each is refused like any other key the section doesn't take; before, each run
+only named them ([#3171](https://github.com/scttfrdmn/cargoship/issues/3171)).
+See
 [`cost_control.pricing`](/reference/configuration#cost-control-pricing) for the
 full schema.
 

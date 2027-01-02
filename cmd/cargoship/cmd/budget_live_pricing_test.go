@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -58,20 +57,20 @@ func TestEnforceBudgetCaps_RequireLivePricing(t *testing.T) {
 }
 
 // TestRequireLivePricing_ReadFromTheConfigFile: the budget gate's manager
-// reads cost_control.require_live_pricing from the config file, and #989's
-// note no longer calls it unread.
+// reads cost_control.require_live_pricing from the config file, and it isn't
+// refused as a key CargoShip doesn't read (#3171).
 func TestRequireLivePricing_ReadFromTheConfigFile(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("CARGOSHIP_BUDGET_STORE", filepath.Join(t.TempDir(), "budgets.json"))
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".cargoship.yaml"),
-		[]byte(floored("cost_control:\n  require_live_pricing: true\n  max_monthly_budget: 5\n")), 0o600))
+		[]byte(floored("cost_control:\n  require_live_pricing: true\n")), 0o600))
 
-	s := userSettings()
+	s, err := config.LoadFileSettings("")
+	require.NoError(t, err, "require_live_pricing is read")
 	assert.True(t, s.RequireLivePricing)
-	assert.Equal(t, []string{"cost_control.max_monthly_budget"}, s.CostControl, "require_live_pricing is read")
-	assert.True(t, strings.Contains(costControlNote, "require_live_pricing"))
+	assert.True(t, userSettings().RequireLivePricing)
 
 	mgr, err := loadCostManagerAt(context.Background(), "")
 	require.NoError(t, err)
