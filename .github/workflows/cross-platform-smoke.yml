@@ -64,6 +64,42 @@ jobs:
       # outbound connection but to loopback, proved first by
       # TestNoNetworkButLoopback. There is no network inside, so the script
       # first resolves the toolchain and downloads the modules, outside it.
+      # TEMPORARY (#3249): how this runner's sandbox-exec treats port rules
+      # on loopback. It dials loopback's ports 53 and 9 alone (nothing
+      # listens), under each profile. Removed in the next commit.
+      - name: Diagnose sandbox-exec's loopback port rules (temporary)
+        if: runner.os == 'macOS'
+        run: |
+          sw_vers
+          p="$RUNNER_TEMP/p.sb"
+          try() {
+            printf '(version 1)\n(allow default)\n%s\n' "$2" >"$p"
+            for target in '127.0.0.1 53' '::1 53' '127.0.0.1 9' '::1 9'; do
+              # shellcheck disable=SC2086 # host and port are two words
+              r=$(sandbox-exec -f "$p" /usr/bin/nc -G 2 -vz $target 2>&1 | tail -1 || true)
+              echo "$1 [$target]: $r"
+            done
+          }
+          try d1-no-loopback-allow '(deny network-outbound)'
+          try d2-deny-after '(deny network-outbound)
+          (allow network-outbound (remote ip "localhost:*"))
+          (deny network-outbound (remote ip "localhost:53"))'
+          try d3-deny-before '(deny network-outbound)
+          (deny network-outbound (remote ip "localhost:53"))
+          (allow network-outbound (remote ip "localhost:*"))'
+          try d4-star-53-both '(deny network-outbound)
+          (deny network-outbound (remote ip "*:53"))
+          (allow network-outbound (remote ip "localhost:*"))
+          (deny network-outbound (remote ip "*:53"))'
+          try d5-allow-port-9-only '(deny network-outbound)
+          (allow network-outbound (remote ip "localhost:9"))'
+          try d6-network-star '(deny network*)
+          (allow network* (remote ip "localhost:*"))
+          (deny network* (remote ip "localhost:53"))'
+          try d7-require-not '(deny network-outbound)
+          (allow network-outbound (require-all (remote ip "localhost:*") (require-not (remote ip "localhost:53"))))'
+          try d8-outbound-53-no-allow '(deny network-outbound (remote ip "localhost:53"))'
+
       - name: Unit tests (short, credential-free, no network)
         if: runner.os == 'macOS'
         run: bash scripts/ci/without-network.sh go test -short ./...
