@@ -821,23 +821,20 @@ key S3 answers NotFound for, or whose current version is a delete marker, is
 taken as not stored. One with a key whose tags S3 denies reading is kept: it
 may be stored there. So is one in a root S3 denies listing, where whether
 another upload's manifest is stored can't be told, unless another spelling
-of that root (rooted, or under the prefix with its // or . or .. collapsed or
-not) holds a manifest: every spelling is listed, and one that holds a
+of that root (under the prefix with its // or . or .. collapsed or not) holds
+a manifest: every spelling is listed, and one that holds a
 manifest keeps it whatever the flags.
 
-One in a rooted spelling of the naming upload's roots, /p/uploads/<id>/, where
-a release before v0.44.0 stored the uploads of s3://b//p, their manifests
-included, is kept while a manifest is stored there. So is one in the naming
-upload's root under the prefix with its // or . or .. collapsed,
-x/y/uploads/<id>/ under x//y, where a direct upload before v0.52.0 stored its
-files, and a resume kept copies of them: a direct upload to x/y stores its
-files there too, and its manifest once it saves one. One in the root
+One in the naming upload's root under the prefix with its // or . or ..
+collapsed, x/y/uploads/<id>/ under x//y, where a direct upload before v0.52.0
+stored its files, and a resume kept copies of them, is kept while a manifest
+is stored there: a direct upload to x/y stores its files there too, and its
+manifest once it saves one. One in the root
 of an upload here whose manifest can't be read, or that holds another upload's
 manifest, is kept.
 One in the root of an upload in another dataset's uploads/ tree, nested in the
-prefix, beside it or its parent's, or a rooted one, in any spelling of its key
-(rooted, and under the prefix with its // or . or .. collapsed or not), is kept
-whatever the flags: it may be that upload's. That includes a genuine chunk
+prefix, beside it or its parent's, in any spelling of its key (under the prefix
+with its // or . or .. collapsed or not), is kept whatever the flags: it may be that upload's. That includes a genuine chunk
 a balance --execute from v0.42.0 to v0.51.1 stored under the prefix "uploads",
 and a file a direct upload before v0.31.0 stored at an upload-shaped path. It
 isn't transitioned, so it is billed at its storage class until it is removed,
@@ -849,10 +846,7 @@ direct upload before v0.31.0 stored each file at <prefix>/<path>, and a balance
 stored the chunks it made; and each in the uploads/<id>/ of another upload
 here whose root holds no manifest, as an upload still storing has saved none
 yet, and a version a prune compacted names its pruned ancestors' objects in
-theirs, which a planted manifest can claim as it claims any key; and each in
-a rooted spelling of the naming upload's roots that holds no manifest, as an
-upload a release before v0.44.0 stored there, interrupted, may yet be resumed,
-and a resume from v0.44.0 to v0.51.1 stored a direct upload's files there; and
+theirs, which a planted manifest can claim as it claims any key; and
 each in the naming upload's root under the prefix with its // or . or ..
 collapsed that holds no manifest, as a direct upload before v0.52.0 stored its
 files there, and a resume kept copies of them, but a direct upload to the
@@ -860,11 +854,9 @@ prefix so collapsed still storing has saved none yet, and a manifest planted
 under the prefix can claim its ID; and
 each with
 another key whose tags S3 denies reading, as S3 does for a key that doesn't
-exist where your s3:ListBucket doesn't reach (a role scoped to s3:prefix p/*
-is denied each /p/uploads/<id>/ twin of an upload that records the rooted
-prefix /p): with the flag a denied key reads as not stored; and each in a
-root S3 denies listing, as it does a role whose s3:ListBucket is scoped to
-p/* each /p/uploads/<id>/, and no other spelling of it holds a manifest:
+exist where your s3:ListBucket doesn't reach: with the flag a denied key
+reads as not stored; and each in a root S3 denies listing, and no other
+spelling of it holds a manifest:
 with the flag that root reads as holding none. Check first that the manifests are genuine: with the flag you also
 vouch that nothing is
 storing to the prefix, or to it with its // or . or .. collapsed, so don't
@@ -911,6 +903,13 @@ Examples:
 				return fmt.Errorf("failed to load AWS config: %w", err)
 			}
 			s3Client := newS3Client(cfg)
+			// #3167: a tag drives expiry, so nothing is tagged while the
+			// trees where a release before v0.58.0 stored this prefix's
+			// uploads hold one, or can't be looked in, in a dry run too.
+			if err := judgePreFloor(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, manifest.PreFloorDestroys, "",
+				false); err != nil {
+				return err
+			}
 
 			manifests, unreadable, err := listUploadManifestsChecked(ctx, s3Client, newKMSClient(cfg, s3Client, bucket), bucket, prefix)
 			if err != nil {
@@ -946,8 +945,7 @@ Examples:
 }
 
 // dataObject is a data object the manifests reference: the key it resolves
-// to, and the other keys it may be stored at (manifest.ObjectKeys), of which
-// twin is its pre-#1012 one (manifest.LegacySlashedKey). cleaned is whether
+// to, and the other keys it may be stored at (manifest.ObjectKeys). cleaned is whether
 // key is a direct file's in the prefix as path.Join cleaned it, where a
 // release before #2052 stored it (manifest.ObjectKeys.InCleanedPrefix), and own
 // whether that key is shaped like an upload's own object, a chunk's or a
@@ -968,7 +966,6 @@ Examples:
 type dataObject struct {
 	key          string
 	alts         []string
-	twin         string
 	cleaned, own bool
 	root         bool
 	copyRoot     string
@@ -1023,9 +1020,6 @@ func dataObjectKeys(manifests []*manifest.Manifest, readPrefix string) []dataObj
 		}
 		if prior, ok := at.PriorObjectKey(k); ok && slices.Contains(o.alts, prior) {
 			o.prior = prior
-		}
-		if twin, ok := manifest.LegacySlashedKey(readPrefix, k); ok {
-			o.twin = twin
 		}
 		objects = append(objects, o)
 	}
@@ -1283,7 +1277,7 @@ func tagDataObject(ctx context.Context, api objectTaggingAPI, stored *manifest.S
 	// just before they are written, as v0.54.0 read them: every object is
 	// judged before any is tagged, and a tag added since was dropped.
 	reread := o.located != nil
-	if at != o.key && at != o.twin || o.cleaned {
+	if at != o.key || o.cleaned {
 		where := "not at its key, and "
 		if at == o.key {
 			where = "stored by a release before v0.52.0 under the prefix with its // or . or .. collapsed, and "

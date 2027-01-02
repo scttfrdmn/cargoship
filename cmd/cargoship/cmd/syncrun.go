@@ -352,7 +352,8 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// uploads a full version in the same dataset instead of chaining to it.
 	var parent *syncParent
 	var emptied []string // #1861: what the entry this cycle saves records as emptied by a balance
-	parentWarning := dropWarning
+	// #3167: prev.warning is that of a gone ancestor.
+	parentWarning := joinWarnings(dropWarning, prev.warning)
 	var parentNote string // #2016 review: what checkCachedParent notes, for the heartbeat
 	switch {
 	case previousManifest != nil && deltaSource == deltaSourceS3:
@@ -597,7 +598,6 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// leaves out, and a dry run says what it would. One with no changes, as
 	// an emptied source's with allow_empty_source is, writes nothing.
 	if delta.HasChanges() {
-		parentWarning = joinWarnings(parentWarning, prev.fullWarning) // #2141
 		parentWarning = joinWarnings(parentWarning, expiry.warning(p, localFiles))
 		parentWarning = joinWarnings(parentWarning, newDatasetWarning(p, prev.newDataset, prev.unlisted)) // #1939
 		parentWarning = joinWarnings(parentWarning, caseVariantWarning(p, prev, listed))                  // #1973
@@ -1338,12 +1338,7 @@ func cacheEffective(ctx context.Context, p syncRunParams, res *syncRunResult, m,
 		// the versions ListAllManifests* lists (selectAsOf takes only
 		// members, through EffectiveTimes: readCountedTime), as this listing does
 		// (findSyncVersions), and it fails on any listed version it can't
-		// read. A version held rooted, behind a full version, isn't listed
-		// (no lister walks rootedUploadsPrefix), so a read doesn't count it
-		// either, save through the not_before of the listed full version
-		// that replaced it, which EffectiveTimes counts here too. A chain the
-		// cycle reads that holds one has no listing (#2141, the legacy path).
-		// Round 7: over the members of m's dataset, as a read of it counts.
+		// read. Round 7: over the members of m's dataset, as a read of it counts.
 		all := append(slices.Clone(listed), m)
 		opts = append(opts, manifestcache.WithEffectiveAt(readCountedTime(ctx, all, m.UploadID,
 			readDatasetOf(ctx, m, inMemoryFetch(all))), true))
@@ -1428,34 +1423,6 @@ type cachedParentCheck struct {
 // (emptiedByBalance).
 func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Manifest, rec manifestcache.Recorded,
 	found []*syncParent) (cachedParentCheck, error) {
-	// #2139 review of 7f3f385a, L2: an entry is the writer's merged dataset,
-	// which records the writer's own prefix, so it is never held rooted. One
-	// that were, with objects under the rooted root, gets a full version, as
-	// before #2132: the check of its data below (#1638) found them missing
-	// under the prefix. #2141, option (c): so does one whose rooted root the
-	// role can't list, which was refused, as a version built on it might not
-	// restore either.
-	if err := refuseRootedChain(ctx, p.s3Client, p.bucket, p.prefix, []*manifest.Manifest{cached}, cached,
-		syncBuildsOn); err != nil {
-		rooted := (*rootedChainError)(nil)
-		if !errors.As(err, &rooted) {
-			return cachedParentCheck{}, err
-		}
-		if !rooted.storesFull() { // #2483 review, I2: refused, for the next cycle to list it again
-			return cachedParentCheck{}, rootedCycleError(p, err, "wait for the next cycle, which lists it again, or "+
-				removeCacheEntry(p))
-		}
-		might := "wouldn't"
-		if rooted.listErr != nil {
-			might = "might not"
-		}
-		// #2779: written so it can't act on the terminal.
-		cause := terminalSafe(fmt.Sprintf("upload %s, the version this source's manifest cache builds on, %s, so a "+
-			"version built on it %s restore the files they hold (#2141)", cached.UploadID,
-			heldRootedClause(p.bucket, cached.Bucket, cached.Prefix, cached.UploadID, rooted.root, rooted.listErr), might))
-		return cachedParentCheck{gone: true, cause: cause, warning: cause + ". This cycle uploads every file " +
-			"again as a full version of the dataset instead of chaining to it" + fullVersionOnce + rootedVersionsKept}, nil
-	}
 	parent, err := snapshotSyncParent(ctx, p.s3Client, p.bucket, p.prefix, cached.UploadID)
 	var changed *parentChangedError
 	switch {
@@ -1511,38 +1478,12 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		case err != nil:
 			return cachedParentCheck{}, fmt.Errorf("check the versions upload %s builds on: %w", cached.UploadID, err)
 		case len(gone) > 0:
-			// #2492: a version held rooted, under /p/uploads/<id>/, or
-			// /p//uploads/<id>/ (#2545), isn't deleted: it gets #2141's full
-			// version, and says so.
-			rooted, rest, strays, at, denied, rerr := splitRooted(ctx, p, gone)
-			if rerr != nil {
-				return cachedParentCheck{}, fmt.Errorf("check the versions upload %s builds on: %w", cached.UploadID, rerr)
-			}
-			if len(rest) == 0 {
-				return *fullVersionForRooted(p, cached.UploadID, at, rooted, false), nil
-			}
-			// The #2526 review, N2: held rooted, it would restore.
-			restores := "doesn't restore"
-			if denied != nil {
-				restores = "may not restore"
-			}
 			cause := fmt.Sprintf("upload %s, the version this source's manifest cache builds on, reads files from %s, "+
 				"which %s no longer in s3://%s/%s (deleted, as `cargoship delete --allow-dependents` deletes a version "+
-				"others build on), so the dataset as cached %s", cached.UploadID, uploadList(rest), isAre(len(rest)),
-				p.bucket, p.prefix, restores)
-			if denied != nil {
-				cause += fmt.Sprintf(". Or %s %s %s", uploadList(rest), isAre(len(rest)), rootedUnlisted(p, rest, denied))
-			}
-			if len(strays) > 0 {
-				cause += rootedStrays(p, at, strays)
-			}
-			kept := ""
-			if len(rooted) > 0 {
-				cause += ". It also reads files from " + heldRootedAncestors(p, at, rooted, false)
-				kept = rootedAncestorsKept(p, rooted)
-			}
+				"others build on), so the dataset as cached doesn't restore", cached.UploadID, uploadList(gone),
+				isAre(len(gone)), p.bucket, p.prefix)
 			return cachedParentCheck{gone: true, cause: cause, warning: cause + ". This cycle uploads every file " +
-				"again as a full version of the dataset instead of chaining to it" + kept}, nil
+				"again as a full version of the dataset instead of chaining to it"}, nil
 		}
 		// #2016 review, item 5: after #1643's check, so a listing of the
 		// chain S3 denies doesn't hide a version it found deleted.
@@ -1967,18 +1908,14 @@ func untoldRewriteWarning(cause string) string {
 		"full version of the dataset instead of chaining to it. " + etaglessAdvice
 }
 
-// readUploads returns the uploads under prefix whose roots, current and
-// pre-#1012, hold an object cached, the dataset as a manifest cache entry
-// records it, reads.
+// readUploads returns the uploads under prefix whose roots hold an object
+// cached, the dataset as a manifest cache entry records it, reads.
 func readUploads(cached *manifest.Manifest, prefix string) map[string]bool {
-	lps := manifest.UploadsPrefixes(prefix)
+	lp := manifest.UploadsPrefix(prefix)
 	ids := make(map[string]bool)
 	for _, k := range manifest.OwnObjectKeys(cached, prefix) {
-		for _, lp := range lps {
-			if id, _, ok := manifest.UploadIDFromKey(lp, k); ok {
-				ids[id] = true
-				break
-			}
+		if id, _, ok := manifest.UploadIDFromKey(lp, k); ok {
+			ids[id] = true
 		}
 	}
 	return ids
@@ -1986,9 +1923,9 @@ func readUploads(cached *manifest.Manifest, prefix string) map[string]bool {
 
 // readFiles returns, by upload under prefix, how many stored files cached,
 // the dataset as a manifest cache entry records it, reads from objects under
-// that upload's roots, current and pre-#1012 (#1801).
+// that upload's root (#1801).
 func readFiles(cached *manifest.Manifest, prefix string) map[string]int {
-	lps := manifest.UploadsPrefixes(prefix)
+	lp := manifest.UploadsPrefix(prefix)
 	at := manifest.NewObjectKeys(cached, prefix)
 	n := make(map[string]int)
 	for i := range cached.Files {
@@ -1996,12 +1933,8 @@ func readFiles(cached *manifest.Manifest, prefix string) map[string]int {
 		if f.S3Key == "" {
 			continue // never stored (#902)
 		}
-		k := at.Key(f.S3Key)
-		for _, lp := range lps {
-			if id, _, ok := manifest.UploadIDFromKey(lp, k); ok {
-				n[id]++
-				break
-			}
+		if id, _, ok := manifest.UploadIDFromKey(lp, at.Key(f.S3Key)); ok {
+			n[id]++
 		}
 	}
 	return n
@@ -2595,9 +2528,9 @@ func manifestListed(ctx context.Context, client s3ListObjectsAPI, bucket, key st
 // that no longer hold any object under prefix (#1643): a version under the
 // cached one, deleted with `delete --allow-dependents`. A write-only writer
 // can't read its manifests, so it doesn't see that; it can list its own
-// prefix, and a listing with a "/" delimiter of each of its uploads/ roots,
-// current and pre-#1012, names every upload that still holds objects: two
-// requests, and one more for each further 1000 uploads. A version whose files
+// prefix, and a listing with a "/" delimiter of its uploads/ root names
+// every upload that still holds objects: one request, and one more for each
+// further 1000 uploads. A version whose files
 // a later one all replaced holds none that cached reads, so its delete isn't
 // seen in gone. It is in unchained (#2012): rec, the cache entry, records the
 // versions cached's dataset chains through, and a restore reads the manifest
@@ -2611,19 +2544,17 @@ func manifestListed(ctx context.Context, client s3ListObjectsAPI, bucket, key st
 // found rewritten (rewriteRecords), for the chain's (#2051).
 func goneUploads(ctx context.Context, client s3ListHeadAPI, bucket, prefix string, cached *manifest.Manifest,
 	rec manifestcache.Recorded, records map[string]manifestcache.Rewrite) (gone []string, links chainLinks, err error) {
-	lps := manifest.UploadsPrefixes(prefix)
+	lp := manifest.UploadsPrefix(prefix)
 	present := make(map[string]bool)
-	for _, lp := range lps {
-		pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
-			Prefix: aws.String(lp), Delimiter: aws.String("/")})
-		for pages.HasMorePages() {
-			page, err := pages.NextPage(ctx)
-			if err != nil {
-				return nil, chainLinks{}, fmt.Errorf("list s3://%s/%s: %w", bucket, lp, err)
-			}
-			for _, cp := range page.CommonPrefixes {
-				present[strings.TrimSuffix(strings.TrimPrefix(aws.ToString(cp.Prefix), lp), "/")] = true
-			}
+	pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
+		Prefix: aws.String(lp), Delimiter: aws.String("/")})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, chainLinks{}, fmt.Errorf("list s3://%s/%s: %w", bucket, lp, err)
+		}
+		for _, cp := range page.CommonPrefixes {
+			present[strings.TrimSuffix(strings.TrimPrefix(aws.ToString(cp.Prefix), lp), "/")] = true
 		}
 	}
 	reads := readUploads(cached, prefix)
@@ -2805,11 +2736,10 @@ type readChain struct {
 // it ends the chain. A manifest that isn't stored is gone, as is one whose
 // read S3 refuses and that a listing of its version's roots doesn't find: a
 // read tries each name a manifest may have, and S3 refuses a role one it may
-// not read, as the pre-#1012 location of a write-only one's, whether or not
-// it is there (revalidateExpired). A read refused of a manifest that is
+// not read, whether or not it is there (revalidateExpired). A read refused of a manifest that is
 // stored, as a write-only role's of any is, or KMS's of an encrypted one, is
-// unread. Of a chain read whole, each version's roots are listed, two
-// requests a version, once, for the stamps the entry records of it (#1830).
+// unread. Of a chain read whole, each version's root is listed, a request
+// a version, once, for the stamps the entry records of it (#1830).
 // Any other failure is returned.
 func readEntryChain(ctx context.Context, p syncRunParams, cached *manifest.Manifest) (readChain, error) {
 	store := syncManifestStore{s3: p.s3Client, kms: p.enc.kmsClient, bucket: p.bucket, prefix: p.prefix}
@@ -3157,8 +3087,7 @@ func chainlessNote(p syncRunParams, cached *manifest.Manifest, unread string) st
 		"one is, %s", cached.UploadID, unread, expires, removeCacheEntryFor(p, "make this writer's cycles build on one"))
 }
 
-// listVersionManifests notes in l what upload id's roots, current and
-// pre-#1012, hold directly: its final manifests, and the backup a `dataset
+// listVersionManifests notes in l what upload id's root holds directly: its final manifests, and the backup a `dataset
 // prune` keeps of one it compacts, as listExpired notes them (#2012).
 func listVersionManifests(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, id string, l *expiredListing) error {
 	for _, root := range uploadRoots(prefix, id) {
@@ -3248,8 +3177,8 @@ type expiredCheck struct {
 // it from the cache, as before it expired, when both of these hold:
 //
 //   - Every data object it names is listed, at its key or one of its
-//     alternates, by one flat listing of the writer's uploads/ roots, current
-//     and pre-#1012 (listExpired). Keys are matched, not sizes. A version
+//     alternates, by one flat listing of the writer's uploads/ root
+//     (listExpired). Keys are matched, not sizes. A version
 //     whose objects are gone because `cargoship balance --execute` rewrote it
 //     counts as stored, judged as checkCachedParent judges the parent (round
 //     2, rewrittenOrLost), and is recorded (checkRewrites).
@@ -3310,8 +3239,7 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 	case !listed.manifests[walk.deniedAt]:
 		// The read refused was of a manifest that isn't stored. A read tries
 		// each name a manifest may have, and S3 refuses a role one it may
-		// not read, as the pre-#1012 "//" location of a write-only one's,
-		// whether or not it is there. A restore needs it, so the walk ends
+		// not read, whether or not it is there. A restore needs it, so the walk ends
 		// there.
 		chain, walk.gone = walk.chain, walk.deniedAt
 	case len(prev.expiredChain) == 0:
@@ -3612,15 +3540,8 @@ type expiredListing struct {
 // manifests are kept, so memory is bounded by the entry, not by the listing.
 func listExpired(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, entry *manifest.Manifest,
 	chain []string) (*expiredListing, error) {
-	lps := manifest.UploadsPrefixes(prefix)
-	under := func(k string) bool {
-		for _, lp := range lps {
-			if strings.HasPrefix(k, lp) {
-				return true
-			}
-		}
-		return false
-	}
+	lp := manifest.UploadsPrefix(prefix)
+	under := func(k string) bool { return strings.HasPrefix(k, lp) }
 	at := manifest.NewObjectKeys(entry, prefix)
 	keys := manifest.OwnObjectKeys(entry, prefix)
 	want := make(map[string]bool, len(keys))
@@ -3637,22 +3558,20 @@ func listExpired(ctx context.Context, client s3ListObjectsAPI, bucket, prefix st
 	l := &expiredListing{named: len(keys), manifests: make(map[string]bool, len(chain)), compacted: make(map[string]bool),
 		objects: make(map[string]manifest.ObjectStamp, len(chain)), finals: make(map[string][]string, len(chain))}
 	stored := make(map[string]bool, len(want))
-	for _, lp := range lps {
-		pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(lp)})
-		for pages.HasMorePages() {
-			page, err := pages.NextPage(ctx)
-			if err != nil {
-				return nil, fmt.Errorf("list s3://%s/%s: %w", bucket, lp, err)
+	pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(lp)})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("list s3://%s/%s: %w", bucket, lp, err)
+		}
+		for _, o := range page.Contents {
+			k := aws.ToString(o.Key)
+			if want[k] {
+				stored[k] = true
 			}
-			for _, o := range page.Contents {
-				k := aws.ToString(o.Key)
-				if want[k] {
-					stored[k] = true
-				}
-				id, name, ok := strings.Cut(strings.TrimPrefix(k, lp), "/")
-				if ok && inChain[id] {
-					l.note(id, name, o)
-				}
+			id, name, ok := strings.Cut(strings.TrimPrefix(k, lp), "/")
+			if ok && inChain[id] {
+				l.note(id, name, o)
 			}
 		}
 	}
@@ -3913,16 +3832,6 @@ func (l *expiredListing) headSinceListing(ctx context.Context, client objectHead
 // names no parent, so it is the backup's size only by coincidence, and then
 // the writer uploads a full version.
 //
-// #1858 review round 6: a prune stores the compaction of a version a
-// release before v0.44.0 stored at the legacy key ("<p>//uploads/…", #1012)
-// at the normalized key, with its backup beside it, and removes the legacy
-// manifest (#1858 review round 5), while stamps record the legacy key. This
-// reports false then, as for a version an earlier release compacted with
-// its backup beside the legacy key: the writer finds the versions before
-// the compacted one gone, and uploads a full version. That fails closed.
-// Judging the manifest a read finds first, not the key stamped, is a reader
-// change left to a follow-up.
-//
 // #2075: the object is another when it is told from the one stamped
 // (matchStamp): one that can't be, as one listed with no ETag of the size
 // stamped, isn't taken for a compaction.
@@ -4065,15 +3974,9 @@ func (l *expiredListing) stamps(chain []string, recorded map[string]manifest.Obj
 func rewrittenOrLost(ctx context.Context, p syncRunParams, entry *manifest.Manifest,
 	missing []string, recorded map[string][]string) (lost, unjudged []string, found []*syncParent, err error) {
 	byUpload := make(map[string][]string)
-	lps := manifest.UploadsPrefixes(p.prefix)
+	lp := manifest.UploadsPrefix(p.prefix)
 	for _, k := range missing {
-		var id string
-		for _, lp := range lps {
-			if u, _, ok := manifest.UploadIDFromKey(lp, k); ok {
-				id = u
-				break
-			}
-		}
+		id, _, _ := manifest.UploadIDFromKey(lp, k)
 		if id == "" {
 			lost = append(lost, k)
 			continue
@@ -4508,20 +4411,8 @@ type previousManifestResolution struct {
 	// identity is a cache entry refused only for its age, read for the dataset
 	// it names and never diffed against: the full version this cycle uploads
 	// continues that dataset (#1454), and is checked against the writer's
-	// LastScan (#1639). It is also the dataset of a chain read from S3 with
-	// unreachable legacy chunks, which gets a full version too (#1642). nil
-	// otherwise.
+	// LastScan (#1639). nil otherwise.
 	identity *manifest.Manifest
-	// legacy reports that identity is the dataset of a chain with unreachable
-	// legacy chunks (#1642), for what a refusal says of it (#1894), and
-	// legacyClause what of that chain a cycle doesn't build on
-	// (legacyChunksError.chainClause), "" for the "//" chunks.
-	legacy       bool
-	legacyClause string
-	// fullWarning says, for the heartbeat, why a cycle that read S3 uploads
-	// a full version in place of a chain with a version held rooted (#2141,
-	// option (c)): legacyChunksError's text. "" otherwise.
-	fullWarning string
 	// gone is why identity, the version the manifest cache builds on, can't
 	// be built on (cachedParentCheck.cause), and dropped the newest version
 	// of the dataset drop_encryption leaves (#1641), for what a refusal says
@@ -4561,6 +4452,10 @@ type previousManifestResolution struct {
 	// rewritten are the versions refreshed's re-validation found rewritten
 	// (#1757 round 2, rewrittenOrLost), for checkRewrites to record.
 	rewritten []*syncParent
+	// warning is for the heartbeat of a cycle that uploads a full version
+	// because a version the chain read from S3 runs through is gone
+	// (goneAncestorError, #3167). "" otherwise.
+	warning string
 }
 
 func (r previousManifestResolution) syncType() string {
@@ -4572,13 +4467,10 @@ func (r previousManifestResolution) syncType() string {
 
 // fullCause says why the cycle uploads a full version in place of one
 // built on the version it would build on, for a refusal of the cycle, which
-// has no heartbeat warning to say it in (#2483 review, nit 3): a chain with
-// a version held rooted (fullWarning), or the version the manifest cache
-// builds on can't be built on (gone). "" for any other cycle.
+// has no heartbeat warning to say it in (#2483 review, nit 3): the version
+// the manifest cache builds on can't be built on (gone). "" for any other
+// cycle.
 func (r previousManifestResolution) fullCause() string {
-	if r.fullWarning != "" {
-		return r.fullWarning
-	}
 	if r.gone != "" {
 		return r.gone + ", so this cycle uploads every file again as a full version of the dataset"
 	}
@@ -4618,30 +4510,20 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		return previousManifestResolution{source: deltaSourceNone}
 	}
 	pm, err := fromS3()
+	var gone *goneAncestorError
 	switch {
 	case err == nil && pm != nil:
 		return previousManifestResolution{manifest: pm, source: deltaSourceS3}
 	case err == nil || errors.Is(err, errNoPreviousManifest):
-		// #1642: a chain with unreachable legacy chunks gets a full version
-		// (#1012), which continues the chain's dataset (#1454).
-		// #2141, option (c): and so does a chain with a version held
-		// rooted, and the heartbeat says why.
-		var legacy *legacyChunksError
-		if errors.As(err, &legacy) {
-			res := previousManifestResolution{source: deltaSourceNone, identity: legacy.dataset, legacy: true,
-				legacyClause: legacy.chainClause()}
-			if legacy.rooted != nil {
-				res.fullWarning = legacy.Error()
-			}
-			return res
-		}
 		return previousManifestResolution{source: deltaSourceNone}
-	case errors.As(err, new(*rootedChainError)):
-		// #2139 review H1: nor on a chain with a version held rooted whose
-		// listing failed, other than by S3's refusal (#2483 review, I2).
-		return previousManifestResolution{source: deltaSourceNone, err: rootedCycleError(p, err,
-			"wait for the next cycle, which lists it again, or "+fleetForceSync(p,
-				"to start a new full version that doesn't build on it"))}
+	case errors.As(err, &gone):
+		// #3167: a version the chain runs through is gone, as a listing
+		// of its root shows (judgeBrokenChain): the cycle uploads a full
+		// version that continues the dataset, as when the version the
+		// manifest cache builds on is (checkCachedParent).
+		full := fullVersionInstead(gone.cause())
+		return previousManifestResolution{source: deltaSourceNone, identity: gone.head, gone: full.cause,
+			warning: full.warning}
 	case errors.Is(err, manifest.ErrManifestDowngrade):
 		// #1629: a manifest of the chain is refused as a read refuses it, so
 		// a version built on it wouldn't restore. The cache doesn't stand in:
@@ -4652,6 +4534,12 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 			way = fleetTrustKeyWay(k, way) // #2416
 		}
 		return previousManifestResolution{source: deltaSourceNone, err: parentRefusedError(p, err, way)}
+	case floor.WayOn(err) == manifest.PreFloorLayoutWayOn:
+		// #3167: an upload a release before v0.58.0 stored where no
+		// release since reads one; its refusal gives its way on, which no
+		// full version gets past (forcedPredecessor refuses it too).
+		return previousManifestResolution{source: deltaSourceNone, err: fmt.Errorf("refusing to back up to s3://%s/%s: %w",
+			p.bucket, p.prefix, err)}
 	case !isAccessDenied(err):
 		// #1784: the full version the refusal names keeps the watch path's
 		// excludes and encryption. #1849: none gets past a manifest under the
@@ -4659,7 +4547,7 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		// that refusal names the way that does.
 		way := "Fix the cause, or " + fleetForceSync(p, "to start a new full version")
 		if u := (*manifest.UnreadableManifestsError)(nil); errors.As(err, &u) {
-			way = unreadableManifestsWay(u, "cycle of this writer")
+			way = unreadableManifestsWay(u, everyCycle)
 		}
 		return previousManifestResolution{source: deltaSourceNone, err: fmt.Errorf(
 			"cannot read the previous backup state under s3://%s/%s: %w; refusing to back up on top of it "+
@@ -4851,18 +4739,6 @@ func markCachedViews(ctx context.Context, p syncRunParams, prev previousManifest
 	}
 }
 
-// rootedCycleError is the refusal of an agent cycle to build on a chain with
-// a version held rooted, err a *rootedChainError (#2139 review H1). Since
-// #2141 (option (c)) a cycle stores a full version instead, unless the
-// listing of where that version's objects are failed for any reason but S3's
-// refusal (rootedChainError.storesFull, #2483 review, I2). way is how past
-// it: the next cycle, or fleetForceSync for a cycle that read S3,
-// removeCacheEntry for one on its manifest cache.
-func rootedCycleError(p syncRunParams, err error, way string) error {
-	return fmt.Errorf("refusing to back up on top of the previous version under s3://%s/%s: %w. To back up this "+
-		"source, %s", p.bucket, p.prefix, err, way)
-}
-
 // parentRefusedError is the refusal of an agent cycle to build on a version
 // whose manifest, or an ancestor's, isn't trusted (#1629). The agent has no
 // --trust-plaintext-manifest: every cycle judges the chain again, so only a
@@ -5003,11 +4879,6 @@ func (s syncManifestStore) sourcedFetcher(head *manifest.Manifest, srcs map[stri
 	encrypted := head != nil && head.Encryption != nil && head.Encryption.ManifestEncrypted
 	return func(ctx context.Context, id string) (*manifest.Manifest, error) {
 		m, src, err := s.readVersion(ctx, id, encrypted)
-		if err != nil && manifest.IsNotFound(err) {
-			// #2486: a parent a release before v0.44.0 stored under
-			// /p/uploads/<id>/, which the chain's judgment sees held rooted.
-			m, src, err = s.rootedVersionSource(ctx, id)
-		}
 		if err == nil {
 			srcs[id] = src
 			encrypted = src.Encrypted
@@ -5094,23 +4965,11 @@ type chainRole struct {
 	// manifest (a write-only one) go on unchecked, told so on parent.notes.
 	// Without it, that is an error like any other.
 	skipUnread bool
-	// fullOnLegacyChunks is set for a role whose caller stores a full
-	// version, which builds on nothing, for a chain with a version whose
-	// chunks are where a sync doesn't build on them (resolveSyncChain,
-	// #1012). guardedChain doesn't refuse such a chain for a version held
-	// rooted, which a chunked one is of: that full version restores, as it
-	// did before #2132.
-	fullOnLegacyChunks bool
-	// fullOnRooted is set for a role whose caller stores a full version for
-	// a chain with a version held rooted (#2141, option (c)): guardedChain
-	// judges the chain as it judges any other, and returns it with the
-	// *rootedChainError, which the caller takes for the reason to store one.
-	fullOnRooted bool
 }
 
 // syncBuildsOn is the role of the version a sync builds on: a refusal it
 // can't read is returned, and the agent's cache stands in (#1455).
-var syncBuildsOn = chainRole{name: "the version this sync builds on", fullOnLegacyChunks: true, fullOnRooted: true}
+var syncBuildsOn = chainRole{name: "the version this sync builds on"}
 
 // guardedChain resolves the version chain of latest, the newest manifest of
 // the source, and judges it as a read of the dataset judges it (#1629): a
@@ -5141,10 +5000,6 @@ func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Ma
 // keys, parent.writerKeys with an alias resolved to the key it names
 // (resolveWriterKeys), or under a key of parent.trustKeys
 // (manifest.ManifestStorageGuard.WriterKeys).
-//
-// A chain with a version held rooted is a *rootedChainError, returned alone,
-// unless role.fullOnRooted: then it is returned with the chain, once the
-// chain is judged, for a caller that stores a full version (#2141).
 func (s syncManifestStore) guardedChainRead(ctx context.Context, latest *manifest.Manifest, read manifest.ManifestSource,
 	role chainRole) ([]*manifest.Manifest, error) {
 	chain, _, err := s.guardedChainShown(ctx, latest, read, role)
@@ -5215,25 +5070,6 @@ func (s syncManifestStore) guardedChainShown(ctx context.Context, latest *manife
 			return nil, chainShows{}, fmt.Errorf("resolve the version chain of upload %s, %s: %w", latest.UploadID, role.name, err)
 		}
 	}
-	// #2139 review H1: a version built on a chain with a version held rooted
-	// wouldn't restore that version's files (#2141). Review of 7f3f385a, M1:
-	// one moved to the current layout is built on as before, so this runs
-	// before the guard, which reads the chain's keys. A chain a sync stores a
-	// full version for (#1012) isn't refused: nothing is built on it. #2141,
-	// option (c): nor, for a role that stores a full version for it
-	// (fullOnRooted), is a chain with a version held rooted. It is judged as
-	// any other, and returned with the refusal, which says why. #2483 review,
-	// I2: unless the listing of where that version's objects are failed for
-	// any reason but S3's refusal (storesFull): that is refused, to be
-	// retried.
-	builtOn := !role.fullOnLegacyChunks || !hasUnreachableLegacyChunks(chain)
-	var rooted *rootedChainError
-	if err := refuseRootedChain(ctx, s.s3, s.bucket, s.prefix, chain, latest, role); err != nil && builtOn {
-		rooted = err.(*rootedChainError)
-	}
-	if rooted != nil && (!role.fullOnRooted || !rooted.storesFull()) {
-		return nil, chainShows{}, rooted
-	}
 	// #2363 review: an encrypted manifest the caller read latest from is the
 	// object judged, as a read of the dataset reads it. locateManifest finds
 	// the object of the form latest's content records, which whoever sealed
@@ -5286,9 +5122,6 @@ func (s syncManifestStore) guardedChainShown(ctx context.Context, latest *manife
 	}
 	for _, n := range guard.Notes() {
 		_, _ = fmt.Fprintf(notes, "⚠️  %s\n", n)
-	}
-	if rooted != nil {
-		return chain, chainShows{guard}, rooted
 	}
 	return chain, chainShows{guard}, nil
 }

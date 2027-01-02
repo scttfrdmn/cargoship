@@ -12,6 +12,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -71,11 +72,19 @@ func TestManifestKeys_NormalizedPrefix(t *testing.T) {
 	assert.Equal(t, []string{"u-slash"}, listedIDs(t, client, bucket, "p/"))
 }
 
-// TestManifestKeys_LegacyLocationsStayReadable: archives written before #1012
-// keep their keys, so the readers and the lister must still find them.
-func TestManifestKeys_LegacyLocationsStayReadable(t *testing.T) {
+// TestManifestKeys_TheLocationsBefore1012AreNotRead pins #3167: a manifest
+// a release before #1012 stored, at "/uploads/" for the bucket root or at
+// "p//uploads/" for the prefix "p/", is below the format floor, and neither
+// the readers nor the lister look there. A prefix with an uploads segment is
+// still read where it stores its manifests. The bucket is versioned, which
+// keeps the emulator's keys apart: it stores /uploads/… and uploads/… at one
+// key in a bucket that isn't, as S3 doesn't (#2142).
+func TestManifestKeys_TheLocationsBefore1012AreNotRead(t *testing.T) {
 	bucket, client := newPrefixKeysBucket(t)
 	ctx := context.Background()
+	_, err := client.PutBucketVersioning(ctx, &s3.PutBucketVersioningInput{Bucket: aws.String(bucket),
+		VersioningConfiguration: &s3types.VersioningConfiguration{Status: s3types.BucketVersioningStatusEnabled}})
+	require.NoError(t, err)
 	put := func(key string, m *Manifest) {
 		t.Helper()
 		data, err := m.ToJSONCompressed()
@@ -88,23 +97,19 @@ func TestManifestKeys_LegacyLocationsStayReadable(t *testing.T) {
 	put("p//uploads/u-legacy-slash/"+PartialManifestFileNameGZ, &Manifest{Version: ManifestVersion, UploadID: "u-legacy-slash", Bucket: bucket, Prefix: "p/"})
 	put("team/uploads/uploads/u-seg/"+ManifestFileNameGZ, &Manifest{Version: ManifestVersion, UploadID: "u-seg", Bucket: bucket, Prefix: "team/uploads"})
 
-	assert.Equal(t, []string{"u-legacy-root"}, listedIDs(t, client, bucket, ""))
-	assert.Equal(t, []string{"u-legacy-slash"}, listedIDs(t, client, bucket, "p"))
+	assert.Empty(t, listedIDs(t, client, bucket, ""))
+	assert.Empty(t, listedIDs(t, client, bucket, "p"))
 	assert.Equal(t, []string{"u-seg"}, listedIDs(t, client, bucket, "team/uploads"))
 
 	for _, tc := range []struct{ prefix, id string }{{"", "u-legacy-root"}, {"p", "u-legacy-slash"}, {"p/", "u-legacy-slash"}} {
-		m, err := DownloadFromS3(ctx, client, bucket, tc.prefix, tc.id)
-		require.NoError(t, err, "prefix %q", tc.prefix)
-		assert.Equal(t, tc.id, m.UploadID)
-		m, err = DownloadFromS3WithDecryption(ctx, client, nil, bucket, tc.prefix, tc.id)
-		require.NoError(t, err, "prefix %q, decryption-aware", tc.prefix)
-		assert.Equal(t, tc.id, m.UploadID)
+		_, err := DownloadFromS3(ctx, client, bucket, tc.prefix, tc.id)
+		assert.True(t, IsNotFound(err), "prefix %q: %v", tc.prefix, err)
+		_, err = DownloadFromS3WithDecryption(ctx, client, nil, bucket, tc.prefix, tc.id)
+		assert.True(t, IsNotFound(err), "prefix %q, decryption-aware: %v", tc.prefix, err)
 	}
-	partial, err := DownloadPartialManifestFromS3(ctx, client, bucket, "p", "u-legacy-slash")
+	_, err = DownloadPartialManifestFromS3(ctx, client, bucket, "p", "u-legacy-slash")
+	assert.True(t, IsNotFound(err), "the partial manifest: %v", err)
+	m, err := DownloadFromS3(ctx, client, bucket, "team/uploads", "u-seg")
 	require.NoError(t, err)
-	assert.Equal(t, "u-legacy-slash", partial.UploadID)
-
-	_, err = DownloadFromS3(ctx, client, bucket, "", "u-missing")
-	require.Error(t, err)
-	assert.True(t, IsNotFound(err), "a missing manifest is still not-found: %v", err)
+	assert.Equal(t, "u-seg", m.UploadID)
 }

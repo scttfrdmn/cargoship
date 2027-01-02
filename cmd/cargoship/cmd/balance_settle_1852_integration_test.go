@@ -4,7 +4,6 @@ package cmd
 
 import (
 	"context"
-	"net/http"
 	"strings"
 	"testing"
 
@@ -100,33 +99,4 @@ func TestBalance_AStoredManifestAnotherCommandChangedIsStored(t *testing.T) {
 	assert.Zero(t, f.deletes, "no new chunk may be deleted")
 	e.requireChunksStored(t, prefix, id)
 	assert.Empty(t, e.unnamedChunks(t, prefix, id), "every vacated chunk is deleted")
-}
-
-// TestBalance_ALegacyUploadChangedSinceItsLostWriteKeepsTheOthersManifest
-// is nit 4 for an upload a release before v0.44.0 stored at
-// "<prefix>//uploads/" (#1012). Once balance has removed the legacy copy, it
-// stores the manifest again where the store folds the two keys' bodies into
-// one (bodyFoldingStore: the emulator did before v0.136.0, #2715). Another
-// command's manifest, built on this run's, is what was there, so that is
-// what is stored again, as read back: this run's would name the chunk the
-// other one deleted.
-func TestBalance_ALegacyUploadChangedSinceItsLostWriteKeepsTheOthersManifest(t *testing.T) {
-	e := newUploadEmulator(t)
-	const prefix = "legacy-changed-1852"
-	want, ids, _ := legacyChain(t, e, prefix, 1)
-	id := ids[0]
-	manifestKey := manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ)
-	fold := &bodyFoldingStore{next: http.DefaultTransport}
-	f := &balanceFaults{next: fold, manifestKey: manifestKey, loseManifest: true}
-	f.afterLostManifest = func() {
-		f.loseManifest = false // only the balance's own write is lost
-		e.moveFilesOutOfANewChunk(t, prefix, id)
-	}
-	out, err := e.rebalanceWith(t, context.Background(), f, prefix, id, 1)
-	require.True(t, fold.folded.Load(), "the manifest's read-back found its body gone with the legacy copy's: %v\n%s", err, out)
-	require.NoError(t, err, out)
-	assert.Contains(t, out, "another command has changed it since")
-	assert.Contains(t, out, "Removed the pre-#1012 manifest")
-	e.requireChunksStored(t, prefix, id)
-	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, want)
 }

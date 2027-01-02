@@ -10,7 +10,7 @@ import (
 
 // StoredFinalManifest HEADs every key a final manifest of upload uploadID
 // under prefix may have (ManifestObjectKeys: plaintext and encrypted,
-// compressed and not, at the current location and the legacy one), and
+// compressed and not), and
 // returns the key of the first one stored, "" when S3 answers that none is.
 // A HEAD that fails or is refused can't tell, as S3 refuses one of a missing
 // key to a role without s3:ListBucket (HeadUntoldRemedy): it returns that

@@ -225,66 +225,29 @@ version, as when the version it builds on was deleted while it ran, keeps the
 same rule before it deletes what the resume stored, and, when it can't tell,
 names the delete's dry run, which reads the same keys.
 
-Since v0.54.0 more commands look outside `PREFIX/` itself, where older
-releases stored some uploads
-([#2141](https://github.com/scttfrdmn/cargoship/issues/2141),
-[#2545](https://github.com/scttfrdmn/cargoship/issues/2545),
-[#2568](https://github.com/scttfrdmn/cargoship/issues/2568)):
+Since v0.58.0 no command reads, or deletes, under `/PREFIX/uploads/` or
+`/PREFIX//uploads/`, the key prefixes with a leading slash where a release
+before v0.44.0 stored an upload to `s3://BUCKET//PREFIX`, and none writes
+under a prefix that isn't canonical
+([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)). Each command
+still lists one key in each, to refuse an upload stored there rather than
+take it for absent ([Layouts no release reads since
+v0.58.0](/reference/format/archive-layout#layouts-no-release-reads-since-v0-58-0)).
+A role scoped to `PREFIX/*` is denied that listing, so `delete`, `scuttle`,
+`dataset prune`, `balance --execute` and `lifecycle tag-existing` refuse,
+naming the grant, and `sync` warns: add `s3:ListBucket` for the prefixes
+`/PREFIX/uploads/` and `/PREFIX//uploads/` (with the `s3:prefix` condition
+`/PREFIX/*`), which reads nothing. One command still looks outside `PREFIX/`
+itself ([#2568](https://github.com/scttfrdmn/cargoship/issues/2568)):
 
-- **`delete`, `scuttle --prefix`, `ghostship scuttle --purge-data` and
-  `budget reconcile`** list `/PREFIX/uploads/` and `/PREFIX//uploads/`, the
-  key prefixes with a leading slash, where a release before v0.44.0 stored an
-  upload to `s3://BUCKET//PREFIX`. Under a prefix such as `x//y`, the scuttles
-  and `budget reconcile` list `/x/y/uploads/` too. A role whose
-  `s3:ListBucket` covers only `PREFIX/*` is then refused, and nothing is
-  deleted: by `delete`, in a dataset with a version a release before v0.51.0
-  wrote, or one [held rooted](/reference/glossary#held-rooted), with no flag
-  past it; and by a scuttle, for an upload under the prefix whose manifest it
-  can't read, or that records `/PREFIX`. **Since v0.55.0, a role scoped to
-  `PREFIX/*` needs this grant to delete a version `dataset prune`
-  compacted:** its objects in its pruned ancestors' `uploads/<id>/` may be
-  those of an upload held rooted there, and `delete` refuses them until it
-  can list the rooted roots. The grant is the only way past that refusal; no
-  flag deletes them without it
-  ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653)). Since
-  v0.55.0 a scuttle refuses every upload under the prefix while S3 denies
-  listing its roots there, whatever its manifest records, and names the grant
-  ([#2656](https://github.com/scttfrdmn/cargoship/issues/2656)): anyone who
-  may store objects under the prefix can store a manifest again. `budget
-  reconcile` holds such an upload's entry open on every run instead, with a
-  warning that names the grant. **Since v0.56.0, `delete` also refuses an
-  interrupted upload, or one with no manifest, that a release before v0.51.0
-  may have begun,** when S3 refuses its listing under `/PREFIX/uploads/<id>/`
-  (for an interrupted one, its read of a final manifest there too), as it
-  refuses a role whose `s3:GetObject` covers only `PREFIX/*` and whose
-  `s3:ListBucket` covers only the prefix `PREFIX/`. Such a release may have
-  begun it when its ID isn't in the shape each release since makes (16 hex
-  digits after its date), or when a version under `PREFIX/uploads/`, or the
-  upload's own partial manifest, records `/PREFIX` or a manifest format
-  before 2.3. Otherwise the plan notes where it couldn't look (`Rooted
-  roots:`), and the delete goes on. A listing there that fails for any other
-  reason refuses it. The grants below are the only way past; no flag
-  overrides it
-  ([#2988](https://github.com/scttfrdmn/cargoship/issues/2988);
-  [Delete, prune, balance and scuttle](/start/upgrading#v0-56-0-delete-prune-balance-and-scuttle)).
 - **`delete` of an interrupted direct upload to a prefix such as `x//y`**,
   made by a release from v0.31.0 to v0.51.1, lists and deletes its files
   under the prefix cleaned, `x/y/uploads/<upload-id>/`, where that release
   stored them.
 
-For such a role, add:
-
-- `s3:ListBucket` on the bucket for the prefixes `/PREFIX/uploads/` and
-  `/PREFIX//uploads/` (an `s3:prefix` condition of `/PREFIX/uploads/*` and
-  `/PREFIX//uploads/*`);
-- `s3:GetObject`, `s3:DeleteObject`, `s3:ListMultipartUploadParts` and
-  `s3:AbortMultipartUpload` on `arn:aws:s3:::BUCKET//PREFIX/uploads/*` and
-  `arn:aws:s3:::BUCKET//PREFIX//uploads/*`, which a grant on
-  `arn:aws:s3:::BUCKET/PREFIX/*` doesn't cover;
-- under a prefix such as `x//y`, also `s3:ListBucket` for `x/y/uploads/` and
-  `/x/y/uploads/`, and `s3:DeleteObject`, `s3:ListMultipartUploadParts` and
-  `s3:AbortMultipartUpload` on `arn:aws:s3:::BUCKET/x/y/uploads/*` and
-  `arn:aws:s3:::BUCKET//x/y/uploads/*`.
+For such a role, add `s3:ListBucket` for `x/y/uploads/`, and
+`s3:DeleteObject`, `s3:ListMultipartUploadParts` and
+`s3:AbortMultipartUpload` on `arn:aws:s3:::BUCKET/x/y/uploads/*`.
 
 The rows in [Prefixes with doubled slashes or dot
 segments](/start/upgrading#v0-54-0-prefixes-with-doubled-slashes-or-dot-segments)

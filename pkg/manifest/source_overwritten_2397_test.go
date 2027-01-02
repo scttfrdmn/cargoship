@@ -631,9 +631,6 @@ func TestManifestStorageGuard_ASampleThatFailsIsJudgedByHowItFailed(t *testing.T
 			}
 			assert.NotErrorIs(t, err, ErrManifestDowngrade, "as not checked, not as a refusal")
 			heads := tc.sample + 1
-			if tc.want == unseen {
-				heads++ // and the object's other key, as of one that may be missing (#2133)
-			}
 			assert.Equal(t, heads, f.heads, "the search ends at the failure")
 
 			f, chain = build()

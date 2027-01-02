@@ -32,8 +32,7 @@ import (
 // upload would fail at its first write, after scanning and pricing the
 // source (#2107 review).
 //
-// A prefix that cleans to another one (x//y, x/../y) is taken as typed, as S3
-// keys it.
+// A prefix that cleans to another one (x//y, x/../y) is canonicalPrefix's.
 func rootDetourPrefix(what, given, prefix, root string) error {
 	p := manifest.NormalizePrefix(prefix)
 	if p == "" {
@@ -49,6 +48,79 @@ func rootDetourPrefix(what, given, prefix, root string) error {
 			"so S3 would refuse every object of the upload; give the prefix you meant", ErrUsage, what, given, p, c)
 	}
 	return nil
+}
+
+// canonicalPrefix refuses typed, the prefix of a command that writes under
+// it, as typed, when it isn't its canonical spelling (manifest.CanonicalPrefix,
+// #3167): x//y, /p, x/./y, x/../y, p//. what and given say how the command
+// was given it, and spell how it takes the canonical spelling c. Such a
+// prefix was stored as typed, or trimmed without a word, so one prefix had
+// up to six spellings, each with its own keys. Run it after rootDetourPrefix,
+// which refuses a prefix that cleans to the bucket root or above it with its
+// own reason.
+func canonicalPrefix(what, given, typed string, spell func(c string) string) error {
+	if err := nonCanonicalPrefix(what, given, typed, spell); err != nil {
+		return fmt.Errorf("%w: %w", ErrUsage, err)
+	}
+	return nil
+}
+
+// nonCanonicalPrefix is canonicalPrefix's refusal, without ErrUsage.
+func nonCanonicalPrefix(what, given, typed string, spell func(c string) string) error {
+	c, ok := manifest.CanonicalPrefix(typed)
+	if ok {
+		return nil
+	}
+	return fmt.Errorf("%s %q is not a canonical prefix: a prefix has no leading \"/\", no empty, \".\" or \"..\" "+
+		"segment, and at most one trailing \"/\", so that it has one spelling; its canonical spelling is %s (#3167)",
+		what, given, spell(c))
+}
+
+// urlPrefixAsTyped returns the prefix of url, s3://BUCKET/PREFIX, as typed:
+// what follows the bucket's "/", "" when there is none.
+func urlPrefixAsTyped(url string) string {
+	_, typed, _ := strings.Cut(strings.TrimPrefix(url, "s3://"), "/")
+	return typed
+}
+
+// canonicalURLPrefix is canonicalPrefix of url, s3://BUCKET/PREFIX, given as
+// what: it names the canonical spelling as s3://BUCKET/PREFIX.
+func canonicalURLPrefix(what, url, bucket string) error {
+	return canonicalPrefix(what, url, urlPrefixAsTyped(url), func(c string) string { return bucketURL(bucket, c) })
+}
+
+// writtenURLPrefix refuses key, the prefix of url, s3://BUCKET/PREFIX, that a
+// command writes under, when it cleans to the bucket root or above it
+// (rootDetourPrefix, #2095 item 4), or isn't canonical (canonicalURLPrefix,
+// #3167).
+func writtenURLPrefix(what, url, bucket, key string) error {
+	if err := rootDetourPrefix(what, url, key, "s3://"+bucket); err != nil {
+		return err
+	}
+	return canonicalURLPrefix(what, url, bucket)
+}
+
+// refuseCreatePrefix refuses create upload's --prefix when it cleans to the
+// bucket root or above it (rootDetourPrefix, #2095 item 4), or isn't
+// canonical (#3167): "--prefix /p" and "--prefix x//y" are refused.
+func refuseCreatePrefix(prefix string) error {
+	if err := rootDetourPrefix("--prefix", prefix, prefix, "no --prefix"); err != nil {
+		return err
+	}
+	return canonicalPrefix("--prefix", prefix, prefix, func(c string) string {
+		if c == "" {
+			return "no --prefix"
+		}
+		return "--prefix " + c
+	})
+}
+
+// bucketURL returns s3://bucket/prefix, s3://bucket for the bucket root.
+func bucketURL(bucket, prefix string) string {
+	if prefix == "" {
+		return "s3://" + bucket
+	}
+	return "s3://" + bucket + "/" + prefix
 }
 
 // writerBasePrefix refuses prefix, the prefix of upload's DESTINATION

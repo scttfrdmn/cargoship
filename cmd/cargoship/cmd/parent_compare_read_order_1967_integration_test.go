@@ -26,24 +26,20 @@ import (
 // check lists, not read.
 func TestVerify_AFinalManifestStoredEarlierInTheReadOrder(t *testing.T) {
 	const id = "20261207-1967abcdef012345"
-	at := func(prefix string, base int, name string) string {
-		return manifest.UploadsPrefixes(prefix)[base] + id + "/" + name
+	at := func(prefix string, name string) string {
+		return manifest.UploadsPrefix(prefix) + id + "/" + name
 	}
-	const current, legacy = 0, 1
 	for _, tc := range []struct {
 		name, prefix   string
 		judged, stored func(prefix string) string
 		refused        bool
 	}{
-		{"a current-key manifest stored beside the legacy one judged", "verify-1967-legacy",
-			func(p string) string { return at(p, legacy, manifest.ManifestFileNameGZ) },
-			func(p string) string { return at(p, current, manifest.ManifestFileNameGZ) }, true},
 		{"an encrypted manifest stored beside the plaintext one judged", "verify-1967-encrypted",
-			func(p string) string { return at(p, current, manifest.ManifestFileNameGZ) },
-			func(p string) string { return at(p, current, manifest.EncryptedManifestFileNameGZ) }, true},
-		{"a legacy manifest stored beside the current one judged", "verify-1967-control",
-			func(p string) string { return at(p, current, manifest.ManifestFileNameGZ) },
-			func(p string) string { return at(p, legacy, manifest.ManifestFileNameGZ) }, false},
+			func(p string) string { return at(p, manifest.ManifestFileNameGZ) },
+			func(p string) string { return at(p, manifest.EncryptedManifestFileNameGZ) }, true},
+		{"an uncompressed manifest stored beside the compressed one judged", "verify-1967-control",
+			func(p string) string { return at(p, manifest.ManifestFileNameGZ) },
+			func(p string) string { return at(p, manifest.ManifestFileName) }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -79,9 +75,7 @@ func TestVerify_AFinalManifestStoredEarlierInTheReadOrder(t *testing.T) {
 // is listed again after its manifest is read (#1761 review round 3), that
 // listing is the snapshot the write is checked against. A final manifest
 // stored between the read and that listing, at a key a read tries before
-// the one read, as a balance or a prune of a legacy-root version that
-// writes the current key and stops before RemoveLegacyManifests stores one,
-// was in the snapshot, so the check took it for the manifest judged and the
+// the one read, was in the snapshot, so the check took it for the manifest judged and the
 // upload exited 0. Such a key is left out of the snapshot unless the first
 // listing held it, unchanged.
 func TestCheckIncrementalParentData_AManifestStoredEarlierBeforeTheSecondListing(t *testing.T) {

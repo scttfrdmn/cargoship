@@ -3,7 +3,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -104,14 +103,6 @@ func selfContained3201(bucket, key, read string) string {
 func (e *uploadEmulator) readETag3201(t *testing.T, prefix, id string) string {
 	t.Helper()
 	return `with the ETag "` + manifest.ETagValue(e.manifestETag3162(t, prefix, id)) + `"`
-}
-
-// legacyBackupKey3201 is the key of the .pre-compact.bak of upload id under
-// the legacy uploads prefix, "<prefix>//uploads/", which listUploadKeys
-// lists too (manifest.UploadsPrefixes), and not the key a compaction stores
-// its own backup at.
-func legacyBackupKey3201(prefix, id string) string {
-	return prefix + "//uploads/" + id + "/" + manifest.ManifestFileNameGZ + preCompactBackupSuffix
 }
 
 // markChecked3201 records on the backup at key that its compaction is
@@ -272,123 +263,6 @@ func TestPrune_NamesABackupBesideACompactionThatKeepsNoVersion_3201(t *testing.T
 	}
 }
 
-// TestPrune_NamesABackupAtTheLegacyKeyAsAnyOther_3201 pins the #3201
-// review, rounds 4 and 5. The listing finds a .pre-compact.bak under the
-// legacy uploads prefix, "<prefix>//uploads/", too. A note of one said what
-// holds only at the key a compaction stores its own backup at (round 4),
-// and then what a prune keeps because of it, which the prune that compacted
-// its version had already removed (round 5). And one beside a version the
-// prune compacts was never named: the census left out every backup beside
-// such a version, as the one at the compaction's key stops it and is said
-// there, but one at the legacy key stops nothing. A note says the facts
-// alone, at either key, and names every backup no other message of the
-// prune names. One a pin names (printPins) isn't named again, nor one that
-// records a check, at either key. Exits are as without the notes.
-func TestPrune_NamesABackupAtTheLegacyKeyAsAnyOther_3201(t *testing.T) {
-	t.Run("beside a version that builds on its parent, which the prune keeps", func(t *testing.T) {
-		e := newUploadEmulator(t)
-		const prefix = "census-legacy-3201"
-		want, ids, dataset := compactionRaceChain(t, e, prefix, 3)
-		compacted, kept := ids[1], ids[2]
-		key := manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ)
-		bak := legacyBackupKey3201(prefix, kept)
-		e.copyManifestTo3201(t, prefix, kept, bak)
-		rest := ") is beside version " + kept + builtOn3201(e.bucket, key, e.readETag3201(t, prefix, kept))
-		before := e.keys(t, prefix)
-
-		stdout, stderr, err := e.pruneSplit(t, prefix, dataset, 2, "--dry-run")
-		require.NoError(t, err, "the note changes no exit:\n%s%s", stdout, stderr)
-		assertCensusNote3201(t, stderr, e.bucket, bak, rest)
-		assert.Equal(t, before, e.keys(t, prefix), "the dry run changes nothing")
-
-		stdout, stderr, err = e.pruneSplit(t, prefix, dataset, 2)
-		require.NoError(t, err, "%s%s", stdout, stderr)
-		assert.Contains(t, stdout, "Pruned 1 version(s)", "the backup stops nothing")
-		assertCensusNote3201(t, stderr, e.bucket, bak, rest)
-		assert.Empty(t, e.manifestOf(t, prefix, compacted).PreviousManifestID, "the prune compacted "+compacted)
-		assert.Contains(t, e.keys(t, prefix), bak, "and left the backup")
-		restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
-	})
-
-	t.Run("beside the version the prune compacts", func(t *testing.T) {
-		e := newUploadEmulator(t)
-		const prefix = "census-legacy-compacted-3201"
-		want, ids, dataset := compactionRaceChain(t, e, prefix, 3)
-		compacted, kept := ids[1], ids[2]
-		key := manifest.UploadKey(prefix, compacted, manifest.ManifestFileNameGZ)
-		bak := legacyBackupKey3201(prefix, compacted)
-		e.copyManifestTo3201(t, prefix, compacted, bak)
-		// As prune read it, the manifest built on its parent: the run's note
-		// says so, though the run compacts it before it says the note.
-		rest := ") is beside version " + compacted + builtOn3201(e.bucket, key, e.readETag3201(t, prefix, compacted))
-		before := e.keys(t, prefix)
-
-		stdout, stderr, err := e.pruneSplit(t, prefix, dataset, 2, "--dry-run")
-		require.NoError(t, err, "the note changes no exit:\n%s%s", stdout, stderr)
-		assert.Contains(t, stdout, "Compact: upload "+compacted)
-		assert.NotContains(t, stdout, "doesn't compact upload", "the backup at the legacy key stops no compaction")
-		assertCensusNote3201(t, stderr, e.bucket, bak, rest)
-		assert.Equal(t, before, e.keys(t, prefix), "the dry run changes nothing")
-
-		stdout, stderr, err = e.pruneSplit(t, prefix, dataset, 2)
-		require.NoError(t, err, "%s%s", stdout, stderr)
-		assert.Contains(t, stdout, "Pruned 1 version(s)", "the backup stops nothing")
-		assertCensusNote3201(t, stderr, e.bucket, bak, rest)
-		assert.Empty(t, e.manifestOf(t, prefix, compacted).PreviousManifestID, "the prune compacted "+compacted)
-
-		// The next prune reads the compaction.
-		stdout, stderr, err = e.pruneSplit(t, prefix, dataset, 2, "--dry-run")
-		require.NoError(t, err, "%s%s", stdout, stderr)
-		assertCensusNote3201(t, stderr, e.bucket, bak, ") is beside version "+compacted+
-			selfContained3201(e.bucket, key, e.readETag3201(t, prefix, compacted)))
-		restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
-	})
-
-	t.Run("beside a compaction, recording no check", func(t *testing.T) {
-		e := newUploadEmulator(t)
-		const prefix = "census-legacy-compaction-3201"
-		want, ids, dataset := compactionRaceChain(t, e, prefix, 2)
-		parent, kept := ids[0], ids[1]
-		key := manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ)
-		original, err := e.manifestOf(t, prefix, kept).ToJSONCompressed()
-		require.NoError(t, err)
-		e.compactAndStop(t, prefix, dataset, kept)
-		bak := legacyBackupKey3201(prefix, kept)
-		_, err = e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
-			Key: aws.String(bak), Body: bytes.NewReader(original)})
-		require.NoError(t, err)
-		rest := ") is beside version " + kept + selfContained3201(e.bucket, key, e.readETag3201(t, prefix, kept))
-		before := e.keys(t, prefix)
-
-		for _, args := range [][]string{{"--dry-run"}, nil} {
-			stdout, stderr, err := e.pruneSplit(t, prefix, dataset, 2, args...)
-			require.NoError(t, err, "%v: the note changes no exit: %s%s", args, stdout, stderr)
-			assert.Contains(t, stdout, "Nothing to prune", "%v", args)
-			assertCensusNote3201(t, stderr, e.bucket, bak, rest)
-			assert.Equal(t, before, e.keys(t, prefix), "%v changes nothing", args)
-		}
-
-		// A prune that would remove the version it builds on keeps it, and
-		// exits 1, as without the census, whose note it doesn't repeat: the
-		// pin names the backup.
-		stdout, stderr, err := e.pruneSplit(t, prefix, dataset, 1, "--dry-run")
-		require.Error(t, err, "%s%s", stdout, stderr)
-		assert.Equal(t, ExitError, ExitCode(err), "%v", err)
-		assert.Contains(t, stderr, "⚠️  Keep: version "+parent+" too, which this prune would remove")
-		assert.Contains(t, stderr, "s3://"+e.bucket+"/"+bak)
-		assert.Empty(t, censusNote3201(stderr, e.bucket, bak), "the pin names the backup: %s", stderr)
-		assert.Equal(t, before, e.keys(t, prefix), "the dry run changes nothing")
-
-		e.markChecked3201(t, bak)
-		for _, args := range [][]string{{"--dry-run"}, nil} {
-			stdout, stderr, err := e.pruneSplit(t, prefix, dataset, 2, args...)
-			require.NoError(t, err, "%v: %s%s", args, stdout, stderr)
-			assert.NotContains(t, stderr, "The backup", "%v: one that records a check isn't named", args)
-		}
-		restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
-	})
-}
-
 // TestPrune_NamesABackupBesideAVersionItRemoves_3201 pins the #3201 review,
 // round 5: the census left out a backup beside a version the prune
 // removes. It names it, with that kind, in the dry run and the run, which
@@ -421,13 +295,14 @@ func TestPrune_NamesABackupBesideAVersionItRemoves_3201(t *testing.T) {
 // TestPrune_RefusedBeforeItsPlanNamesNoBackup_3201 pins the #3201 review,
 // round 6. A prune names the backups its listing finds once it has made its
 // plan (planPrune), as a note says whether the plan removes the version a
-// backup is beside. One refused before then, here as a version is held
-// rooted (refuseRootedPrune, #2141), names none, and is refused as it is
-// without the backup, with the same error and exit code, in its dry run
-// too. It passed before round 6, which narrowed what the docs and comments
-// claimed of the census to match it.
+// backup is beside. One refused before then, here over a manifest under the
+// prefix it can't read (#919), named the backups all the same, with what
+// the plan it never made would do. It names none now: its refusal, and its
+// exit, are what they are without the backup, in a dry run too. (#3167: the
+// refusal was of a version held rooted, a layout no release since v0.58.0
+// reads.)
 func TestPrune_RefusedBeforeItsPlanNamesNoBackup_3201(t *testing.T) {
-	e := newVersionedUploadEmulator(t)
+	e := newUploadEmulator(t)
 	ctx := context.Background()
 	const prefix = "x"
 	src := writeSourceTree(t, map[string]string{"keep.txt": "cargoship-test 3201 keep\n",
@@ -441,14 +316,16 @@ func TestPrune_RefusedBeforeItsPlanNamesNoBackup_3201(t *testing.T) {
 	require.NoError(t, err)
 	dataset, err := manifest.DatasetIDOf(ctx, m1, nil)
 	require.NoError(t, err)
-	e.rootUpload(t, prefix, v1)
+	e.putObject(t, manifest.UploadKey(prefix, "20261203-a1b2c3d4e5f60718", manifest.ManifestFileNameGZ),
+		"cargoship-test 3201 not a manifest\n")
 
 	runs := [][]string{{"--dry-run"}, nil}
 	without := make([]error, len(runs))
 	for i, args := range runs {
 		stdout, stderr, err := e.pruneSplit(t, prefix, dataset, 1, args...)
 		require.Error(t, err, "%s%s", stdout, stderr)
-		require.Contains(t, err.Error(), "refusing to prune dataset "+dataset, "refused as a version is held rooted")
+		require.Contains(t, err.Error(), "refusing to prune: 1 upload manifest(s) under this prefix could not be read",
+			"refused as a manifest can't be read")
 		without[i] = err
 	}
 

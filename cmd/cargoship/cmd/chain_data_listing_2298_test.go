@@ -68,14 +68,14 @@ func (f *fakeLister2298) total() int {
 }
 
 // TestChainObjectsStored_FindsWhatEachRootsListingFinds pins #2298: one
-// listing of the uploads tree, and one of the legacy tree, find the objects
-// a listing of each root finds, and miss the one that is gone, in 2 LISTs
-// for 30 roots where a listing of each root and its legacy twin made 60.
+// listing of the uploads tree finds the objects a listing of each root
+// finds, and misses the one that is gone, in 1 LIST for 30 roots where a
+// listing of each root made 30.
 func TestChainObjectsStored_FindsWhatEachRootsListingFinds(t *testing.T) {
 	var keys, stored []string
 	for i := range 30 {
 		k := fmt.Sprintf("p/uploads/20261214-%04x/files/f%02d.dat", 0x1000+i*7, i)
-		keys = append(keys, k, "p//uploads/"+strings.TrimPrefix(k, "p/uploads/"))
+		keys = append(keys, k)
 		if i != 17 {
 			stored = append(stored, k)
 		}
@@ -90,23 +90,13 @@ func TestChainObjectsStored_FindsWhatEachRootsListingFinds(t *testing.T) {
 		assert.Equal(t, i != 17, ok, "%s", k)
 	}
 	assert.Len(t, found, 29)
-	assert.Equal(t, map[string]int{"p/uploads/": 1, "p//uploads/": 1}, f.lists)
+	assert.Equal(t, map[string]int{"p/uploads/": 1}, f.lists)
 
 	per := newFakeLister2298(stored...)
 	want, _, err := existingObjects(context.Background(), per, "b", "p", keys, nil)
 	require.NoError(t, err)
 	assert.Equal(t, want, found, "what a listing of each root finds")
-	assert.Equal(t, 60, per.total(), "a listing of each root and its twin")
-}
-
-// TestChainObjectsStored_ALegacyTwinIsFound: an object a release before
-// #1012 stored at the //uploads/ twin is found there, as before (#2298).
-func TestChainObjectsStored_ALegacyTwinIsFound(t *testing.T) {
-	keys := []string{"p/uploads/a/files/x", "p//uploads/a/files/x", "p/uploads/b/files/y", "p//uploads/b/files/y"}
-	f := newFakeLister2298("p//uploads/a/files/x", "p/uploads/b/files/y")
-	found, err := chainObjectsStored(context.Background(), f, "b", "p", keys)
-	require.NoError(t, err)
-	assert.Equal(t, existingSet{"p//uploads/a/files/x": 1, "p/uploads/b/files/y": 1}, found)
+	assert.Equal(t, 30, per.total(), "a listing of each root")
 }
 
 // TestChainObjectsStored_OtherUploadsBetweenTheRootsCostABoundedListing: a

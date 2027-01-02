@@ -135,8 +135,7 @@ func TestDelete_RefusesAPlantedManifestOfDataUnderAKey(t *testing.T) {
 // version prune deleted, whose root holds no manifest under any spelling of
 // the prefix and has been quiet for orphanQuietPeriod (#2653, and its
 // review: a plant naming a chunk of an upload that has saved no manifest
-// yet, #1691, or the files of one whose manifest is under p//uploads/, had
-// delete take them). One in the root of an upload whose manifest is stored
+// yet, #1691, had delete take them). One in the root of an upload whose manifest is stored
 // there refuses the delete, and --allow-outside-objects leaves it in place;
 // one in a root a run may still be storing refuses it whatever the flags.
 // None is "stranded" by the delete: it refuses before the guard of the
@@ -173,16 +172,6 @@ func TestDelete_TakesNothingOfAnotherUploadsRoot(t *testing.T) {
 			require.FailNow(t, "no file of the other upload")
 			return ""
 		}, named, ""},
-		{"a file of an upload whose manifest is under p//uploads/", func(t *testing.T, e *uploadEmulator, prefix, _ string) string {
-			const id = "20261201-aaaaaaaaaaaaaaaa"
-			b, err := manifest.NewBuilder(id, "/src", e.bucket, prefix, testRegion)
-			require.NoError(t, err)
-			body, err := b.Finalize().ToJSONCompressed()
-			require.NoError(t, err)
-			e.putObject(t, prefix+"//uploads/"+id+"/"+manifest.ManifestFileNameGZ, string(body))
-			e.putObject(t, prefix+"/uploads/"+id+"/files/c.txt", "cargoship-test 2653 its file\n")
-			return "uploads/" + id + "/files/c.txt"
-		}, kept, "another upload whose manifest is stored there"},
 		{"a chunk of an upload that saved no manifest yet", func(t *testing.T, e *uploadEmulator, prefix, _ string) string {
 			const id = "20261201-bbbbbbbbbbbbbbbb"
 			e.putObject(t, prefix+"/uploads/"+id+"/shard-0/chunk-0.tar.zst", "a running upload's chunk")
@@ -195,21 +184,6 @@ func TestDelete_TakesNothingOfAnotherUploadsRoot(t *testing.T) {
 			staleListing(t, nil) // its chunk was stored long ago
 			return "uploads/" + id + "/shard-0/chunk-0.tar.zst"
 		}, refused, "a run may still be storing that upload"},
-		// #2663 review, finding 4: an upload held rooted, whose manifest is
-		// under /p/uploads/<id>/ and its chunk under p/uploads/<id>/, is
-		// live: the delete took its chunk as a pruned version's.
-		{"a chunk of an upload held rooted, whose manifest is under /p/uploads/", func(t *testing.T, e *uploadEmulator, prefix, _ string) string {
-			const id = "20261201-dddddddddddddddd"
-			e.heldRooted2663(t, prefix, id)
-			staleListing(t, nil) // its chunk was stored long ago
-			return "uploads/" + id + "/shard-0/chunk-0.tar.zst"
-		}, kept, "another upload whose manifest is stored there"},
-		{"a chunk of an upload held rooted, where S3 denies listing /p/uploads/", func(t *testing.T, e *uploadEmulator, prefix, _ string) string {
-			const id = "20261201-eeeeeeeeeeeeeeee"
-			e.heldRooted2663(t, prefix, id)
-			agedRootedListEndpoint2472(t, true) // stored long ago, and a role whose policy covers only p/*
-			return "uploads/" + id + "/shard-0/chunk-0.tar.zst"
-		}, refused, `for the prefixes "/held2653/uploads/" and "/held2653//uploads/", then delete again`},
 		{"an object in no upload's root", func(t *testing.T, e *uploadEmulator, prefix, _ string) string {
 			e.putObject(t, prefix+"/uploads/notes.txt", "cargoship-test 2653 not the target's\n")
 			return "uploads/notes.txt"
@@ -286,68 +260,6 @@ func TestDelete_TakesNothingOfAnotherUploadsRoot(t *testing.T) {
 			require.NoError(t, err, "the other upload is whole:\n%s", out)
 		})
 	}
-}
-
-// heldRooted2663 lays out upload id as one a release before v0.44.0 left
-// held rooted for s3://b//prefix (#2141): its manifest under
-// /prefix/uploads/<id>/, recording the prefix "/"+prefix, and a chunk under
-// prefix/uploads/<id>/, beside no manifest.
-func (e *uploadEmulator) heldRooted2663(t *testing.T, prefix, id string) {
-	t.Helper()
-	b, err := manifest.NewBuilder(id, "/src", e.bucket, prefix, testRegion)
-	require.NoError(t, err)
-	m := b.Finalize()
-	m.Prefix = "/" + prefix
-	body, err := m.ToJSONCompressed()
-	require.NoError(t, err)
-	e.putObject(t, "/"+prefix+"/uploads/"+id+"/"+manifest.ManifestFileNameGZ, string(body))
-	e.putObject(t, prefix+"/uploads/"+id+"/shard-0/chunk-0.tar.zst", "cargoship-test 2663 a chunk of an upload held rooted")
-}
-
-// TestDelete_ACompactedVersionListsItsAncestorsRootedRoots pins what the
-// #2663 review's fourth point costs: the delete of a version prune
-// compacted takes the objects it names in its pruned ancestors' roots only
-// once it has listed the rooted roots of each, /p/uploads/<id>/ and
-// /p//uploads/<id>/, for the manifest of an upload held rooted. A role
-// whose policy covers only p/* is refused, exit 1, naming the grant, with
-// nothing deleted; given the listing, the delete takes the version whole.
-func TestDelete_ACompactedVersionListsItsAncestorsRootedRoots(t *testing.T) {
-	e := newUploadEmulator(t)
-	const prefix = "compacted2663"
-	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2663 compacted a\n"})
-	require.NoError(t, e.sync(t, src, prefix))
-	touchFile(t, src, "b.txt", "cargoship-test 2663 compacted b\n", time.Now().Add(time.Minute))
-	require.NoError(t, e.sync(t, src, prefix))
-	vs := deletionTestVersions(t, e, prefix)
-	require.Len(t, vs, 2)
-	out, err := runOut(t, NewDatasetCmd(), "prune", "s3://"+e.bucket+"/"+prefix, "--dataset-id", vs[0].DatasetID,
-		"--keep-last", "1", "--force", "--region", testRegion)
-	require.NoError(t, err, out)
-	vs = deletionTestVersions(t, e, prefix)
-	require.Len(t, vs, 1)
-	require.Empty(t, vs[0].PreviousManifestID, "the version is compacted")
-	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + vs[0].UploadID
-	before := e.keys(t, prefix)
-
-	denied := agedRootedListEndpoint2472(t, true)
-	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
-	t.Log(out)
-	require.Error(t, err, "a role that may not list /p/uploads/:\n%s", out)
-	assert.Equal(t, ExitError, ExitCode(err))
-	assert.ErrorContains(t, err, `allow s3:ListBucket on bucket "`+e.bucket+`" for the prefixes "/compacted2663/uploads/" `+
-		`and "/compacted2663//uploads/", then delete again`)
-	// #2663 review round 4, finding 7: and says that grant is the only way
-	// past it, which a role scoped to the prefix needs.
-	assert.ErrorContains(t, err, `That listing is the only way past this refusal, and a role scoped to "compacted2663/*" `+
-		`needs it granted to delete a version dataset prune compacted; no flag deletes them without it`)
-	assert.Positive(t, denied.Load())
-	assert.Equal(t, before, e.keys(t, prefix), "nothing deleted")
-
-	agedRootedListEndpoint2472(t, false)
-	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
-	t.Log(out)
-	require.NoError(t, err, out)
-	assert.Empty(t, e.keys(t, prefix), "the version, and what it names in its pruned ancestors' roots")
 }
 
 // TestDelete_JudgesAVersionWithNoParentByItsDataKey answers the #2663

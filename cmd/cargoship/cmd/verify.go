@@ -99,14 +99,11 @@ vouches for is a warning, and prune and delete refuse its version without
 RestoreObject. The files a version's mark records as accepted unresolved,
 by balance --repair --accept-unresolved or a prune's compaction, are a
 warning too. An incremental version that names only its own chunks
-costs no request. Else this costs two HEADs, and a GET of each one stored, of
-the backup of each upload such a file's chunk is under: one at
-<prefix>/uploads/, one at <prefix>//uploads/ (/uploads/ at a bucket root),
-where a prune before v0.52.0 left the backup of a version a release before
-v0.44.0 stored there. It also costs a HEAD of each such chunk the order
+costs no request. Else this costs a HEAD, and a GET when it is stored, of the
+backup of each upload such a file's chunk is under, at <prefix>/uploads/. It
+also costs a HEAD of each such chunk the order
 doesn't clear, and a GET of the chunks a file the mark doesn't clear either is
-compared in. Chunks are read where restore reads them; one at a
-<prefix>//uploads/ key is asked for at <prefix>/uploads/ first.
+compared in. Chunks are read where restore reads them.
 
 An encrypted manifest (--encrypt-manifest) is authenticated; nothing
 authenticates a plaintext one. When an upload's data is stored under a KMS key
@@ -185,10 +182,8 @@ Exit Codes:
 				// #1426: a manifest that records another upload ID is refused
 				// unless --allow-relocated; it named the original's objects, so
 				// --deep checked those.
-				// #2132: verify writes nothing, so it reads an upload a release
-				// before v0.44.0 stored for s3://b//p, under /p/.
 				m, src, err := readUploadManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID,
-					manifest.DownloadOptions{AllowRelocated: allowRelocated, RootedLocation: true})
+					manifest.DownloadOptions{AllowRelocated: allowRelocated})
 				if err != nil {
 					return manifestReadError(err) // #2392: once
 				}
@@ -197,7 +192,6 @@ Exit Codes:
 				// #1039: say which form was verified; a plaintext manifest is not authenticated.
 				termsafe.Printf("   Manifest form: %s\n", src)
 				termsafe.Print(relocatedNote(uploadID, src.RelocatedFrom))
-				termsafe.Print(rootedNote(uploadID, src))
 
 				// #554: an incremental upload is a chain of delta manifests linked
 				// by PreviousManifestID, resolved here. #1615: the storage guard
@@ -208,7 +202,7 @@ Exit Codes:
 				if m.PreviousManifestID != "" {
 					fetch := func(ctx context.Context, id string) (*manifest.Manifest, error) {
 						pm, psrc, err := manifest.DownloadFromS3WithOptions(ctx, s3Client, kmsClient, bucket, prefix, id,
-							manifest.DownloadOptions{RootedLocation: true})
+							manifest.DownloadOptions{})
 						if err == nil {
 							srcs[id] = psrc
 						}

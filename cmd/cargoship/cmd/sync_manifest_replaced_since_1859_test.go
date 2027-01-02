@@ -18,7 +18,7 @@ import (
 func TestSyncParent_ManifestReplacedSince(t *testing.T) {
 	const id = "20261207-0000000000001859"
 	own := "p/uploads/" + id + "/"
-	mf, legacy := own+"manifest.json.gz", "p//uploads/"+id+"/manifest.json.gz"
+	mf, plain := own+"manifest.json.gz", own+"manifest.json"
 	recordedChunk, newChunk := own+"shard-1/chunk-rebalance-2.tar.zst", own+"shard-1/chunk-rebalance-3.tar.zst"
 	t0 := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
@@ -48,10 +48,10 @@ func TestSyncParent_ManifestReplacedSince(t *testing.T) {
 		{name: "another manifest, and an unrecorded balance chunk from before the record",
 			objects:  map[string]string{mf: `"m2"`, newChunk: `"n"`},
 			modified: map[string]time.Time{mf: at(20), newChunk: at(9)}, want: true},
-		{name: "a manifest at a key the record lists none at", objects: map[string]string{mf: `"m1"`, legacy: `"m1"`},
-			modified: map[string]time.Time{mf: at(10), legacy: at(20)}, want: true},
-		{name: "a recorded manifest gone, the other as recorded", objects: map[string]string{legacy: `"l"`},
-			modified: map[string]time.Time{legacy: at(5)}, manifests: map[string]string{mf: `"m1"`, legacy: `"l"`}},
+		{name: "a manifest at a key the record lists none at", objects: map[string]string{mf: `"m1"`, plain: `"m1"`},
+			modified: map[string]time.Time{mf: at(10), plain: at(20)}, want: true},
+		{name: "a recorded manifest gone, the other as recorded", objects: map[string]string{plain: `"l"`},
+			modified: map[string]time.Time{plain: at(5)}, manifests: map[string]string{mf: `"m1"`, plain: `"l"`}},
 		{name: "a record that lists no manifest", objects: map[string]string{mf: `"m2"`},
 			modified: map[string]time.Time{mf: at(20)}, manifests: map[string]string{}},
 		// #2070: "" is no ETag, so a manifest listed with none can't be told
@@ -74,8 +74,8 @@ func TestSyncParent_ManifestReplacedSince(t *testing.T) {
 				named))
 		})
 	}
-	v := &syncParent{bucket: "b", prefix: "p", uploadID: id, objects: map[string]string{mf: `"m1"`, legacy: `"l"`,
+	v := &syncParent{bucket: "b", prefix: "p", uploadID: id, objects: map[string]string{mf: `"m1"`, plain: `"l"`,
 		own + "shard-0/chunk-0.tar.zst": `"c"`}}
-	assert.Equal(t, map[string]string{mf: `"m1"`, legacy: `"l"`}, v.finalManifests(), "only final manifests")
+	assert.Equal(t, map[string]string{mf: `"m1"`, plain: `"l"`}, v.finalManifests(), "only final manifests")
 	assert.Nil(t, (&syncParent{prefix: "p", uploadID: id}).finalManifests())
 }

@@ -97,9 +97,8 @@ func TestObsoleteAt(t *testing.T) {
 // s3:ListBucket, AccessDenied (#1637): a chunk an earlier balance stored at
 // its prior key was found by v0.51 for that caller, and must still be.
 func TestChunkObject_AlternatesPastAccessDenied(t *testing.T) {
-	const key, slashed, prior = "uploads/uploads/u/shard-0/chunk-rebalance-1.tar", "uploads//uploads/u/shard-0/chunk-rebalance-1.tar",
-		"uploads/u/shard-0/chunk-rebalance-1.tar"
-	alts := []string{slashed, prior}
+	const key, prior = "uploads/uploads/u/shard-0/chunk-rebalance-1.tar", "uploads/u/shard-0/chunk-rebalance-1.tar"
+	alts := []string{prior}
 
 	var asked []string
 	c := deniedS3(t, map[string]string{prior: "chunk"}, &asked)
@@ -107,7 +106,7 @@ func TestChunkObject_AlternatesPastAccessDenied(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, prior, found)
 	assert.EqualValues(t, 5, aws.ToInt64(head.ContentLength))
-	assert.Equal(t, []string{key, slashed, prior}, asked)
+	assert.Equal(t, []string{key, prior}, asked)
 
 	asked = nil
 	out, found, err := getChunkObject(context.Background(), c, "b", key, alts)
@@ -117,13 +116,13 @@ func TestChunkObject_AlternatesPastAccessDenied(t *testing.T) {
 	body, err := io.ReadAll(out.Body)
 	require.NoError(t, err)
 	assert.Equal(t, "chunk", string(body))
-	assert.Equal(t, []string{key, slashed, prior}, asked)
+	assert.Equal(t, []string{key, prior}, asked)
 
 	// At no key: the error is the 403 the chunk's key got.
 	asked = nil
 	_, _, err = headChunkObject(context.Background(), deniedS3(t, nil, &asked), "b", key, alts)
 	require.Error(t, err)
-	assert.Equal(t, []string{key, slashed, prior}, asked)
+	assert.Equal(t, []string{key, prior}, asked)
 	assert.True(t, strings.HasPrefix(err.Error(), key+": "), "the error names the key: %v", err)
 	assert.Contains(t, err.Error(), "StatusCode: 403")
 	assert.NotContains(t, err.Error(), "not at", "the 403 is the key's, as it is")

@@ -75,40 +75,36 @@ func (l keyLister) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _
 }
 
 // TestPrunedVersions pins which versions #1984 records pruned: those with an
-// object under one of their roots, current or pre-#1012, and no final
-// manifest under either. A version's chunks are under a shard prefix, which
-// a "/"-delimited listing names without listing them.
+// object under their root and no final manifest there. A version's chunks
+// are under a shard prefix, which a "/"-delimited listing names without
+// listing them.
 func TestPrunedVersions(t *testing.T) {
 	const (
 		pruned   = "20261207-0000000000000001"
 		kept     = "20261207-0000000000000002"
 		gone     = "20261207-0000000000000003"
-		legacy   = "20261207-0000000000000004"
 		backedUp = "20261207-0000000000000005"
 		direct   = "20261207-0000000000000006"
 	)
-	cur := func(id, name string) string { return manifest.UploadsPrefixes("p")[0] + id + "/" + name }
-	old := func(id, name string) string { return manifest.UploadsPrefixes("p")[1] + id + "/" + name }
+	cur := func(id, name string) string { return manifest.UploadsPrefix("p") + id + "/" + name }
 	keys := []string{
 		cur(pruned, "shard-1/chunk-1.tar.zst"),
 		cur(kept, manifest.ManifestFileNameGZ), cur(kept, "shard-1/chunk-1.tar.zst"),
-		old(legacy, manifest.ManifestFileNameGZ), cur(legacy, "shard-1/chunk-1.tar.zst"),
 		cur(backedUp, manifest.ManifestFileNameGZ+preCompactBackupSuffix), cur(backedUp, "shard-2/chunk-2.tar.zst"),
 		cur(direct, "files/a.txt"),
 	}
 	var lists atomic.Int32
 	got, err := prunedVersions(context.Background(), keyLister{keys: keys, lists: &lists}, "b", "p",
-		[]string{pruned, kept, gone, legacy, backedUp, direct})
+		[]string{pruned, kept, gone, backedUp, direct})
 	require.NoError(t, err)
 	assert.Equal(t, []string{pruned, backedUp, direct}, got,
-		"a manifest under either root keeps a version, a backup isn't one, and a root with nothing is a delete's")
-	assert.Equal(t, int32(4), lists.Load(), "#2378: one listing of the uploads tree, one of the pre-#1012 tree for "+
-		"the versions with no manifest at their current root, and two of gone, which neither listing found an object "+
-		"of, root by root, as each version's were (#2030 review L1)")
+		"a manifest under its root keeps a version, a backup isn't one, and a root with nothing is a delete's")
+	assert.Equal(t, int32(2), lists.Load(), "#2378: one listing of the uploads tree, and one of gone's root, which "+
+		"the listing found no object of, as each version's was (#2030 review L1)")
 
 	t.Run("a failed listing is the cycle's", func(t *testing.T) {
 		boom := errors.New("cargoship-test 1984 listing failed")
-		for _, at := range []string{manifest.UploadsPrefixes("p")[0], manifest.UploadsPrefixes("p")[1] + gone + "/"} {
+		for _, at := range []string{manifest.UploadsPrefix("p"), manifest.UploadsPrefix("p") + gone + "/"} {
 			l := keyLister{keys: keys, fail: map[string]error{at: boom}}
 			_, err := prunedVersions(context.Background(), l, "b", "p", []string{gone, kept})
 			require.ErrorIs(t, err, boom, at)

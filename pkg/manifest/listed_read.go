@@ -24,8 +24,8 @@ import (
 // #3166 review round 13: the nested look of delete and dataset prune read a
 // nested root's manifest by the prefix and upload ID it rebuilt from the
 // root's key, and the read normalized that prefix, so it read another key
-// than the one listed: a rooted root's /p/... at p/..., and a pre-#1012
-// p//uploads/<id>/ at p/uploads/<id>/. The wrong key answered NoSuchKey,
+// than the one listed when the root's key had a slash the prefix drops,
+// /p/... or p//uploads/<id>/, at p/.... The wrong key answered NoSuchKey,
 // which counted as a manifest gone since the listing, and a later
 // release's manifest went unjudged, and was deleted. ReadListedManifest
 // reads the key listed, and says why a read failed, for the way on.

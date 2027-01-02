@@ -44,9 +44,8 @@ func newChainJudge(s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix st
 }
 
 // fetcher reads the chain of latest, the newest version, as sync reads the
-// chain it builds on (sourcedFetcher): each version as a restore reads it,
-// and one found at neither the current nor the legacy location under the
-// rooted prefix a release before v0.44.0 stored it at (#2486). It records in
+// chain it builds on (sourcedFetcher): each version as a restore reads it.
+// It records in
 // srcs the manifest object each version is read from, for the guard.
 func (j *chainJudge) fetcher(latest *manifest.Manifest, srcs map[string]manifest.ManifestSource) manifest.ChainFetcher {
 	return syncManifestStore{s3: j.s3, kms: j.kms, bucket: j.bucket, prefix: j.prefix}.sourcedFetcher(latest, srcs)

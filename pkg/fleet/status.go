@@ -142,6 +142,12 @@ type SilentWriter struct {
 	// ListErr is why the writer's objects couldn't be listed, which leaves
 	// LastActivity, CompletedBackup and UnfinishedUploads unknown.
 	ListErr error
+	// PreFloor is the format floor's refusal of the first object its listing
+	// found under the writer in a tree where a release before v0.58.0 stored
+	// its uploads and no release since reads them (manifest.PreFloorListed,
+	// #3167). Nothing there is read, and CompletedBackup and
+	// UnfinishedUploads don't count it.
+	PreFloor error
 	// InvalidID is why the writer id its key names, writers/<id>/, is one no
 	// agent can have (#2305): pipeline.SanitizeWriterID refuses it, so a
 	// principal that can write elsewhere under writers/ wrote the key. Its
@@ -572,7 +578,7 @@ var finalManifestNames = map[string]bool{
 // finished a backup, and how many of its uploads it didn't finish.
 func describeSilentWriter(ctx context.Context, api s3ReadAPI, bucket, writerPrefix string, unparseable bool) SilentWriter {
 	s := SilentWriter{WriterID: path.Base(writerPrefix), Unparseable: unparseable}
-	uploads := manifest.UploadsPrefixes(writerPrefix)
+	uploads := manifest.UploadsPrefix(writerPrefix)
 	finished := map[string]bool{} // upload id -> has a final manifest
 	pager := s3list.NewListObjectsV2Paginator(api, &s3.ListObjectsV2Input{
 		Bucket: aws.String(bucket),
@@ -587,6 +593,9 @@ func describeSilentWriter(ctx context.Context, api s3ReadAPI, bucket, writerPref
 		for _, obj := range page.Contents {
 			if t := aws.ToTime(obj.LastModified); t.After(s.LastActivity) {
 				s.LastActivity = t
+			}
+			if s.PreFloor == nil {
+				s.PreFloor = manifest.PreFloorListed(bucket, []string{aws.ToString(obj.Key)})
 			}
 			id, final, ok := uploadOfKey(uploads, aws.ToString(obj.Key))
 			if !ok {
@@ -606,16 +615,15 @@ func describeSilentWriter(ctx context.Context, api s3ReadAPI, bucket, writerPref
 	return s
 }
 
-// uploadOfKey returns the id of the upload key belongs to, under one of
-// uploadsPrefixes, and whether key is that upload's final manifest. ok is
+// uploadOfKey returns the id of the upload key belongs to, under
+// uploadsPrefix, and whether key is that upload's final manifest. ok is
 // false for a key that is no upload's.
-func uploadOfKey(uploadsPrefixes []string, key string) (id string, final, ok bool) {
-	for _, p := range uploadsPrefixes {
-		if id, name, found := manifest.UploadIDFromKey(p, key); found {
-			return id, finalManifestNames[name], true
-		}
+func uploadOfKey(uploadsPrefix, key string) (id string, final, ok bool) {
+	id, name, found := manifest.UploadIDFromKey(uploadsPrefix, key)
+	if !found {
+		return "", false, false
 	}
-	return "", false, false
+	return id, finalManifestNames[name], true
 }
 
 // WriterIDFromPrefix returns the writer ID of prefix when it is a writer's

@@ -118,7 +118,6 @@ JSON output (--json):
 				return err
 			}
 			_, _ = fmt.Fprint(progress, relocatedNote(uploadID, es.relocatedFrom))
-			_, _ = fmt.Fprint(progress, rootedNote(uploadID, es.form))             // #2132
 			_, _ = fmt.Fprint(progress, es.mixedRoots.warning(progress, uploadID)) // #1713
 			// #2300: list reads no data, so it judges the keys its encrypted
 			// manifests are sealed under only as far as that reads none, and

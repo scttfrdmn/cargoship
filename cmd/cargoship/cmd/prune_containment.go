@@ -57,7 +57,7 @@ type prunedObject struct {
 	inRoot string
 	// priorOf is, for a chunk's prior key (#1637) outside the pruned
 	// versions' roots, the key of that chunk, which is in one of them, and
-	// others its other keys, that key and its pre-#1012 twin
+	// others its other keys, that key
 	// (manifest.PrunePlan.PrunablePriorKeys): the prune deletes the object at
 	// the prior key only when none of them holds it (deletablePriors), so
 	// one that does is no object it deletes (#2734). "" otherwise.
@@ -116,7 +116,7 @@ func prunedOutside(prefix string, plan *manifest.PrunePlan) []prunedObject {
 		}
 	}
 	others := prunedOtherKeys(prefix, plan)
-	trees := manifest.UploadsPrefixes(prefix)
+	trees := []string{manifest.UploadsPrefix(prefix)}
 	var out []prunedObject
 	for _, k := range plan.PrunableObjectKeys() {
 		at := placeKey(roots, trees, k) // #2735: as delete places it (containedKeys)
@@ -167,9 +167,8 @@ func (o *prunedObject) placed(at keyPlace) {
 
 // prunedOtherKeys maps each of plan's data objects (PrunableObjectKeys), read
 // under prefix, to the other keys a prune deletes it at (pruneDeletionKeys),
-// where an earlier release stored such an object: its pre-#1012 twin
-// (prunedLegacyTwin), its prior key (manifest.PrunePlan.PrunablePriorKeys),
-// and the copy a resume kept under the prefix with its // collapsed
+// where an earlier release stored such an object: its prior key
+// (manifest.PrunePlan.PrunablePriorKeys), and the copy a resume kept under the prefix with its // collapsed
 // (manifest.PrunePlan.PrunableCleanedCopies). #2732 review, finding 1: the
 // check of a data object outside the pruned versions' roots judged only its
 // key, and S3 not storing that let a plant have prune delete another upload's
@@ -184,9 +183,6 @@ func prunedOtherKeys(prefix string, plan *manifest.PrunePlan) map[string][]strin
 	}
 	copies := plan.PrunableCleanedCopies()
 	for _, k := range plan.PrunableObjectKeys() {
-		if legacy, ok := prunedLegacyTwin(prefix, plan, k); ok {
-			out[k] = append([]string{legacy}, out[k]...)
-		}
 		if c, _, ok := manifest.CleanedCopyKey(prefix, k); ok {
 			if _, taken := copies[c]; taken {
 				out[k] = append(out[k], c)
@@ -194,24 +190,6 @@ func prunedOtherKeys(prefix string, plan *manifest.PrunePlan) map[string][]strin
 		}
 	}
 	return out
-}
-
-// prunedLegacyTwin returns the pre-#1012 twin of key (manifest.LegacySlashedKey),
-// a data object of plan read under prefix, that a prune deletes with it: one
-// in an upload's root under the prefix, where a sync before #1012 stored a
-// chunked archive's chunks, p//uploads/<id>/ for p/uploads/<id>/ (#1117),
-// that no kept version names. #2732 review, finding 1: no release stored an
-// object at the twin of a key outside every upload's root, so a prune deleted
-// there only what a manifest that names such a key had it delete.
-func prunedLegacyTwin(prefix string, plan *manifest.PrunePlan, key string) (string, bool) {
-	if _, _, ok := manifest.UploadIDFromKey(manifest.UploadsPrefix(prefix), key); !ok {
-		return "", false
-	}
-	legacy, ok := manifest.LegacySlashedKey(prefix, key)
-	if !ok || plan.KeepObjectKeys[legacy] {
-		return "", false
-	}
-	return legacy, true
 }
 
 // prunedOutsideJudgment is what judgePrunedOutside found of the objects a
@@ -270,10 +248,10 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 	}
 	stored := manifest.NewStoredUploads(client, bucket)
 	priors := plan.PrunablePriorKeys()
-	// The pruned versions' own roots, in both of the prefix's trees. Not
-	// the rooted ones, /p/uploads/<id>/ (the #2769 review, round 5, finding
-	// 1): prune reads no version held rooted (refuseRootedPrune), so an
-	// object there is another upload's, which no flag deletes.
+	// The pruned versions' own roots, in the prefix's uploads/ tree. An
+	// object in another spelling of one, as /p/uploads/<id>/ (the #2769
+	// review, round 5, finding 1), is another upload's, which no flag
+	// deletes.
 	var pruned []string
 	for _, m := range plan.Prune {
 		pruned = append(pruned, uploadRoots(prefix, m.UploadID)...)
@@ -525,9 +503,9 @@ func uploadRootIn(key string) string {
 }
 
 // leave returns keys, what a prune under prefix deletes, less j.kept at
-// every key a prune deletes them at (prunedObject.keys), their legacy
-// slashed twin (manifest.LegacySlashedKey) and the copy a resume kept under
-// the prefix cleaned (manifest.CleanedCopyKey) among them.
+// every key a prune deletes them at (prunedObject.keys), and the copy a
+// resume kept under the prefix cleaned (manifest.CleanedCopyKey) among
+// them.
 func (j prunedOutsideJudgment) leave(prefix string, keys []string) []string {
 	if len(j.kept) == 0 {
 		return keys
@@ -537,9 +515,6 @@ func (j prunedOutsideJudgment) leave(prefix string, keys []string) []string {
 		drop[o.key] = true
 		for _, k := range o.keys {
 			drop[k] = true
-		}
-		if legacy, ok := manifest.LegacySlashedKey(prefix, o.key); ok {
-			drop[legacy] = true
 		}
 		if c, _, ok := manifest.CleanedCopyKey(prefix, o.key); ok {
 			drop[c] = true

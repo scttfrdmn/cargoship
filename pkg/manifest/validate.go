@@ -361,10 +361,10 @@ func (v *Validator) entryOwners() *EntryOwners {
 // its shard count, and a balance counts and moves only them (#2659).
 type EntryOwners struct {
 	m *Manifest
-	// prefixes are where the manifest's uploads live, and keys where its
+	// uploads is where the manifest's uploads live, and keys where its
 	// objects are.
-	prefixes []string
-	keys     *ObjectKeys
+	uploads string
+	keys    *ObjectKeys
 	// wholly is whether every entry of the manifest is its own upload's
 	// (whollyOwn).
 	wholly bool
@@ -374,11 +374,7 @@ type EntryOwners struct {
 // entry added or changed later is resolved as ObjectKeys resolves one, and
 // whether m is wholly its own upload's is as m is now.
 func NewEntryOwners(m *Manifest) *EntryOwners {
-	o := &EntryOwners{m: m, prefixes: UploadsPrefixes(m.Prefix), keys: NewObjectKeys(m, m.Prefix)}
-	if IsRootedPrefix(m.Prefix) && !m.readUnrooted {
-		// #2132: its keys are where its release stored them (ObjectKeys).
-		o.prefixes = append(o.prefixes, rootedUploadsPrefixOf(m.Prefix))
-	}
+	o := &EntryOwners{m: m, uploads: UploadsPrefix(m.Prefix), keys: NewObjectKeys(m, m.Prefix)}
 	o.wholly = o.whollyOwn()
 	return o
 }
@@ -408,11 +404,8 @@ func (o *EntryOwners) Owner(key string) (string, bool) {
 // named returns the upload whose uploads/<id>/ segment under the manifest's
 // prefix key names, and true; "" and false of a key that names none.
 func (o *EntryOwners) named(key string) (string, bool) {
-	full := o.keys.Key(key)
-	for _, lp := range o.prefixes {
-		if id, _, ok := UploadIDFromKey(lp, full); ok {
-			return id, true
-		}
+	if id, _, ok := UploadIDFromKey(o.uploads, o.keys.Key(key)); ok {
+		return id, true
 	}
 	return "", false
 }

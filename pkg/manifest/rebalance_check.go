@@ -335,14 +335,9 @@ func newRebalanceChecker(c RebalanceCheckClient, m *Manifest, bucket, readPrefix
 		repair: repair, backups: map[string]*backupInfo{}, marks: map[string]bool{}, chunks: map[string]*chunkRead{}}
 }
 
-// backupInfo is what the compaction backups beside an upload's manifest
-// show: whether one is stored, at each key the manifest may have
-// (backupKeys), and the manifests they hold. A version a release before
-// v0.44.0 stored at "<prefix>//uploads/" (#1012) has its manifest there, and
-// a prune before v0.52.0 left its backup beside it; a later prune stores one
-// at "<prefix>/uploads/" (#2032 review round 2). One such a release stored
-// under s3://b//p has its manifest under "/p/uploads/" (#2132), and a prune
-// of it up to v0.43.1 its backup beside it (#2144).
+// backupInfo is what the compaction backup beside an upload's manifest
+// shows: whether one is stored, at the key the manifest has (backupKeys),
+// and the manifest it holds.
 type backupInfo struct {
 	keys       []string    // the backups stored, by backupKeys
 	ms         []*Manifest // the manifests they hold
@@ -549,13 +544,8 @@ func (ck *rebalanceChecker) backup(ctx context.Context, id string) (*backupInfo,
 }
 
 // backupKeys are the keys a compaction backup of upload id may have, beside
-// its manifest (compactionBackupKeys). Missing the rooted one, the check took
-// a version a balance from v0.42.0 to v0.43.1 then left naming only its own
-// chunks for one never compacted, and its files for clean (#2144). It is
-// HEADed whether or not a listing found m under it (HeldRooted): a member
-// prune merged into m may be there, and the HEAD only costs a request. m
-// read from another prefix is a copy, whose objects are under that one, as
-// ObjectKeys reads them.
+// its manifest (compactionBackupKeys). m read from another prefix is a copy,
+// whose objects are under that one, as ObjectKeys reads them.
 func (ck *rebalanceChecker) backupKeys(id string) []string {
 	return compactionBackupKeys(ck.m, ck.readPrefix, id)
 }

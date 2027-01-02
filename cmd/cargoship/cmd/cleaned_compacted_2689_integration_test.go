@@ -317,8 +317,7 @@ func deniedRoot2689(t *testing.T) (plantedRoot2689, *reads2689, string) {
 	e := newUploadEmulator(t)
 	pl := e.plantedRoot2689(t)
 	r := readsProxy2689(t, e.bucket, pl.top+"/y/uploads/")
-	return pl, r, "s3:ListBucket on s3://" + e.bucket + " for the prefixes " + pl.top + "/y/uploads/, " + pl.top +
-		"/y//uploads/, /" + pl.top + "/y/uploads/ and /" + pl.top + "/y//uploads/"
+	return pl, r, "s3:ListBucket on s3://" + e.bucket + " for the prefix " + pl.top + "/y/uploads/ (#2689)"
 }
 
 // assertNothingRead2689 asserts that no object under top/y/uploads/, the

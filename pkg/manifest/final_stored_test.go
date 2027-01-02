@@ -36,13 +36,13 @@ func (h *headAnswers) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ..
 // an upload stored goes ahead only when S3 answers that no final manifest
 // key holds one, and a HEAD that is refused or fails can't tell. #3155
 // review, round 2: every key a final manifest may have, as a resume's check
-// of a completed upload HEADs, so one stored only uncompressed, at the
-// legacy location (p//uploads/), is found too.
+// of a completed upload HEADs, so one stored only uncompressed is found
+// too. #3167: p//uploads/, the location before #1012, is no longer one.
 func TestStoredFinalManifest(t *testing.T) {
 	plain := UploadKey("p", "u1", ManifestFileNameGZ)
 	encrypted := UploadKey("p", "u1", EncryptedManifestFileNameGZ)
-	legacyPlain := "p//uploads/u1/" + ManifestFileName
-	legacyEncrypted := "p//uploads/u1/" + EncryptedManifestFileName
+	uncompressed := UploadKey("p", "u1", ManifestFileName)
+	uncompressedEncrypted := UploadKey("p", "u1", EncryptedManifestFileName)
 	keys := map[string]bool{}
 	for _, k := range ManifestObjectKeys("p", "u1") {
 		keys[k] = true
@@ -61,8 +61,8 @@ func TestStoredFinalManifest(t *testing.T) {
 		{"the first HEAD is refused", map[string]error{plain: denied}, plain, denied},
 		{"the second HEAD fails", map[string]error{encrypted: slow}, encrypted, slow},
 		{"a 404 is no manifest", map[string]error{plain: &smithy.GenericAPIError{Code: "NotFound"}}, "", nil},
-		{"one stored only uncompressed, at the legacy location", map[string]error{legacyPlain: nil}, legacyPlain, nil},
-		{"an encrypted one stored only so", map[string]error{legacyEncrypted: nil}, legacyEncrypted, nil},
+		{"one stored only uncompressed", map[string]error{uncompressed: nil}, uncompressed, nil},
+		{"an encrypted one stored only so", map[string]error{uncompressedEncrypted: nil}, uncompressedEncrypted, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := &headAnswers{answers: tc.answers}

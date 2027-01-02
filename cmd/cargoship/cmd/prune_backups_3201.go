@@ -116,11 +116,8 @@ type backupCensus struct {
 // The #3201 review, round 5: a note states those facts, and nothing a
 // prune or a writer does because of the backup. Rounds 2 to 4 said what
 // the backup stops, or keeps, and each time it was false of some backup:
-// at the legacy key, a compaction doesn't stop on it, and the prune that
-// compacted its version has already removed the versions it builds on.
-// Nor is a backup left out by the version it is beside: one beside a
-// version the prune compacts, at the legacy key, stops nothing, and was
-// never said. What to do with a backup is said where it stops the prune,
+// the prune that compacted its version has already removed the versions it
+// builds on. Nor is a backup left out by the version it is beside. What to do with a backup is said where it stops the prune,
 // with its advice (leftoverBackupAdvice). A note is said once the prune is
 // done (say), so it says the manifest as prune read it, which a compaction
 // may since have replaced. Round 6: it is taken once the prune has made its

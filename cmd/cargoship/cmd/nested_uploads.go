@@ -201,9 +201,8 @@ type nestedListAPI interface {
 
 // newNestedUploads is the nestedUploads of a command that takes keys, read
 // under prefix: its own roots are the upload root at prefix that each of
-// keys is in (uploadRootOf), in either spelling, and each of extra, the
-// roots it takes as its own elsewhere (a rooted root, the root under the
-// prefix path.Join cleaned).
+// keys is in (uploadRootOf), and each of extra, the roots it takes as its
+// own elsewhere (the root under the prefix path.Join cleaned).
 func newNestedUploads(prefix string, keys []string, extra ...[]string) *nestedUploads {
 	n := &nestedUploads{roots: map[string]*nestedRoot{}}
 	add := func(r string) {
@@ -227,9 +226,9 @@ func newNestedUploads(prefix string, keys []string, extra ...[]string) *nestedUp
 
 // rootsOf returns the upload roots nested in n's own roots that key is in,
 // outermost first: each key[:j] that ends in an uploads/<id>/ segment below
-// one of them, with more of key after it, that is no own root itself. The
-// pre-#1012 spelling, <prefix>//uploads/<id>/ (manifest.UploadsPrefixes),
-// is one: its uploads/ follows a slash too.
+// one of them, with more of key after it, that is no own root itself. A
+// spelling with an empty segment, <prefix>//uploads/<id>/, is one: its
+// uploads/ follows a slash too.
 func (n *nestedUploads) rootsOf(key string) []string {
 	var out []string
 	for _, o := range n.own {
@@ -536,7 +535,8 @@ func (n *nestedUploads) touching(keys []string) nestedTouched {
 		return t
 	}
 	// Each key is counted once, by its spelling cleaned: prune's keys hold
-	// each object's other spellings too, as its pre-#1012 one, p//uploads/.
+	// each object's other spellings too, as its copy under the prefix
+	// cleaned.
 	in, touches := map[string]bool{}, map[string]bool{}
 	touch := func(k, as string, at map[string][]string) {
 		for i := range len(as) {

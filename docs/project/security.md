@@ -816,7 +816,7 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   v0.55.0 prune judges each object it would delete that is outside the
   `uploads/<id>/` of every version it removes, that no other manifest under
   the prefix names, and that S3 stores, at the key a manifest names or at
-  another key prune deletes such an object at: its pre-#1012 twin, `<prefix>//<rest>`, or its copy under the
+  another key prune deletes such an object at: its copy under the
   prefix with its `//` collapsed. So it does at the key a release before
   #1637 read a chunk at, for a chunk in those roots, when that key is outside
   them and the chunk isn't at its own key: a version planted at a bucket root
@@ -843,9 +843,9 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   holds no manifest, as a compacted version's doesn't
   ([#2769](https://github.com/scttfrdmn/cargoship/issues/2769)). Since
   v0.55.0 no flag deletes an object in an upload root, `<base>/uploads/<id>/`
-  in any spelling (`q/uploads/`, the pre-#1012 `q//uploads/`, and
-  `/q/uploads/` and `/q//uploads/`, where a release before v0.44.0 stored
-  the dataset at `s3://b//q`) and at any depth: it may be the data of a
+  in any spelling (`q/uploads/`, and as a key with an empty segment spells
+  it, `q//uploads/`, `/q/uploads/` and `/q//uploads/`, where a release
+  before v0.58.0 could store the dataset) and at any depth: it may be the data of a
   dataset at `<base>`, as a version a prune compacted still reads its
   ancestors' chunks in their roots once their manifests are gone, which
   nothing short of a GET of each of its manifests tells apart. Prune leaves
@@ -981,18 +981,22 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   denies reading, as a policy that denies `s3:GetObjectTagging` on another
   dataset's `uploads/` does, keeps the object, as it may be stored there.
   S3 denies a read of a key that doesn't exist too, where the caller's
-  `s3:ListBucket` doesn't reach: a role scoped to `s3:prefix` `p/*` is
-  denied the `/p/uploads/<id>/` twin of each object of an upload that
-  records the rooted prefix `/p`. So `--allow-outside-objects` tags such an
+  `s3:ListBucket` doesn't reach. So `--allow-outside-objects` tags such an
   object, reading the denied key as not stored: with it you vouch that the
   object isn't stored there. A key S3 is found to store it at is judged as
-  any other. So is one in a root S3 denies listing, as such a role is
-  denied each `/p/uploads/<id>/`, where whether another upload's manifest
-  is stored can't be told: it is kept, and the flag tags it, reading the
-  root as holding none. Every spelling of the root is listed first
-  (rooted, and under the prefix with its `//`, `.` or `..` collapsed or
-  not), and one that holds a manifest keeps the object whatever S3 denied
-  of the others, flag or not: a denial of the rooted spelling's LIST read
+  any other. So is one in a root S3 denies listing, where whether another
+  upload's manifest is stored can't be told: it is kept, and the flag tags
+  it, reading the root as holding none. Since v0.58.0 tag-existing reads
+  no `/p/uploads/<id>/` spelling of a key, where no release since writes:
+  it lists one key in each of `p//uploads/`, `/p/uploads/` and
+  `/p//uploads/` first, and refuses, tagging nothing, while one holds an
+  object or S3 denies that listing, as it denies a role scoped to
+  `s3:prefix` `p/*`, flag or not
+  ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)). Every
+  spelling of the root is listed first (under the prefix with its `//`,
+  `.` or `..` collapsed or not), and one that holds a manifest keeps the
+  object whatever S3 denied
+  of the others, flag or not: a denial of one spelling's LIST read
   as a denial before the spelling that held another dataset's manifest was
   listed, and the flag tagged that dataset's chunk. Any other failure to read or list keeps it, flag or
   not, and fails the run, naming the error: such a failure, a throttle
@@ -1027,12 +1031,10 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   find out who wrote the manifests that name a kept object before you tag
   it by hand.
   - **Tagged.** An object in the naming upload's roots, or in an earlier
-    version's that names it, but not in their rooted spelling,
-    `/p/uploads/<id>/`, where a release before v0.44.0 stored the uploads of
-    `s3://b//p`, their manifests included. There it is kept while a
-    manifest is stored there, as a version planted at a genuine rooted
-    upload's ID that records `/p` is read from the prefix, not from there;
-    and tagged only with the flag while none is (below). Nor in their root
+    version's that names it, but not in another spelling of their roots,
+    as `/p/uploads/<id>/`, which no release since v0.58.0 writes: there it
+    is kept while a manifest is stored there, and tagged only with the flag
+    while none is (below). Nor in their root
     under the prefix with its `//`, `.` or `..` collapsed, `x/y/uploads/<id>/`
     under `x//y`, where a direct upload before v0.52.0 stored its files, and
     a resume kept copies of them: a direct upload to `x/y` stores its files
@@ -1049,12 +1051,8 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
     compaction is recorded in the manifest, or in the backup beside it, which
     a planter writes as it writes the keys, so a recorded one tags nothing
     without the flag: a plant claiming one had an upload's chunks tagged
-    while it was still storing. And one in a rooted spelling of the naming
-    upload's roots that holds no manifest: an upload a release before
-    v0.44.0 stored there, interrupted before it saved one, may yet be
-    resumed, and a version planted under the prefix that records `/p` can
-    claim its ID; a resume from v0.44.0 to v0.51.1 stored a direct upload's
-    files there too, which now need the flag. And one in the naming
+    while it was still storing. And one in another spelling of the naming
+    upload's roots, as `/p/uploads/<id>/`, that holds no manifest. And one in the naming
     upload's root under the prefix collapsed that holds no manifest: a
     direct upload to `x/y` still storing has saved none yet, and a version
     planted under `x//y` at its ID names its files; the files a direct
@@ -1110,13 +1108,12 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   stored with it under its key, as the new chunks would be under the key and
   the manifest outside it, which every read after, and balance without the
   flag, refuses. A run the flag let nothing through is as one without it. A version the upload builds
-  on is read as `sync` reads it, under the rooted prefix too (#2486). One that
+  on is read as `sync` reads it (#2486). One that
   isn't there, or isn't a manifest the chain can use (its bytes, read in full,
   aren't one, or it records another upload or dataset), is refused, as `sync`
   refuses it, and no flag gets past that. Anything else that stops a read of
   one, as when S3 or KMS refuses or throttles it, or its response is cut
-  short, where it is stored now or where a release before v0.44.0 stored it,
-  says nothing of the manifest: the run fails with that error, exit `1`, a
+  short, says nothing of the manifest: the run fails with that error, exit `1`, a
   dry run too, and no refusal. So does a
   failed HEAD of how its data, or a manifest a trust flag let through, is
   stored, where nothing is refused; a HEAD of its data S3 denies is judged by
@@ -1148,8 +1145,7 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   v0.57.0, before it plans, it places each chunk the manifest names as the
   upload's own as `delete` and `dataset prune` place what they remove (#2653,
   #2662), and refuses, exit `1`, nothing read or written, one outside the
-  upload's own `uploads/<id>/` (in either spelling, or the rooted one a release
-  before v0.44.0 stored it in). It refuses one in it too whose key balance
+  upload's own `uploads/<id>/`. It refuses one in it too whose key balance
   reads it at is in the root of another upload whose manifest is stored there,
   or in, or beside, an upload root nested in the upload's own, or in an upload
   root outside it that the chunk is read in, that holds what CargoShip writes
@@ -1184,8 +1180,7 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   them. A multipart
   upload elsewhere counts as an object at its key does. The key
   balance reads a chunk at is its own when S3 lists it there, and otherwise
-  each other key it may read it at (its pre-#1012 twin under `p//`, or its key
-  before #1637), so what another key's root holds refuses no chunk S3 holds at
+  its key before #1637, where it may read it, so what another key's root holds refuses no chunk S3 holds at
   its own. `--execute` checks again, before it writes anything, any other key
   S3 then gives a chunk at, as when the chunk is gone from its key by then,
   listing afresh the roots that tell. It

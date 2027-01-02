@@ -57,6 +57,14 @@ func newUploadEmulator(t *testing.T) *uploadEmulator {
 	return e
 }
 
+// putBytes stores body at key.
+func (e *uploadEmulator) putBytes(t *testing.T, key string, body []byte) {
+	t.Helper()
+	_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key),
+		Body: bytes.NewReader(body)})
+	require.NoError(t, err)
+}
+
 // dropBucketAtCleanup deletes an emulator bucket and everything in it when the
 // test that made it ends (#1862). The package's tests share one in-process
 // emulator, which keeps every object it stores in memory until the package's

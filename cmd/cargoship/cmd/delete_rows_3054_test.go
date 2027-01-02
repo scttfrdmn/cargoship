@@ -129,26 +129,13 @@ func TestDeleteRows_AnIDReadFromS3StaysOnItsLine(t *testing.T) {
 		}, []string{"(" + esc("bad") + " (read " + escaped2879 + "));"}},
 		{"prune's refusal of partial manifests it can't read", func() error {
 			return unreadablePartialsRefusal("b", "p", []unreadableManifest{
-				{UploadID: id("c1"), Err: mismatch, Prefix: "/p"},
-				{UploadID: id("c2"), Err: mismatch, Prefix: "p"},
+				{UploadID: id("c2"), Err: mismatch},
 				{UploadID: id("c3"), Err: errors.New("read " + fakeRow2879)},
 			})
 		}, []string{
-			"\n  - " + esc("c1") + ": its partial manifest records upload " + esc("orig") + " and the prefix \"/p\", " +
-				"so it is a copy of upload " + esc("orig") + ",",
-			"under s3://b//p/uploads/" + esc("orig") + "/, where",
-			"delete the objects under s3://b/p/uploads/" + esc("c1") + "/.",
-			"the delete of upload " + esc("orig") + " there",
 			"\n  - " + esc("c2") + ": its partial manifest records upload " + esc("orig") + ", so",
 			"`cargoship delete 's3://b/p/uploads/" + esc("c2") + "' --allow-relocated`",
 			"\n  - " + esc("c3") + ": read " + escaped2879 + ". Fix",
-		}},
-		{"delete's refusal of a copy of an interrupted upload", func() error {
-			return rootedCopyRefusal("b", "p", "c", &manifest.Manifest{UploadID: id("orig"), Prefix: "/p"})
-		}, []string{
-			"so it is a copy of upload " + esc("orig") + ", and",
-			"under s3://b//p/uploads/" + esc("orig") + "/, where",
-			"the delete of upload " + esc("orig") + " there",
 		}},
 		{"delete's refusal of an earlier release's chunk keys", func() error {
 			return containment{derived: map[string]bool{key: true}}.derivedRefusal("b", "u", []string{key}, false)

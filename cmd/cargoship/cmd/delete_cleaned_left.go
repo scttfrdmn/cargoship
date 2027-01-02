@@ -106,12 +106,7 @@ func (l cleanedLeft) leaving(deleting []string) cleanedLeft {
 // printCleanedCopies), an object another upload names (printKept,
 // printKeptAt), or one in another upload's root (printDeleteKeptRooted).
 // The #2782 review, round 5, 2: they were listed again as Not deleted, with
-// another reason, and counted there twice. Round 6, 2: before the prompt,
-// an object an upload held rooted keeps in its root path.Join cleaned
-// (printKeptUnderCleanedRoot) too. That root, /x/y/uploads/<id>/, starts
-// with the slash path.Join keeps, and l's, x/y/uploads/<id>/, never does,
-// so none is l's today; the summary after the deletion doesn't name them,
-// so it doesn't pass them.
+// another reason, and counted there twice.
 func (l cleanedLeft) saidElsewhere(said ...[]string) cleanedLeft {
 	drop := map[string]bool{}
 	for _, ks := range said {
@@ -242,13 +237,13 @@ func (l cleanedLeft) printNamed(w io.Writer, bucket, prefix string) {
 		return
 	}
 	location := cost.UploadLocation(bucket, prefix)
-	closeBy := rootedCommand("cargoship budget entry close PROJECT", "--upload", l.at.id, "--location", location)
+	closeBy := pasteableCommand("cargoship budget entry close PROJECT", "--upload", l.at.id, "--location", location)
 	if terminalSafe(l.at.id) == l.at.id && terminalSafe(location) == location {
 		closeBy += ` --class CLASS --at TIME --note "WHY" --apply`
 	}
 	p("     If they are a copy of the upload, %s finds it there. Where an open entry of the upload there counts it already, "+
 		"as one budget reconcile --adopt opened does, both entries bill it until that run, which closes this one; "+
 		"otherwise it names the run with --adopt that closes this one and opens one for the copy, as S3 bills a move. "+
-		"Or close this one by hand: %s.\n", rootedCommand("cargoship budget reconcile", "--location", cleanedAt, "--apply"),
+		"Or close this one by hand: %s.\n", pasteableCommand("cargoship budget reconcile", "--location", cleanedAt, "--apply"),
 		closeBy)
 }

@@ -232,22 +232,19 @@ upload may be in. Such an upload is reconciled once the run can measure it. See
 [reconciling the ledger with S3](/guides/cost/budgets#reconciling-the-ledger-with-s3).
 
 <a id="held-rooted"></a>**Held rooted** — An upload whose manifest records a
-prefix that starts with `/`, such as `/p`, while objects of it are under
-`/p/uploads/<id>/` (or the listing there fails). A release before v0.44.0
-stored such an upload for `s3://b//p`, and `create upload` before v0.45.0 for
-`--prefix /p`. Its `sync` stored one for `s3://b//p/` that records `/p/`,
-under `/p//uploads/<id>/`
-([#2545](https://github.com/scttfrdmn/cargoship/issues/2545)). Since v0.52.0 the readers restore it, but `dataset prune`
-refuses it, and `sync`, `upload --incremental` and a ghostship cycle refused to
-build on it ([#2132](https://github.com/scttfrdmn/cargoship/issues/2132)).
-Since v0.54.0 `delete` removes it whole, its objects under `/p/uploads/<id>/`
-too, and those commands store a [full version](#full-version) in place of a
-version built on it, or on a version chained to it, and say why: one re-upload
-of the dataset, on which later versions build
-([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). When the
-listing there fails, `delete` refuses, and so do those commands, unless S3
-refused the listing (`AccessDenied`): then they store the full version too. A
-resume of an interrupted `upload --incremental` on such a chain refuses.
+prefix that starts with `/`, such as `/p`, with its objects under
+`/p/uploads/<id>/`. A release before v0.44.0 stored such an upload for
+`s3://b//p`, and `create upload` before v0.45.0 for `--prefix /p`; its `sync`
+stored one for `s3://b//p/` that records `/p/`, under `/p//uploads/<id>/`.
+Releases from v0.52.0 to v0.57.x restored one, deleted it and stored a
+[full version](#full-version) in place of one built on it
+([#2132](https://github.com/scttfrdmn/cargoship/issues/2132),
+[#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). Since v0.58.0
+the format floor refuses its manifest, no command writes at such a prefix,
+and none reads, resolves or deletes under `/p/uploads/`: a command looks
+there with one `LIST` of one key, and refuses, or warns, naming what it
+finds ([layouts no release reads](/reference/format/archive-layout#layouts-no-release-reads-since-v0-58-0),
+[#3167](https://github.com/scttfrdmn/cargoship/issues/3167)).
 
 <a id="interrupted-upload"></a>**Interrupted upload** — An upload stopped before it
 wrote its final manifest (Ctrl-C, a crash, a lost connection). Its chunks and
@@ -484,11 +481,14 @@ hash, Git commit, DVC stage, or everything (`--all`)
 <a id="rooted-root"></a>**Rooted root** — An upload's root under a prefix that
 starts with `/`: `/PREFIX/uploads/<id>/`, where a release before v0.44.0 stored
 an upload to `s3://BUCKET//PREFIX`, or `/PREFIX//uploads/<id>/`, where its `sync`
-stored one to `s3://BUCKET//PREFIX/`. For a prefix such as `x//y` it is also
-`/x/y/uploads/<id>/`, the root `path.Join` cleans such a prefix to. An upload
-whose objects are there is [held rooted](#held-rooted). Since v0.54.0 `delete`
-and `scuttle` look there too ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141), [#2545](https://github.com/scttfrdmn/cargoship/issues/2545)), so a role
-whose `s3:ListBucket` covers only `PREFIX/*` can be refused.
+stored one to `s3://BUCKET//PREFIX/`. An upload whose objects are there is
+[held rooted](#held-rooted). Releases from v0.54.0 to v0.57.x listed these
+roots in `delete` and `scuttle`
+([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)); since v0.58.0
+no command reads or deletes there, and each looks there only to refuse, or
+warn of, what it finds
+([layouts no release reads](/reference/format/archive-layout#layouts-no-release-reads-since-v0-58-0),
+[#3167](https://github.com/scttfrdmn/cargoship/issues/3167)).
 
 <a id="savings"></a>**Savings** — [List](#list-price) less [net](#net): what
 your contract pricing is worth on a figure.

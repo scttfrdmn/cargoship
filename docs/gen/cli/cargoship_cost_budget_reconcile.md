@@ -257,20 +257,20 @@ when none of its upload has an open entry; otherwise the reason names the
 run that adopts it, so its spend doesn't move to another project.
 
 It lists the locations of the open entries, and each --location: under each
-it lists &lt;prefix&gt;/uploads/ (and &lt;prefix&gt;//uploads/, where a release before
-#1012 put some), paginated, which needs only s3:ListBucket on each bucket.
+it lists &lt;prefix&gt;/uploads/, paginated, which needs only s3:ListBucket on each
+bucket. While a tree where a release before v0.58.0 stored its uploads holds
+an object or can't be listed (#3167), its open entries stay open, uncounted.
 Every object under uploads/&lt;id&gt;/ but its manifests, partial manifests and
 compaction backups is the upload's data. It writes only the budget store's
 accrual ledger and its listing record (accrual/* on an S3 store; on a local
 store, budgets.accrual.json and budgets.accrual-listings.json beside its
-file), and only with --apply. With a project it lists
-every project's locations too, so it judges that project's entries as a run
-of every project does (an upload moved to another project's location is
-moved there, not gone), and changes only them. A listing that fails stops
-the run before it writes anything, but for one: with a project, S3 denying
-a location only other projects' entries are recorded under is a warning,
-and that run closes none of the project's entries as gone, or in a move
-(unlisted).
+file), and only with --apply. With a project it lists every project's
+locations too, so it judges that project's entries as a run of every project
+does (an upload moved to another project's location is moved there, not
+gone), and changes only them. A listing that fails stops the run before it
+writes anything, but for one: with a project, S3 denying a location only
+other projects' entries are recorded under is a warning, and that run closes
+none of the project's entries as gone, or in a move (unlisted).
 
 Noncurrent versions and incomplete multipart uploads aren't listed: in a
 versioned bucket a deleted upload is closed as gone though its noncurrent

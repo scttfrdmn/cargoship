@@ -117,10 +117,12 @@ func TestUploadRootsOf(t *testing.T) {
 		key  string
 		want []string
 	}{
-		{"uploads/u/shard-0/chunk-0.tar", []string{"uploads/u/", "/uploads/u/"}},
-		{"a/uploads/u/shard-0/chunk-0.tar", []string{"a/uploads/u/", "a//uploads/u/"}},
+		{"uploads/u/shard-0/chunk-0.tar", []string{"uploads/u/"}},
+		{"a/uploads/u/shard-0/chunk-0.tar", []string{"a/uploads/u/"}},
 		{"/uploads/u/manifest.json", []string{"uploads/u/", "/uploads/u/"}},
-		{"uploads/uploads/u/shard-0/chunk-0.tar", []string{"uploads/uploads/u/", "uploads//uploads/u/", "uploads/uploads/", "/uploads/uploads/"}},
+		{"a//uploads/u/manifest.json", []string{"a/uploads/u/", "a//uploads/u/"}},
+		{"/a/uploads/u/x", []string{"a/uploads/u/", "/a/uploads/u/"}},
+		{"uploads/uploads/u/shard-0/chunk-0.tar", []string{"uploads/uploads/u/", "uploads/uploads/"}},
 		{"p/u/shard-0/chunk-0.tar", nil},
 		{"myuploads/u/chunk-0.tar", nil},
 		{"uploads/u", nil},
@@ -143,8 +145,8 @@ func (l *countingLister) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2
 }
 
 // TestStoredUploads_Holding: a key is in the root of a stored upload when that
-// root, current or pre-#1012, has a manifest object of any kind directly in
-// it. Each root is listed once.
+// root has a manifest object of any kind directly in it. Each root is listed
+// once. #3167: the root before #1012 isn't asked of.
 func TestStoredUploads_Holding(t *testing.T) {
 	l := &countingLister{listedKeys: listedKeys{keys: []string{
 		"uploads/final/" + ManifestFileNameGZ,
@@ -156,7 +158,7 @@ func TestStoredUploads_Holding(t *testing.T) {
 	s := NewStoredUploads(l, "b")
 	for key, want := range map[string]string{
 		"uploads/final/shard-0/chunk-0.tar":     "uploads/final/",
-		"uploads/legacy/shard-0/chunk-0.tar":    "/uploads/legacy/",
+		"uploads/legacy/shard-0/chunk-0.tar":    "",
 		"uploads/partial/shard-0/chunk-0.tar":   "uploads/partial/",
 		"uploads/data-only/shard-0/chunk-0.tar": "",
 		"uploads/nested/files/a.txt":            "",
@@ -212,7 +214,7 @@ func TestStoredUploads_SharedByWorkers(t *testing.T) {
 	wg.Wait()
 	slices.Sort(l.prefixes)
 	assert.Equal(t, []string{
-		"/uploads/free/manifest.", "uploads/free/manifest.", "uploads/held/manifest.",
+		"uploads/free/manifest.", "uploads/held/manifest.",
 	}, l.prefixes, "each root is listed once, however many workers ask")
 }
 

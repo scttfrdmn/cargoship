@@ -173,8 +173,7 @@ func readers2745() []reader2745 {
 // byte for byte, and every reader checks the duplicate against its SHA-256,
 // with --no-verify too: other bytes of its size are refused. A prune of the
 // root, which refused, saying objects the version names had gone missing,
-// refuses as it does for the original's key (#2088 review Q3), saying why,
-// and changes nothing.
+// is refused, as its prefix isn't canonical (#3167), and changes nothing.
 func TestRestore_ADedupDuplicateInItsOwnRootReads(t *testing.T) {
 	for _, deleted := range []bool{false, true} {
 		name := map[bool]string{false: "a later version changed the original", true: "a later version deleted the original"}[deleted]
@@ -237,8 +236,8 @@ func TestRestore_ADedupDuplicateInItsOwnRootReads(t *testing.T) {
 				out, err := runOut(t, NewDatasetCmd(), "prune", "s3://"+e.bucket+"/dedup//data", "--dataset-id", c.u,
 					"--keep-last", "1", "--force", "--region", testRegion)
 				require.Error(t, err, out)
-				assert.Contains(t, out+err.Error(), "compaction of "+c.v2+": 1 file(s) an older version stored before "+
-					"v0.52.0 under the prefix with its // or . or .. collapsed, such as /src/b.txt")
+				assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+				assert.ErrorContains(t, err, "is not a canonical prefix")
 				assert.Equal(t, before, e.keys(t, "dedup"), "the prune changed something")
 				assert.Equal(t, want, restoredTree(t, e, "dedup//data", c.v2))
 			})

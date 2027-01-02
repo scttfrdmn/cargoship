@@ -238,6 +238,8 @@ version instead.
 				}
 			} else if err := rootDetourPrefix("S3_URL", s3URL, prefix, "s3://"+bucket); err != nil {
 				return err // #2095 item 4: without one, a plain prefix
+			} else if err := canonicalURLPrefix("S3_URL", s3URL, bucket); err != nil {
+				return err // #3167; parseFleetBase refuses a fleet base's
 			}
 			prefix = pipeline.WriterPrefix(prefix, resolvedWriterID)
 			// #1012: one form of the prefix for every key. As typed, "s3://b" and
@@ -319,10 +321,6 @@ version instead.
 			// replacedDataset is the dataset as of replaced, its chain merged,
 			// for the deletion guard (#1639).
 			var replacedDataset *manifest.Manifest
-			// legacyClause says what of replaced's chain a sync doesn't build
-			// on, when that is why it uploads a full version
-			// (legacyChunksError.chainClause); "" otherwise.
-			var legacyClause string
 			// fullReason is why a sync of a source with a version stored
 			// uploads a full version, for --json (#2483 review, nit 4); ""
 			// for any other sync.
@@ -367,29 +365,12 @@ version instead.
 				switch {
 				case errors.Is(err, errNoPreviousManifest):
 					// S3 was read and holds nothing usable for this source: the first sync.
-					var legacy *legacyChunksError
-					if errors.As(err, &legacy) {
-						_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  %v\n", legacy)
-						fullReason = legacy.Error()
-						// #1642: the full version continues the chain's dataset, as
-						// a --force version does (#1454), and is guarded as one is
-						// against what it leaves out of it (#1639). #2705: and is
-						// numbered among every manifest listed, as a --force
-						// version is: a version of the dataset recorded for another
-						// directory isn't in the chain, and can be numbered higher.
-						// #2726 review: and among the chain's, which tell a chain
-						// from before #521 its dataset, and the listing may not
-						// hold, as a parent held rooted (#2486).
-						replaced, stored, replacedDataset = legacy.chain[0], withChain(listed, legacy.chain), legacy.dataset
-						legacyClause = legacy.chainClause()
-					} else {
-						// #1973: the dataset of this directory under another spelling.
-						if w := listedCaseVariant(listed, bucket, prefix, absPath, "sync"); w != "" {
-							_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  %s\n", w)
-						}
-						if !quiet {
-							termsafe.Println("📝 No previous manifest found - performing full sync")
-						}
+					// #1973: the dataset of this directory under another spelling.
+					if w := listedCaseVariant(listed, bucket, prefix, absPath, "sync"); w != "" {
+						_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  %s\n", w)
+					}
+					if !quiet {
+						termsafe.Println("📝 No previous manifest found - performing full sync")
 					}
 					previousManifest = nil
 					syncType = manifest.SyncTypeFull
@@ -567,7 +548,7 @@ version instead.
 			if err != nil {
 				return err
 			}
-			if err := refuseEmptyForce(ctx, force, absPath, localFiles, replaced, stored, replacedDataset, legacyClause); err != nil {
+			if err := refuseEmptyForce(ctx, force, absPath, localFiles, replaced, stored, replacedDataset); err != nil {
 				return err
 			}
 			if otherRootsWarning != "" {
@@ -720,18 +701,16 @@ version instead.
 			// prune knows which line of the dataset it continues. Round 4:
 			// only when that is the dataset's only head among every manifest
 			// listed, for --force and for a full version in place of a chain
-			// of two roots (#1870) or of legacy chunks (#1642) alike. In a
-			// fork it may be another writer's tip, so the full version
-			// records none and continues nothing. #2726 review: among
-			// stored, which holds every manifest listed and, in place of a
-			// legacy chain, the chain's too (withChain): a version whose
-			// dataset can't be told is taken for another head.
+			// of two roots (#1870) alike. In a fork it may be another
+			// writer's tip, so the full version records none and continues
+			// nothing. #2726 review: among stored, which holds every
+			// manifest listed: a version whose dataset can't be told is
+			// taken for another head.
 			// #3053: it records the time a read counts that HEAD from, as
 			// not_before, when it is later than its own: a read counts it
 			// from there only while that HEAD is stored. The #3089 review,
 			// round 7: as a read of its dataset counts it, over the
-			// dataset's members (readCountedTime) in the listing, not in
-			// stored, which holds a legacy chain's versions no lister finds.
+			// dataset's members (readCountedTime) in the listing.
 			var replaces string
 			var notBefore time.Time
 			if id, ord, ok := manifest.NextFullVersion(ctx, replaced, stored); ok {
@@ -2496,8 +2475,8 @@ func (e *chainDataLostError) Error() string {
 		e.uploadID, len(objects), m.bucket, m.keys[0], len(files), namedLostPaths(files), sentence(e.full))
 }
 
-// owns reports whether k is under one of the parent's own roots
-// (uploadRoots): its uploads/<id>/, or that key's pre-#1012 twin.
+// owns reports whether k is under the parent's own root (uploadRoots): its
+// uploads/<id>/.
 func (p *syncParent) owns(k string) bool {
 	for _, r := range uploadRoots(p.prefix, p.uploadID) {
 		if strings.HasPrefix(k, r) {
@@ -2868,7 +2847,7 @@ func (e *parentDataLostError) url() string {
 }
 
 // uploadRootObjects returns every object under upload uploadID's own
-// uploads/<id>/, current and pre-#1012 forms (uploadRoots), with its ETag.
+// uploads/<id>/ (uploadRoots), with its ETag.
 func uploadRootObjects(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string) (map[string]string, error) {
 	objects, _, err := uploadRootListing(ctx, client, bucket, prefix, uploadID)
 	return objects, err
@@ -2955,9 +2934,8 @@ func (p *syncParent) verify(ctx context.Context) error {
 // every object the snapshot recorded, unchanged, and what changed otherwise.
 //
 // #1967: and no final manifest at a key a read tries before every one the
-// snapshot holds (manifest.ManifestReadOrder), as one a rewrite stored at the
-// current key beside the legacy one judged, when its RemoveLegacyManifests
-// failed, or under an encrypted name beside the plaintext one judged. Only
+// snapshot holds (manifest.ManifestReadOrder), as one a rewrite stored under
+// an encrypted name beside the plaintext one judged. Only
 // the snapshot's keys were compared, so the write went ahead though a reader
 // resolves the version by that one now. It is a rewrite. The order is a
 // restore's, the encrypted form first: a plaintext manifest stored beside an
@@ -2966,8 +2944,7 @@ func (p *syncParent) verify(ctx context.Context) error {
 // KMS-encrypted data, which bounds that (#1971 review).
 //
 // #1971 review: a final manifest gone from a key a read tries after the one
-// stored since, as a balance or a prune of a version at its legacy key
-// leaves it, is the rewrite, not a loss of data.
+// stored since is the rewrite, not a loss of data.
 //
 // #1848 item 3: a `cargoship balance --execute` of the parent stores new
 // chunks under its root, rewrites its manifest, and deletes the chunks it
@@ -3070,10 +3047,9 @@ func (p *syncParent) guard(c *s3.Client) *s3.Client {
 // isNewVersionManifest reports whether key is a final manifest of an upload
 // under the parent's prefix other than the parent.
 func (p *syncParent) isNewVersionManifest(key string) bool {
-	for _, lp := range manifest.UploadsPrefixes(p.prefix) {
-		if id, name, ok := manifest.UploadIDFromKey(lp, key); ok {
-			return id != p.uploadID && isFinalManifestName(name)
-		}
+	lp := manifest.UploadsPrefix(p.prefix)
+	if id, name, ok := manifest.UploadIDFromKey(lp, key); ok {
+		return id != p.uploadID && isFinalManifestName(name)
 	}
 	return false
 }
@@ -3240,11 +3216,9 @@ type rootObject struct {
 	class string
 }
 
-// uploadRootHeld lists the objects under upload uploadID's own roots,
-// current and pre-#1012 (uploadRoots), sorted by key. #2050 review round 1:
-// each once, as uploadRootListing lists them. A store that folds "//" lists
-// the same objects under both roots, and each was counted, named and
-// recorded twice.
+// uploadRootHeld lists the objects under upload uploadID's own root
+// (uploadRoots), sorted by key. #2050 review round 1: each once, as
+// uploadRootListing lists them.
 func uploadRootHeld(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string) ([]rootObject, error) {
 	var held []rootObject
 	seen := map[string]bool{}
@@ -3364,60 +3338,7 @@ func (s syncManifestStore) fetcherFor(head *manifest.Manifest) manifest.ChainFet
 			return manifest.DownloadFromS3WithDecryption(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, id)
 		}
 	}
-	return func(ctx context.Context, id string) (*manifest.Manifest, error) {
-		m, err := read(ctx, id)
-		if err != nil && manifest.IsNotFound(err) {
-			m, _, err = s.rootedVersionSource(ctx, id)
-		}
-		return m, err
-	}
-}
-
-// rootedVersionSource reads upload id's manifest, for a chain read that
-// found none at the current or the legacy location, where a release before
-// v0.44.0 stored an upload to s3://b//p too, under /p/uploads/<id>/ (#2486),
-// and reports the manifest object it read. A v0.44.0–v0.51.1 resume of a
-// v0.43.1 child left the child's manifest at p/uploads/<id>/ and its
-// parent's only there, so sync and upload --incremental couldn't read the
-// chain, and upload's refusal advised a new dataset. Only a manifest that
-// records "/p" is read there, as that release stored it (#2529 review, I1:
-// the chain's judgment, refuseRootedChain, sees a version held rooted by the
-// prefix it records, not by where it was read, so one that records "p",
-// moved there by hand, was built on). The version read is held rooted, which
-// that judgment sees: a full version continues the dataset in place of one
-// built on it (#2141). Nothing builds on it.
-//
-// It is the not-found of the current location when there is none there
-// either, worded as the chain read's was, and a
-// *manifest.RootedReadRefusedError when S3 refuses the read there, as a role
-// whose policy covers only p/* gets, so the refusal says where the manifest
-// may be (rootedReadWays).
-func (s syncManifestStore) rootedVersionSource(ctx context.Context, id string) (*manifest.Manifest,
-	manifest.ManifestSource, error) {
-	return manifest.DownloadFromS3WithOptions(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, id,
-		manifest.DownloadOptions{RootedLocation: true})
-}
-
-// rootedReadWays is how past a refusal of a chain read that S3 refused under
-// /p/uploads/<id>/ (rr, #2486), or /p//uploads/<id>/, or both (#2545): the
-// read allowed there, or the version moved to p/uploads/<id>/, where it is
-// read as any other. The caller names the third way, a full version that
-// continues the dataset (#2529 review, M1): an upload without --incremental
-// starts a dataset of its own.
-func rootedReadWays(rr *manifest.RootedReadRefusedError) string {
-	cur := manifest.UploadsPrefixes(rr.Prefix)[0] + rr.UploadID + "/"
-	var grants, moves []string
-	for _, root := range rr.Roots() {
-		grants = append(grants, fmt.Sprintf("arn:aws:s3:::%s/%s*", rr.Bucket, strings.TrimSuffix(root, rr.UploadID+"/")))
-		moves = append(moves, fmt.Sprintf("`aws s3 mv --recursive s3://%s/%s s3://%s/%s`", rr.Bucket, root, rr.Bucket, cur))
-	}
-	from := ""
-	if len(moves) > 1 {
-		from = " from whichever of the two holds it"
-	}
-	return fmt.Sprintf("To read it, allow s3:GetObject on %s and retry; or, with a role that may, move that version to "+
-		"s3://%s/%s%s, as %s moves it, and retry", strings.Join(grants, " and "), rr.Bucket, cur, from,
-		strings.Join(moves, " or "))
+	return read
 }
 
 // findSyncVersions lists the versions stored for root (Issue #148, #1359): the
@@ -3435,6 +3356,15 @@ func findSyncVersions(ctx context.Context, s syncManifestStore, root manifest.So
 		// As manifest.FindRootVersionsWithDecryption words it.
 		return manifest.RootVersions{}, nil, nil, fmt.Errorf("failed to find latest manifest: failed to list manifests: %w", err)
 	}
+	// #3167: a dataset stored where a release before v0.58.0 stored this
+	// prefix's uploads refuses the sync, which would start another beside
+	// it; a look S3 denies is said, and the sync goes on, as it destroys
+	// nothing. It follows the listing, so an identity that may list nothing
+	// there fails on that as before, with no word of the trees.
+	if err := judgePreFloor(ctx, termsafe.Stderr(), s.s3, s.bucket, s.prefix, manifest.PreFloorWrites, "",
+		false); err != nil {
+		return manifest.RootVersions{}, nil, nil, err
+	}
 	return manifest.LatestForRoot(all, root), all, reads, nil
 }
 
@@ -3451,6 +3381,10 @@ func findSyncVersions(ctx context.Context, s syncManifestStore, root manifest.So
 // that lists the manifests is refused.
 func forcedPredecessor(ctx context.Context, s syncManifestStore, root manifest.SourceRoot) (latest *manifest.Manifest,
 	all []*manifest.Manifest, err error) {
+	if err := judgePreFloor(ctx, termsafe.Stderr(), s.s3, s.bucket, s.prefix, manifest.PreFloorWrites, "",
+		false); err != nil {
+		return nil, nil, err // #3167, as findSyncVersions
+	}
 	all, err = manifest.ListAllManifestsWithDecryption(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix)
 	if u := (*manifest.UnreadableManifestsError)(nil); errors.As(err, &u) &&
 		slices.ContainsFunc(u.Manifests, func(m manifest.UnreadableManifest) bool { return floor.Refused(m.Err) }) {
@@ -3575,10 +3509,12 @@ type syncPredecessor struct {
 // (syncPredecessor). It returns errNoPreviousManifest when nothing is stored
 // yet for sourcePath. A chain that can't be resolved is an error of its own,
 // never errNoPreviousManifest, even when the missing ancestor reads as
-// NoSuchKey. On an error, the syncPredecessor is empty, but for
-// errNoPreviousManifest's listed, every manifest stored under the prefix: a
-// dataset of the same directory under another spelling is among them
-// (#1973, caseVariantWarning).
+// NoSuchKey: a fleet writer's cycle, the one caller, judges it
+// (judgeBrokenChain, #3167). On an error, the syncPredecessor is empty, but
+// for listed, every manifest stored under the prefix, of errNoPreviousManifest
+// and of a *goneAncestorError: a dataset of the same directory under another
+// spelling is among them (#1973, caseVariantWarning), and a full version is
+// numbered among them (manifest.NextFullVersion).
 func resolveSyncPredecessor(ctx context.Context, s syncManifestStore, sourcePath string) (syncPredecessor, error) {
 	root, err := manifest.DirectoryRoot(sourcePath)
 	if err != nil {
@@ -3597,6 +3533,11 @@ func resolveSyncPredecessor(ctx context.Context, s syncManifestStore, sourcePath
 		return syncPredecessor{listed: listed}, err
 	}
 	if err != nil {
+		// #3167: an ancestor gone, by the listing of its root, is a full
+		// version's to take, with every manifest listed to number it among.
+		if err = judgeBrokenChain(ctx, s, v.Latest, err); errors.As(err, new(*goneAncestorError)) {
+			return syncPredecessor{listed: listed}, err
+		}
 		return syncPredecessor{}, err
 	}
 	return syncPredecessor{dataset: dataset, chain: chain, listed: listed, read: reads[v.Latest.UploadID]}, nil
@@ -3615,56 +3556,10 @@ func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest
 		return nil, nil, chainShows{}, fmt.Errorf("%w: %s", errNoPreviousManifest, sourcePath)
 	}
 	chain, shows, err := s.guardedChainShown(ctx, latest, read, syncBuildsOn) // #1629: judged as a read judges it
-	// #2141, option (c): a chain with a version held rooted is judged, and
-	// returned with why a sync doesn't build on it.
-	rooted := (*rootedChainError)(nil)
-	if errors.As(err, &rooted) && chain != nil {
-		err = nil
-	}
 	if err != nil {
 		return nil, nil, chainShows{}, err
 	}
-	for _, m := range chain {
-		if manifest.HasUnreachableLegacyChunks(m) {
-			legacy := &legacyChunksError{uploadID: m.UploadID, prefix: m.Prefix, chain: chain, dataset: mergedDataset(chain)}
-			if manifest.IsRootedPrefix(m.Prefix) {
-				// #2132: where its chunks are, for what it says.
-				legacy.bucket, legacy.readPrefix = s.bucket, s.prefix
-				legacy.held, legacy.listErr = manifest.HeldRooted(ctx, s.s3, s.bucket, s.prefix, m)
-			}
-			return nil, nil, chainShows{}, legacy
-		}
-	}
-	if rooted != nil {
-		// #2141, option (c): a version built on the chain wouldn't restore
-		// the files of the version held rooted, so the sync stores a full
-		// version, as it does for #1012's chunks, which continues the dataset
-		// and is guarded as one is (#1642).
-		return nil, nil, chainShows{}, &legacyChunksError{uploadID: rooted.uploadID, prefix: rooted.prefix, chain: chain,
-			dataset: mergedDataset(chain), bucket: s.bucket, readPrefix: s.prefix, held: rooted.listErr == nil,
-			listErr: rooted.listErr, rooted: rooted}
-	}
 	return mergedDataset(chain), chain, shows, nil
-}
-
-// withChain returns listed, the manifests a sync listed, with each version of
-// chain, a chain it read, that listed doesn't hold by upload ID (#2726
-// review). A chain read finds a version no lister walks, as a parent held
-// rooted (#2486), and a chain from before #521, which records no dataset, is
-// told its dataset by its root (manifest.DatasetIDOf).
-func withChain(listed, chain []*manifest.Manifest) []*manifest.Manifest {
-	held := make(map[string]bool, len(listed))
-	for _, m := range listed {
-		held[m.UploadID] = true
-	}
-	out := slices.Clip(listed)
-	for _, m := range chain {
-		if !held[m.UploadID] {
-			held[m.UploadID] = true
-			out = append(out, m)
-		}
-	}
-	return out
 }
 
 // mergedDataset merges chain, newest first, into the dataset it describes,
@@ -3685,8 +3580,7 @@ func mergedDataset(chain []*manifest.Manifest) *manifest.Manifest {
 }
 
 // ownRootOfReplaced is the dataset a full version takes the place of,
-// dataset (a --force one's, or one of a chain with pre-#1012 "//" chunks),
-// with only the files of the source root it records (splitByRoot), for the
+// dataset (a --force one's), with only the files of the source root it records (splitByRoot), for the
 // deletion guard (#1870 review round 2). A scan of the root never holds the
 // files of another, as a chain of two roots does (#1713), so a guard that
 // counted them refused the full version; warning names them instead (dryRun
@@ -3694,14 +3588,7 @@ func mergedDataset(chain []*manifest.Manifest) *manifest.Manifest {
 // caller prints the warning once the guards pass; it was printed before
 // them, so a sync they refused said what its full version left out.
 func ownRootOfReplaced(dataset *manifest.Manifest, dryRun bool) (own *manifest.Manifest, warning string) {
-	return ownRootOfReplacedBy("sync", dataset, dryRun)
-}
-
-// ownRootOfReplacedBy is ownRootOfReplaced for who, the command that
-// uploads the full version: "sync", or "upload" for the full version
-// `upload --incremental` stores in place of a chain with a version held
-// rooted (#2483 review, I1).
-func ownRootOfReplacedBy(who string, dataset *manifest.Manifest, dryRun bool) (own *manifest.Manifest, warning string) {
+	const who = "sync" // the command that uploads the full version
 	if dataset == nil {
 		return nil, ""
 	}
@@ -3719,46 +3606,34 @@ func ownRootOfReplacedBy(who string, dataset *manifest.Manifest, dryRun bool) (o
 
 // refuseEmptyForce refuses a full version of root whose scan, local, is
 // empty, in place of a dataset that holds files (#1642): the one a --force
-// sync asks for, and, since #1757 round 2, the one a sync of a chain with
-// pre-#1012 "//" chunks gets (legacyChunksError). A full version of no files
-// has no changes, so nothing was recorded: the dataset's newest version
-// still held every file, and the sync reported it unchanged. replaced is
-// the version the full version replaces as HEAD, nil when there is none,
-// and dataset the dataset as of replaced, nil when it couldn't be resolved.
-// --allow-empty-source --track-deletes without --force records the files
-// deleted, except on a legacy chain, which a sync doesn't build on, and on a
+// sync asks for. A full version of no files has no changes, so nothing was
+// recorded: the dataset's newest version still held every file, and the
+// sync reported it unchanged. replaced is the version the full version
+// replaces as HEAD, nil when there is none, and dataset the dataset as of
+// replaced, nil when it couldn't be resolved. --allow-empty-source
+// --track-deletes without --force records the files deleted, except on a
 // chain of two roots, which it refuses (refuseEmptyOnMixedRoots; #1884
 // review round 3: a --force sync advised it). all is the versions stored,
-// replaced's chain among them. legacyClause is, on a legacy chain, what of it
-// a sync doesn't build on (legacyChunksError.chainClause), "" for the "//"
-// chunks.
+// replaced's chain among them.
 func refuseEmptyForce(ctx context.Context, force bool, root string, local []manifest.FileInfo, replaced *manifest.Manifest,
-	all []*manifest.Manifest, dataset *manifest.Manifest, legacyClause string) error {
+	all []*manifest.Manifest, dataset *manifest.Manifest) error {
 	if dataset == nil {
 		dataset = replaced
 	}
-	if replaced == nil || len(local) > 0 || len(dataset.Files) == 0 {
+	if !force || replaced == nil || len(local) > 0 || len(dataset.Files) == 0 {
 		return nil
 	}
 	refusal := fmt.Sprintf("refusing to upload a full version of %s in place of upload %s: the source holds no files, and "+
 		"a full version of none records nothing, so the dataset would still hold every file it holds now", root,
 		replaced.UploadID)
-	if force {
-		chain, _ := manifest.ResolveChain(ctx, replaced, inMemoryFetch(all)) // a chain that can't be resolved is one root's
-		if mixed := mixedRootsOf(chain, dataset); mixed.any() {
-			return fmt.Errorf("%s. Upload %s %s, so a sync without --force refuses to record the files deleted too: a "+
-				"restore refuses a version built on it without --allow-mixed-roots. Check that the source is mounted%s",
-				refusal, replaced.UploadID, mixed.ofChain(), deleteVersionsAdvice(dataset))
-		}
-		return fmt.Errorf("%s. To record them deleted, run sync without --force, with --allow-empty-source "+
-			"--track-deletes", refusal)
+	chain, _ := manifest.ResolveChain(ctx, replaced, inMemoryFetch(all)) // a chain that can't be resolved is one root's
+	if mixed := mixedRootsOf(chain, dataset); mixed.any() {
+		return fmt.Errorf("%s. Upload %s %s, so a sync without --force refuses to record the files deleted too: a "+
+			"restore refuses a version built on it without --allow-mixed-roots. Check that the source is mounted%s",
+			refusal, replaced.UploadID, mixed.ofChain(), deleteVersionsAdvice(dataset))
 	}
-	if legacyClause == "" {
-		legacyClause = legacyChunksClause
-	}
-	return fmt.Errorf("%s. The dataset's chain %s, which a sync doesn't build on, so a sync can't record the files "+
-		"deleted either. Check that the source is mounted. If the files are really gone and the backup shouldn't hold "+
-		"them, delete the dataset's versions with `cargoship delete`", refusal, legacyClause)
+	return fmt.Errorf("%s. To record them deleted, run sync without --force, with --allow-empty-source "+
+		"--track-deletes", refusal)
 }
 
 // refuseEmptyOnMixedRoots refuses a sync of root whose scan, local, is
@@ -3795,124 +3670,6 @@ func deleteVersionsAdvice(dataset *manifest.Manifest) string {
 	return ". If the files are really gone and the backup shouldn't hold them, delete the dataset's versions with " +
 		"`cargoship delete`"
 }
-
-// legacyChunksError means a version in the chain stored its chunks at the
-// "//" keys cargoship wrote before #1012 (manifest.HasUnreachableLegacyChunks).
-// A restore reads them there since #1113, but a sync doesn't extend that
-// chain, which would leave every unchanged file in the new version pointing
-// at them: it uploads a full version instead, which stores every file at the
-// keys cargoship writes now. It wraps errNoPreviousManifest for that reason.
-// A chunked version that records the prefix "/p" is one too, though its
-// chunks aren't at "//" keys (rootedChunks, #2132). So, since #2141 (option
-// (c)), is a chain with a version held rooted, direct or chunked (rooted):
-// a version built on it wouldn't restore that version's files.
-type legacyChunksError struct {
-	uploadID, prefix string
-	// chain is the chain, newest first, and dataset the dataset it
-	// describes, which the full version continues and is guarded against
-	// (#1642).
-	chain   []*manifest.Manifest
-	dataset *manifest.Manifest
-	// For a prefix "/p" (manifest.IsRootedPrefix, #2132): bucket and
-	// readPrefix are where the version was read, and held and listErr are
-	// manifest.HeldRooted's answer for it, which say where its chunks are.
-	bucket, readPrefix string
-	held               bool
-	listErr            error
-	// rooted is set for a chain with a version held rooted that a sync would
-	// otherwise build on (#2141, option (c)): guardedChain's refusal, which
-	// says where that version's objects are.
-	rooted *rootedChainError
-}
-
-// fullVersionOnce is what a full version in place of a chain a sync doesn't
-// build on costs (#2141): the dataset is uploaded again once, and the
-// versions after the full one build on it.
-const fullVersionOnce = "; that uploads the dataset once more, and later versions build on it as on any other"
-
-// Error is written so it can't act on the terminal (terminalSafe, #2779):
-// the IDs and the prefix it names are a manifest's.
-func (e *legacyChunksError) Error() string {
-	return terminalSafe(e.unescaped())
-}
-
-// unescaped is Error as it is, unescaped.
-func (e *legacyChunksError) unescaped() string {
-	// #2139 review of 413e2134: it may be an older version of the chain
-	// than the previous one.
-	which := "previous version " + e.uploadID
-	if len(e.chain) > 0 && e.chain[0].UploadID != e.uploadID {
-		which = fmt.Sprintf("version %s, which previous version %s chains to,", e.uploadID, e.chain[0].UploadID)
-	}
-	if e.rooted != nil {
-		return fmt.Sprintf("%s %s. A version built on its chain wouldn't restore the files they hold: the chain is "+
-			"merged under the new version's prefix, where they aren't (#2141). So this uploads a full version, which "+
-			"builds on nothing and stores every file at the keys cargoship writes now%s%s", which,
-			heldRootedClauseAt(e.rooted.bucket, e.rooted.recorded, e.rooted.prefix, e.rooted.uploadID, e.rooted.root,
-				e.rooted.listErr), fullVersionOnce, rootedVersionsKept)
-	}
-	if manifest.IsRootedPrefix(e.prefix) {
-		return fmt.Sprintf("%s %s; a sync doesn't build on a chunked version that records that prefix, so this "+
-			"uploads a full version, which stores every file at the keys cargoship writes now%s", which, e.rootedChunks(),
-			fullVersionOnce)
-	}
-	return fmt.Sprintf("previous version %s was written under the prefix %q, before #1012, so its chunks sit at \"//\" "+
-		"keys; a restore reads them there (#1113), but a sync doesn't build on them, so this uploads a full version, "+
-		"which stores every file at the keys cargoship writes now", e.uploadID, e.prefix)
-}
-
-// rootedChunks says, of a version that records the prefix "/p", where its
-// chunks are (#2139 review): not at "//" keys, but under /p/uploads/<id>/,
-// where the listing there failed, or, when nothing of it is there, with its
-// manifest, which was moved or is a copy read from another prefix.
-func (e *legacyChunksError) rootedChunks() string {
-	recorded := e.recordedBucket()
-	switch {
-	case e.listErr != nil:
-		return heldRootedClauseAt(e.bucket, recorded, e.prefix, e.uploadID, "", e.listErr) +
-			", where a restore looks for its chunks first"
-	case e.held:
-		return heldRootedClauseAt(e.bucket, recorded, e.prefix, e.uploadID, "", nil) + ", where a restore reads its chunks"
-	}
-	return fmt.Sprintf("%s, and a restore reads its chunks under s3://%s/%s%s/, with its manifest",
-		rootedPrefixClause(e.bucket, recorded, e.prefix), e.bucket, manifest.UploadsPrefix(e.readPrefix), e.uploadID)
-}
-
-// recordedBucket is the bucket the manifest of the version records
-// (rootedPrefixClause), "" when the chain doesn't hold it.
-func (e *legacyChunksError) recordedBucket() string {
-	for _, m := range e.chain {
-		if m.UploadID == e.uploadID {
-			return m.Bucket
-		}
-	}
-	return ""
-}
-
-// chainClause says what of the chain a sync or a cycle doesn't build on, for
-// the refusal of a full version of an empty source in its place
-// (refuseEmptyForce, emptyFullCause).
-func (e *legacyChunksError) chainClause() string {
-	return terminalSafe(e.unescapedChainClause()) // #2779
-}
-
-// unescapedChainClause is chainClause as it is, unescaped.
-func (e *legacyChunksError) unescapedChainClause() string {
-	if e.rooted != nil { // #2141
-		return fmt.Sprintf("has a version, upload %s, that %s", e.uploadID, heldRootedClauseAt(e.rooted.bucket,
-			e.rooted.recorded, e.rooted.prefix, e.rooted.uploadID, e.rooted.root, e.rooted.listErr))
-	}
-	if manifest.IsRootedPrefix(e.prefix) {
-		return fmt.Sprintf("has a chunked version, upload %s, that %s", e.uploadID,
-			rootedPrefixClause(e.bucket, e.recordedBucket(), e.prefix))
-	}
-	return legacyChunksClause
-}
-
-// legacyChunksClause is chainClause for a chain with chunks at the "//" keys.
-const legacyChunksClause = "has chunks at the \"//\" keys cargoship wrote before #1012"
-
-func (e *legacyChunksError) Unwrap() error { return errNoPreviousManifest }
 
 // warnSkipped names, on w, the entries a delta scan skipped, as the upload
 // scanner does (#1010, #1239): the first manifest.MaxNamedSkipped one by one,
@@ -4038,14 +3795,6 @@ func retargetWarning(root manifest.SourceRoot, viaGiven, prev *manifest.Manifest
 // previousManifestReadError is the error sync fails with when the previous state
 // exists but can't be read (#992).
 func previousManifestReadError(bucket, prefix string, err error) error {
-	if re := (*rootedChainError)(nil); errors.As(err, &re) { // #2139 review H1; #2483 review, I2
-		return fmt.Errorf("sync refused: %w. Run the sync again once that listing succeeds; to back up this source "+
-			"now, rerun with --force to upload every file as a full version of the dataset", err)
-	}
-	if rr := (*manifest.RootedReadRefusedError)(nil); errors.As(err, &rr) { // #2529 review, M1
-		return fmt.Errorf("sync refused: %w. %s; or, to back up this source now, rerun with --force to upload every "+
-			"file as a full version of the dataset", err, rootedReadWays(rr))
-	}
 	if ue := (*manifest.UnauthenticatedManifestError)(nil); errors.As(err, &ue) { // #1629
 		return fmt.Errorf("sync refused: %w; %s, or rerun with --force to upload every file as a full version "+
 			"that doesn't build on it", err, trustPlaintextHint)
@@ -4192,10 +3941,10 @@ func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) 
 		fmt.Fprintf(&b, "; %s then removes the rest of that upload's objects, found by listing them", del)
 	} else {
 		fmt.Fprintf(&b, " and every later version that builds on it, since none of them restores without it: %s. "+
-			"The next %s is then refused on the broken chain of those versions, and names a full version, which "+
-			"clears it. %s removes the rest of an upload's objects, found by listing them, and refuses one that a "+
+			"%s %s removes the rest of an upload's objects, found by listing them, and refuses one that a "+
 			"later version builds on: delete the versions given up first, in the order named, or pass "+
-			"--allow-dependents, which makes each upload its refusal names unrestorable", givesUp, every, del)
+			"--allow-dependents, which makes each upload its refusal names unrestorable", givesUp,
+			nextOnBrokenChain(every), del)
 	}
 	if mayGiveUp.n > 0 {
 		fmt.Fprintf(&b, ". While another manifest here can't be read, whether it, or a version whose chain runs "+
@@ -4206,6 +3955,22 @@ func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) 
 	b.WriteString(". If delete names other uploads that use the upload's objects (a compacted version or a copy " +
 		"that names them, or an interrupted upload), leave those objects in place rather than pass --allow-dependents")
 	return b.String()
+}
+
+// everyCycle is unreadableManifestsWay's every for a fleet writer's cycle.
+const everyCycle = "cycle of this writer"
+
+// nextOnBrokenChain is what the next run, every, does with the chain of the
+// versions a removal gives up. #3167: a cycle finds the removed version gone
+// (judgeBrokenChain) and uploads a full version, with a warning; a sync is
+// refused, and names --force.
+func nextOnBrokenChain(every string) string {
+	if every == everyCycle {
+		return "The next " + every + " then finds the version those build on gone, and uploads a full version, " +
+			"with a warning that names their broken chain."
+	}
+	return "The next " + every + " is then refused on the broken chain of those versions, and names a full " +
+		"version, which clears it."
 }
 
 // maybeGivenUp is what removing unreadable manifest m may also give up,

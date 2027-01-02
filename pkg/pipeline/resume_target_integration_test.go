@@ -89,7 +89,11 @@ func TestResume_RefusesAnotherTargetsUpload(t *testing.T) {
 
 	t.Run("same source and destination, scanning another directory", func(t *testing.T) {
 		id := fmt.Sprintf("u-%d", time.Now().UnixNano())
-		savePartial(t, id, src, bucket, prefix+"/") // a prefix recorded with its slash is the same prefix
+		// #3167: the prefix as a release since v0.58.0 records it. One
+		// recorded with its slash, "p/", keys the upload's objects under
+		// p//uploads/, where no release since reads, so its resume is refused
+		// (TestRefuseOtherTarget_ANonCanonicalPrefix).
+		savePartial(t, id, src, bucket, prefix)
 		p, err := NewPipeline(resumeConfig(id))
 		require.NoError(t, err)
 		_, err = runClosed(ctx, p, other)

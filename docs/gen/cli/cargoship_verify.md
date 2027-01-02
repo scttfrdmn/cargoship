@@ -67,14 +67,11 @@ vouches for is a warning, and prune and delete refuse its version without
 RestoreObject. The files a version's mark records as accepted unresolved,
 by balance --repair --accept-unresolved or a prune's compaction, are a
 warning too. An incremental version that names only its own chunks
-costs no request. Else this costs two HEADs, and a GET of each one stored, of
-the backup of each upload such a file's chunk is under: one at
-&lt;prefix&gt;/uploads/, one at &lt;prefix&gt;//uploads/ (/uploads/ at a bucket root),
-where a prune before v0.52.0 left the backup of a version a release before
-v0.44.0 stored there. It also costs a HEAD of each such chunk the order
+costs no request. Else this costs a HEAD, and a GET when it is stored, of the
+backup of each upload such a file's chunk is under, at &lt;prefix&gt;/uploads/. It
+also costs a HEAD of each such chunk the order
 doesn't clear, and a GET of the chunks a file the mark doesn't clear either is
-compared in. Chunks are read where restore reads them; one at a
-&lt;prefix&gt;//uploads/ key is asked for at &lt;prefix&gt;/uploads/ first.
+compared in. Chunks are read where restore reads them.
 
 An encrypted manifest (--encrypt-manifest) is authenticated; nothing
 authenticates a plaintext one. When an upload's data is stored under a KMS key

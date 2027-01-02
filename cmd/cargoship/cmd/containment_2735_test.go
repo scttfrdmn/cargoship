@@ -23,9 +23,8 @@ const (
 type place2735 string
 
 // placeKeyCases2735 are each form of key a manifest names, under the prefix
-// each is read under, and where it lies (#2735): the data key, its legacy
-// slashed twin, a chunk's prior key, a copy under the prefix cleaned, and
-// another upload's objects.
+// each is read under, and where it lies (#2735): the data key, a chunk's
+// prior key, a copy under the prefix cleaned, and another upload's objects.
 var placeKeyCases2735 = []struct {
 	name, prefix, key string
 	want              place2735
@@ -38,15 +37,11 @@ var placeKeyCases2735 = []struct {
 }{
 	{name: "its data key", prefix: "p", key: "p/uploads/" + own2735 + "/files/a.txt", want: "own"},
 	{name: "its chunk", prefix: "p", key: "p/uploads/" + own2735 + "/shard-0/chunk-0.tar.zst", want: "own"},
-	{name: "its data key's legacy slashed twin", prefix: "p", key: "p//uploads/" + own2735 + "/files/a.txt", want: "own"},
 	{name: "its manifest", prefix: "p", key: "p/uploads/" + own2735 + "/" + manifest.ManifestFileNameGZ, want: "own"},
 	{name: "its copy under the prefix cleaned", prefix: "x//y", key: "x/y/uploads/" + own2735 + "/files/f0.txt",
 		want: "own"},
 	{name: "another upload's data", prefix: "p", key: "p/uploads/" + other2735 + "/files/a.txt", want: "root",
 		id: other2735, root: "p/uploads/" + other2735 + "/", inName: "files/a.txt"},
-	{name: "another upload's data, its legacy slashed twin", prefix: "p",
-		key: "p//uploads/" + other2735 + "/files/a.txt", want: "root",
-		id: other2735, root: "p//uploads/" + other2735 + "/", inName: "files/a.txt"},
 	{name: "a chunk's prior key in another upload's root", prefix: "p",
 		key: "p/uploads/" + other2735 + "/shard-0/chunk-rebalance-0.tar.zst", want: "root",
 		id: other2735, root: "p/uploads/" + other2735 + "/", inName: "shard-0/chunk-rebalance-0.tar.zst"},
@@ -67,14 +62,15 @@ var placeKeyCases2735 = []struct {
 	{name: "the uploads/ tree, at no upload", prefix: "p", key: "p/uploads/keep.txt", want: "none"},
 	{name: "a nested dataset's upload root", prefix: "p", key: "p/q/uploads/" + other2735 + "/files/a.txt",
 		want: "none"},
-	{name: "a rooted upload's root", prefix: "p", key: "/p/uploads/" + other2735 + "/files/a.txt", want: "none"},
+	{name: "a key with a leading slash", prefix: "p", key: "/p/uploads/" + other2735 + "/files/a.txt", want: "none",
+		keyOnly: true},
 	{name: "in no upload's root", prefix: "p", key: "p/notes/keep.txt", want: "none"},
 	{name: "outside the prefix", prefix: "p", key: "q/uploads/" + other2735 + "/files/a.txt", want: "none",
 		keyOnly: true},
 }
 
 // ownRoots2735 are the roots of upload own2735 under prefix: its
-// uploads/<id>/ in both forms, and under a prefix with // in it, its root
+// uploads/<id>/, and under a prefix with // in it, its root
 // under the prefix cleaned, where a direct upload before v0.52.0 stored its
 // files.
 func ownRoots2735(prefix string) []string {
@@ -92,7 +88,7 @@ func ownRoots2735(prefix string) []string {
 func TestPlaceKey(t *testing.T) {
 	for _, c := range placeKeyCases2735 {
 		t.Run(c.name, func(t *testing.T) {
-			got := placeKey(ownRoots2735(c.prefix), manifest.UploadsPrefixes(c.prefix), c.key)
+			got := placeKey(ownRoots2735(c.prefix), []string{manifest.UploadsPrefix(c.prefix)}, c.key)
 			switch c.want {
 			case "own":
 				assert.Equal(t, keyPlace{own: true}, got)
@@ -107,15 +103,9 @@ func TestPlaceKey(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a rooted upload's root, in a rooted delete's trees", func(t *testing.T) {
-		key := "/p/uploads/" + other2735 + "/files/a.txt"
-		trees := append(manifest.UploadsPrefixes("p"), "/p/uploads/")
-		assert.Equal(t, keyPlace{id: other2735, root: "/p/uploads/" + other2735 + "/", name: "files/a.txt"},
-			placeKey(uploadRoots("p", own2735), trees, key))
-	})
 	t.Run("a root the command removes, in its trees", func(t *testing.T) {
 		key := "p/uploads/" + other2735 + "/files/a.txt"
-		assert.Equal(t, keyPlace{own: true}, placeKey(uploadRoots("p", other2735), manifest.UploadsPrefixes("p"), key),
+		assert.Equal(t, keyPlace{own: true}, placeKey(uploadRoots("p", other2735), []string{manifest.UploadsPrefix("p")}, key),
 			"own wins")
 	})
 }
@@ -132,18 +122,14 @@ func TestContainment_PruneAndDeletePlaceAlike(t *testing.T) {
 			continue
 		}
 		t.Run(c.name, func(t *testing.T) {
-			recorded := c.prefix
-			if c.key[0] == '/' {
-				recorded = "/" + c.prefix
-			}
-			m := direct2662(t, recorded, own2735, c.key)
+			m := direct2662(t, c.prefix, own2735, c.key)
 			require.Equal(t, c.key, manifest.NewObjectKeys(m, m.Prefix).Key(c.key), "the entry names %s", c.key)
 
 			plan := &manifest.PrunePlan{Prune: []*manifest.Manifest{m}, KeepObjectKeys: map[string]bool{}}
 			outside := prunedOutside(c.prefix, plan)
 			i := slices.IndexFunc(outside, func(o prunedObject) bool { return o.key == c.key })
 
-			cont := containedKeys(m, c.prefix, own2735, nil)
+			cont := containedKeys(m, c.prefix, own2735)
 			in := func(groups [][]string) bool {
 				return slices.ContainsFunc(groups, func(g []string) bool { return g[0] == c.key })
 			}

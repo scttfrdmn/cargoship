@@ -16,25 +16,21 @@ import (
 
 // TestCleanedUploadRoots pins where a delete of an interrupted upload looks
 // for its files under the prefix as path.Join cleaned it (#2568): its own
-// upload root there, and, for one held rooted, the rooted one (#2143). A
-// prefix path.Join leaves as it is, or cleans to the bucket root, has none,
-// nor has an upload ID that isn't one key segment.
+// upload root there. A prefix path.Join leaves as it is, or cleans to the
+// bucket root, has none, nor has an upload ID that isn't one key segment.
 func TestCleanedUploadRoots(t *testing.T) {
-	rooted := &rootedDelete{roots: []string{"/x//y/uploads/V/", "/x/y/uploads/V/"}, own: "/x//y/uploads/V/"}
 	for _, tc := range []struct {
 		name, prefix, id string
-		rooted           *rootedDelete
 		want             []string
 	}{
 		{name: "an interior //", prefix: "x//y", id: "V", want: []string{"x/y/uploads/V/"}},
 		{name: "a . segment", prefix: "x/./y", id: "V", want: []string{"x/y/uploads/V/"}},
-		{name: "held rooted", prefix: "x//y", id: "V", rooted: rooted, want: []string{"x/y/uploads/V/", "/x/y/uploads/V/"}},
 		{name: "a prefix path.Join leaves", prefix: "x/y", id: "V"},
 		{name: "a prefix path.Join cleans to the bucket root", prefix: "x/..", id: "V"},
 		{name: "an ID that isn't one segment", prefix: "x//y", id: "V/W"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, cleanedUploadRoots(tc.prefix, tc.id, tc.rooted))
+			assert.Equal(t, tc.want, cleanedUploadRoots(tc.prefix, tc.id))
 		})
 	}
 }
@@ -55,7 +51,7 @@ func TestPartialDataKeys_TakesItsFilesUnderItsCleanedRoot(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := partialDataKeys(m, m.Prefix, uploadObjectKeys(m, m.Prefix), uploadRoots(m.Prefix, tc.id),
-				cleanedUploadRoots(m.Prefix, tc.id, nil))
+				cleanedUploadRoots(m.Prefix, tc.id))
 			assert.Equal(t, tc.want, got)
 		})
 	}
@@ -157,11 +153,9 @@ func TestInterruptedOutsideRoots(t *testing.T) {
 	chunked := &manifest.Manifest{UploadID: "V", Prefix: "x//y", TotalChunks: 1,
 		Chunks: []manifest.ChunkEntry{{S3Key: "x//y/uploads/V/shard-0/chunk-0.tar.zst"}}}
 	none := &manifest.Manifest{UploadID: "V", Prefix: "x//y"}
-	rooted := &rootedDelete{roots: []string{"/x//y/uploads/V/", "/x/y/uploads/V/"}, own: "/x//y/uploads/V/"}
 	for _, tc := range []struct {
 		name     string
 		m        *manifest.Manifest
-		rooted   *rootedDelete
 		keys     []string
 		readable bool
 		want     []string
@@ -173,11 +167,9 @@ func TestInterruptedOutsideRoots(t *testing.T) {
 		{name: "one that names nothing yet", m: none, readable: true, want: []string{"x/y/uploads/V/"}},
 		{name: "a chunked upload's", m: chunked, readable: true},
 		{name: "an unreadable partial manifest", m: none},
-		{name: "held rooted", m: direct, rooted: rooted, readable: true, want: rooted.roots, must: rooted.roots},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, must := interruptedOutsideRoots(tc.m, "x//y", "V", tc.rooted, cleanedUploadRoots("x//y", "V", tc.rooted),
-				tc.keys, tc.readable)
+			got, must := interruptedOutsideRoots(tc.m, "x//y", "V", cleanedUploadRoots("x//y", "V"), tc.keys, tc.readable)
 			assert.Equal(t, tc.want, got)
 			for _, r := range got {
 				assert.Equal(t, slices.Contains(tc.must, r), must[r], r)
@@ -188,8 +180,7 @@ func TestInterruptedOutsideRoots(t *testing.T) {
 
 // TestMpuPlaces_NamesTheCleanedRoot pins how a delete names the root under
 // the prefix cleaned whose multipart uploads it lists (the #2572 review,
-// I1): in full, as it is no root under the prefix, and with no note that a
-// grant on the prefix doesn't cover a rooted root, which it isn't.
+// I1): in full, as it is no root under the prefix.
 func TestMpuPlaces_NamesTheCleanedRoot(t *testing.T) {
 	p := mpuPlaces{bucket: "b", prefix: "x//y", uploadID: "V", cleaned: []string{"x/y/uploads/V/"}}
 	keys := []string{"x/y/uploads/V/files/big.bin"}
@@ -248,11 +239,11 @@ func TestSplitNamedByOthers_NamesAnUploadThatNamesTheCopyOfAFile(t *testing.T) {
 // files/, or with a "." or ".." segment there, may be another upload's. One
 // under no root of them stays to be aborted.
 func TestKeepOthersOpen_KeepsWhatIsNoFileOfTheRoot(t *testing.T) {
-	const cleaned, rooted = "x/y/uploads/V/", "/x/y/uploads/V/"
+	const cleaned = "x/y/uploads/V/"
 	mpu := func(key string) types.MultipartUpload { return types.MultipartUpload{Key: aws.String(key)} }
-	outside, dotted, own := rooted+"big.bin", cleaned+"files/a/../big.bin", "x//y/uploads/V/shard-0/chunk-0.tar.zst"
+	outside, dotted, own := cleaned+"big.bin", cleaned+"files/a/../big.bin", "x//y/uploads/V/shard-0/chunk-0.tar.zst"
 	open := openUploads{stale: []types.MultipartUpload{mpu(outside), mpu(dotted), mpu(own)}}
-	kept, err := keepOthersOpen(t.Context(), nil, &manifest.Manifest{}, []string{cleaned, rooted}, &open)
+	kept, err := keepOthersOpen(t.Context(), nil, &manifest.Manifest{}, []string{cleaned}, &open)
 	require.NoError(t, err)
 	assert.Equal(t, []string{outside, dotted}, mpuKeys(kept))
 	assert.Equal(t, []string{own}, mpuKeys(open.stale))
@@ -260,7 +251,7 @@ func TestKeepOthersOpen_KeepsWhatIsNoFileOfTheRoot(t *testing.T) {
 	open = openUploads{stale: []types.MultipartUpload{mpu(outside)}}
 	kept, err = keepOthersOpen(t.Context(), nil, &manifest.Manifest{}, nil, &open)
 	require.NoError(t, err)
-	assert.Empty(t, kept, "one of an upload that isn't held rooted, nor takes files from there, is aborted as before")
+	assert.Empty(t, kept, "one of an upload that takes no files from there is aborted as before")
 	assert.Equal(t, []string{outside}, mpuKeys(open.stale))
 }
 
@@ -268,17 +259,17 @@ func TestKeepOthersOpen_KeepsWhatIsNoFileOfTheRoot(t *testing.T) {
 // the multipart uploads a delete keeps open (the #2574 review, F1): one for
 // each root it keeps one under, and none for another.
 func TestPrintKeptOpen_NamesEachRoot(t *testing.T) {
-	const cleaned, rooted = "x/y/uploads/V/", "/x/y/uploads/V/"
-	kept := []types.MultipartUpload{{Key: aws.String(rooted + "big.bin")}, {Key: aws.String(rooted + "files/sub/uploads/B/c.bin")}}
+	const cleaned, other = "x/y/uploads/V/", "x/z/uploads/V/"
+	kept := []types.MultipartUpload{{Key: aws.String(cleaned + "big.bin")}, {Key: aws.String(cleaned + "files/sub/uploads/B/c.bin")}}
 	var b strings.Builder
-	printKeptOpen(&b, "b", []string{cleaned, rooted}, kept)
-	assert.Equal(t, "⚠️ Not aborted:      2 multipart upload(s) under s3://b//x/y/uploads/V/ that may be another upload's: one "+
+	printKeptOpen(&b, "b", []string{other, cleaned}, kept)
+	assert.Equal(t, "⚠️ Not aborted:      2 multipart upload(s) under s3://b/x/y/uploads/V/ that may be another upload's: one "+
 		"in an upload root below this upload's there, or in one that holds an upload's manifest, or at a key outside its "+
 		"files/ or with a \".\", \"..\" or empty segment there; S3 bills their parts until they are aborted\n"+
-		"     - s3://b//x/y/uploads/V/big.bin\n     - s3://b//x/y/uploads/V/files/sub/uploads/B/c.bin\n", b.String())
+		"     - s3://b/x/y/uploads/V/big.bin\n     - s3://b/x/y/uploads/V/files/sub/uploads/B/c.bin\n", b.String())
 
 	b.Reset()
-	printKeptOpen(&b, "b", []string{cleaned, rooted}, nil)
+	printKeptOpen(&b, "b", []string{other, cleaned}, nil)
 	assert.Empty(t, b.String())
 }
 
@@ -288,7 +279,7 @@ func TestPrintKeptOpen_NamesEachRoot(t *testing.T) {
 // a file directly under it, as a release before v0.44.0 stored one, and its
 // files/ otherwise.
 func TestFilesRootOf(t *testing.T) {
-	const root = "/x/y/uploads/V/"
+	const root = "x/y/uploads/V/"
 	of := func(keys ...string) *manifest.Manifest {
 		m := &manifest.Manifest{}
 		for _, k := range keys {

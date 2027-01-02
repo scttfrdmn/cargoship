@@ -465,11 +465,11 @@ func countPrunedListings(c *s3.Client, r *rootListings, one bool) *s3.Client {
 // TestRunOneSync_ARecordedOrOwnVersionIsntListed pins the cost of #1984's
 // record (#2030 review N1). #2378: a cycle lists the uploads tree once, from
 // the manifests of the first version the cached dataset reads files from
-// that the entry doesn't record pruned, and the pre-#1012 tree once more
-// only for the versions with no manifest at their current root: 2 LISTs on
-// the cycle that records v1 pruned, and 1 after it, of v2 alone. Before,
-// each version's root was listed, once, or twice for one with no manifest
-// at its current root. It doesn't ask of one the entry records pruned, nor
+// that the entry doesn't record pruned: 1 LIST on the cycle that records
+// v1 pruned, and 1 after it, of v2 alone. Before, each version's root was
+// listed, once, or twice for one with no manifest at its current root, and
+// until v0.58.0 the pre-#1012 tree once more for such a version (#3167).
+// It doesn't ask of one the entry records pruned, nor
 // of the entry's own, in any cycle, and lists no version's root on its own
 // when the tree's listing finds an object of it. Upload IDs sort at random
 // within a day, so whether a listing would have started at one of those is
@@ -490,8 +490,8 @@ func TestRunOneSync_ARecordedOrOwnVersionIsntListed(t *testing.T) {
 		name  string
 		lists int // of the trees, from the manifests of the first version asked of
 	}{
-		{"the cycle that records v1 pruned", 2}, // and of the pre-#1012 tree, for v1, which has no manifest
-		{"a cycle after it", 1},                 // of v2 alone, whose manifest is at its current root
+		{"the cycle that records v1 pruned", 1},
+		{"a cycle after it", 1}, // of v2 alone, whose manifest is at its current root
 	} {
 		r := &rootListings{n: map[string]int{}}
 		q := p

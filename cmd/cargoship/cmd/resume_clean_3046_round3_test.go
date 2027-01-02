@@ -48,7 +48,7 @@ func cleanID() string { return "20261230-" + rand.Text() }
 func savedState(t *testing.T, id, project string, start time.Time) {
 	t.Helper()
 	require.NoError(t, resume.SaveState(&resume.UploadState{
-		UploadID: id, StartTime: start, LastSave: start, Bucket: "b", Prefix: "p/", Region: "us-east-1",
+		UploadID: id, StartTime: start, LastSave: start, Bucket: "b", Prefix: "p", Region: "us-east-1",
 		TotalFiles: 2, CompletedFiles: 1, CompletedBytes: 1 << 20,
 		Settings: &resume.UploadSettings{ProjectID: project, TransferMode: resume.TransferModeChunked},
 	}))

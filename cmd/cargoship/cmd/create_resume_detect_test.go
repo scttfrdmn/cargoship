@@ -101,11 +101,6 @@ func TestAutoDetectResumeUploadID(t *testing.T) {
 			want: "20261201-aaaa0001",
 		},
 		{
-			name: "a legacy-location partial manifest",
-			keys: map[string]time.Time{"p//uploads/20261201-aaaa0001/" + manifest.PartialManifestFileNameGZ: t0},
-			want: "20261201-aaaa0001",
-		},
-		{
 			name: "a newer encrypted upload is named",
 			keys: map[string]time.Time{partial("20261201-aaaa0001"): t0, encPartial("20261201-dddd0004"): t0.Add(time.Hour)},
 			want: "20261201-aaaa0001",

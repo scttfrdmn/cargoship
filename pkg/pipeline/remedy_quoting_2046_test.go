@@ -20,7 +20,9 @@ func init() { testutil.ServeShellWords() }
 // with spaces, apostrophes, typographic quotes, %, ^, & and non-ASCII in
 // them. Before, the stray-prefix refusal quoted the source for a POSIX
 // shell alone, and it and the others left the destination, the URL and the
-// ID as they were, so a shell split them into other words.
+// ID as they were, so a shell split them into other words. The refusal of
+// a prefix that isn't canonical (#3167) took the stray-prefix refusal's
+// place.
 func TestRemedies_ReadBackThroughTheShell_2046(t *testing.T) {
 	const id = "it's 100% ^&"
 	source := filepath.Join(t.TempDir(), "it's here 100% ^&’ café")
@@ -32,7 +34,7 @@ func TestRemedies_ReadBackThroughTheShell_2046(t *testing.T) {
 		err  error
 		want [][]string
 	}{
-		{"a stray prefix (#2132)", &StrayPrefixError{UploadID: id, Bucket: "b", Prefix: stray,
+		{"a prefix that isn't canonical (#2132, #3167)", &NonCanonicalPrefixError{UploadID: id, Bucket: "b", Prefix: stray,
 			Record: "its local resume state", Source: source},
 			[][]string{{"upload", source, "s3://b/" + manifest.NormalizePrefix(stray)}, gone}},
 		{"none of the stored files there (#1959)", &NoStoredFilesError{UploadID: id, Root: source, Upload: url, Stored: 2},
@@ -43,8 +45,8 @@ func TestRemedies_ReadBackThroughTheShell_2046(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if !StrayPrefix(stray) {
-				t.Fatalf("%q isn't a stray prefix", stray)
+			if c, _ := manifest.CanonicalPrefix(stray); c == stray {
+				t.Fatalf("%q is a canonical prefix", stray)
 			}
 			msg := tt.err.Error()
 			cmds := testutil.Backticked(msg, "cargoship ")

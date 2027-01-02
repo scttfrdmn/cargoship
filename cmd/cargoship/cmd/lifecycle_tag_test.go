@@ -160,17 +160,14 @@ func TestDataObjectKeys(t *testing.T) {
 	}, keysOfObjects(dataObjectKeys(ms[:1], "moved/x")))
 
 	// #1637: each object's other keys come with it, in the order restore
-	// tries them, and its pre-#1012 twin is named; a manifest-shaped one never
-	// does. Only a chunk balance made has a prior key.
+	// tries them; a manifest-shaped one never does. Only a chunk balance made
+	// has a prior key, its one other.
 	under := []*manifest.Manifest{{UploadID: "u3", Bucket: "b", Prefix: "uploads",
 		Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u3/shard-0/chunk-rebalance-0.tar.zst"}, {S3Key: "uploads/u3/shard-0/chunk-1.tar.zst"}}}}
 	assert.Equal(t, []dataObject{
-		{key: "uploads/uploads/u3/shard-0/chunk-1.tar.zst",
-			alts: []string{"uploads//uploads/u3/shard-0/chunk-1.tar.zst"},
-			twin: "uploads//uploads/u3/shard-0/chunk-1.tar.zst", by: []string{"u3"}},
+		{key: "uploads/uploads/u3/shard-0/chunk-1.tar.zst", by: []string{"u3"}},
 		{key: "uploads/uploads/u3/shard-0/chunk-rebalance-0.tar.zst",
-			alts: []string{"uploads//uploads/u3/shard-0/chunk-rebalance-0.tar.zst", "uploads/u3/shard-0/chunk-rebalance-0.tar.zst"},
-			twin: "uploads//uploads/u3/shard-0/chunk-rebalance-0.tar.zst", by: []string{"u3"},
+			alts: []string{"uploads/u3/shard-0/chunk-rebalance-0.tar.zst"}, by: []string{"u3"},
 			prior: "uploads/u3/shard-0/chunk-rebalance-0.tar.zst"},
 	}, dataObjectKeys(under, "uploads"))
 }
@@ -252,15 +249,6 @@ func TestTagDataObject(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []string{prior}, f.puts)
 	})
-	// A sync before #1012 stored the chunks at their twin, in their own
-	// upload's root, so that root's manifest says nothing against tagging.
-	t.Run("at its pre-#1012 twin", func(t *testing.T) {
-		const key, twin = "uploads/uploads/u/shard-0/chunk-0.tar.zst", "uploads//uploads/u/shard-0/chunk-0.tar.zst"
-		f := &fakeTagging{tags: map[string]map[string]string{twin: {}, "uploads//uploads/u/" + manifest.ManifestFileNameGZ: {}}}
-		_, err := tagDataObject(context.Background(), f, manifest.NewStoredUploads(f, "b"), "b", dataObject{key: key, alts: []string{twin}, twin: twin}, false)
-		require.NoError(t, err)
-		assert.Equal(t, []string{twin}, f.puts)
-	})
 }
 
 func TestIsManifestObjectKey(t *testing.T) {
@@ -325,9 +313,8 @@ func TestTagExistingObjects(t *testing.T) {
 // TestTagExistingObjects_ListsEachPriorRootOnce pins #1691 item 5: every
 // object found at its prior key asks whether an upload is stored in that
 // key's root, and a new StoredUploads per object meant its cache never
-// helped: 100 chunks in one root cost 200 identical LISTs (the root and its
-// pre-#1012 twin, for each chunk). The workers share one now, so each root is
-// listed once.
+// helped: 100 chunks in one root cost 100 identical LISTs. The workers share
+// one now, so each root is listed once.
 func TestTagExistingObjects_ListsEachPriorRootOnce(t *testing.T) {
 	f := &fakeTagging{tags: map[string]map[string]string{}}
 	var objects []dataObject
@@ -339,7 +326,7 @@ func TestTagExistingObjects_ListsEachPriorRootOnce(t *testing.T) {
 	r := &tagExistingReport{}
 	tagExistingObjects(context.Background(), f, "b", objects, false, r)
 	require.Equal(t, 100, r.Tagged, "every chunk is at a prior key no upload is stored at: %v", r.Failures)
-	assert.Equal(t, 2, f.lists, "uploads/u/ and /uploads/u/, each listed once")
+	assert.Equal(t, 1, f.lists, "uploads/u/, listed once")
 }
 
 func TestTagExistingError_Unreadable(t *testing.T) {

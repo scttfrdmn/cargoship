@@ -627,9 +627,7 @@ store again is left without `not_before`.
 
 A writer records `not_before` on a full version too, since v0.57.0, when it
 stores it ([#3053](https://github.com/scttfrdmn/cargoship/issues/3053)).
-`sync --force`, a fleet cycle's full version, and the one
-`upload --incremental` stores in place of a chain with a version held rooted
-record the time a read counts the version they replaced from, when that is
+`sync --force` and a fleet cycle's full version record the time a read counts the version they replaced from, when that is
 later than their own `created_at`. So the full version keeps that time once the
 version it replaced is gone. A fleet cycle that didn't list its manifests, as
 on a writer that can't read them, takes the time from its manifest cache entry.

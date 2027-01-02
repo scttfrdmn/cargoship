@@ -201,11 +201,7 @@ in this order:
    prefix and moved has a backup that records that prefix. A chunk key it
    names matches the file's when the two are equal relative to the prefix
    each manifest records, or name the same object, as a full key that a
-   release before v0.42.0 recorded does. A version
-   a release before v0.44.0 stored at `<prefix>//uploads/` (at a bucket root,
-   `/uploads/`) can also have a backup there: a prune before v0.52.0 left one
-   there, and a later prune stores one at `<prefix>/uploads/`. With two, a
-   balance is clean only if a backup of the plain manifest names its chunk.
+   release before v0.42.0 recorded does.
 2. **The chunk's mark.** A balance of v0.52.0 or later stores the user
    metadata `cargoship-rebalance: by-key` on each chunk it builds of files that
    each record their origin. A chunk with it is clean, though an older prune
@@ -286,23 +282,18 @@ The check adds requests to `--deep` only for the files such a balance moved,
 and reads data only for those the order and the mark don't clear:
 
 - None for an incremental version whose manifest names only its own chunks.
-- Otherwise, two HEADs of the `.pre-compact.bak` beside each upload a moved
-  file's chunk is under, one at `<prefix>/uploads/<id>/` and one at
-  `<prefix>//uploads/<id>/` (at a bucket root, `uploads/<id>/` and
-  `/uploads/<id>/`), and a GET of each one stored. So a full version that names
-  only its own chunks costs two HEADs. One that a release before v0.44.0
-  stored under `s3://bucket//prefix`, and so records the prefix `/prefix`,
-  costs a third, at `/<prefix>/uploads/<id>/`, where a prune of such a
-  release left its backup
-  ([#2144](https://github.com/scttfrdmn/cargoship/issues/2144)).
+- Otherwise, a HEAD of the `.pre-compact.bak` beside each upload a moved
+  file's chunk is under, at `<prefix>/uploads/<id>/` (at a bucket root,
+  `uploads/<id>/`), and a GET of it when it is stored. So a full version that
+  names only its own chunks costs one HEAD. Since v0.58.0 no backup is looked
+  for at `<prefix>//uploads/<id>/` or `/<prefix>/uploads/<id>/`, where a
+  release before v0.44.0 stored one
+  ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)).
 - For each moved file the order doesn't clear, a HEAD of its chunk, for the
   mark.
 - For each one the mark doesn't clear either, a GET of its chunk, and with no
   per-file checksum, of each chunk that lists its path. Each chunk is read
-  once, where restore reads it. A chunk at the `<prefix>//uploads/` key a
-  release before v0.44.0 stored an archive at is asked for at
-  `<prefix>/uploads/` first, so its HEAD and its GET each cost one more
-  request, answered 404.
+  once, where restore reads it.
 
 ### A plaintext manifest beside KMS-encrypted data
 
@@ -331,9 +322,7 @@ for a version that stores none (one that records only deletions), the data of th
 version before it. When `dataset prune` compacted such a version, it names the
 pruned versions' objects, and is checked against those
 ([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)). CargoShip looks
-for up to three objects of each version, each
-at its `p//uploads/…` key too (an archive synced to a trailing-slash prefix before
-v0.44.0 is stored there, [#1105](https://github.com/scttfrdmn/cargoship/issues/1105)).
+for up to three objects of each version, at the keys its manifest names.
 A version none of whose objects is found, because they were deleted or because
 S3 refuses a HEAD of a missing object to a reader without `s3:ListBucket`,
 doesn't block the read, unless a version sealed over plaintext ones is above it

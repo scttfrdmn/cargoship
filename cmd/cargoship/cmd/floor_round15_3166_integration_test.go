@@ -3,8 +3,6 @@
 package cmd
 
 import (
-	"bytes"
-	"compress/gzip"
 	"fmt"
 	"net/http"
 	"strings"
@@ -27,17 +25,6 @@ import (
 // key in a state it can't be used in, or an archived object, fell to "not
 // judged", so the way on said to upgrade, then to delete it unjudged, where
 // it reads once the key is enabled or the object restored.
-
-// gzip3166 is data gzipped, as a manifest object stores it.
-func gzip3166(t *testing.T, data []byte) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
-	_, err := zw.Write(data)
-	require.NoError(t, err)
-	require.NoError(t, zw.Close())
-	return buf.Bytes()
-}
 
 // kmsDecryptAnswer3166 is a proxy step that answers each KMS Decrypt with
 // the error typ and msg, as KMS does for a key in a state it can't be used
@@ -70,7 +57,7 @@ func (e *uploadEmulator) nestedOnly3166(t *testing.T, n nested2877, name string,
 	t.Helper()
 	e.deleteKeys(t, n.bRoot()+manifest.ManifestFileNameGZ)
 	key := n.bRoot() + name
-	e.put2141(t, key, body)
+	e.putBytes(t, key, body)
 	return key
 }
 

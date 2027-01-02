@@ -481,8 +481,12 @@ the manifest readable. A manifest a newer cargoship wrote (`this archive needs a
 cargoship`) isn't damaged: run that cargoship, or a later one, and don't remove it. A
 damaged one that can't be repaired can be removed by hand, which gives up its version
 and every later version that builds on it, since none of them restores without it; the
-refusal names those versions. The next cycle is then refused on their broken chain, and
-names the full version, which clears it. `cargoship delete s3://…/uploads/<id>` removes
+refusal names those versions. Since v0.58.0 the next cycle then finds the manifest gone,
+as a listing of that version's `uploads/<id>/` shows no `manifest.*` object, and uploads a
+full version, which restores, with a heartbeat warning that names the version removed,
+where before v0.58.0 it was refused on their broken chain; it is still refused while that
+root holds a manifest object it can't read, or can't be listed
+([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)). `cargoship delete s3://…/uploads/<id>` removes
 the rest of an upload's objects, and refuses one that a later version builds on, so
 delete the versions given up first, in the order the refusal names them (the furthest
 down the chain first, so none builds on one before it), or pass `--allow-dependents`, which makes the uploads its refusal names unrestorable.
@@ -510,8 +514,7 @@ before v0.52.0, and since then only when the entry
 [can't be re-validated](#an-expired-cache-entry-is-re-validated). Since v0.52.0 a cycle
 with a change also uploads one when the version it would build on records a relative root, as
 an agent before then recorded one (see the [`path` row](#watch-paths-reference)), and in place of
-a chain of two source roots ([#1870](https://github.com/scttfrdmn/cargoship/issues/1870)) or of a
-chain with legacy chunks ([#1642](https://github.com/scttfrdmn/cargoship/issues/1642)). A file a cycle recorded
+a chain of two source roots ([#1870](https://github.com/scttfrdmn/cargoship/issues/1870)). A file a cycle recorded
 deleted while the agent ran with `--track-deletes` doesn't count: the prune names it and
 goes ahead. Since v0.52.0 such a full version records the version it continues
 ([#1890](https://github.com/scttfrdmn/cargoship/issues/1890)): the one its cache entry
@@ -921,22 +924,19 @@ which `ghostship` refuses since [#1424](https://github.com/scttfrdmn/cargoship/i
 but earlier releases accepted. Run `ghostship scuttle <id>` without `--purge-data` to revoke the
 identity alone. If the objects are the writer's own, a backed-up directory named `writers`
 or `fleet`, delete them with `cargoship scuttle --bucket BUCKET --prefix <BASE>/writers/<id>`
-after checking, then re-run the purge for the config. The purge is refused the same way,
-before anything is changed, while an upload under the data prefix has data outside it,
-under `/<BASE>/writers/<id>/uploads/<upload-id>/`. A release before v0.44.0 stored an upload
-to `s3://BUCKET//<BASE>/writers/<id>` there, and a v0.44.0 – v0.51.x resume of one stored its
-manifest under the data prefix
-([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). The purge would delete the
-manifest that names that data and leave the data billed. The refusal names the root, the
-objects there, and what to run first. That is the delete of the upload
-(`cargoship delete s3://BUCKET/<BASE>/writers/<id>/uploads/<upload-id>`), which deletes
-the data too and records that in the budget store, when its manifest is its own (not
-one copied or moved from another upload ID) and records the data prefix with its
-leading slash, and the root is one S3 listed and the delete deletes, as it deletes
-`/<BASE>/writers/<id>/uploads/<upload-id>/` for `/<BASE>/writers/<id>`. Otherwise it
-is the scuttle of that root (`cargoship scuttle --bucket BUCKET --prefix /<BASE>/writers/<id>/uploads/<upload-id>/`),
-which records nothing: the purge closes the upload's entry after it.
-Then re-run the purge. A purge that fails after deleting objects says how many it deleted.
+after checking, then re-run the purge for the config. Releases from v0.54.0 to v0.57.x
+refused the purge, too, while an upload under the data prefix had data under
+`/<BASE>/writers/<id>/uploads/<upload-id>/`, where a release before v0.44.0 stored an
+upload to `s3://BUCKET//<BASE>/writers/<id>`
+([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). Since v0.58.0 the purge
+deletes nothing there: it lists one key in each of `<BASE>/writers/<id>//uploads/`,
+`/<BASE>/writers/<id>/uploads/` and `/<BASE>/writers/<id>//uploads/`, and refuses,
+before it revokes or deletes anything, while one holds an object, naming it and the
+format floor, or while S3 denies that listing, naming the `s3:ListBucket` grant
+([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)). Remove such an upload
+with the `cargoship delete` of the release that wrote it, then purge again. `fleet
+status` names such an upload of a silent writer (`pre_floor_upload` in `--json`).
+A purge that fails after deleting objects says how many it deleted.
 
 **Writer IDs that differ only in case.** Writer IDs keep case, so `nas1` and `NAS1` are
 two writers with two `writers/<id>/` prefixes. IAM user and policy names ignore case, so

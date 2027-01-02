@@ -42,7 +42,6 @@ func TestJudgeOutside_FindsAManifestUnderThePrefixAsTyped(t *testing.T) {
 		live   bool
 	}{
 		{"its manifest under the prefix as typed", []string{"x//y/uploads/" + other + "/manifest.json.gz", file}, true},
-		{"its manifest there before #1012", []string{"x//y//uploads/" + other + "/manifest.json", file}, true},
 		{"its manifest in the root the file is in", []string{"x/y/uploads/" + other + "/manifest.json.gz", file}, true},
 		{"no manifest", []string{file}, false},
 		{"only the backup a prune keeps", []string{"x//y/uploads/" + other + "/manifest.json.gz" + preCompactBackupSuffix, file}, false},
@@ -50,7 +49,7 @@ func TestJudgeOutside_FindsAManifestUnderThePrefixAsTyped(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := outsideLister2663{fakeLister2298: newFakeLister2298(c.stored...)}
-			j, err := judgeOutside(context.Background(), f, "b", prefix, own, nil, cont, true)
+			j, err := judgeOutside(context.Background(), f, "b", prefix, own, cont, true)
 			require.NoError(t, err)
 			assert.Empty(t, j.taken, "a file in another upload root is never taken")
 			if c.live {
@@ -60,7 +59,7 @@ func TestJudgeOutside_FindsAManifestUnderThePrefixAsTyped(t *testing.T) {
 				assert.Empty(t, j.kept)
 				assert.Equal(t, map[string]string{file: "x/y/uploads/" + other + "/"}, j.rooted, "kept, with its root")
 			}
-			j, err = judgeOutside(context.Background(), f, "b", prefix, own, nil, cont, false)
+			j, err = judgeOutside(context.Background(), f, "b", prefix, own, cont, false)
 			require.NoError(t, err)
 			assert.Empty(t, j.taken, "and without consent, nothing outside")
 			if c.live {
@@ -94,7 +93,7 @@ func TestContainedKeys_PlacesEachKeyByItsOwnLocation(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			m := &manifest.Manifest{Version: "2.3", UploadID: id, Prefix: c.recorded, Bucket: c.bucket,
 				Chunks: []manifest.ChunkEntry{{S3Key: rel}}}
-			cont := containedKeys(m, c.read, id, nil)
+			cont := containedKeys(m, c.read, id)
 			var derived []string
 			for k := range cont.derived {
 				derived = append(derived, k)

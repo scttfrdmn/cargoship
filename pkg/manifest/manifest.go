@@ -1908,10 +1908,8 @@ func (m *Manifest) UploadToS3WithEncryption(ctx context.Context, s3Client *s3.Cl
 // report NoSuchKey, so a damaged manifest looked absent, and the delete chain
 // guard skipped it as if the version didn't exist.
 //
-// #1012: the manifest is looked up at the normalized prefix first, then where a
-// writer before #1012 put it ("/uploads/…" at a bucket root, "<p>//uploads/…"
-// for a prefix typed with a trailing slash). Compressed before uncompressed at
-// each location.
+// #1012: the manifest is looked up at the normalized prefix alone (#3167),
+// compressed before uncompressed.
 //
 // #1426: a manifest that records another upload ID than uploadID is refused
 // with an *UploadIDMismatchError; see DownloadFromS3WithOptions.
@@ -1923,7 +1921,7 @@ func DownloadFromS3(ctx context.Context, s3Client *s3.Client, bucket, prefix, up
 	if err := checkUploadID(m, uploadID, "s3://"+bucket+"/"+key); err != nil {
 		return nil, err
 	}
-	markMoved(ctx, s3Client, bucket, prefix, m)
+	markRead(ctx, s3Client, bucket, prefix, m)
 	return m, nil
 }
 
@@ -1937,38 +1935,36 @@ func downloadPlaintextManifest(ctx context.Context, s3Client *s3.Client, bucket,
 // the ETag of the object it read (#1791).
 func downloadPlaintextManifestETag(ctx context.Context, s3Client *s3.Client, bucket, prefix,
 	uploadID string) (*Manifest, string, string, time.Time, error) {
-	return downloadPlaintextManifestAt(ctx, s3Client, bucket, UploadsPrefixes(prefix), uploadID)
+	return downloadPlaintextManifestAt(ctx, s3Client, bucket, UploadsPrefix(prefix), uploadID)
 }
 
-// downloadPlaintextManifestAt is downloadPlaintextManifestETag at the uploads
-// prefixes bases, in turn. It returns the manifest, the key it was read
-// from, that object's ETag, and when S3 stored it (#2397).
-func downloadPlaintextManifestAt(ctx context.Context, s3Client *s3.Client, bucket string, bases []string,
+// downloadPlaintextManifestAt is downloadPlaintextManifestETag under base,
+// an uploads prefix. It returns the manifest, the key it was read from, that
+// object's ETag, and when S3 stored it (#2397).
+func downloadPlaintextManifestAt(ctx context.Context, s3Client *s3.Client, bucket, base,
 	uploadID string) (*Manifest, string, string, time.Time, error) {
 	var notFound error
-	for _, base := range bases {
-		for _, name := range []string{ManifestFileNameGZ, ManifestFileName} {
-			key := base + uploadID + "/" + name
-			data, etag, stored, err := downloadS3ObjectStored(ctx, s3Client, bucket, key)
-			if err != nil {
-				if !isNotFound(err) {
-					return nil, "", "", time.Time{}, fmt.Errorf("download manifest s3://%s/%s: %w", bucket, key, err)
-				}
-				if notFound == nil {
-					notFound = fmt.Errorf("failed to download manifest from S3: %w", err)
-				}
-				continue
+	for _, name := range []string{ManifestFileNameGZ, ManifestFileName} {
+		key := base + uploadID + "/" + name
+		data, etag, stored, err := downloadS3ObjectStored(ctx, s3Client, bucket, key)
+		if err != nil {
+			if !isNotFound(err) {
+				return nil, "", "", time.Time{}, fmt.Errorf("download manifest s3://%s/%s: %w", bucket, key, err)
 			}
-			if name == ManifestFileName {
-				manifest, err := FromJSON(data)
-				return manifest, key, etag, stored, err
+			if notFound == nil {
+				notFound = fmt.Errorf("failed to download manifest from S3: %w", err)
 			}
-			manifest, err := FromJSONCompressed(data)
-			if err != nil {
-				return nil, "", "", time.Time{}, fmt.Errorf("manifest s3://%s/%s exists but could not be parsed: %w", bucket, key, err)
-			}
-			return manifest, key, etag, stored, nil
+			continue
 		}
+		if name == ManifestFileName {
+			manifest, err := FromJSON(data)
+			return manifest, key, etag, stored, err
+		}
+		manifest, err := FromJSONCompressed(data)
+		if err != nil {
+			return nil, "", "", time.Time{}, fmt.Errorf("manifest s3://%s/%s exists but could not be parsed: %w", bucket, key, err)
+		}
+		return manifest, key, etag, stored, nil
 	}
 	return nil, "", "", time.Time{}, notFound
 }
@@ -2011,10 +2007,7 @@ func DownloadFromS3WithSource(ctx context.Context, s3Client *s3.Client, kmsClien
 // opts.ETag, ManifestSource.ETag is the ETag of the object read (#1791).
 func DownloadFromS3WithOptions(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix, uploadID string,
 	opts DownloadOptions) (*Manifest, ManifestSource, error) {
-	m, src, err := downloadManifestWithSource(ctx, s3Client, kmsClient, bucket, UploadsPrefixes(prefix), uploadID)
-	if err != nil && opts.RootedLocation && isNotFound(err) {
-		m, src, err = downloadRootedManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, err)
-	}
+	m, src, err := downloadManifestWithSource(ctx, s3Client, kmsClient, bucket, UploadsPrefix(prefix), uploadID)
 	if err != nil {
 		return nil, src, err
 	}
@@ -2028,123 +2021,63 @@ func DownloadFromS3WithOptions(ctx context.Context, s3Client *s3.Client, kmsClie
 		src.RelocatedFrom = m.UploadID
 		RelocateUploadID(m, uploadID)
 	}
-	markMoved(ctx, s3Client, bucket, prefix, m)
+	markRead(ctx, s3Client, bucket, prefix, m)
 	return m, src, nil
 }
 
-// downloadRootedManifest reads upload uploadID's final manifest under
-// rootedUploadsPrefixes(prefix), for a read that found none at the current or
-// the legacy location: notFound says so. A release before v0.44.0 stored an
-// upload to s3://b//p under "/p/uploads/" (#2132), and its sync one to
-// s3://b//p/ under "/p//uploads/" (#2545), and they are read in that order.
-// It is notFound again when there is none there either, and when S3 refuses
-// a read, as it refuses one of a key outside the caller's policy or of a
-// missing key without s3:ListBucket; the refusals are named in it
-// (*RootedReadRefusedError).
-//
-// #2529 review, I1: that release stored there a manifest that records "/p",
-// and its sync, under "/p//uploads/", one that records "/p/"
-// (RootedPrefixStoredUnder). One that records another prefix was moved or
-// written there by hand, and is refused: the judgment of a version held
-// rooted (HeldRootedAt) looks only at the prefix recorded, so a writer built
-// on it, and a restore read it, with no word of where it was read.
-//
-// #2545: a manifest under "/p//uploads/" is read only when there is none
-// under "/p/uploads/" and S3 refused no read there: one there is the one
-// read, as a read takes the first location that holds one, and a refusal
-// leaves that unknown. Each refused location is read, so the refusal names
-// every one.
-func downloadRootedManifest(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix, uploadID string,
-	notFound error) (*Manifest, ManifestSource, error) {
-	var refused *RootedReadRefusedError
-	for _, base := range rootedUploadsPrefixes(prefix) {
-		m, src, err := downloadManifestWithSource(ctx, s3Client, kmsClient, bucket, []string{base}, uploadID)
-		want := RootedPrefixStoredUnder(base)
-		switch {
-		case err == nil && refused != nil:
-			continue // the refused location is read first
-		case err == nil && m.Prefix != want:
-			src.Rooted = true
-			return nil, src, fmt.Errorf("the manifest of upload %s at s3://%s/%s records the prefix %q, which no "+
-				"release stored there: a release before v0.44.0 stored one that records %q, so it was moved or "+
-				"written there by hand, and isn't read. If it is genuine, move it back to the prefix it records",
-				uploadID, src.Bucket, src.Key, m.Prefix, want)
-		case err == nil:
-			src.Rooted = true
-			return m, src, nil
-		case isNotFound(err):
-		case isAccessDenied(err):
-			if refused == nil {
-				refused = &RootedReadRefusedError{NotFound: notFound, Bucket: bucket, Prefix: prefix, UploadID: uploadID,
-					Err: err}
-			}
-			refused.Bases = append(refused.Bases, base)
-		default:
-			return nil, ManifestSource{}, err
-		}
-	}
-	if refused != nil {
-		return nil, ManifestSource{}, refused
-	}
-	return nil, ManifestSource{}, notFound
-}
-
 // downloadManifestWithSource is DownloadFromS3WithSource without the upload
-// ID check, at the uploads prefixes bases, in turn: an encrypted manifest at
-// each, then a plaintext one at each.
-func downloadManifestWithSource(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket string, bases []string,
+// ID check, under base, an uploads prefix: an encrypted manifest, then a
+// plaintext one.
+func downloadManifestWithSource(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, base,
 	uploadID string) (*Manifest, ManifestSource, error) {
 	// CSH-SEC-004: the identity a bound manifest must decrypt under is derived
 	// from the upload we are fetching, not from the ciphertext — so a manifest
 	// swapped in from another upload fails to decrypt.
 	expected := encryption.ManifestIdentity{UploadID: uploadID}
 
-	// #1012: the normalized location first, then the legacy one (see DownloadFromS3).
-	for _, base := range bases {
-		for _, name := range []string{EncryptedManifestFileNameGZ, EncryptedManifestFileName} {
-			key := base + uploadID + "/" + name
-			data, etag, stored, err := downloadS3ObjectStored(ctx, s3Client, bucket, key)
-			if err != nil {
-				if isNotFound(err) {
-					continue
-				}
-				err = fmt.Errorf("download encrypted manifest s3://%s/%s: %w", bucket, key, err)
-				// #1937: S3 denies the GET of an SSE-KMS object to a caller
-				// without kms:Decrypt on its key. With s3:ListBucket, which
-				// listing the upload took, a denial means the object exists.
-				// A throttle or a 5xx says nothing of it.
-				if isAccessDenied(err) {
-					err = encryptedManifestError{err}
-				}
-				return nil, ManifestSource{}, err
+	for _, name := range []string{EncryptedManifestFileNameGZ, EncryptedManifestFileName} {
+		key := base + uploadID + "/" + name
+		data, etag, stored, err := downloadS3ObjectStored(ctx, s3Client, bucket, key)
+		if err != nil {
+			if isNotFound(err) {
+				continue
 			}
-			m, keyID, err := openEncryptedManifest(ctx, kmsClient, data, strings.HasSuffix(name, ".gz"), expected)
-			if floor.Refused(err) {
-				// #3166: decrypted, or refused before, as the format floor
-				// refuses it: the key and the access to it are not at fault.
-				// Round 10, rule G: a later release's format feature or
-				// major version too (floor.Later), which got this KMS advice.
-				return nil, ManifestSource{}, fmt.Errorf("encrypted manifest s3://%s/%s: %w", bucket, key, err)
+			err = fmt.Errorf("download encrypted manifest s3://%s/%s: %w", bucket, key, err)
+			// #1937: S3 denies the GET of an SSE-KMS object to a caller
+			// without kms:Decrypt on its key. With s3:ListBucket, which
+			// listing the upload took, a denial means the object exists.
+			// A throttle or a 5xx says nothing of it.
+			if isAccessDenied(err) {
+				err = encryptedManifestError{err}
 			}
-			if err != nil {
-				err = fmt.Errorf("encrypted manifest s3://%s/%s exists but could not be read (the archive is not "+
-					"missing; check the KMS key and your access to it): %w", bucket, key, err)
-				// #1937 review: only KMS denying the Decrypt of its data key
-				// is a missing permission. A throttle, a KMS or network
-				// failure, and above all an InvalidCiphertextException, as a
-				// manifest substituted from another upload gets from the
-				// identity binding (CSH-SEC-004), stay unmarked.
-				if isKMSAccessDenied(err) {
-					err = encryptedManifestError{err}
-				}
-				return nil, ManifestSource{}, err
-			}
-			return m, ManifestSource{Bucket: bucket, Key: key, Encrypted: true, KeyID: keyID, ETag: etag, Stored: stored}, nil
+			return nil, ManifestSource{}, err
 		}
+		m, keyID, err := openEncryptedManifest(ctx, kmsClient, data, strings.HasSuffix(name, ".gz"), expected)
+		if floor.Refused(err) {
+			// #3166: decrypted, or refused before, as the format floor
+			// refuses it: the key and the access to it are not at fault.
+			// Round 10, rule G: a later release's format feature or
+			// major version too (floor.Later), which got this KMS advice.
+			return nil, ManifestSource{}, fmt.Errorf("encrypted manifest s3://%s/%s: %w", bucket, key, err)
+		}
+		if err != nil {
+			err = fmt.Errorf("encrypted manifest s3://%s/%s exists but could not be read (the archive is not "+
+				"missing; check the KMS key and your access to it): %w", bucket, key, err)
+			// #1937 review: only KMS denying the Decrypt of its data key
+			// is a missing permission. A throttle, a KMS or network
+			// failure, and above all an InvalidCiphertextException, as a
+			// manifest substituted from another upload gets from the
+			// identity binding (CSH-SEC-004), stay unmarked.
+			if isKMSAccessDenied(err) {
+				err = encryptedManifestError{err}
+			}
+			return nil, ManifestSource{}, err
+		}
+		return m, ManifestSource{Bucket: bucket, Key: key, Encrypted: true, KeyID: keyID, ETag: etag, Stored: stored}, nil
 	}
 
 	// No encrypted manifest: fall back to the regular (non-encrypted) one.
-	m, key, etag, stored, err := downloadPlaintextManifestAt(ctx, s3Client, bucket, bases, uploadID)
+	m, key, etag, stored, err := downloadPlaintextManifestAt(ctx, s3Client, bucket, base, uploadID)
 	if err != nil {
 		return nil, ManifestSource{}, err
 	}
@@ -2159,9 +2092,7 @@ func downloadManifestWithSource(ctx context.Context, s3Client *s3.Client, kmsCli
 // DecryptManifestObject decrypts data, an encrypted final manifest object
 // as stored (EncryptedManifestFileName, or EncryptedManifestFileNameGZ when
 // gzipped), with kmsClient, bound to uploadID (CSH-SEC-004): one sealed for
-// another upload fails to decrypt. It reads one found by its key, as a
-// scuttle finds one in a rooted root that no read by prefix and upload ID
-// looks in (#2780).
+// another upload fails to decrypt. It reads one found by its key (#2780).
 func DecryptManifestObject(ctx context.Context, kmsClient encryption.KMSClient, data []byte, gzipped bool,
 	uploadID string) (*Manifest, error) {
 	m, _, err := openEncryptedManifest(ctx, kmsClient, data, gzipped, encryption.ManifestIdentity{UploadID: uploadID})
@@ -2203,9 +2134,6 @@ func openEncryptedManifest(ctx context.Context, kmsClient encryption.KMSClient, 
 }
 
 // DownloadPartialManifestFromS3 downloads a partial manifest from S3 (Issue #157: Resume capability)
-//
-// #1012: the normalized location first, then the legacy one, which is where the
-// pipeline still writes a bucket-root partial.
 func DownloadPartialManifestFromS3(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string) (*Manifest, error) {
 	data, err := downloadUploadObject(ctx, s3Client, bucket, prefix, uploadID, PartialManifestFileNameGZ)
 	if err != nil {
@@ -2216,22 +2144,13 @@ func DownloadPartialManifestFromS3(ctx context.Context, s3Client *s3.Client, buc
 	if err != nil {
 		return nil, err
 	}
-	markMoved(ctx, s3Client, bucket, prefix, m)
+	markRead(ctx, s3Client, bucket, prefix, m)
 	return m, nil
 }
 
-// downloadUploadObject reads object name of upload uploadID, trying each of its
-// candidate keys in turn (uploadKeyCandidates). Only not-found moves on to the
-// next key; the last not-found is returned when none exists.
+// downloadUploadObject reads object name of upload uploadID (UploadKey).
 func downloadUploadObject(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID, name string) ([]byte, error) {
-	var err error
-	for _, key := range uploadKeyCandidates(prefix, uploadID, name) {
-		var data []byte
-		if data, err = downloadS3Object(ctx, s3Client, bucket, key); err == nil || !isNotFound(err) {
-			return data, err
-		}
-	}
-	return nil, err
+	return downloadS3Object(ctx, s3Client, bucket, UploadKey(prefix, uploadID, name))
 }
 
 // downloadS3Object downloads an object from S3

@@ -84,9 +84,10 @@ func NewUploadCmd() *cobra.Command {
 		trustPlaintext  bool         // #1652: --trust-plaintext-manifest, for the chain --incremental builds on
 		trustKeys       manifestKeys // #2363: --trust-manifest-key, for an encrypted version of it
 		allowMixedRoots bool         // #1713: --allow-mixed-roots, a version of another root than --prev-manifest's
-		// maxDeletePercent is --max-delete-percent, the share of the dataset's
-		// files a full version --incremental stores in place of a chain with
-		// a version held rooted may leave out (#2483 review, I1; sync's #1639).
+		// maxDeletePercent is --max-delete-percent, the largest share of its
+		// files a run of --incremental may leave out because they vanished,
+		// were replaced or changed while it read them (#2483 review round 2,
+		// nit 1; sync's #1639, #1766).
 		maxDeletePercent int
 
 		// Issue #180: DVC .dvc file generation
@@ -216,6 +217,9 @@ Examples:
 				if err := writerBasePrefix(destination, bucket, prefix, resolvedWriterID); err != nil {
 					return err
 				}
+			}
+			if err := canonicalURLPrefix("DESTINATION", destination, bucket); err != nil {
+				return err // #3167
 			}
 			prefix = pipeline.WriterPrefix(prefix, resolvedWriterID)
 
@@ -560,29 +564,15 @@ Examples:
 			// and the plan, so both see the same manifest.
 			var prevLoaded *manifest.Manifest
 			var parentVersion *manifest.Manifest // #1888: the version --incremental's builds on
-			// fullVersion is set when --incremental stores a full version that
-			// continues the dataset, in place of a chain with a version held
-			// rooted (#2141, option (c)).
-			var fullVersion bool
-			// replaces is the --prev-manifest upload such a full version
-			// continues, as an incremental of it would have (#2483 review,
-			// nit 5: Manifest.ReplacesManifestID).
-			var replaces string
-			// notBefore is the time a read by date counts replaces from,
-			// which such a full version records when it is later than its
-			// own (#3053, Manifest.NotBefore).
-			var notBefore time.Time
 			// keepsDeleted is set when the version an incremental builds on
 			// records that it doesn't track deletes (#2483 review round 2,
-			// I3), as a full version in place of a chain with a version held
-			// rooted does, and a sync without --track-deletes: the new version
+			// I3), as a sync without --track-deletes does: the new version
 			// records it too, so `dataset prune` keeps holding the files such
-			// a full version left out (KeepsDeletedFiles) once it is kept.
+			// a version left out (KeepsDeletedFiles) once it is kept.
 			var keepsDeleted bool
 			// mixedRootsNote is refuseMixedRoot's warning, printed once the
 			// version is known to build on --prev-manifest (#2483 review,
-			// nit 7): a full version in its place builds on nothing, so its
-			// chain has one source root.
+			// nit 7).
 			var mixedRootsNote bytes.Buffer
 			if incrementalMode {
 				var lerr error
@@ -1104,28 +1094,9 @@ Examples:
 					parent: parentCheck{trust: trustPlaintext, notes: cmd.ErrOrStderr(), trustKeys: trustKeys,
 						writerKeys: writerKeysOf(kmsKeyID), seals: encryptManifest}}
 				located := prevManifestLocated(s3Client, bucket, prefix)
-				// #2139 review of 7f3f385a, M1: a --prev-manifest that records
-				// "/p" and was moved to the current layout is planned on as
-				// before #2132, which HeldRooted marks it for.
-				_, _ = manifest.HeldRooted(ctx, s3Client, bucket, prefix, prevLoaded)
 				way := incrementalWay{resumed: resumeUploadID} // #1652 review round 3
 				fetch := guarded.fetcherFor(prevLoaded)
-				// #2141, option (c): a version built on a chain with a version
-				// held rooted wouldn't restore that version's files, so this
-				// upload stores a full version instead, which continues the
-				// dataset (rootedFullVersion). A chain that can't be read is
-				// left to the judgment below, which refuses one held rooted.
-				// A resume keeps refusing one: resumeGuards judged its chain.
-				var rooted *rootedFull
-				if resumed == nil {
-					var rerr error
-					if fetch, rooted, rerr = rootedFullVersion(ctx, s3Client, bucket, prefix, prevLoaded, fetch); rerr != nil {
-						return rerr
-					}
-				}
-				if rooted == nil {
-					_, _ = io.Copy(cmd.ErrOrStderr(), &mixedRootsNote)
-				}
+				_, _ = io.Copy(cmd.ErrOrStderr(), &mixedRootsNote)
 				locatedPrev := func(lctx context.Context, prev *manifest.Manifest) error {
 					if resumed != nil {
 						return nil // resumeGuards judged it, as every resume's
@@ -1136,11 +1107,7 @@ Examples:
 					return refuseIncrementalDowngrade(prev, kmsKeyID, encryptManifest, way)
 				}
 				var plan *incrementalPlan
-				if rooted != nil {
-					plan, err = planFullVersion(ctx, prevLoaded, absPath, fetch, locatedPrev)
-				} else {
-					plan, err = planIncrementalFrom(ctx, cmd.ErrOrStderr(), prevLoaded, absPath, fetch, locatedPrev)
-				}
+				plan, err = planIncrementalFrom(ctx, cmd.ErrOrStderr(), prevLoaded, absPath, fetch, locatedPrev)
 				if err != nil {
 					return err
 				}
@@ -1149,13 +1116,9 @@ Examples:
 				// judged and their data objects are found, before any "No
 				// changes" exit too. Otherwise the plan compares with its own
 				// files, and the judgment below refuses a chain a read refuses.
-				// A full version skips none.
 				if plan, err = trustChainPlan(ctx, cmd.ErrOrStderr(), plan, absPath, fetch,
 					func(cctx context.Context, p *incrementalPlan) error {
 						if _, err := guarded.guardedChain(cctx, p.prev, chainRole{name: incrementalRole.name}); err != nil {
-							if errors.As(err, new(*rootedChainError)) { // #2139 review H1
-								return fmt.Errorf("upload refused: %w. To back up this source, %s", err, way.full())
-							}
 							return err
 						}
 						return chainSkipsStored(cctx, s3Client, bucket, prefix, p)
@@ -1164,52 +1127,14 @@ Examples:
 				}
 				includeOnlyFiles = plan.files
 				prevUploadID = plan.prevUploadID
-				if !plan.full {
-					// #1798 review round 2: the new version keeps the transfer mode
-					// of the dataset it builds on, as sync's incrementals do.
-					parentMode = incrementalParentMode(ctx, plan, func(fctx context.Context, id string) (*manifest.Manifest, error) {
-						return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
-					})
-					parentVersion = plan.prev
-					keepsDeleted = plan.prev.TrackDeletes != nil && !*plan.prev.TrackDeletes
-				} else {
-					// #2141: it builds on nothing, and continues --prev-manifest.
-					prevUploadID, fullVersion, replaces = "", true, plan.prev.UploadID
-				}
+				// #1798 review round 2: the new version keeps the transfer mode
+				// of the dataset it builds on, as sync's incrementals do.
+				parentMode = incrementalParentMode(ctx, plan, func(fctx context.Context, id string) (*manifest.Manifest, error) {
+					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
+				})
+				parentVersion = plan.prev
+				keepsDeleted = plan.prev.TrackDeletes != nil && !*plan.prev.TrackDeletes
 				noChanges := len(includeOnlyFiles) == 0
-				if noChanges && plan.full {
-					return fmt.Errorf("refusing to upload a full version of %s in place of upload %s: the source holds no "+
-						"files, and a full version of none records nothing, so the dataset would still hold every file "+
-						"it holds now. Check that the source is mounted", absPath, plan.prev.UploadID)
-				}
-				if plan.full {
-					// #2483 review, I1: guarded as a sync's full version is.
-					// Nit 1: it says why once --prev-manifest is judged and the
-					// guard passes, as a sync does (#1923).
-					otherRoots, err := guardRootedFull(absPath, plan, rooted, maxDeletePercent)
-					if err != nil {
-						return err
-					}
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s\n", rootedFullWarning(rooted.why))
-					if otherRoots != "" {
-						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s\n", otherRoots)
-					}
-					// #3053: and it records the time a read counts
-					// --prev-manifest's version from: a read counts it from
-					// there only while that version is stored. The #3089
-					// review, round 6: as the read counts it, over the
-					// destination's listing, read as the read reads it, and
-					// none when that can't be listed or read. Round 7: as a
-					// read of the full version's dataset counts it, over its
-					// members.
-					if notBefore, err = listedReplacedTime(ctx, cmd.ErrOrStderr(),
-						func(lctx context.Context) ([]*manifest.Manifest, []unreadableManifest,
-							map[string]manifest.ManifestSource, error) {
-							return listUploadManifestSources(lctx, s3Client, readKMS, bucket, prefix)
-						}, plan.prev, plan.datasetID, absPath); err != nil {
-						return err
-					}
-				}
 				// #1562, #1652 review: its stored state is recorded before it's
 				// judged, so a change after the judgment is seen when the new
 				// version is written, not taken as the baseline. The judgment
@@ -1224,7 +1149,7 @@ Examples:
 				// listing. That exit said a version with an object gone was
 				// unchanged, and exited 0, every run, and a path now a link
 				// that only that version recorded was said to stand.
-				if resumed == nil && !plan.full {
+				if resumed == nil {
 					checked := role
 					checked.unchanged = noChanges
 					if parent, err = incrementalParent(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, prevUploadID, checked); err != nil {
@@ -1260,9 +1185,7 @@ Examples:
 				// which the scan of the change set doesn't see.
 				planSkipped.RestoreTemps = noteRestoreTemps(cmd.ErrOrStderr(), plan.restoreTemps)
 
-				if !quiet && plan.full {
-					termsafe.Printf("📊 Full version: %d files (#2141)\n\n", len(plan.files))
-				} else if !quiet {
+				if !quiet {
 					stats := plan.stats
 					termsafe.Printf("📊 Incremental Scan:\n")
 					termsafe.Printf("   Files scanned:     %d\n", stats.FilesScanned)
@@ -1312,12 +1235,8 @@ Examples:
 					return nil
 				}
 				// #2483 review round 2, nit 2: what kind of version it stores,
-				// and why a full one in place of a version built on
-				// --prev-manifest, as sync's --json says.
+				// as sync's --json says.
 				jsonRes.SyncType = manifest.SyncTypeIncremental
-				if plan.full {
-					jsonRes.SyncType, jsonRes.FullVersionReason = manifest.SyncTypeFull, rootedFullWarning(rooted.why)
-				}
 				// #1562: numbered after the dataset's HEAD, not after --prev-manifest.
 				var heads datasetHeads
 				datasetID, versionOrdinal, heads = versionFromHead(ctx, cmd.ErrOrStderr(), plan, func(lctx context.Context) ([]*manifest.Manifest, error) {
@@ -1387,22 +1306,13 @@ Examples:
 			// Issue #179: Incremental sync configuration
 			pipelineConfig.IncludeOnlyFiles = includeOnlyFiles
 			pipelineConfig.SyncType = func() string {
-				if incrementalMode && !fullVersion {
+				if incrementalMode {
 					return "incremental"
 				}
 				return "full"
 			}()
 			pipelineConfig.PreviousUploadID = prevUploadID
-			if fullVersion {
-				// #2483 review, nit 5: as a sync's full version records them.
-				// It continues --prev-manifest's line, which an incremental
-				// of it would have, and keeps a file deleted from the source,
-				// as upload --incremental does: `dataset prune` judges the
-				// files it leaves out by them (descendantIndex, KeepsDeletedFiles).
-				keeps := false
-				pipelineConfig.Replaces, pipelineConfig.TrackDeletes = replaces, &keeps
-				pipelineConfig.NotBefore = notBefore // #3053
-			} else if keepsDeleted {
+			if keepsDeleted {
 				// #2483 review round 2, I3: as the version it builds on records.
 				// Only then: an upload --incremental on a version that records
 				// nothing records nothing, as before, so prune judges the chains
@@ -2152,13 +2062,10 @@ Examples:
 			"already has two source roots (#1827): the chain then has two source roots, which restore refuses without "+
 			"--allow-mixed-roots, and a file the new version replaced stays in it. A resume applies the flag the upload "+
 			"was run with")
-	// #2483 review, I1: sync's cap (#1639), on the one version of upload
-	// --incremental that leaves files out of the dataset.
+	// #2483 review round 2, nit 1: sync's cap (#1639, #1766).
 	cmd.Flags().IntVar(&maxDeletePercent, "max-delete-percent", manifest.DefaultMaxDeletePercent,
-		"With --incremental, refuse a full version stored in place of a version built on a chain with a version held "+
-			"rooted (#2141) that leaves out more than this share (1-100) of the dataset's files. It is also the largest "+
-			"share of the files a run may leave out because they vanished, were replaced or changed while it read them "+
-			"(50 without the flag). 100 turns these caps off")
+		"With --incremental, the largest share (1-100) of the files a run may leave out because they vanished, were "+
+			"replaced or changed while it read them. 100 turns this cap off")
 
 	// Issue #180: DVC .dvc file generation
 	cmd.Flags().BoolVar(&generateDVCFiles, "generate-dvc-files", false, "Generate DVC sidecar .dvc files after upload; if that fails, the upload is kept and it exits 1")
@@ -2757,10 +2664,6 @@ type incrementalPlan struct {
 	// round 2).
 	effective *manifest.Manifest
 	fromChain []manifest.FileEntry
-	// full is set for the plan of a full version that continues prev's
-	// dataset in place of a version built on it (planFullVersion, #2141):
-	// files is every file, and the version builds on nothing.
-	full bool
 	// notRegular are the entries kept out of files for not being regular
 	// files (#1818 review round 3), and fromChainNotRegular those of them
 	// whose copy, which stands, a version before prev records. Their entries
@@ -3078,8 +2981,7 @@ func planWith(ctx context.Context, sc *pipeline.IncrementalScanner, prev *manife
 // only, and the chain was judged only once the scan found changes, so a file
 // whose object an interrupted delete removed was recorded as unchanged, and a
 // run with no changes exited 0 on a chain a restore refuses. A cancelled ctx
-// is returned, not taken for a failed check, and so is confirm's refusal of a
-// chain with a version held rooted (*rootedChainError, #2132).
+// is returned, not taken for a failed check.
 func trustChainPlan(ctx context.Context, w io.Writer, plan *incrementalPlan, absPath string, fetch manifest.ChainFetcher,
 	confirm func(context.Context, *incrementalPlan) error) (*incrementalPlan, error) {
 	if len(plan.fromChain) == 0 {
@@ -3091,12 +2993,6 @@ func trustChainPlan(ctx context.Context, w io.Writer, plan *incrementalPlan, abs
 	}
 	if cerr := ctx.Err(); cerr != nil {
 		return nil, fmt.Errorf("check the versions upload %s builds on: %w", plan.prevUploadID, cerr)
-	}
-	// #2139 review of 7f3f385a, L1: a chain with a version held rooted is
-	// refused, whatever the plan; the fallback printed the refusal as a
-	// warning that its files are uploaded again, before the refusal itself.
-	if errors.As(err, new(*rootedChainError)) {
-		return nil, err
 	}
 	_, _ = fmt.Fprint(w, chainFallbackWarning(plan, err))
 	return planOwnFiles(ctx, plan.prev, absPath, plan.excludes, fetch)
@@ -3198,11 +3094,6 @@ func versionFromHead(ctx context.Context, warn io.Writer, plan *incrementalPlan,
 	heads.versions = datasetVersions(ctx, all, plan.prev, id, base)
 	if next <= plan.versionOrdinal {
 		return plan.datasetID, plan.versionOrdinal, heads
-	}
-	if plan.full { // #2141
-		_, _ = fmt.Fprintf(warn, "⚠️  --prev-manifest is version %d of dataset %s, whose newest version is %d. This full "+
-			"version is version %d\n", base, id, next-1, next)
-		return id, next, heads
 	}
 	_, _ = fmt.Fprintf(warn, "⚠️  --prev-manifest is version %d of dataset %s, whose newest version is %d. This upload is "+
 		"version %d, and builds on version %d: it uploads what changed since version %d\n", base, id, next-1, next, base, base)
@@ -3453,10 +3344,9 @@ type numberCheck struct {
 // isManifest reports whether key is the final manifest of the upload n
 // resumes.
 func (n *numberCheck) isManifest(key string) bool {
-	for _, lp := range manifest.UploadsPrefixes(n.prefix) {
-		if id, name, ok := manifest.UploadIDFromKey(lp, key); ok {
-			return id == n.uploadID && isFinalManifestName(name)
-		}
+	lp := manifest.UploadsPrefix(n.prefix)
+	if id, name, ok := manifest.UploadIDFromKey(lp, key); ok {
+		return id == n.uploadID && isFinalManifestName(name)
 	}
 	return false
 }
@@ -3918,10 +3808,8 @@ func holdUnreadManifest(ctx context.Context, p *syncParent, role parentRole) err
 // of the manifest at key read, each final manifest at a key a read tries
 // before it (order, manifest.ManifestReadOrder) that first, the listing
 // taken before the read, didn't hold as it is now (#1971 review). One stored
-// between the read and the listing, as a balance or a prune of a
-// legacy-root version that writes the current key and stops before
-// RemoveLegacyManifests stores one, is what a reader resolves the version by
-// now. In the snapshot, the check at the write took it for the manifest
+// between the read and the listing, as an encrypted manifest stored beside
+// the plaintext one read, is what a reader resolves the version by now. In the snapshot, the check at the write took it for the manifest
 // judged and refused nothing; out of it, that check sees it (compare). One
 // the first listing held, as an encrypted manifest beside the plaintext one
 // a plaintext-first read judged, stays. One first didn't hold was stored
@@ -4482,9 +4370,6 @@ func judgeIncrementalParentRead(ctx context.Context, store syncManifestStore, pr
 	if err == nil {
 		return chain, nil
 	}
-	if errors.As(err, new(*rootedChainError)) { // #2139 review H1
-		return nil, fmt.Errorf("upload refused: %w. To back up this source, %s", err, way.full())
-	}
 	if ue := (*manifest.UnauthenticatedManifestError)(nil); errors.As(err, &ue) {
 		return nil, fmt.Errorf("upload refused: %w; %s, or %s", err, way.trust(), way.full())
 	}
@@ -4493,13 +4378,6 @@ func judgeIncrementalParentRead(ctx context.Context, store syncManifestStore, pr
 	}
 	if errors.Is(err, manifest.ErrManifestDowngrade) {
 		return nil, fmt.Errorf("upload refused: %w. A version built on it wouldn't restore: %s", err, way.full())
-	}
-	// #2529 review, M1: S3 refused the read of a version under
-	// /p/uploads/<id>/ (#2486). An upload without --incremental starts a
-	// dataset of its own, which #2486 asked this refusal not to advise.
-	if rr := (*manifest.RootedReadRefusedError)(nil); errors.As(err, &rr) && way.resumed == "" {
-		return nil, fmt.Errorf("upload refused: %w. %s; or, to back up this source now, %s", err, rootedReadWays(rr),
-			rootedFullNow)
 	}
 	// #3166 review round 10, rule H: fixing it is no way on from a version
 	// the format floor refuses, whose refusal gives its own.
@@ -4516,16 +4394,15 @@ func judgeIncrementalParentRead(ctx context.Context, store syncManifestStore, pr
 func uploadManifestExists(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string) (bool, error) {
 	names := []string{manifest.ManifestFileNameGZ, manifest.EncryptedManifestFileNameGZ,
 		manifest.ManifestFileName, manifest.EncryptedManifestFileName}
-	for _, base := range manifest.UploadsPrefixes(prefix) {
-		for _, name := range names {
-			key := base + uploadID + "/" + name
-			_, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &bucket, Key: &key})
-			if err == nil {
-				return true, nil
-			}
-			if !manifest.IsNotFound(err) {
-				return false, fmt.Errorf("head s3://%s/%s: %w", bucket, key, err)
-			}
+	base := manifest.UploadsPrefix(prefix)
+	for _, name := range names {
+		key := base + uploadID + "/" + name
+		_, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &bucket, Key: &key})
+		if err == nil {
+			return true, nil
+		}
+		if !manifest.IsNotFound(err) {
+			return false, fmt.Errorf("head s3://%s/%s: %w", bucket, key, err)
 		}
 	}
 	return false, nil

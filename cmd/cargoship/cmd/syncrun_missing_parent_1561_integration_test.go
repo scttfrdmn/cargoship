@@ -233,8 +233,7 @@ func TestRunOneSync_UnlistableParentWarns(t *testing.T) {
 	assert.Contains(t, first.ParentWarning, "ghostship iam-policy --write-only", "it says how to grant the listing")
 	assert.Contains(t, first.ParentWarning, "it couldn't check any version of the watch path stored under its prefix, s3://"+e.bucket+"/"+
 		p.prefix+", for stronger encryption than its config names: S3 refused it the listing of s3://"+e.bucket+"/"+
-		manifest.UploadsPrefix(p.prefix)+" and s3://"+e.bucket+"/"+manifest.UploadsPrefixes(p.prefix)[1]+
-		". It refuses only for what it can show, so it went ahead (#3001, #3062)", "#3062: and that it couldn't check")
+		manifest.UploadsPrefix(p.prefix)+". It refuses only for what it can show, so it went ahead (#3001, #3062)", "#3062: and that it couldn't check")
 	touchFile(t, src, "a.txt", "cargoship-test a, v2\n", time.Now().Add(-time.Hour))
 	res, err := runOneSync(ctx, p)
 	require.NoError(t, err, "a parent that can't be confirmed doesn't fail the cycle")

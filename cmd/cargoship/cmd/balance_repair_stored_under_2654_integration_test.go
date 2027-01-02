@@ -13,7 +13,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -348,50 +347,6 @@ func TestBalanceRepair_StoresARepairRecordingNoKeyAsItsDataIs(t *testing.T) {
 	require.Contains(t, out, "Storing the repaired manifest", "the test needs a repair that is stored")
 	assert.Equal(t, under, e.storedAs2614(t, manifest.UploadKey(prefix, m.UploadID, manifest.ManifestFileNameGZ)),
 		"the repair is stored as its data is")
-	out, err = e.balance(t, prefix, m.UploadID, nil, "--repair")
-	t.Log(out)
-	require.NoError(t, err, "a read after trusts it:\n%s", out)
-}
-
-// TestBalanceRepair_ARerunRestoresTheManifestAsItWasStored pins #2841, (3).
-// A rerun of balance --repair --execute of a version a repair marked, which
-// has nothing to repair, removes a pre-#1012 copy of its manifest that the
-// repair left, and on a store that folds the two keys' bodies, where the
-// removal takes the manifest's too, stores the manifest again
-// (pipeline.RemoveLegacyManifests). Of a chain a read trusts with no flag,
-// that restore was stored as the manifest's content records, which whoever
-// wrote it chose: a manifest under its data's key K that records none was
-// restored outside KMS, and every read after refused the dataset. It is
-// stored again as S3 reported it stored before the removal.
-func TestBalanceRepair_ARerunRestoresTheManifestAsItWasStored(t *testing.T) {
-	e := newUploadEmulator(t)
-	ctx := context.Background()
-	key := e.newKey(t)
-	const prefix = "repair2841-restore"
-	m := e.keyedChunked2614(t, prefix, key, 12, 2048)
-	at := manifest.UploadKey(prefix, m.UploadID, manifest.ManifestFileNameGZ)
-	legacy := prefix + "//uploads/" + m.UploadID + "/" + manifest.ManifestFileNameGZ
-	_, err := e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(legacy),
-		Body: bytes.NewReader(e.objectBody(t, at))})
-	require.NoError(t, err, "a pre-#1012 copy, stored before the manifest")
-	marked := *m
-	marked.Encryption = nil
-	marked.RebalanceCheck = &manifest.RebalanceCheck{CheckedAt: time.Now().UTC(), CargoshipVersion: "0.54.0"}
-	body, err := marked.ToJSONCompressed()
-	require.NoError(t, err)
-	under := manifest.StoredSSE{Algorithm: s3types.ServerSideEncryptionAwsKms, KMSKeyID: key}
-	_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(at),
-		Body: bytes.NewReader(body), ServerSideEncryption: under.Algorithm, SSEKMSKeyId: aws.String(key)})
-	require.NoError(t, err, "the manifest, marked, recording no key, under its data's")
-	removed, folded := foldingSteps(m.UploadID)
-	raceProxy(t, removed, folded)
-
-	out, err := e.balance(t, prefix, m.UploadID, nil, "--repair", "--execute")
-	t.Log(out)
-	require.NoError(t, err, out)
-	require.True(t, folded.fired.Load(), "the test needs the restore: the read-back found no body\n%s", out)
-	assert.Contains(t, out, "Removed the pre-#1012 manifest s3://"+e.bucket+"/"+legacy)
-	assert.Equal(t, under, e.storedAs2614(t, at), "the manifest is stored again as it was")
 	out, err = e.balance(t, prefix, m.UploadID, nil, "--repair")
 	t.Log(out)
 	require.NoError(t, err, "a read after trusts it:\n%s", out)

@@ -84,26 +84,21 @@ func TestIncompleteDeleteError(t *testing.T) {
 }
 
 // TestMPUPlaces pins N1 and I3 of the #2511 review: delete's messages about
-// an upload's multipart uploads named its own uploads/<id>/ for one under
-// its rooted root /p/uploads/<id>/ (#2484), and the remedy for a refused
-// abort named s3:AbortMultipartUpload "under uploads/<id>/", which a role
-// whose object actions are granted on b/p/* has. That action is granted per
-// object key, and b/p/* doesn't cover b//p/.
+// an upload's multipart uploads name its own uploads/<id>/ for one under it,
+// and the remedy for a refused abort names s3:AbortMultipartUpload on that
+// root, as the action is granted per object key. One under a root delete
+// doesn't list is under none (TestMpuPlaces_NamesTheCleanedRoot has the
+// root under the prefix cleaned).
 func TestMPUPlaces(t *testing.T) {
-	p := mpuPlaces{bucket: "b", prefix: "x", uploadID: "u1", rooted: []string{"/x/uploads/u1/"}}
-	own, rooted := "x/uploads/u1/shard-0/c.tar.zst", "/x/uploads/u1/shard-3/c.tar.zst"
+	p := mpuPlaces{bucket: "b", prefix: "x", uploadID: "u1"}
 	for _, tc := range []struct {
 		name          string
 		keys          []string
 		where, grants string
 	}{
-		{"its own root", []string{own}, "uploads/u1/", "arn:aws:s3:::b/x/uploads/u1/*"},
-		{"the rooted root", []string{rooted}, "s3://b//x/uploads/u1/",
-			"arn:aws:s3:::b//x/uploads/u1/* (a grant on arn:aws:s3:::b/x/* doesn't cover a key under s3://b//x/)"},
-		{"both", []string{rooted, own}, "uploads/u1/ and s3://b//x/uploads/u1/",
-			"arn:aws:s3:::b/x/uploads/u1/* and arn:aws:s3:::b//x/uploads/u1/* (a grant on arn:aws:s3:::b/x/* doesn't " +
-				"cover a key under s3://b//x/)"},
-		{"a sibling is under none", []string{"/x/uploads/u1X/shard-0/c.tar.zst"}, "uploads/u1/", "arn:aws:s3:::b/x/uploads/u1/*"},
+		{"its own root", []string{"x/uploads/u1/shard-0/c.tar.zst"}, "uploads/u1/", "arn:aws:s3:::b/x/uploads/u1/*"},
+		{"a sibling is under none", []string{"x/uploads/u1X/shard-0/c.tar.zst"}, "uploads/u1/",
+			"arn:aws:s3:::b/x/uploads/u1/*"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.where, p.where(tc.keys))

@@ -121,13 +121,6 @@ func TestFleetForceSync_SaysWhatAKeylessAgentsCommandStores(t *testing.T) {
 					Over: "v2", Keyless: true, TrustIn: configTrustList}
 			}).err.Error()
 		}},
-		{"a chain with a version held rooted", func(p syncRunParams) string {
-			return resolvePreviousManifest(p, func() (*manifest.Manifest, error) {
-				return nil, &rootedChainError{bucket: "b", latest: "v1", role: "the version this cycle builds on",
-					uploadID: "v1", prefix: p.prefix, recorded: "b", root: "/" + p.prefix + "/uploads/v1/",
-					listErr: errors.New("SlowDown")}
-			}).err.Error()
-		}},
 		{"a previous state that can't be read", func(p syncRunParams) string {
 			return resolvePreviousManifest(p, func() (*manifest.Manifest, error) {
 				return nil, errors.New("decode manifest: unexpected EOF")

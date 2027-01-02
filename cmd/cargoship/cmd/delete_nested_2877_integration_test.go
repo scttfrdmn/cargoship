@@ -248,60 +248,13 @@ func TestDelete_RefusesOverADirectUploadBeforeV031InsideItsRoot(t *testing.T) {
 	assert.NotContains(t, e.keys(t, n.prefix), legacy, "the flag deletes as v0.55.0 did")
 }
 
-// TestDelete_LeavesAnUploadRootInsideItsRootUnderTheCleanedPrefix pins
-// #2877 for the root a direct upload before #2052 stored its files in, under
-// its prefix with the // collapsed (x/y/uploads/<A>/ for x//y). There delete
-// takes only what it can't be another upload's, and an object in an upload
-// root below A's there is kept, as it was (#2125 review B1', Kept), so
-// nothing it deletes or aborts is in one, and the rule refuses nothing:
-// neither a file of A's own there, nor an upload stored there. The #2877
-// review: nor one stored right in it, at x/y/uploads/<A>/uploads/<C>/, whose
-// prefix is that root, which A's own files there are beside, and which
-// refused the delete over them.
-func TestDelete_LeavesAnUploadRootInsideItsRootUnderTheCleanedPrefix(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		nested string // under A's root there
-		own    bool   // a file of A's own tree, not another upload's
-	}{
-		{name: "a file of its own there", nested: "files/site/uploads/pwa/manifest.json", own: true},
-		{name: "an upload stored there", nested: "inner/uploads/20261227-c2877c2877c2877c2/" + manifest.ManifestFileNameGZ},
-		{name: "an upload stored right in it", nested: "uploads/20261227-c2877c2877c2877c2/" + manifest.ManifestFileNameGZ},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			e := newUploadEmulator(t)
-			const top = "cleaned2877"
-			prefix := top + "//y"
-			files := map[string]string{"a.txt": "cargoship-test 2877 a\n", "d/b.txt": "cargoship-test 2877 b\n"}
-			if tc.own {
-				files["site/uploads/pwa/manifest.json"] = `{"name": "cargoship-test 2877 web app"}`
-			}
-			id := e.uploadedIDWith(t, writeSourceTree(t, files), prefix, "--force-direct-upload")
-			e.asBeforeTheFix2052(t, prefix, id)
-			cleaned := top + "/y/uploads/" + id + "/"
-			nested := cleaned + tc.nested
-			if !tc.own {
-				e.putObject(t, nested, "cargoship-test 2877 an upload under the cleaned prefix")
-			}
-			require.Contains(t, e.keys(t, top), nested)
-
-			out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, "--region", testRegion, "--yes")
-			require.NoError(t, err, "what the delete leaves refuses nothing:\n%s", out)
-			t.Log(out)
-			assert.Contains(t, e.keys(t, top), nested, "an object in an upload root below A's there is kept:\n%s", out)
-			assert.NotContains(t, e.keys(t, top), cleaned+"files/a.txt", out)
-			assert.NotContains(t, out, "Nested uploads:", out)
-		})
-	}
-}
-
-// TestDelete_RefusesOverAnUploadStoredAtASlashedPrefixInsideItsRoot pins
-// the #2877 review for an upload B inside A's root that a release before
-// #1012 stored, which joined the prefix as typed: for
-// <A's root>inner/ it stored B at <A's root>inner//uploads/<B>/
-// (manifest.UploadsPrefixes), which is refused over as B's root is, direct
-// and chunked. The flag deletes it.
-func TestDelete_RefusesOverAnUploadStoredAtASlashedPrefixInsideItsRoot(t *testing.T) {
+// TestDelete_RefusesOverAnUploadRootWithAnEmptySegmentInsideItsRoot pins
+// the #2877 review for an upload B inside A's root at a key with an empty
+// segment, <A's root>inner//uploads/<B>/, as a release before #1012 stored
+// one for <A's root>inner/, and as one planted there may be: it is refused
+// over as B's root is, direct and chunked, since no release since v0.58.0
+// reads what is there, and it may be stored. The flag deletes it.
+func TestDelete_RefusesOverAnUploadRootWithAnEmptySegmentInsideItsRoot(t *testing.T) {
 	for _, direct := range []bool{true, false} {
 		t.Run(mode2877(direct), func(t *testing.T) {
 			e := newUploadEmulator(t)
@@ -349,39 +302,6 @@ func TestDelete_CountsOnlyWhatIsInAnUploadRootRightInItsOwn(t *testing.T) {
 	e.unjudgedNested3166(t, url, prefix, root+manifest.ManifestFileNameGZ)
 	deletedWithFlag2877(t, url, e.bucket, root, "--allow-unreadable")
 	assert.Empty(t, e.keys(t, prefix))
-}
-
-// TestDelete_RefusesOverAnUploadInsideItsRootedRoot pins #2877 for an
-// upload held rooted, whose objects are under /PREFIX/uploads/<A>/ (#2141),
-// which delete deletes whole: an upload stored inside that root is refused
-// over too.
-func TestDelete_RefusesOverAnUploadInsideItsRootedRoot(t *testing.T) {
-	e := newVersionedUploadEmulator(t)
-	const prefix = "rooted2877"
-	id := e.uploadedIDWith(t, writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2877 a\n"}), prefix,
-		"--direct-upload=false")
-	e.rootUpload(t, prefix, id)
-	root := "/" + prefix + "/uploads/" + id + "/inner/uploads/20261227-c2877c2877c2877c2/"
-	e.put2141(t, root+manifest.ManifestFileNameGZ, []byte("cargoship-test 2877 an upload inside the rooted root"))
-	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
-	before := allBucketKeys(t, e)
-
-	out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--dry-run")
-	require.Error(t, err, out)
-	assert.Contains(t, out, "s3://"+e.bucket+"/"+root, out)
-	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
-	require.Error(t, err, out)
-	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+root)
-	assert.Equal(t, before, allBucketKeys(t, e), "a refused delete deletes nothing:\n%s", out)
-
-	// #3166 review round 13: read at the key listed, under /PREFIX/, its
-	// manifest, which isn't one, needs --allow-unreadable as well. It was
-	// read at PREFIX/..., which answered NoSuchKey, taken for gone, and the
-	// flag alone deleted it.
-	e.unjudgedNested3166(t, url, "/"+prefix, root+manifest.ManifestFileNameGZ)
-	assert.Equal(t, before, allBucketKeys(t, e), "a refused delete deletes nothing")
-	deletedWithFlag2877(t, url, e.bucket, root, "--allow-unreadable")
-	assert.NotContains(t, allBucketKeys(t, e), root+manifest.ManifestFileNameGZ, "the flag deletes as v0.55.0 did")
 }
 
 // TestDelete_SaysAFileItsManifestNamesMayBeItsOwn pins the cost #2877
@@ -625,62 +545,6 @@ func TestDelete_RefusalSaysHowToCheckARootListCantRead(t *testing.T) {
 			assert.Contains(t, refusal, "If anything there is recent, an object or a multipart upload, an upload may "+
 				"still be storing there: wait, and check again", refusal)
 		})
-	}
-}
-
-// TestDelete_RefusalChecksEachRootAtTheSpellingItsKeysUse pins #2982 review,
-// round 1, for an upload B stored inside A's root at a prefix with //, which
-// roots are matched by collapsed too: each root's checks are printed at the
-// spelling of the keys that mark it, so aws s3 ls and the multipart listing
-// find them. One before v0.52.0 stored its files under the prefix collapsed,
-// x/y/uploads/<B>/, beside its manifest at x//y/uploads/<B>/: each of the
-// two gets its own checks, and every key of B's is under one of them.
-func TestDelete_RefusalChecksEachRootAtTheSpellingItsKeysUse(t *testing.T) {
-	for _, collapsed := range []bool{false, true} {
-		t.Run(map[bool]string{false: "as typed", true: "its files under the prefix collapsed, before v0.52.0"}[collapsed],
-			func(t *testing.T) {
-				e := newUploadEmulator(t)
-				const prefix = "spell2982"
-				srcA := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2982 a\n"})
-				n := nested2877{prefix: prefix, a: e.uploadedIDWith(t, srcA, prefix, "--direct-upload")}
-				n.bPrefix = n.aRoot() + "x//y"
-				srcB := writeSourceTree(t, map[string]string{"b.txt": "cargoship-test 2982 b\n"})
-				n.b = e.uploadedIDWith(t, srcB, n.bPrefix, "--direct-upload")
-				if collapsed {
-					e.moveRoot2964(t, prefix, n.bRoot()+"files/", n.aRoot()+"x/y/uploads/"+n.b+"/files/")
-				}
-				var bKeys []string
-				for _, k := range e.keys(t, prefix) {
-					if strings.Contains(k, "/uploads/"+n.b+"/") {
-						bKeys = append(bKeys, k)
-					}
-				}
-				require.NotEmpty(t, bKeys)
-
-				refusal := e.refusedOver2877(t, n.url(e.bucket), prefix, n.bRoot())
-				var listed, mpus []string
-				for _, line := range strings.Split(refusal, "\n") {
-					if p, ok := strings.CutPrefix(line, "  aws s3 ls --recursive "); ok {
-						listed = append(listed, strings.TrimPrefix(p, "s3://"+e.bucket+"/"))
-					}
-					if p, ok := strings.CutPrefix(line, "  aws s3api list-multipart-uploads --bucket "+e.bucket+" --prefix "); ok {
-						mpus = append(mpus, p)
-					}
-				}
-				require.NotEmpty(t, listed, refusal)
-				assert.Equal(t, listed, mpus, "both listings look under the same prefixes")
-				for _, k := range bKeys {
-					assert.True(t, slices.ContainsFunc(listed, func(p string) bool { return strings.HasPrefix(k, p) }),
-						"%s is under none of the prefixes the refusal says to list, %v:\n%s", k, listed, refusal)
-				}
-				for _, p := range listed {
-					assert.True(t, slices.ContainsFunc(bKeys, func(k string) bool { return strings.HasPrefix(k, p) }),
-						"no key of B's is under %s:\n%s", p, refusal)
-				}
-				if collapsed {
-					assert.Len(t, listed, 2, "a check for each spelling B's keys use")
-				}
-			})
 	}
 }
 

@@ -13,8 +13,8 @@ import (
 // TestDroppedFiles_NamesEveryCauseOfADroppedFile pins #1826 review round 2
 // (F3). The refusal named sync --force and a ghostship cycle's two cache
 // causes, but a full version is uploaded in place of a chain of two source
-// roots (#1870), or of a version compacted from one, or of a chain with
-// legacy chunks (#1642), and on a version that records a relative root
+// roots (#1870), or of a version compacted from one, and on a version that
+// records a relative root
 // (#1782, #1803), as the troubleshooting row says. A dataset that forks drops
 // a file with no full version at all (#1019): two agents under one writer id,
 // or two syncs that overlapped, each built a version on v1, and a keep-last 1
@@ -27,8 +27,7 @@ func TestDroppedFiles_NamesEveryCauseOfADroppedFile(t *testing.T) {
 	require.Error(t, err)
 	for _, want := range []string{
 		"sync --force",
-		"in place of a chain of two source roots, or of a version compacted from one,",
-		"or of a chain with legacy chunks",
+		"in place of a chain of two source roots, or of a version compacted from one;",
 		"a ghostship cycle on a version that records a relative root",
 		"cached version was deleted",
 		"can't be re-validated",
