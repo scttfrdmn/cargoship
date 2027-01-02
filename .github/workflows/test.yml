@@ -829,6 +829,46 @@ jobs:
       - name: Check the namespace check tells the host from the namespace
         run: CARGOSHIP_CI_NETNS=outside go test -count=1 -v -run '^TestNoNetworkButLoopback$' ./internal/testenv/
 
+      # The pre-commit hook asks --can-run whether a Linux box can make the
+      # namespace, and warns and runs without it if not. So --can-run's probe
+      # must take each step the run takes (#3249). With AppArmor's
+      # restriction on, an unprivileged user namespace can be made, but loopback
+      # can't be brought up in it. --can-run must refuse that way when it's
+      # forced, and must choose sudo when it isn't.
+      - name: Check --can-run refuses a way its run can't take
+        run: |
+          test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+          if CARGOSHIP_NETNS_VIA=userns bash scripts/ci/without-network.sh --can-run; then
+            echo "::error::--can-run took the unprivileged way while AppArmor restricts it: its probe doesn't take the run's steps"
+            exit 1
+          fi
+          out=$(env -u GITHUB_ACTIONS bash scripts/ci/without-network.sh --can-run)
+          echo "$out"
+          case "$out" in
+            *'by sudo') ;;
+            *) echo "::error::--can-run chose \"$out\" where only sudo makes the namespace"; exit 1 ;;
+          esac
+
+      # Rootless docker and podman listen under XDG_RUNTIME_DIR, and a docker
+      # context can name any socket; a container either starts can have the
+      # host's network (#3249). The namespace hides each with /dev/null. The
+      # namespace check requires every path in CARGOSHIP_NETNS_EXPECT_HIDDEN
+      # to be /dev/null inside. It runs even if the check above failed,
+      # since the two are independent.
+      - name: Check the namespace hides rootless container sockets
+        if: ${{ !cancelled() }}
+        run: |
+          dir=$(mktemp -d)
+          mkdir -p "$dir/run/podman"
+          for sock in run/docker.sock run/podman/podman.sock ctx.sock; do
+            python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$dir/$sock"
+          done
+          docker context create cargoship-netns-check --docker "host=unix://$dir/ctx.sock"
+          XDG_RUNTIME_DIR=$dir/run DOCKER_CONTEXT=cargoship-netns-check \
+            CARGOSHIP_NETNS_EXPECT_HIDDEN="$dir/run/docker.sock"$'\n'"$dir/run/podman/podman.sock"$'\n'"$dir/ctx.sock" \
+            bash scripts/ci/without-network.sh true
+          docker context rm cargoship-netns-check
+
       # Local Linux runs make the namespace without sudo where they can: an
       # unprivileged user namespace (unshare --user, then --map-user back to
       # the caller). Ubuntu 24.04 restricts those, so the lanes use sudo;

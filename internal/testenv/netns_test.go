@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -31,6 +32,10 @@ const dockerSocket = "/var/run/docker.sock"
 // leaves the machine from outside the sandbox, whatever the sandbox denies
 // the process that asks.
 const mDNSResponderSocket = "/private/var/run/mDNSResponder"
+
+// podmanSocket is rootful podman's API socket. Podman, like docker, can
+// start a container with the host's network.
+const podmanSocket = "/run/podman/podman.sock"
 
 // TestNoNetworkButLoopback tells scripts/ci/without-network.sh's sandbox, the
 // OS-level backstop to the network block (#3235), from the host (#3249). On
@@ -57,9 +62,12 @@ const mDNSResponderSocket = "/private/var/run/mDNSResponder"
 // --no-new-privs), the docker socket can't be reached (/dev/null is bound
 // over it, in the namespace's own mounts) and DOCKER_HOST is unset; on the
 // host, as the control shows, sudo -n true succeeds and the socket answers.
-// On macOS, inside, the docker socket and mDNSResponder's can't be reached
-// and DOCKER_HOST is unset, while a Unix socket under the temp directory,
-// as a test makes, still answers. Unset, the test skips.
+// Each container runtime's socket that exists, and each path the script
+// says it hid, is /dev/null inside (checkHidden). On macOS, inside, the
+// docker socket and mDNSResponder's can't be reached, nor can port 53 on
+// loopback, where a local resolver would forward a lookup, and DOCKER_HOST
+// is unset, while a Unix socket under the temp directory, as a test makes,
+// still answers. Unset, the test skips.
 func TestNoNetworkButLoopback(t *testing.T) {
 	var inside bool
 	switch os.Getenv("CARGOSHIP_CI_NETNS") {
@@ -154,9 +162,76 @@ func TestNoNetworkButLoopback(t *testing.T) {
 	if _, ok := os.LookupEnv("DOCKER_HOST"); inside && ok {
 		t.Error("DOCKER_HOST is set; want it unset in the sandbox")
 	}
+	if inside && runtime.GOOS == "linux" {
+		checkHidden(t)
+	}
+	if inside && runtime.GOOS == "darwin" {
+		for _, addr := range []string{"127.0.0.1:53", "[::1]:53"} {
+			for _, network := range []string{"tcp", "udp"} {
+				dc, dnsErr := d.Dial(network, addr)
+				if dnsErr == nil {
+					_ = dc.Close()
+				}
+				if !errors.Is(dnsErr, syscall.EPERM) {
+					t.Errorf("dial %s %s: %v; want operation not permitted, so no resolver on loopback can forward a lookup", network, addr, dnsErr)
+				}
+			}
+		}
+	}
 	if runtime.GOOS == "darwin" {
 		checkTempSocket(t)
 	}
+}
+
+// containerSockets are where the sockets of container runtimes that can
+// start a container with the host's network are, on Linux: rootful
+// docker's and podman's, and rootless docker's and podman's under
+// XDG_RUNTIME_DIR.
+func containerSockets() []string {
+	socks := []string{dockerSocket, podmanSocket}
+	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
+		socks = append(socks, filepath.Join(dir, "docker.sock"), filepath.Join(dir, "podman", "podman.sock"))
+	}
+	return socks
+}
+
+// checkHidden fails t unless each of these is /dev/null, bound over it in
+// the namespace's own mounts: every container runtime socket that exists
+// here (containerSockets); every path the script says it hid
+// (CARGOSHIP_NETNS_HIDDEN, one per line, the current docker context's
+// endpoint and the script's own probe file among them); and every path a
+// CI step expects hidden (CARGOSHIP_NETNS_EXPECT_HIDDEN, one per line),
+// which must exist.
+func checkHidden(t *testing.T) {
+	t.Helper()
+	devNull, err := os.Stat(os.DevNull)
+	if err != nil {
+		t.Fatalf("stat %s: %v", os.DevNull, err)
+	}
+	var paths []string
+	for _, p := range containerSockets() {
+		if _, err := os.Lstat(p); err == nil {
+			paths = append(paths, p)
+		}
+	}
+	paths = append(paths, pathLines(os.Getenv("CARGOSHIP_NETNS_HIDDEN"))...)
+	paths = append(paths, pathLines(os.Getenv("CARGOSHIP_NETNS_EXPECT_HIDDEN"))...)
+	for _, p := range paths {
+		fi, err := os.Stat(p)
+		switch {
+		case err != nil:
+			t.Errorf("stat %s: %v; want %s bound over it", p, err, os.DevNull)
+		case !os.SameFile(fi, devNull):
+			t.Errorf("%s is a %v, not %s: the namespace didn't hide it", p, fi.Mode().Type(), os.DevNull)
+		default:
+			t.Logf("hidden: %s", p)
+		}
+	}
+}
+
+// pathLines splits s, one path per line, and drops empty lines.
+func pathLines(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == '\n' })
 }
 
 // checkTempSocket fails t unless a Unix socket under the temp directory, as
