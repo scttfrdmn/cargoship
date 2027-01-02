@@ -4036,7 +4036,8 @@ func (se *SelectiveExtractor) writeDirectFiles(r io.Reader, files []*FileEntry, 
 func (se *SelectiveExtractor) writeDirectObject(r io.Reader, entry *FileEntry, root *os.Root, rel string,
 	keep bool) (int64, *atomicFile, error) {
 	// #1241: the recorded mode, under the tar-header rules (no setuid, setgid
-	// or sticky); none on an older upload.
+	// or sticky). #3170: every direct file records one; FromJSON refuses an
+	// entry without it, as an upload before v0.47.0 stored.
 	mode, recorded := entry.RecordedMode()
 	a, err := createAtomic(root, rel, restoreMode(root, rel, int64(mode), recorded))
 	if err != nil {
@@ -5501,8 +5502,9 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, s3Key strin
 
 // duplicateMode is the mode d, a duplicate of the member hdr, is restored to
 // rel with. #1431: the header is the original's, so its mode is the
-// original's. A duplicate that records a mode of its own gets that one; one
-// recorded before #1431 records none, and gets the original's.
+// original's. A duplicate gets the mode it records of its own. #3170: every
+// duplicate records one; FromJSON refuses one without it, as recorded before
+// #1431, which got the original's.
 func duplicateMode(root *os.Root, rel string, hdr *tar.Header, d *FileEntry) os.FileMode {
 	mode := hdr.Mode
 	if m, ok := d.RecordedMode(); ok {

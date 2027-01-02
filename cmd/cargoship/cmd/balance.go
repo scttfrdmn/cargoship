@@ -204,37 +204,12 @@ func runBalance(cmd *cobra.Command, args []string) error {
 
 	_, _ = fmt.Fprintf(progress, "✓ Manifest loaded: %d files across %d shards\n\n", m.TotalFiles, m.ShardCount)
 
-	// The review of #2665, round 4: whether dataset prune compacted the
-	// version, which only the backup it keeps beside it says
-	// (manifest.NoteCompactionBackup).
-	bak, err := manifest.NoteCompactionBackup(ctx, s3Client, m, bucket, prefix)
-	// The review of #2665, round 5: a HEAD that fails but as a missing
-	// object's leaves that unknown. S3 answers a HEAD of a missing key with
-	// 403 to a caller without s3:ListBucket, so a read-only role that had
-	// the analysis in v0.54.0 got a refusal. The analysis, which writes
-	// nothing, warns and goes on as before; a dry run says its --execute
-	// would be refused, and exits 1; --execute refuses.
-	var unknown *manifest.CompactionBackupUnknownError
-	switch {
-	case errors.As(err, &unknown):
-		if balanceExecute {
-			return fmt.Errorf("refusing to balance %s, so nothing was changed: %w", uploadID, err)
-		}
-		if !balanceDryRun {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠ %v. The analysis takes every entry of the manifest for its "+
-				"upload's own, as v0.54.0 did, and --execute would be refused\n\n", err)
-		}
-	case err != nil:
-		return fmt.Errorf("refusing to balance %s, so nothing was changed: %w", uploadID, err)
-	}
-	switch n, _ := manifest.UnattributedEntries(m); {
-	case bak != "":
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "🔗 dataset prune compacted %s (its backup is s3://%s/%s), so its manifest may "+
-			"list other uploads' entries\n\n", uploadID, bucket, termsafe.Line(bak))
-	case m.Compaction != nil && n > 0:
-		// Round 6, finding 1: since v0.55.0 a compaction records itself,
-		// which says so as the backup does, where it changes whose an
-		// entry is.
+	// The review of #2665, round 6, finding 1: a compaction records itself,
+	// which says so where it changes whose an entry is. #3170: the backup
+	// dataset prune keeps beside it no longer tells it (HEADed by
+	// manifest.NoteCompactionBackup, removed): the format floor refuses a
+	// compaction a release before v0.55.0 stored, which records none.
+	if n, _ := manifest.UnattributedEntries(m); m.Compaction != nil && n > 0 {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "🔗 dataset prune compacted %s (its manifest records it, by v%s at %s), so its "+
 			"manifest may list other uploads' entries\n\n", uploadID, termsafe.Line(m.Compaction.CargoshipVersion),
 			m.Compaction.CompactedAt.UTC().Format(time.RFC3339))
@@ -340,11 +315,8 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		// returned before it, unsaid. --execute returns each as it finds it,
 		// so it has none to say.
 		var moved, encrypted, foreign error
-		// Round 6, nit: with the backup unknown, a plan takes every entry
-		// for the upload's own, which may be wrong, so none is shown.
-		backup := errOrNil(unknown) // round 5: --execute refuses it
 		said := func() bool {
-			return sayRefused(relocated, foreign, backup, untrusted, unstorable, moved, encrypted)
+			return sayRefused(relocated, foreign, untrusted, unstorable, moved, encrypted)
 		}
 		// #3010: and no chunk the manifest names as the upload's own may be
 		// another's, at its key or any other key a balance may read it at:
@@ -373,23 +345,17 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		// The #2641 review, round 5, B3: a dry run that finds --execute
 		// would refuse to move files out of a KMS key says so with the
 		// rest, exit 1.
-		if backup == nil {
-			if err := runRebalancing(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun,
-				storedAs, reads, store...); err != nil {
-				var would *balanceWouldRefuse
-				if !errors.As(err, &would) {
-					said()
-					return err
-				}
-				moved, encrypted = would.err, would.encrypted
+		if err := runRebalancing(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun,
+			storedAs, reads, store...); err != nil {
+			var would *balanceWouldRefuse
+			if !errors.As(err, &would) {
+				said()
+				return err
 			}
+			moved, encrypted = would.err, would.encrypted
 		}
 		if !said() {
 			return nil
-		}
-		if backup != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "No plan is shown: whose each entry is can't be told until that "+
-				"HEAD succeeds\n")
 		}
 		return ErrSilent
 	}
@@ -1045,15 +1011,6 @@ func kmsStorage(alg types.ServerSideEncryption, key string) string {
 		return name + " under the AWS managed key"
 	}
 	return name + " under " + key
-}
-
-// errOrNil is e as an error, nil for a nil e: a typed nil pointer in an
-// error is no nil error.
-func errOrNil(e *manifest.CompactionBackupUnknownError) error {
-	if e == nil {
-		return nil
-	}
-	return e
 }
 
 // balanceNothing says that version m, which holds no files, has no shards

@@ -153,7 +153,7 @@ func reads2646(t *testing.T) []read2646 {
 	direct := &Manifest{Version: ManifestVersion, UploadID: "20260909-direct", Bucket: "test-bucket", Region: "us-east-1",
 		CompressionType: "none", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
 		Files: []FileEntry{{Path: a.name, Size: int64(len(a.content)), ModTime: time.Now(), Checksum: sum(a.content),
-			S3Key: "backups/uploads/20260909-direct/a.txt"}}}
+			S3Key: "backups/uploads/20260909-direct/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	framed, frames, offsets := buildStdlibFramedChunk(t, []framedFile{a, b}, 16<<10)
 	require.Greater(t, len(frames), 1)
 	fm := framedManifest(key, []framedFile{a, b}, frames, offsets)

@@ -54,7 +54,7 @@ func TestSetConcurrency_BoundsThePool(t *testing.T) {
 		key := fmt.Sprintf("obj-%d", i)
 		objects["pfx/"+key] = body
 		path := fmt.Sprintf("f%02d.txt", i)
-		files = append(files, FileEntry{Path: path, S3Key: key, Size: int64(len(body)), Checksum: sha256hex(body)})
+		files = append(files, FileEntry{Path: path, S3Key: key, Size: int64(len(body)), Checksum: sha256hex(body), ObjectETag: "e", Mode: new(uint32(0o644))})
 		paths = append(paths, path)
 	}
 

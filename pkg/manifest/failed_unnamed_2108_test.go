@@ -21,7 +21,7 @@ func TestRestoreStats_FailedUnnamed(t *testing.T) {
 		m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
 			Chunks: []ChunkEntry{{ID: 0, S3Key: key}}}
 		for _, p := range paths {
-			m.Files = append(m.Files, FileEntry{Path: p, Size: 128, S3Key: key})
+			m.Files = append(m.Files, FileEntry{Path: p, Size: 128, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))})
 		}
 		return m
 	}

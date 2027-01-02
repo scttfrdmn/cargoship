@@ -145,7 +145,7 @@ func TestResume_RebuiltConfigEqualsOriginal(t *testing.T) {
 		IncludeOnlyFiles: []string{"/data/a"}, ExcludePatterns: []string{"#recycle"},
 		SyncType: "incremental", PreviousUploadID: "20251231-prev", DeletedPaths: []string{"/data/gone"},
 		SyncCycle:    resume.CycleSync, // #3170: only a cycle records deletions, and it records itself
-		TrackDeletes: new(true),        // #3170: and every cycle whether it tracks deletes
+		TrackDeletes: true,             // #3170: and every cycle whether it tracks deletes
 		DatasetID:    "20251201-root", VersionOrdinal: 3, ProjectID: "proj", Tags: map[string]string{"k": "v"}, Replaces: "20251230-head",
 		TierChunkingStrategy: "tier-aware", TagChunks: true, AllowMixedRoots: new(true), // #1827
 		AllowEmptySource: true, MaxDeletePercent: 70, // #1959 review round 2

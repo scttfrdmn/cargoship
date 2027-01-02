@@ -410,31 +410,6 @@ func (o *EntryOwners) named(key string) (string, bool) {
 	return "", false
 }
 
-// takesUnnamedAsOwn reports whether o takes an entry whose key names no
-// upload for the manifest's own (whollyOwn): whether a record that the
-// manifest may list another upload's entries would change what Owner says
-// (NoteCompactionBackup).
-func (o *EntryOwners) takesUnnamedAsOwn() bool {
-	if !o.wholly {
-		return false
-	}
-	unnamed := func(key string) bool {
-		_, ok := o.named(key)
-		return key != "" && !ok
-	}
-	for i := range o.m.Files {
-		if unnamed(o.m.Files[i].S3Key) {
-			return true
-		}
-	}
-	for i := range o.m.Chunks {
-		if unnamed(o.m.Chunks[i].S3Key) {
-			return true
-		}
-	}
-	return false
-}
-
 // whollyOwn reports whether every entry of the manifest is its own upload's:
 // whether it can list no other upload's entry. A merge of a chain
 // (MergeChain) lists other uploads' entries, as the view of a chain a reader
@@ -448,8 +423,8 @@ func (o *EntryOwners) takesUnnamedAsOwn() bool {
 // other upload's entry.
 //
 // A manifest that may list another upload's entries is one that is a merged
-// view, one dataset prune compacted as it records (Compaction, since v0.55.0)
-// or its backup shows (NoteCompactionBackup), one that builds on a previous version
+// view, one dataset prune compacted as it records (Compaction), one that
+// builds on a previous version
 // (PreviousManifestID), one that lists an entry whose key names another
 // upload, or one that holds, beside its chunks, a file stored as its own
 // object, as only a merge of a direct and a chunked version does. The rest
@@ -464,10 +439,12 @@ func (o *EntryOwners) takesUnnamedAsOwn() bool {
 // compacted but the entries of the versions it merged, whose keys name those
 // versions' uploads, and the backup prune keeps beside it. The review of
 // #2665, round 6: prune's own advice said to delete that backup, so since
-// v0.55.0 a compaction records itself (Compaction).
+// v0.55.0 a compaction records itself (Compaction). #3170: and the format
+// floor refuses one a release before v0.58.0 stored, so the backup is no
+// longer looked for.
 func (o *EntryOwners) whollyOwn() bool {
 	m := o.m
-	if m.merged || m.compacted || m.Compaction != nil || m.PreviousManifestID != "" {
+	if m.merged || m.Compaction != nil || m.PreviousManifestID != "" {
 		return false
 	}
 	other := func(key string) bool {

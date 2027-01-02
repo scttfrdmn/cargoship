@@ -44,7 +44,7 @@ func TestExecuteRebalancing_KeepsEachFilesHeader(t *testing.T) {
 		_, err := io.WriteString(tw, body)
 		require.NoError(t, err)
 		m.Chunks[0].FilePaths = append(m.Chunks[0].FilePaths, h.Name)
-		m.Files = append(m.Files, manifest.FileEntry{Path: h.Name, Size: int64(len(body)), ModTime: mtime, S3Key: key})
+		m.Files = append(m.Files, manifest.FileEntry{Path: h.Name, Size: int64(len(body)), ModTime: mtime, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))})
 	}
 	require.NoError(t, tw.Close())
 	m.TotalFiles, m.TotalChunks = int64(len(m.Files)), 1

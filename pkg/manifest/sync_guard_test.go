@@ -14,10 +14,10 @@ import (
 func guardPrevious(n int) *Manifest {
 	m := &Manifest{UploadID: "u1"}
 	for i := 0; i < n; i++ {
-		m.Files = append(m.Files, FileEntry{Path: fmt.Sprintf("/src/f%d", i), S3Key: "k"})
+		m.Files = append(m.Files, FileEntry{Path: fmt.Sprintf("/src/f%d", i), S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))})
 	}
 	if n > 0 {
-		m.Files = append(m.Files, FileEntry{Path: "/src/f0", PartIndex: 1, S3Key: "k"})
+		m.Files = append(m.Files, FileEntry{Path: "/src/f0", PartIndex: 1, S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))})
 	}
 	return m
 }

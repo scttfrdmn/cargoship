@@ -2,7 +2,6 @@ package manifest
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 	"time"
 
@@ -15,9 +14,9 @@ import (
 // --as-of) counted it from that alone; after a writer's clock stepped back,
 // it was taken for a date before a change it merged. It records the newest
 // CreatedAt of the versions it merged, and NewestCreatedAt is the later of
-// that and its own. The field is additive: omitted when zero, as on a
-// compaction an earlier release stored, with no required feature, and in
-// the schema.
+// that and its own. It needs no required feature, and the schema takes it.
+// #3170: every compaction records it, and a reader refuses one that doesn't,
+// as a compaction a release before v0.55.0 stored.
 func TestCompactionRecord_NewestCreatedAt(t *testing.T) {
 	t0 := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
 	m := chunkedVersion("v3", "", 1, "/s/a")
@@ -48,11 +47,14 @@ func TestCompactionRecord_NewestCreatedAt(t *testing.T) {
 		assert.NotContains(t, v, "compaction", "the schema takes it")
 	}
 
-	m.Compaction.NewestCreatedAt = time.Time{}
-	data, err = m.ToJSON()
+	delete(doc.Compaction, "newest_created_at")
+	var whole map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &whole))
+	whole["compaction"], err = json.Marshal(doc.Compaction)
 	require.NoError(t, err)
-	assert.False(t, strings.Contains(string(data), "newest_created_at"), "omitted when none is recorded")
-	got, err = FromJSON(data)
+	data, err = json.Marshal(whole)
 	require.NoError(t, err)
-	assert.Equal(t, t0, got.NewestCreatedAt())
+	_, err = FromJSON(data)
+	require.ErrorIs(t, err, ErrIncomplete)
+	assert.Contains(t, err.Error(), "records no compaction.newest_created_at")
 }

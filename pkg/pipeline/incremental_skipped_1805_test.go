@@ -23,9 +23,9 @@ func TestIncrementalScanner_SkippedAndPrevious(t *testing.T) {
 	require.NoError(t, err)
 
 	hashed := manifest.FileEntry{Path: "hashed.bin", Size: int64(len("cargoship-test 1805 hashed")),
-		ContentHash: md5Of(t, byHash), S3Key: "uploads/u/files/hashed.bin"}
-	timed := manifest.FileEntry{Path: "timed.txt", Size: fi.Size(), ModTime: fi.ModTime(), S3Key: "uploads/u/files/timed.txt"}
-	m := makeManifest([]manifest.FileEntry{hashed, timed, {Path: "changed.txt", Size: 1, S3Key: "uploads/u/files/changed.txt"}})
+		ContentHash: md5Of(t, byHash), S3Key: "uploads/u/files/hashed.bin", ObjectETag: "e", Mode: new(uint32(0o644))}
+	timed := manifest.FileEntry{Path: "timed.txt", Size: fi.Size(), ModTime: fi.ModTime(), S3Key: "uploads/u/files/timed.txt", ObjectETag: "e", Mode: new(uint32(0o644))}
+	m := makeManifest([]manifest.FileEntry{hashed, timed, {Path: "changed.txt", Size: 1, S3Key: "uploads/u/files/changed.txt", ObjectETag: "e", Mode: new(uint32(0o644))}})
 	s, err := NewIncrementalScanner(m, "")
 	require.NoError(t, err)
 	assert.Same(t, m, s.Previous())

@@ -197,8 +197,10 @@ is removed with the state
 (see [What a write or a removal keeps](#what-a-write-or-a-removal-keeps-since-v0-58-0)).
 `resume clean`, an upload ID's included, keeps a later release's state with
 its parent snapshot, its lock file and its budget reservation, and fails.
-A parent snapshot no state is left for that a read refuses is kept, and a
-`resume clean` that finds it fails. A resume refuses a parent snapshot the floor refuses
+A parent snapshot no state is left for that a later release saved, that the
+file system won't read, or that a release before v0.58.0 saved is kept, and
+a `resume clean` that finds it fails; one that is this release's own older
+form, or damaged, is removed, with a note, as its owner is gone. A resume refuses a parent snapshot the floor refuses
 before it writes anything. A resume of a version that follows another in
 its dataset, and `sync --force`, refuses a manifest under its prefix the
 floor refuses before it stores anything: it could be the newest version the
@@ -337,8 +339,10 @@ A cache record is replaced only by a sound replacement, written atomically
   A listing alone, with bytes from elsewhere, doesn't vouch for them, and
   a save without a stamp keeps the entry;
 - a parent snapshot, by the fresh snapshot a resume or an upload takes of
-  the version it builds on, or by its removal with the resume state beside
-  it, the record it is kept for;
+  the version it builds on, by its removal with the resume state beside
+  it, the record it is kept for, or, once no state to resume is left for
+  it (the run it was saved for is over, or its state is gone), by its
+  removal;
 - the record of the versions found rewritten, by its removal once the
   store confirms the full version the cycle wrote;
 - a last scan, by the count a fresh scan found, which is the anchor then,
@@ -350,7 +354,7 @@ fails included, and the agent's log at warn), the removal of a resume
 state a cycle makes included, on stderr for a resume, an upload or a
 `resume clean`,
 or in the agent's log for a ghostship agent's retire of a failed cycle's
-state. A cache record kept, a later release's or one
+state and its sweep of the parent snapshots no state is left for. A cache record kept, a later release's or one
 the file system won't read, is in the heartbeat too, with its file and the
 way on: while it is there each cycle is a cache miss, and a writer that
 can't read its manifests uploads a full version each cycle.
@@ -368,8 +372,11 @@ of one that is discarded.
 ### Optional blocks
 
 Every non-core field is `omitempty` in the JSON — a manifest that uses none of
-these serializes to just its core fields plus the `version` string. The additive
-blocks are:
+these serializes to just its core fields plus the `version` string, and
+`track_deletes`, which every manifest records since v0.58.0. A manifest that
+lacks a key every manifest this release writes records is refused (see
+[Required keys](/reference/format/manifest#required-keys-since-v0-58-0)). The
+additive blocks are:
 
 - `format_features`, `chunks[].frames`, `files[].archive_offset` — the 2.1
   random-access frame index (see [Compression](/reference/format/compression))
@@ -379,16 +386,15 @@ blocks are:
 - `deduplication` — `ManifestDeduplication`
 - `version_info`, `git_metadata`, `dvc_pipeline` — dataset and pipeline provenance
 - `previous_manifest_id`, `sync_type`, `deleted_paths` — incremental sync chaining
-- `track_deletes` — whether the sync records deletions (since v0.52.0; `dataset prune` reads it)
 - `replaces_manifest_id` — the version a full version continues, when it is known (since v0.52.0; `dataset prune` reads it)
 - `not_before` — the earliest time a read by date counts the version from, which `dataset prune` records when it removes the version a kept one continues, `delete` when it deletes the version a full version replaced, and a writer on a full version it stores (since v0.57.0; see [`not_before`](/reference/format/manifest#not-before-since-v0-57-0))
 - `source_folds_case` — whether the source's filesystem ignores case (since v0.54.0; a merge of the chain reads it, see [Manifest schema](/reference/format/manifest))
 - per file `rebalanced_from` — the chunk a balance moved a file out of (since v0.52.0; see [`rebalanced_from`](/reference/format/manifest#rebalanced-from-since-v0-52-0))
-- `compaction` — that `dataset prune` stored the manifest as a compaction of its version (since v0.55.0; `balance` reads it, see [`compaction`](/reference/format/manifest#compaction-since-v0-55-0))
+- `compaction` — that `dataset prune` stored the manifest as a compaction of its version (since v0.55.0; `balance` reads it, see [`compaction`](/reference/format/manifest#compaction-since-v0-55-0)); its `newest_created_at` is required since v0.58.0
 - `dataset_id`, `version_ordinal` — dataset versioning (2.2; see [dataset versioning](/guides/inspecting))
 - `writer_id` — writer isolation (the `writers` feature; see [Writer segment](/reference/format/archive-layout#writer-segment))
 - `checksum_algorithm` — the hash used for chunk and per-file checksums (`sha256`; since v0.58.0 a manifest without it has no checksum CargoShip can verify)
-- Per-file split fields (`offset`, `length`, `part_index`, `total_parts`) and DVC/dedup fields
+- Per-file DVC/dedup fields. The split fields (`offset`, `length`, `part_index`, `total_parts`) are refused since v0.58.0: no upload stores a split file (see [Split files](/reference/format/split-files))
 
 ### Compatibility rules for readers
 

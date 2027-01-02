@@ -27,11 +27,11 @@ func dedupChain2775() []*manifest.Manifest {
 	return []*manifest.Manifest{
 		{Version: "2.4", UploadID: "v2", DatasetID: "u", Prefix: "x//y", Bucket: "b", SourcePath: "/src",
 			PreviousManifestID: "u", SyncType: manifest.SyncTypeIncremental, DeletedPaths: []string{"/src/a.txt"},
-			Files: []manifest.FileEntry{{Path: "/src/c.txt", S3Key: "uploads/v2/files/c.txt", Size: 1}}},
+			Files: []manifest.FileEntry{{Path: "/src/c.txt", S3Key: "uploads/v2/files/c.txt", Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}}},
 		{Version: "2.3", UploadID: "u", DatasetID: "u", Prefix: "x//y", Bucket: "b", SourcePath: "/src",
 			ChecksumAlgorithm: manifest.ChecksumAlgorithmSHA256, Files: []manifest.FileEntry{
-				{Path: "/src/a.txt", S3Key: key, Size: 4, Checksum: sum},
-				{Path: "/src/b.txt", S3Key: key, Size: 4, IsDuplicate: true, Checksum: sum, DuplicateOfHash: sum}}},
+				{Path: "/src/a.txt", S3Key: key, Size: 4, Checksum: sum, ObjectETag: "e", Mode: new(uint32(0o644))},
+				{Path: "/src/b.txt", S3Key: key, Size: 4, IsDuplicate: true, Checksum: sum, DuplicateOfHash: sum, Mode: new(uint32(0o644))}}},
 	}
 }
 

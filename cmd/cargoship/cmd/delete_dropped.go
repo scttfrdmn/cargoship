@@ -328,8 +328,9 @@ func (d *deleteDrops) refusal(pruneURL string, allow bool) error {
 		prune = fmt.Sprintf(" (no dataset prune is named: the backups beside the dataset's versions, which say whether "+
 			"one removes this version alone, couldn't be read: %s)", terminalSafe(d.pinsUnread.Error()))
 	}
-	return fmt.Errorf("refusing to delete %s: every other version of its dataset (dataset ID %s) records that its sync "+
-		"doesn't track deletes (sync, or ghostship run, without --track-deletes), so a file deleted from the source stays "+
+	return fmt.Errorf("refusing to delete %s: every other version of its dataset (dataset ID %s) records that its writer "+
+		"doesn't track deletes (an upload, or a sync or ghostship run without --track-deletes), so a file deleted from the "+
+		"source stays "+
 		"in the backup, and this is the last version that holds %d file(s) no other version holds without it and no version recorded "+
 		"deleted: %s%s. Either a later full version left them out, as a full version leaves out the files deleted locally "+
 		"(sync --force uploads one, and so do the sync and ghostship cycles that `cargoship dataset prune --help` names), "+

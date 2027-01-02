@@ -121,7 +121,7 @@ func bombManifest2701(key string, size int64) *Manifest {
 		Chunks: []ChunkEntry{{ID: 0, S3Key: key, FileCount: 1, FilePaths: []string{f.name}, UncompressedSize: size,
 			CreatedAt: time.Now(), UploadedAt: time.Now(), WrittenBy: by2701}},
 		Files: []FileEntry{{Path: f.name, Size: int64(len(f.content)), ModTime: time.Now(), ChunkID: 0, S3Key: key,
-			Checksum: sha256hex(f.content)}},
+			Checksum: sha256hex(f.content), ObjectETag: "e", Mode: new(uint32(0o644))}},
 	}
 }
 
@@ -302,9 +302,9 @@ func TestChunkBounds_CountTheFilesEntriesOfTheChunk(t *testing.T) {
 	m := &Manifest{
 		Chunks: []ChunkEntry{{S3Key: "k", WrittenBy: by2701, UncompressedSize: 10, FileCount: 1}, {S3Key: "j", WrittenBy: by2701, UncompressedSize: 10, FileCount: 1}},
 		Files: []FileEntry{
-			{Path: "/a", S3Key: "k", Size: 1000},
-			{Path: "/b", S3Key: "k", Size: 1 << 30, Length: 3000, PartIndex: 1, TotalParts: 2},
-			{Path: "/c", S3Key: "j", Size: 5},
+			{Path: "/a", S3Key: "k", Size: 1000, ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "/b", S3Key: "k", Size: 1 << 30, Length: 3000, PartIndex: 1, TotalParts: 2, ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "/c", S3Key: "j", Size: 5, ObjectETag: "e", Mode: new(uint32(0o644))},
 			{Path: "/d", Size: 1 << 40}, // names no chunk
 		},
 	}
@@ -330,7 +330,7 @@ func TestRestore_AChunkWhoseFileOutgrewItsScanRestores(t *testing.T) {
 		Chunks: []ChunkEntry{{ID: 0, S3Key: key, FileCount: 1, FilePaths: []string{grown.name}, UncompressedSize: 1 << 20,
 			CreatedAt: time.Now(), UploadedAt: time.Now(), WrittenBy: by2701}},
 		Files: []FileEntry{{Path: grown.name, Size: int64(len(grown.content)), ModTime: time.Now(), S3Key: key,
-			Checksum: sha256hex(grown.content)}},
+			Checksum: sha256hex(grown.content), ObjectETag: "e", Mode: new(uint32(0o644))}},
 	}
 	client := &mockS3Client{chunks: map[string][]byte{key: obj}}
 
@@ -367,9 +367,9 @@ func TestRestore_AChunkWrittenBeforeArchivedSizesIsntBounded(t *testing.T) {
 		Chunks: []ChunkEntry{{ID: 0, S3Key: key, FileCount: 2, FilePaths: []string{grown.name, intact.name},
 			UncompressedSize: scanned + int64(len(intact.content)), CreatedAt: time.Now(), UploadedAt: time.Now()}},
 		Files: []FileEntry{
-			{Path: grown.name, Size: scanned, ModTime: time.Now(), S3Key: key, Checksum: sha256hex(grown.content)},
+			{Path: grown.name, Size: scanned, ModTime: time.Now(), S3Key: key, Checksum: sha256hex(grown.content), ObjectETag: "e", Mode: new(uint32(0o644))},
 			{Path: intact.name, Size: int64(len(intact.content)), ModTime: time.Now(), S3Key: key,
-				Checksum: sha256hex(intact.content)},
+				Checksum: sha256hex(intact.content), ObjectETag: "e", Mode: new(uint32(0o644))},
 		},
 	}
 	client := &mockS3Client{chunks: map[string][]byte{key: obj}}

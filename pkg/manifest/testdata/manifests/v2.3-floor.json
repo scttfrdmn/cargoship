@@ -9,6 +9,7 @@
   "sync_type": "incremental",
   "dataset_id": "20261201-42dfe6bb",
   "version_ordinal": 2,
+  "track_deletes": false,
   "bucket": "example-bucket",
   "prefix": "backups",
   "region": "us-east-1",

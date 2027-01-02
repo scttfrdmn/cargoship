@@ -18,7 +18,7 @@ func splitManifest2714(p string) *Manifest {
 	const key = "uploads/u1/chunk-000.tar.zst"
 	part := func(i int) FileEntry {
 		return FileEntry{Path: p, Size: 8, PartIndex: i, TotalParts: 2, Offset: int64(4 * i), Length: 4,
-			ChunkID: 1, S3Key: key}
+			ChunkID: 1, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}
 	}
 	return &Manifest{SourcePath: "/src/data", CompressionType: "zstd",
 		Chunks: []ChunkEntry{{ID: 1, S3Key: key}}, Files: []FileEntry{part(0), part(1)}}

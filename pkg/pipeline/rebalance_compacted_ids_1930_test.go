@@ -130,7 +130,7 @@ func compactedPair(t *testing.T) (*manifest.Manifest, *chunkStore, map[string]st
 	}
 	sum := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 	file := func(path, key string) manifest.FileEntry {
-		return manifest.FileEntry{Path: path, Size: int64(len(want[path])), S3Key: key, Checksum: sum(want[path])}
+		return manifest.FileEntry{Path: path, Size: int64(len(want[path])), S3Key: key, Checksum: sum(want[path]), ObjectETag: "e", Mode: new(uint32(0o644))}
 	}
 	m := &manifest.Manifest{
 		Version: manifest.ManifestVersion, UploadID: "v2", Bucket: "b", Prefix: "p", ShardCount: 2,

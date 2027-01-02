@@ -89,7 +89,7 @@ func TestDeleteDrops_ThePruneItNamesQuotesTheDatasetID(t *testing.T) {
 // that can't tell what a delete drops (#2388 review): it names the
 // dataset ID a manifest recorded, made printable.
 func TestPlanDeleteDrops_AnUnreadableDropIsPrintable(t *testing.T) {
-	no := new(bool)
+	no := false
 	target := dropVersion("v1", "ds\x1b]0;t\a", 1, "", "", no, "a", "b")
 	g := &deleteGuard{finals: []*manifest.Manifest{target, dropVersion("v2", "ds\x1b]0;t\a", 2, "", "v1", no, "a")}}
 	ctx, cancel := context.WithCancel(t.Context())

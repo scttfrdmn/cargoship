@@ -20,7 +20,7 @@ func TestMarkRefused(t *testing.T) {
 			const id = "mark-refused-2055"
 			if err := SaveState(&UploadState{UploadID: id, StartTime: time.Now(), Bucket: "b", Prefix: "p", TotalFiles: 3,
 				Settings: &UploadSettings{Cycle: CycleGhostship, PreviousUploadID: "parent-2055",
-					TrackDeletes: new(true)}}); err != nil {
+					TrackDeletes: true}}); err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = RemoveStateAsAsked(id) })

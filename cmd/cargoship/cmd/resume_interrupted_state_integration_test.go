@@ -137,11 +137,6 @@ func (e *uploadEmulator) interruptedUploadWith(t *testing.T, src, prefix, id str
 	pipeline.RequireChunkedUpload(cfg)
 	set(cfg)
 	asUploadIncremental(cfg)
-	if cfg.SyncCycle != "" && cfg.TrackDeletes == nil {
-		// #3170 review, finding 3: and every cycle records whether it
-		// tracks deletes (sync.go), which resume.LoadState requires of it.
-		cfg.TrackDeletes = new(false)
-	}
 	p, err := pipeline.NewPipeline(cfg)
 	require.NoError(t, err)
 	defer func() { _ = p.Close() }() // #3155 review, round 3: the lock of its upload's runs

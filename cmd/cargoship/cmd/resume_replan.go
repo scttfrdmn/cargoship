@@ -120,7 +120,7 @@ func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 	}
 	files := keptPlanned(plan.files, s.IncludeOnlyFiles, root)
 	var gone *sinceDeletions
-	if tracksDeletes(s) {
+	if s.TrackDeletes {
 		if gone, err = deletedSince(ctx, prev, fetch, root, s.ExcludePatterns); err != nil {
 			return fmt.Errorf("resume refused: upload %s tracks deletes, and what was deleted since upload %s can't be "+
 				"worked out: %w. Nothing was stored", state.UploadID, id, err)
@@ -152,16 +152,6 @@ func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 	}
 	cfg.IncludeOnlyFiles, cfg.DeletedPaths, cfg.ResumeReplanned = files, deleted, true
 	return nil
-}
-
-// tracksDeletes reports whether the upload whose settings s are records the
-// files deleted since the version it builds on: a sync's with
-// --track-deletes. #3170 review, finding 3: every cycle's state records it
-// (resume.LoadState refuses one that doesn't), and no other upload records
-// deletions. A state that recorded none was taken for a sync's that tracks
-// deletes when it recorded deletions, as a release before v0.52.0 saved it.
-func tracksDeletes(s *resume.UploadSettings) bool {
-	return s.TrackDeletes != nil && *s.TrackDeletes
 }
 
 // resumeGuard is the deletion guard of the sync whose upload state resumes

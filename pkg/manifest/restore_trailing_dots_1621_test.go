@@ -83,7 +83,7 @@ func TestBatchRestore_NamesTheDestinationOpensAsOneAreRefused(t *testing.T) {
 			a, b := "/src/"+c.a, "/src/"+c.b
 			m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
 				Chunks: []ChunkEntry{{ID: 0, S3Key: key}},
-				Files:  []FileEntry{{Path: a, Size: 128, S3Key: key}, {Path: b, Size: 128, S3Key: key}}}
+				Files:  []FileEntry{{Path: a, Size: 128, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: b, Size: 128, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 			client := &mockS3Client{chunks: map[string][]byte{key: buildZstdTar(t, m.Files)}}
 			one := opensAsOne(t, c.a, c.b)
 			requireWindowsOne(t, one, c.windowsOne, c.a, c.b)
@@ -120,11 +120,11 @@ func TestBatchRestore_ATrailingDotRenamedAcrossVersions(t *testing.T) {
 	k1, k2 := "uploads/v1/shard-0/chunk-0.tar.zst", "uploads/v2/shard-0/chunk-0.tar.zst"
 	v1 := &Manifest{Version: ManifestVersion, UploadID: "v1", Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
 		Chunks: []ChunkEntry{{ID: 0, S3Key: k1}},
-		Files:  []FileEntry{{Path: "/src/report.txt.", Size: 128, S3Key: k1, ChunkID: 0}}}
+		Files:  []FileEntry{{Path: "/src/report.txt.", Size: 128, S3Key: k1, ChunkID: 0, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	v2 := &Manifest{Version: ManifestVersion, UploadID: "v2", PreviousManifestID: "v1", Bucket: "b",
 		CompressionType: "zstd", SourcePath: "/src",
 		Chunks: []ChunkEntry{{ID: 0, S3Key: k2}},
-		Files:  []FileEntry{{Path: "/src/report.txt", Size: 128, S3Key: k2, ChunkID: 0}}}
+		Files:  []FileEntry{{Path: "/src/report.txt", Size: 128, S3Key: k2, ChunkID: 0, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	client := &mockS3Client{chunks: map[string][]byte{k1: buildZstdTar(t, v1.Files), k2: buildZstdTar(t, v2.Files)}}
 	eff := MergeChain([]*Manifest{v2, v1})
 	targets := []string{"/src/report.txt.", "/src/report.txt"}

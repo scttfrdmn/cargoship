@@ -79,7 +79,7 @@ func TestFilesOutsideRoot_ADotRootIsJudgedByTheWholeVersion(t *testing.T) {
 	stored := func(paths ...string) []FileEntry {
 		var fs []FileEntry
 		for _, p := range paths {
-			fs = append(fs, FileEntry{Path: p, S3Key: "k/" + p})
+			fs = append(fs, FileEntry{Path: p, S3Key: "k/" + p, ObjectETag: "e", Mode: new(uint32(0o644))})
 		}
 		return fs
 	}

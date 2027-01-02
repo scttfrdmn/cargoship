@@ -20,8 +20,8 @@ func TestWithoutUnboundChunks(t *testing.T) {
 		return &Manifest{
 			TotalChunks: 4,
 			Files: []FileEntry{
-				{Path: "a", S3Key: kept},
-				{Path: "b", S3Key: fresh},
+				{Path: "a", S3Key: kept, ObjectETag: "e", Mode: new(uint32(0o644))},
+				{Path: "b", S3Key: fresh, ObjectETag: "e", Mode: new(uint32(0o644))},
 				{Path: "c", S3Key: "", OriginalS3Key: original},
 			},
 			Chunks: []ChunkEntry{

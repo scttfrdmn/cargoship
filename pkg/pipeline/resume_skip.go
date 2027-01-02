@@ -506,14 +506,11 @@ func listStoredObjects(ctx context.Context, client listObjectsAPI, bucket, root 
 // that size, as a resume stopped before it saved its progress leaves when it
 // sent the file again (a file changed, then put back), kept the other
 // bytes, and the upload completed naming them, which only verify --deep and
-// a restore found. An entry that records no ETag, one written before
-// v0.55.0, is judged by its size, as before. One that records one, of an
-// object S3 gives none for, is sent again. The first object stored over is
-// warned of, once a resume.
+// a restore found. An entry records the ETag (#3170: FromJSON refuses a
+// direct file that records none, as one written before v0.55.0, which was
+// judged by its size). One of an object S3 gives no ETag for is sent again.
+// The first object stored over is warned of, once a resume.
 func (ix *resumeIndex) sameObject(e manifest.FileEntry, etag string) bool {
-	if e.ObjectETag == "" {
-		return true
-	}
 	if etag != "" && strings.Trim(etag, `"`) == strings.Trim(e.ObjectETag, `"`) {
 		return true
 	}
@@ -544,12 +541,11 @@ func chunkFiles(files []chunking.File) []manifest.ChunkFile {
 // the interrupted run stored for it at key, recorded with the file's current
 // size and modification time (#1318).
 //
-// #1628: and with a mode. Every release from v0.47.0 records a direct file's
-// mode, and one up to v0.51.1 recorded it last, in a builder call of its own,
-// after the MD5. A partial manifest saved between those calls recorded the
-// file as stored with neither, and a resume that kept the entry restored the
-// file 0644 and gave DVC no MD5 for it. Such a file is sent again, and
-// recorded whole.
+// #1628: a release from v0.47.0 to v0.51.1 recorded a direct file's mode
+// last, in a builder call of its own, after the MD5, and a partial manifest
+// saved between those calls recorded the file as stored with neither. A
+// resume sent such a file again. #3170: FromJSON refuses a partial manifest
+// that records a direct file stored with no mode, so none is judged here.
 //
 // #2052: a run before #2052 stored the file at the key path.Join gave it, the
 // prefix cleaned (x/y/uploads/<id>/files/… under x//y), which is the file's
@@ -565,7 +561,7 @@ func (ix *resumeIndex) storedDirectFile(f chunking.File, key string) (manifest.F
 		return manifest.FileEntry{}, false
 	}
 	e, ok := ix.entries[chunkFileKey(f.Path, f.PartIndex)]
-	if !ok || !storedAtKey(ix.prefix, e.S3Key, key) || e.Size != f.Size || !e.ModTime.Equal(f.ModTime) || e.Mode == nil ||
+	if !ok || !storedAtKey(ix.prefix, e.S3Key, key) || e.Size != f.Size || !e.ModTime.Equal(f.ModTime) ||
 		!ix.unchanged(e, scannedID(f)) {
 		return manifest.FileEntry{}, false
 	}

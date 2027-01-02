@@ -69,7 +69,7 @@ func TestBuilder_UnheldDuplicates(t *testing.T) {
 			tc.stored(&entry)
 			b.AddFile(entry)
 			b.AddFile(FileEntry{Path: dup, Size: info.Size(), IsDuplicate: true, DuplicateOfHash: loc.Hash,
-				Checksum: loc.Hash, ChunkID: -1, ShardID: -1})
+				Checksum: loc.Hash, ChunkID: -1, ShardID: -1, Mode: new(uint32(0o644))})
 
 			unheld := b.UnheldDuplicates(idx)
 			if tc.unheld == "" {

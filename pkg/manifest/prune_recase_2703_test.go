@@ -20,11 +20,11 @@ import (
 // kept version that doesn't build on the pruned one, as a full version
 // doesn't: the merge hides the old name only in the chain that renamed it.
 func TestDroppedPaths_ARenameOnlyInCaseDropsNoFile(t *testing.T) {
-	off := tracked(false)
+	off := false
 	folding := func(folds string, m *Manifest) *Manifest {
 		m.SourcePath = "/src"
 		if folds != "" {
-			m.SourceFoldsCase = tracked(folds == "true")
+			m.SourceFoldsCase = new(folds == "true")
 		}
 		return m
 	}

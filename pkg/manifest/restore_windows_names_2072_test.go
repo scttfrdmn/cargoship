@@ -83,7 +83,7 @@ func TestBatchRestore_ANameWindowsCantCreateSaysWhy(t *testing.T) {
 			bad := "/src/" + c.path
 			m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
 				Chunks: []ChunkEntry{{ID: 0, S3Key: key}},
-				Files:  []FileEntry{{Path: bad, Size: 128, S3Key: key}, {Path: "/src/ok.txt", Size: 128, S3Key: key}}}
+				Files:  []FileEntry{{Path: bad, Size: 128, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "/src/ok.txt", Size: 128, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 			client := &mockS3Client{chunks: map[string][]byte{key: buildZstdTar(t, m.Files)}}
 			creatable := createsAt(t, c.path)
 			if runtime.GOOS == "windows" && c.pinned {

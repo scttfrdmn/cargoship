@@ -129,9 +129,9 @@ type UploadSettings struct {
 	DatasetID        string   `json:"dataset_id,omitempty"`
 	VersionOrdinal   int      `json:"version_ordinal,omitempty"`
 	// TrackDeletes: whether the sync records deletions (#1757), so the
-	// resumed version's manifest records it too. Nil for an upload, and in a
-	// state saved before v0.52.0.
-	TrackDeletes *bool `json:"track_deletes,omitempty"`
+	// resumed version's manifest records it too. False for an upload. A
+	// state that records deletions records it true (#3170).
+	TrackDeletes bool `json:"track_deletes"`
 	// AllowEmptySource and MaxDeletePercent: the deletion guard the sync was
 	// run with (#1450), so a resume that works the version's deletions out
 	// again (#1959 review round 2) holds them to the same guard. Zero in a

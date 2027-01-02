@@ -230,9 +230,9 @@ func TestRecheckOriginals_StatsBelowTheRootItHolds(t *testing.T) {
 	b, err := manifest.NewBuilder("u1", docs, "b", "p", "us-east-1")
 	require.NoError(t, err)
 	b.AddFile(manifest.FileEntry{Path: orig, Size: info.Size(), ModTime: info.ModTime(),
-		S3Key: "p/uploads/u1/files/orig.bin"}) // stored without a checksum
+		S3Key: "p/uploads/u1/files/orig.bin", ObjectETag: "e", Mode: new(uint32(0o644))}) // stored without a checksum
 	b.AddFile(manifest.FileEntry{Path: dup, Size: info.Size(), IsDuplicate: true, DuplicateOfHash: loc.Hash,
-		Checksum: loc.Hash, ChunkID: -1, ShardID: -1})
+		Checksum: loc.Hash, ChunkID: -1, ShardID: -1, Mode: new(uint32(0o644))})
 	require.Len(t, b.UncheckedOriginals(idx), 1)
 
 	m := heldMounts2273(t, docs)

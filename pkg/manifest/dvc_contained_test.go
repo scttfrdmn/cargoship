@@ -21,7 +21,7 @@ func TestGenerateDVCFiles_StaysInsideOutputDir(t *testing.T) {
 
 	src := filepath.Join(base, "src")
 	m := &Manifest{UploadID: "u", Bucket: "b", SourcePath: src, Files: []FileEntry{
-		{Path: filepath.Join(src, "a", "x.csv"), Size: 1, ContentHash: "h1", S3Key: "k"},
+		{Path: filepath.Join(src, "a", "x.csv"), Size: 1, ContentHash: "h1", S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))},
 	}}
 	n, err := m.GenerateDVCFiles(out, nil)
 	require.NoError(t, err)

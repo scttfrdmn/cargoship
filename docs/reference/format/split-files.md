@@ -14,8 +14,13 @@ chunk of its own. Nor does the Go library's upload pipeline: since v0.52.0
 `ChunkingConfig.EnableFileSplitting`
 ([#1628](https://github.com/scttfrdmn/cargoship/issues/1628)). Before then, an
 upload with it set failed each split file's chunks with "changed size since
-the scan", so no version CargoShip stored holds a split file. The records on
-this page are what a reader must handle if a writer does split one.
+the scan", so no version CargoShip stored holds a split file. Since v0.58.0
+CargoShip refuses a manifest that records a split file's part, as damaged or
+planted, exit 1, naming the upload and the entry
+([#3170](https://github.com/scttfrdmn/cargoship/issues/3170); see
+[Required keys](/reference/format/manifest#required-keys-since-v0-58-0)). The
+records on this page are what another reader must handle if a writer does
+split one.
 
 Each part carries a byte range of the original file. A file that is **not**
 split has `TotalParts` of `0` or `1` and `PartIndex` `0`; readers should treat

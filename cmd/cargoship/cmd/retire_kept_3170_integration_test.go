@@ -61,7 +61,7 @@ func TestRetireCycleStates_KeepsAStateItCantRead(t *testing.T) {
 			id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
 			state := &resume.UploadState{UploadID: id, StartTime: time.Now(), SourceDir: p.sourcePath, Bucket: p.bucket,
 				Prefix: p.prefix, Settings: &resume.UploadSettings{Cycle: resume.CycleGhostship, WriterID: p.writerID,
-					TrackDeletes: new(false)}}
+					TrackDeletes: false}}
 			require.NoError(t, resume.SaveState(state))
 			dir, err := resume.GetStateDir()
 			require.NoError(t, err)
@@ -127,7 +127,7 @@ func TestRetireCycleStates_RemovesAStateBesideADamagedSnapshot(t *testing.T) {
 			id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
 			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: time.Now(),
 				SourceDir: p.sourcePath, Bucket: p.bucket, Prefix: p.prefix, Settings: &resume.UploadSettings{
-					Cycle: resume.CycleGhostship, WriterID: p.writerID, TrackDeletes: new(false)}}))
+					Cycle: resume.CycleGhostship, WriterID: p.writerID, TrackDeletes: false}}))
 			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 			snap := damagedSnapshot3170(t, id, d.do)
 			ageStates1924(t, id) // saved more than retireQuietPeriod ago

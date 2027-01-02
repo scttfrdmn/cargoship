@@ -228,9 +228,8 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				builder.SetDeletedPaths(config.DeletedPaths)
 			}
 			// #1757: so prune knows whether the dataset drops deleted files.
-			if config.TrackDeletes != nil {
-				builder.SetTrackDeletes(*config.TrackDeletes)
-			}
+			// #3170: on every version, false too.
+			builder.SetTrackDeletes(config.TrackDeletes)
 			// #1890 review round 3: so prune knows which line a full
 			// version continues.
 			builder.SetReplaces(config.Replaces)

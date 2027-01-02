@@ -49,7 +49,7 @@ func TestExecuteRebalancing_AChunkDecodingToMoreThanItsEntryRecordsFails(t *test
 				Chunks: []manifest.ChunkEntry{{ID: 0, ShardID: 0, S3Key: key, FileCount: 1, FilePaths: []string{"a.txt"},
 					UncompressedSize: int64(len(body)), WrittenBy: tc.by}},
 				Files: []manifest.FileEntry{{Path: "a.txt", Size: int64(len(body)), S3Key: key,
-					Checksum: hex.EncodeToString(sum[:])}},
+					Checksum: hex.EncodeToString(sum[:]), ObjectETag: "e", Mode: new(uint32(0o644))}},
 				TotalChunks: 1, TotalFiles: 1,
 			}
 			store := &chunkStore{objects: map[string][]byte{"p/" + key: junkThenFile2725(t, tc.junk, "a.txt", body)},
@@ -89,8 +89,8 @@ func TestExecuteRebalancing_ANewChunkRecordsTheReleaseThatWroteIt(t *testing.T) 
 		Shards: []manifest.ShardEntry{{ID: 0}, {ID: 1}},
 		Chunks: []manifest.ChunkEntry{{ID: 0, ShardID: 0, S3Key: key, FileCount: 2, FilePaths: []string{"a.txt", "b.txt"},
 			UncompressedSize: int64(len(files["a.txt"]) + len(files["b.txt"])), WrittenBy: "0.55.0"}},
-		Files: []manifest.FileEntry{{Path: "a.txt", Size: int64(len(files["a.txt"])), S3Key: key},
-			{Path: "b.txt", Size: int64(len(files["b.txt"])), S3Key: key}},
+		Files: []manifest.FileEntry{{Path: "a.txt", Size: int64(len(files["a.txt"])), S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "b.txt", Size: int64(len(files["b.txt"])), S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}},
 		TotalChunks: 1, TotalFiles: 2,
 	}
 	store := &chunkStore{objects: map[string][]byte{"p/" + key: tarOf(t, files)}, put: map[string][]byte{}}

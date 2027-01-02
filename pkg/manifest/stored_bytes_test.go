@@ -17,7 +17,7 @@ func TestStoredBytes(t *testing.T) {
 		Files: []FileEntry{
 			{Path: "/s/a", Size: 500, S3Key: "uploads/u/shard-0/chunk-0.tar.zst"},
 			{Path: "/s/b", Size: 600, S3Key: "uploads/u/shard-0/chunk-0.tar.zst"},
-			{Path: "/s/c", Size: 7, S3Key: "uploads/u/files/c"},
+			{Path: "/s/c", Size: 7, S3Key: "uploads/u/files/c", ObjectETag: "e", Mode: new(uint32(0o644))},
 		}}
 	se := NewSelectiveExtractor(m, nil, 0)
 

@@ -87,8 +87,8 @@ func TestBatchRestore_AnOldAliasUnderOverwrite(t *testing.T) {
 	const archived, other = "uploads/u/shard-0/chunk-0.tar.zst", "uploads/u/shard-0/chunk-1.tar.zst"
 	m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
 		Chunks: []ChunkEntry{{ID: 0, S3Key: archived}, {ID: 1, S3Key: other}},
-		Files: []FileEntry{{Path: "/src/LONGFI~1.TXT", Size: 128, S3Key: archived},
-			{Path: "/src/other.txt", Size: 128, S3Key: other}}}
+		Files: []FileEntry{{Path: "/src/LONGFI~1.TXT", Size: 128, S3Key: archived, ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "/src/other.txt", Size: 128, S3Key: other, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	client := &mockS3Client{chunks: map[string][]byte{other: buildZstdTar(t, m.Files[1:])}}
 	dest := t.TempDir()
 	there := filepath.Join(dest, "LongFileName.txt")

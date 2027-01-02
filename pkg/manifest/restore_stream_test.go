@@ -106,7 +106,7 @@ func TestBatchRestore_LargeFileMemoryBounded(t *testing.T) {
 			m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd",
 				ChecksumAlgorithm: ChecksumAlgorithmSHA256, SourcePath: "/src",
 				Chunks: []ChunkEntry{{ID: 0, S3Key: tc.key, CompressedSize: int64(len(obj)), Checksum: "unchecked"}},
-				Files:  []FileEntry{{Path: path, Size: size, S3Key: tc.key, Checksum: sum}}}
+				Files:  []FileEntry{{Path: path, Size: size, S3Key: tc.key, Checksum: sum, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 			se := NewSelectiveExtractor(m, &sizedObject{key: tc.key, data: obj}, 0)
 			dest := t.TempDir()
 
@@ -146,7 +146,7 @@ func TestBatchRestore_StreamedChunkFailsLoudly(t *testing.T) {
 	newManifest := func(declared int64) *Manifest {
 		return &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
 			Chunks: []ChunkEntry{{ID: 0, S3Key: key, CompressedSize: declared, Checksum: "unchecked"}},
-			Files:  []FileEntry{{Path: path, Size: size, S3Key: key}}}
+			Files:  []FileEntry{{Path: path, Size: size, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	}
 	for _, tc := range []struct {
 		name     string

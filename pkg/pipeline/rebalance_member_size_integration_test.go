@@ -61,7 +61,7 @@ func TestRebalance_MemberReadIsBoundedByTheManifest(t *testing.T) {
 		_, _ = client.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String(full)})
 	})
 
-	files := []manifest.FileEntry{{Path: "data.bin", Size: 5, S3Key: key}}
+	files := []manifest.FileEntry{{Path: "data.bin", Size: 5, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}}
 	got, _, err := downloadAndExtractFiles(ctx, client, bucket, full, nil, files, "zstd", manifest.ChunkDecodeBound{})
 	require.Error(t, err, "a member claiming %d bytes was read for a 5-byte file (%d file(s) extracted)", claimed, len(got))
 	assert.Contains(t, err.Error(), "manifest records 5")

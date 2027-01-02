@@ -219,7 +219,7 @@ func TestObjectKeys_PriorObjectKey(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			m := &Manifest{Version: tt.version, Bucket: tt.bucket, Prefix: tt.recorded,
-				Chunks: []ChunkEntry{{S3Key: tt.s3Key}}, Files: []FileEntry{{Path: "a", S3Key: tt.s3Key}}}
+				Chunks: []ChunkEntry{{S3Key: tt.s3Key}}, Files: []FileEntry{{Path: "a", S3Key: tt.s3Key, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 			k := NewObjectKeys(m, tt.read)
 			key := k.Key(tt.s3Key)
 			assert.Equal(t, tt.key, key)
@@ -250,7 +250,7 @@ func TestObjectKeys_DirectKeys(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			m := &Manifest{Version: tt.version, Bucket: tt.bucket, Prefix: tt.recorded,
-				Files: []FileEntry{{Path: "a", S3Key: tt.s3Key}}}
+				Files: []FileEntry{{Path: "a", S3Key: tt.s3Key, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 			k := NewObjectKeys(m, tt.read)
 			key := k.Key(tt.s3Key)
 			assert.Equal(t, tt.want, key)

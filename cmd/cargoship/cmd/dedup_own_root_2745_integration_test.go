@@ -58,11 +58,11 @@ func (e *uploadEmulator) dedupChain2745(t *testing.T, deleted, unchecked bool) d
 	size := int64(len(c.body))
 	for _, p := range []string{"/src/a.txt", "/src/b.txt"} {
 		b.AddFile(manifest.FileEntry{Path: p, Size: size, ModTime: now})
-		b.RecordDirect(p, manifest.DirectFileRecord{S3Key: c.stored, Size: size, ModTime: now, Mode: 0o600, Checksum: hexSum})
+		b.RecordDirect(p, manifest.DirectFileRecord{S3Key: c.stored, Size: size, ModTime: now, Mode: 0o600, Checksum: hexSum, ETag: "e"})
 	}
 	if unchecked {
 		b.AddFile(manifest.FileEntry{Path: "/src/c.txt", Size: size, ModTime: now})
-		b.RecordDirect("/src/c.txt", manifest.DirectFileRecord{S3Key: c.stored, Size: size, ModTime: now, Mode: 0o600})
+		b.RecordDirect("/src/c.txt", manifest.DirectFileRecord{S3Key: c.stored, Size: size, ModTime: now, Mode: 0o600, ETag: "e"})
 	}
 	root := b.Finalize()
 	root.Version = "2.3" // a v0.51.x resume's; v0.50.x wrote 2.2
@@ -89,10 +89,13 @@ func (e *uploadEmulator) dedupChain2745(t *testing.T, deleted, unchecked bool) d
 	sum = sha256.Sum256(body)
 	b.AddFile(manifest.FileEntry{Path: p, Size: int64(len(body)), ModTime: now})
 	b.RecordDirect(p, manifest.DirectFileRecord{S3Key: key, Size: int64(len(body)), ModTime: now, Mode: 0o600,
-		Checksum: hex.EncodeToString(sum[:])})
+		Checksum: hex.EncodeToString(sum[:]), ETag: "e"})
 	v2 := b.Finalize()
 	v2.Version = "2.3"
 	v2.DatasetID, v2.PreviousManifestID, v2.VersionOrdinal, v2.SyncType = c.u, c.u, 2, manifest.SyncTypeIncremental
+	// #3170: a version that records a deletion is a sync's with
+	// --track-deletes, which records that it tracks them.
+	v2.TrackDeletes = deleted
 	require.NoError(t, v2.UploadToS3(context.Background(), e.s3, true))
 	e.putObject(t, key, string(body))
 	return c

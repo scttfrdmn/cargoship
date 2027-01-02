@@ -67,14 +67,14 @@ func TestFileDeduplicationIndex_RecheckOriginal(t *testing.T) {
 			b, err := NewBuilder("u1", dir, "bucket", "prefix", "us-west-2")
 			require.NoError(t, err)
 			entry := FileEntry{Path: orig, Size: info.Size(), ModTime: info.ModTime(),
-				S3Key: "prefix/uploads/u1/files/orig.bin"}
+				S3Key: "prefix/uploads/u1/files/orig.bin", ObjectETag: "e", Mode: new(uint32(0o644))}
 			if tc.checksum {
 				entry.Checksum = loc.Hash
 			}
 			b.AddFile(entry)
 			for _, p := range dups {
 				b.AddFile(FileEntry{Path: p, Size: info.Size(), IsDuplicate: true, DuplicateOfHash: loc.Hash,
-					Checksum: loc.Hash, ChunkID: -1, ShardID: -1})
+					Checksum: loc.Hash, ChunkID: -1, ShardID: -1, Mode: new(uint32(0o644))})
 			}
 
 			unchecked := b.UncheckedOriginals(idx)
@@ -144,11 +144,11 @@ func TestFileDeduplicationIndex_ExportListed(t *testing.T) {
 	stored := func(p string, size int64) FileEntry {
 		info, err := os.Stat(p)
 		require.NoError(t, err)
-		return FileEntry{Path: p, Size: size, ModTime: info.ModTime(), S3Key: "k/" + filepath.Base(p)}
+		return FileEntry{Path: p, Size: size, ModTime: info.ModTime(), S3Key: "k/" + filepath.Base(p), ObjectETag: "e", Mode: new(uint32(0o644))}
 	}
 	copyOf := func(p, of string) FileEntry {
 		return FileEntry{Path: p, Size: locs[p].Size, IsDuplicate: true, DuplicateOfHash: locs[p].Hash,
-			S3Key: "k/" + filepath.Base(of)}
+			S3Key: "k/" + filepath.Base(of), Mode: new(uint32(0o644))}
 	}
 	files := []FileEntry{
 		stored(a, 19), copyOf(a1, a), // a2, a copy of a, was left out

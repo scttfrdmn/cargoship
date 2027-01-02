@@ -97,7 +97,7 @@ func (f *fakeHead) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...fu
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &s3.HeadObjectOutput{ContentLength: aws.Int64(f.size)}, nil
+	return &s3.HeadObjectOutput{ContentLength: aws.Int64(f.size), ETag: aws.String(`"e"`)}, nil // #3170: S3 gives one
 }
 
 func TestAlreadyStored(t *testing.T) {

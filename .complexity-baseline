@@ -15,7 +15,7 @@ cmd/cargoship/cmd/access_check.go:NewAccessCheckCmd 31 - 133 -
 cmd/cargoship/cmd/alerts_cli.go:runAlertsConfig - 14 - -
 cmd/cargoship/cmd/alerts_cli.go:runAlertsConfigure - - 107 75
 cmd/cargoship/cmd/analyze.go:outputAnalysisTable 70 23 287 168
-cmd/cargoship/cmd/balance.go:runBalance 69 15 177 117
+cmd/cargoship/cmd/balance.go:runBalance 58 11 153 100
 cmd/cargoship/cmd/balance.go:runRebalancing 58 16 192 116
 cmd/cargoship/cmd/balance_contained_3010.go:chunkReadCheck.mark 35 - - -
 cmd/cargoship/cmd/browse.go:newBrowseCmd 65 - 222 -
@@ -68,7 +68,7 @@ cmd/cargoship/cmd/prune_key_continuity_2657.go:pruneTrust.keyContinuity 71 - 144
 cmd/cargoship/cmd/restore.go:NewRestoreCmd 142 33 418 -
 cmd/cargoship/cmd/restore_jobs.go:judgeDownload 43 - - 68
 cmd/cargoship/cmd/restore_jobs.go:newRestoreJobsCheckCmd 65 10 162 -
-cmd/cargoship/cmd/restore_jobs.go:newRestoreJobsDownloadCmd 60 - 205 -
+cmd/cargoship/cmd/restore_jobs.go:newRestoreJobsDownloadCmd 60 - 200 -
 cmd/cargoship/cmd/resume.go:NewResumeCmd 74 - 199 -
 cmd/cargoship/cmd/resume_sweep_cost.go:resumedRun.of - 6 - -
 cmd/cargoship/cmd/scuttle.go:NewScuttleCmd 112 10 337 -
@@ -80,7 +80,7 @@ cmd/cargoship/cmd/syncrun.go:revalidateExpired 47 8 122 87
 cmd/cargoship/cmd/syncrun.go:runOneSync 158 36 415 301
 cmd/cargoship/cmd/syncrun_pending.go:settlePendingVersion - - 101 67
 cmd/cargoship/cmd/syncrun_pruned.go:manifestsListed 35 - - -
-cmd/cargoship/cmd/upload.go:NewUploadCmd 730 199 1340 -
+cmd/cargoship/cmd/upload.go:NewUploadCmd 727 199 1334 -
 cmd/cargoship/cmd/upload.go:checkIncrementalParentData 36 19 - -
 cmd/cargoship/cmd/upload.go:incrementalGuard - 9 - -
 cmd/cargoship/cmd/verify.go:NewVerifyCmd 130 26 301 -
@@ -186,7 +186,7 @@ pkg/pipeline/archiver.go:ArchiverStage.Process 70 21 190 109
 pkg/pipeline/archiver.go:ArchiverStage.addFileToArchiveWithMetadata 32 - 102 68
 pkg/pipeline/archiver.go:ArchiverStage.addFilesWithParallelIO 106 26 167 86
 pkg/pipeline/compression_detector.go:CompressionDetector.ShouldCompress - 10 - -
-pkg/pipeline/pipeline.go:NewPipeline 56 21 150 77
+pkg/pipeline/pipeline.go:NewPipeline 53 19 148 76
 pkg/pipeline/pipeline.go:Pipeline.Run 40 - 112 78
 pkg/pipeline/pipeline.go:Pipeline.cleanupPartialUpload 47 - 127 83
 pkg/pipeline/pipeline.go:Pipeline.startStages 122 64 301 83

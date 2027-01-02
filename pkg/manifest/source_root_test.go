@@ -14,7 +14,7 @@ func TestOutsideSourceRoot(t *testing.T) {
 	stored := func(paths ...string) []FileEntry {
 		files := make([]FileEntry, len(paths))
 		for i, p := range paths {
-			files[i] = FileEntry{Path: p, S3Key: "k" + p}
+			files[i] = FileEntry{Path: p, S3Key: "k" + p, ObjectETag: "e", Mode: new(uint32(0o644))}
 		}
 		return files
 	}

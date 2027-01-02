@@ -862,13 +862,6 @@ same upload. The message names each file, to fix, move aside, or remove with
 `cargoship resume clean <upload-id>`. An interrupted state of the upload is
 resumed beside a skipped file saved before it, with a warning.
 
-::: warning States saved before v0.51.0
-A state saved before v0.51.0 recorded 0 files and 0 bytes in total, so it always
-looked 0% complete: re-running the command never offered to resume it, and
-`cargoship resume` checked the budget for 0 bytes. Resume such an upload with
-`--resume` or `cargoship resume <upload-id>`.
-:::
-
 ::: warning A failed upload is not resumable
 Resume is for an upload that was **killed**. An upload that fails on its own (a
 chunk that couldn't be uploaded, a file it couldn't read, a scan error) deletes the
@@ -1983,7 +1976,12 @@ saves its state only once its first chunk is stored. A `cargoship ghostship run`
 agent removes them too, since an agent doesn't run `resume clean`: at its first
 cycle and once a day after, every such snapshot more than a day old
 ([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)). It leaves resume
-states alone: an interrupted cycle's is kept for `cargoship resume`.
+states alone: an interrupted cycle's is kept for `cargoship resume`. Since
+v0.58.0 one a later release saved, one the file system won't read, and one a
+release before v0.58.0 saved are kept, and the clean fails, naming each; one
+that is this release's own older form, or damaged, is removed, and the clean
+or the agent's log says so
+([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)).
 
 ::: warning `resume clean` can orphan a partial upload
 Without `--completed`, `resume clean` also removes the state of **interrupted**

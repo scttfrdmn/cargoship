@@ -438,9 +438,9 @@ func TestBuilder_PatchDuplicateLocations(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.AddFile(FileEntry{Path: orig, Size: info.Size(), ModTime: info.ModTime(), S3Key: "prefix/a/orig.bin",
-		ChunkID: 3, ShardID: 1, ContentHash: "md5-of-orig"})
+		ChunkID: 3, ShardID: 1, ContentHash: "md5-of-orig", ObjectETag: "e", Mode: new(uint32(0o644))})
 	// The duplicate as scan time recorded it: placeholder empty key, ChunkID -1.
-	b.AddFile(FileEntry{Path: dup, IsDuplicate: true, DuplicateOfHash: loc.Hash, ChunkID: -1, ShardID: -1})
+	b.AddFile(FileEntry{Path: dup, IsDuplicate: true, DuplicateOfHash: loc.Hash, ChunkID: -1, ShardID: -1, Mode: new(uint32(0o644))})
 
 	b.PatchDuplicateLocations(idx)
 

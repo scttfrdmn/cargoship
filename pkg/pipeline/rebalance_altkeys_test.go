@@ -176,7 +176,7 @@ func TestExecuteRebalancing_UnlistableRootStopsTheBalance(t *testing.T) {
 		Credentials: credentials.NewStaticCredentialsProvider("test", "test", ""),
 	})
 
-	file := manifest.FileEntry{Path: "a.txt", Size: int64(len(body)), S3Key: rel}
+	file := manifest.FileEntry{Path: "a.txt", Size: int64(len(body)), S3Key: rel, ObjectETag: "e", Mode: new(uint32(0o644))}
 	m := &manifest.Manifest{
 		Version: manifest.ManifestVersion, UploadID: "u", Bucket: "b", Prefix: "uploads", ShardCount: 2,
 		Shards: []manifest.ShardEntry{{ID: 0}, {ID: 1}},
@@ -201,7 +201,7 @@ func TestExecuteRebalancing_UnlistableRootStopsTheBalance(t *testing.T) {
 // rebalance there.
 func TestReadElsewhere(t *testing.T) {
 	const key, prior = "uploads/uploads/u/shard-0/chunk-rebalance-0.tar", "uploads/u/shard-0/chunk-rebalance-0.tar"
-	file := manifest.FileEntry{Path: "a.txt", Size: 1, S3Key: prior}
+	file := manifest.FileEntry{Path: "a.txt", Size: 1, S3Key: prior, ObjectETag: "e", Mode: new(uint32(0o644))}
 	m := &manifest.Manifest{
 		Version: manifest.ManifestVersion, UploadID: "u", Bucket: "b", Prefix: "uploads", ShardCount: 2,
 		Shards: []manifest.ShardEntry{{ID: 0}, {ID: 1}},

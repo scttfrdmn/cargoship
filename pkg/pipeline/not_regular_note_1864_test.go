@@ -15,7 +15,7 @@ import (
 // version never stored (#902) isn't said to have a copy that stands, and that
 // an untracked entry is named as the scan names a skipped one.
 func TestNotRegularEntryNote_IsSyncsLine(t *testing.T) {
-	stored := manifest.FileEntry{Path: "/src/b.txt", S3Key: "uploads/v1/b.txt"}
+	stored := manifest.FileEntry{Path: "/src/b.txt", S3Key: "uploads/v1/b.txt", ObjectETag: "e", Mode: new(uint32(0o644))}
 	for _, mode := range []fs.FileMode{fs.ModeSymlink | 0o777, fs.ModeNamedPipe | 0o600, fs.ModeDevice | fs.ModeCharDevice} {
 		e := NotRegularEntry{Path: "/src/b.txt", Mode: mode, Tracked: true, Previous: stored}
 		want := manifest.NotRegularPath{Type: mode.Type(), Files: 1}.Note("/src/b.txt")

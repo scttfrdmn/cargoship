@@ -32,7 +32,7 @@ func TestProbes_NameWhatTheyCouldntRemove(t *testing.T) {
 	const key = "uploads/u/shard-0/chunk-0.tar.zst"
 	m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
 		Chunks: []ChunkEntry{{ID: 0, S3Key: key}},
-		Files:  []FileEntry{{Path: "/src/data/a.txt", Size: 64, ChunkID: 0, S3Key: key}}}
+		Files:  []FileEntry{{Path: "/src/data/a.txt", Size: 64, ChunkID: 0, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	targets := []string{"/src/data/a.txt"}
 	const (
 		caseProbe = "created to check whether the destination ignores case"

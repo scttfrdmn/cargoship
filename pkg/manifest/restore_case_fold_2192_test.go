@@ -271,7 +271,7 @@ func TestBatchRestore_FoldedNamesOnTheDestination(t *testing.T) {
 			a, b := "/src/"+pair[0]+".txt", "/src/"+pair[1]+".txt"
 			m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
 				Chunks: []ChunkEntry{{ID: 0, S3Key: key}},
-				Files:  []FileEntry{{Path: a, Size: 64, S3Key: key}, {Path: b, Size: 64, S3Key: key}}}
+				Files:  []FileEntry{{Path: a, Size: 64, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: b, Size: 64, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 			client := &mockS3Client{chunks: map[string][]byte{key: buildZstdTar(t, m.Files)}}
 			one := opensAsOne(t, pair[0]+".txt", pair[1]+".txt")
 			dest := t.TempDir()

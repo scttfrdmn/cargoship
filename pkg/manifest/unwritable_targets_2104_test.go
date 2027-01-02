@@ -15,8 +15,8 @@ import (
 // names; a target that names no file is BatchRestore's to report.
 func TestUnwritableTargets(t *testing.T) {
 	m := &Manifest{Version: ManifestVersion, SourcePath: "/src", Files: []FileEntry{
-		{Path: "/src/ok.txt", S3Key: "c1"}, {Path: "/src/CON", S3Key: "c0"}, {Path: "/src/d /f.txt", S3Key: "c1"},
-		{Path: `/src/a\b.txt`, S3Key: "c2"}, {Path: "/src/x?y.txt", S3Key: "c2"},
+		{Path: "/src/ok.txt", S3Key: "c1", ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "/src/CON", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "/src/d /f.txt", S3Key: "c1", ObjectETag: "e", Mode: new(uint32(0o644))},
+		{Path: `/src/a\b.txt`, S3Key: "c2", ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "/src/x?y.txt", S3Key: "c2", ObjectETag: "e", Mode: new(uint32(0o644))},
 	}}
 	dest := t.TempDir()
 	for _, flatten := range []bool{false, true} {

@@ -22,10 +22,10 @@ func TestBuilder_ReplaceFile(t *testing.T) {
 	stored := FileEntry{Path: "b.dat", Size: 40, ModTime: then, Checksum: "old",
 		S3Key: "uploads/u/shard-1/chunk-1.tar.zst", ChunkID: 1}
 	storedCopy := FileEntry{Path: "c.dat", Size: 30, ModTime: then, IsDuplicate: true, DuplicateOfHash: "h",
-		S3Key: "uploads/u/shard-0/chunk-0.tar.zst", OriginalS3Key: "uploads/u/shard-0/chunk-0.tar.zst"}
+		S3Key: "uploads/u/shard-0/chunk-0.tar.zst", OriginalS3Key: "uploads/u/shard-0/chunk-0.tar.zst", Mode: new(uint32(0o644))}
 	asCopy := func(path string, size int64) FileEntry {
 		return FileEntry{Path: path, Size: size, ModTime: now, IsDuplicate: true, DuplicateOfHash: "a's", Checksum: "a's",
-			ChunkID: -1, ShardID: -1}
+			ChunkID: -1, ShardID: -1, Mode: new(uint32(0o644))}
 	}
 	asItself := func(path string, size int64) FileEntry {
 		return FileEntry{Path: path, Size: size, ModTime: now, ChunkID: -1, ShardID: -1}

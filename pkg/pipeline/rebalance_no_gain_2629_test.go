@@ -22,7 +22,7 @@ func gainManifest(sizes [][]int64) *manifest.Manifest {
 		}
 		for i, size := range files {
 			m.Files = append(m.Files, manifest.FileEntry{
-				Path: fmt.Sprintf("s%d/f%03d", id, i), Size: size, ShardID: id, ChunkID: 0, S3Key: key,
+				Path: fmt.Sprintf("s%d/f%03d", id, i), Size: size, ShardID: id, ChunkID: 0, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644)),
 			})
 			shard.FileCount++
 			shard.UncompressedSize += size
@@ -160,7 +160,7 @@ func TestCreateRebalancePlan_AnEqualMoveOnlyFinishesEmptyingAChunk(t *testing.T)
 	}
 	withDuplicate := twoFileManifest()
 	withDuplicate.Files = append(withDuplicate.Files, manifest.FileEntry{
-		Path: "c", Size: 16 << 10, ShardID: 0, ChunkID: 0, S3Key: withDuplicate.Files[0].S3Key, IsDuplicate: true,
+		Path: "c", Size: 16 << 10, ShardID: 0, ChunkID: 0, S3Key: withDuplicate.Files[0].S3Key, IsDuplicate: true, Mode: new(uint32(0o644)),
 	})
 	for _, tc := range []struct {
 		name      string

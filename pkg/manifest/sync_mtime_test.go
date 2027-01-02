@@ -39,7 +39,7 @@ func TestHasChanged_OlderSameSizeCopyIsAChange(t *testing.T) {
 
 func TestComputeDelta_OlderCopyIsModified(t *testing.T) {
 	rec := time.Unix(1_700_000_000, 0).UTC()
-	prev := &Manifest{Files: []FileEntry{{Path: "doc.txt", Size: 10, ModTime: rec, S3Key: "uploads/u/c"}}}
+	prev := &Manifest{Files: []FileEntry{{Path: "doc.txt", Size: 10, ModTime: rec, S3Key: "uploads/u/c", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	d, err := ComputeDelta([]FileInfo{{Path: "doc.txt", Size: 10, ModTime: rec.Add(-30 * 24 * time.Hour)}}, prev, &SyncOptions{})
 	if err != nil {
 		t.Fatal(err)

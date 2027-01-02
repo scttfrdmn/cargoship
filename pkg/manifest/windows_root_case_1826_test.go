@@ -123,10 +123,10 @@ func caseChain(t *testing.T) (*Manifest, *mockS3Client) {
 	const oldKey, newKey = "uploads/old/shard-0/chunk-0.tar.zst", "uploads/new/shard-0/chunk-0.tar.zst"
 	old := &Manifest{Version: ManifestVersion, UploadID: "old", Bucket: "b", CompressionType: "zstd",
 		SourcePath: `C:\Data`, Chunks: []ChunkEntry{{ID: 0, S3Key: oldKey}},
-		Files: []FileEntry{{Path: `C:\Data\x.txt`, Size: 10, S3Key: oldKey}, {Path: `C:\Data\sub\y.txt`, Size: 20, S3Key: oldKey}}}
+		Files: []FileEntry{{Path: `C:\Data\x.txt`, Size: 10, S3Key: oldKey, ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: `C:\Data\sub\y.txt`, Size: 20, S3Key: oldKey, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	upd := &Manifest{Version: ManifestVersion, UploadID: "new", PreviousManifestID: "old", Bucket: "b",
 		CompressionType: "zstd", SourcePath: `c:\data`, Chunks: []ChunkEntry{{ID: 0, S3Key: newKey}},
-		Files: []FileEntry{{Path: `c:\data\x.txt`, Size: 30, S3Key: newKey}}}
+		Files: []FileEntry{{Path: `c:\data\x.txt`, Size: 30, S3Key: newKey, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	client := &mockS3Client{chunks: map[string][]byte{oldKey: buildZstdTar(t, old.Files), newKey: buildZstdTar(t, upd.Files)}}
 	return MergeChain([]*Manifest{upd, old}), client
 }

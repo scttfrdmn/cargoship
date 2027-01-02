@@ -70,8 +70,8 @@ func TestDirectUploaderStage_BuildS3Key_UnderTheManifestsRoot(t *testing.T) {
 func TestDirectFileStored_AKeyStoredBeforeTheFix(t *testing.T) {
 	mode := uint32(0o640)
 	recorded := &manifest.Manifest{Files: []manifest.FileEntry{
-		{Path: "/src/a", Size: 1, ModTime: t0, S3Key: "x/y/uploads/u/files/a", Mode: &mode},
-		{Path: "/src/b", Size: 1, ModTime: t0, S3Key: "x/y/uploads/u/files/b", Mode: &mode},
+		{Path: "/src/a", Size: 1, ModTime: t0, S3Key: "x/y/uploads/u/files/a", Mode: &mode, ObjectETag: "e"},
+		{Path: "/src/b", Size: 1, ModTime: t0, S3Key: "x/y/uploads/u/files/b", Mode: &mode, ObjectETag: "e"},
 	}}
 	a := chunking.File{Path: "/src/a", Size: 1, ModTime: t0}
 	for _, tc := range []struct {

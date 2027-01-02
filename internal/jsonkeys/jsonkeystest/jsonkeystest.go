@@ -12,7 +12,6 @@ import (
 	"reflect"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -92,6 +91,68 @@ func EachRequiredKeyRefused(t *testing.T, doc []byte, v any, read func(doc []byt
 	}
 }
 
+// Complete returns doc, a JSON document of v's type that a test writes by
+// hand, with each key it lacks that every encode of the type writes, at
+// every depth, added with the encoding of its field's zero value, as a
+// writer writes a value that leaves the field zero (#3170). A test whose
+// subject is another part of a document states that part alone; a reader's
+// refusal of a document without a required key is EachRequiredKeyRefused's
+// subject. The document is encoded again, its members in key order, its
+// numbers as written.
+func Complete(t *testing.T, doc []byte, v any) []byte {
+	t.Helper()
+	root, err := decode(doc)
+	if err != nil {
+		t.Fatalf("complete the document: %v", err)
+	}
+	fill(root, reflect.TypeOf(v))
+	out, err := json.Marshal(root)
+	if err != nil {
+		t.Fatalf("complete the document: %v", err)
+	}
+	return out
+}
+
+// fill adds to node, a decoded value of t, each required key of t it
+// lacks, at every depth, with the encoding of its zero value.
+func fill(node any, t reflect.Type) {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if node == nil || jsonkeys.Leaf(t) {
+		return
+	}
+	switch t.Kind() {
+	case reflect.Slice, reflect.Array:
+		items, _ := node.([]any)
+		for _, item := range items {
+			fill(item, t.Elem())
+		}
+	case reflect.Map:
+		items, _ := node.(map[string]any)
+		for _, item := range items {
+			fill(item, t.Elem())
+		}
+	case reflect.Struct:
+		obj, _ := node.(map[string]any)
+		if obj == nil {
+			return
+		}
+		for _, f := range jsonkeys.Fields(t) {
+			val, ok := obj[f.Name]
+			switch {
+			case ok:
+				fill(val, f.Type)
+			case f.Required:
+				zero, err := json.Marshal(reflect.Zero(f.Type).Interface())
+				if err == nil {
+					obj[f.Name] = json.RawMessage(zero)
+				}
+			}
+		}
+	}
+}
+
 // RequiredSetPinned is the guard of a record type's required set (#3170
 // review, finding 2): the keys every encode of v's type writes
 // (jsonkeys.Required) are those the golden file pins to the schema version
@@ -102,14 +163,16 @@ func EachRequiredKeyRefused(t *testing.T, doc []byte, v any, read func(doc []byt
 // either optional, with its default stated where it is read, or comes with
 // a step of the constant and a decision about the records at the old
 // version. It fails too when the constant was stepped, until the golden
-// file is written anew, and it prints the file's content either way.
-func RequiredSetPinned(t *testing.T, v any, schemaName string, schema int, golden string) {
+// file is written anew, and it prints the file's content either way. The
+// version is a number (resume.StateSchema) or a string
+// (manifest.ManifestVersion, "2.3"), written as fmt writes it.
+func RequiredSetPinned[S ~int | ~string](t *testing.T, v any, schemaName string, schema S, golden string) {
 	t.Helper()
 	data, err := os.ReadFile(golden) // #nosec G304 -- a test's own golden file
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
 	}
-	if problem := pinnedProblem(v, schemaName, schema, golden, data); problem != "" {
+	if problem := pinnedProblem(v, schemaName, fmt.Sprint(schema), golden, data); problem != "" {
 		t.Fatal(problem)
 	}
 }
@@ -117,7 +180,7 @@ func RequiredSetPinned(t *testing.T, v any, schemaName string, schema int, golde
 // pinnedProblem is what RequiredSetPinned fails with, "" when the golden
 // file, golden's content data (nil when there is none), pins v's required
 // set at schema.
-func pinnedProblem(v any, schemaName string, schema int, golden string, data []byte) string {
+func pinnedProblem(v any, schemaName, schema, golden string, data []byte) string {
 	got := jsonkeys.Required(v)
 	rendered := renderPinned(v, schemaName, schema, got)
 	if data == nil {
@@ -128,24 +191,24 @@ func pinnedProblem(v any, schemaName string, schema int, golden string, data []b
 	case !ok:
 		return fmt.Sprintf("%s holds no \"schema N\" line: write it as\n%s", golden, rendered)
 	case pinned != schema:
-		return fmt.Sprintf("%s is %d, and %s pins the required set of %d: write it anew, for %d, as\n%s",
+		return fmt.Sprintf("%s is %s, and %s pins the required set of %s: write it anew, for %s, as\n%s",
 			schemaName, schema, golden, pinned, schema, rendered)
 	case slices.Equal(keys, got):
 		return ""
 	}
 	added, removed := diff(keys, got), diff(got, keys)
-	return fmt.Sprintf("the keys every %T records changed (added %v, removed %v), and %s is still %d. Every "+
+	return fmt.Sprintf("the keys every %T records changed (added %v, removed %v), and %s is still %s. Every "+
 		"record an earlier release wrote lacks an added key, and is refused as damaged: make the field optional "+
 		"(omitempty), with its default stated where it is read, or step %s and decide what becomes of the "+
-		"records at %d, then write %s as\n%s", v, added, removed, schemaName, schema, schemaName, schema, golden, rendered)
+		"records at %s, then write %s as\n%s", v, added, removed, schemaName, schema, schemaName, schema, golden, rendered)
 }
 
 // renderPinned is the golden file of v's required set, keys, at schema.
-func renderPinned(v any, schemaName string, schema int, keys []string) string {
+func renderPinned(v any, schemaName, schema string, keys []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# The keys every %T records (jsonkeys.Required), pinned to %s (#3170).\n", v, schemaName)
 	fmt.Fprintf(&b, "# A change to them comes with a step of %s: see the jsonkeys package doc.\n", schemaName)
-	fmt.Fprintf(&b, "schema %d\n", schema)
+	fmt.Fprintf(&b, "schema %s\n", schema)
 	for _, k := range keys {
 		b.WriteString(k + "\n")
 	}
@@ -154,17 +217,17 @@ func renderPinned(v any, schemaName string, schema int, keys []string) string {
 
 // parsePinned reads a golden file of a required set: its schema version and
 // its keys, sorted.
-func parsePinned(data []byte) (schema int, keys []string, ok bool) {
+func parsePinned(data []byte) (schema string, keys []string, ok bool) {
 	for line := range strings.SplitSeq(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		switch {
 		case line == "" || strings.HasPrefix(line, "#"):
 		case strings.HasPrefix(line, "schema "):
-			n, err := strconv.Atoi(strings.TrimPrefix(line, "schema "))
-			if err != nil {
-				return 0, nil, false
+			schema = strings.TrimSpace(strings.TrimPrefix(line, "schema "))
+			if schema == "" || strings.ContainsAny(schema, " \t") {
+				return "", nil, false
 			}
-			schema, ok = n, true
+			ok = true
 		default:
 			keys = append(keys, line)
 		}

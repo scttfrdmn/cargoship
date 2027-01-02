@@ -191,7 +191,7 @@ func TestPrune_RefusesOverADirectUploadBeforeV031InsideAPrunedVersionsRoot(t *te
 	e.putObject(t, legacy, body)
 	b, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, n.bPrefix, n.b.UploadID)
 	require.NoError(t, err)
-	b.Files = append(b.Files, manifest.FileEntry{Path: "legacy.txt", Size: int64(len(body)), S3Key: legacy})
+	b.Files = append(b.Files, manifest.FileEntry{Path: "legacy.txt", Size: int64(len(body)), S3Key: legacy, ObjectETag: "e", Mode: new(uint32(0o644))})
 	b.TotalFiles = int64(len(b.Files))
 	require.NoError(t, b.UploadToS3(ctx, e.s3, true))
 	e.plantKey2662(t, n.prefix, n.v1, legacy)

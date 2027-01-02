@@ -1254,19 +1254,27 @@ func (olderSchemaError) Is(target error) bool {
 //
 // #3170 review, round 3: it reads the three records first, and when a read
 // refuses any (keep.MustKeep), it keeps all of them as they are, and
-// removes and unmarks nothing; the error names each kept.
+// removes and unmarks nothing; the error names each kept. Round 6, finding
+// 5: the records are k's source's, which no cycle runs for, their owner,
+// so the removal is a sound one (keep.CheckSound, RemoveSound): one that is
+// this release's own older form, or damaged, is removed with the rest, and
+// noted (TakeReplaced), as a plain removal kept it. One a later release
+// wrote, one it can't read, and one a release before v0.58.0 wrote keep
+// them all.
 func (s *Store) Delete(k Key) error {
 	records := []keep.Record{s.entryRecord(k), s.lastScanRecord(k), s.rewritesRecord(k)}
-	if err := keep.Check("removed", records...); err != nil {
+	if err := keep.CheckSound("removed", records...); err != nil {
 		return fmt.Errorf("manifestcache: delete entry: %w", err)
 	}
 	if err := s.unmarkLastScan(k); err != nil {
 		return fmt.Errorf("manifestcache: delete entry: %w", err)
 	}
 	for _, r := range records {
-		if err := r.Remove(nil); err != nil {
+		note, err := r.RemoveSound(nil)
+		if err != nil {
 			return fmt.Errorf("manifestcache: delete entry: %w", err)
 		}
+		s.noteReplaced(k, note)
 	}
 	// The locks, which are no records, last: the LastScan's, the mark, after
 	// the entry's.

@@ -106,7 +106,7 @@ func TestBatchRestore_DirectObjectRecordedModes(t *testing.T) {
 	sum := sha256.Sum256(content)
 	entry := func(name string, mode uint32) FileEntry {
 		return FileEntry{Path: "/src/" + name, Size: int64(len(content)), S3Key: "files/" + name,
-			Checksum: hex.EncodeToString(sum[:]), Mode: &mode}
+			Checksum: hex.EncodeToString(sum[:]), Mode: &mode, ObjectETag: "e"}
 	}
 	m := &Manifest{
 		Version: ManifestVersion, Bucket: "b", Prefix: "p", SourcePath: "/src",

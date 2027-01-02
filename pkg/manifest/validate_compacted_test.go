@@ -26,7 +26,7 @@ func chunkedVersion(uploadID, prev string, shards int, paths ...string) *Manifes
 				UncompressedSize: 10, CompressedSize: 5, Checksum: "c"})
 			m.Shards[shard].ChunkCount++
 		}
-		m.Files = append(m.Files, FileEntry{Path: path, Size: 10, ChunkID: 0, ShardID: shard, S3Key: key})
+		m.Files = append(m.Files, FileEntry{Path: path, Size: 10, ChunkID: 0, ShardID: shard, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))})
 	}
 	m.TotalChunks, m.TotalFiles, m.TotalBytes = len(m.Chunks), int64(len(m.Files)), int64(10*len(m.Files))
 	return m

@@ -25,12 +25,16 @@ import (
 // FileEntry.unordered isn't kept: placeFiles sets it on the entry it places,
 // never on Files. Nor are UnstoredFiles: a merge reads them as entries with
 // no S3Key (withUnstored), which no key, and no depth, is read for.
+//
+// #3170: nor whether a backup showed the view compacted, which went with
+// the backup's HEAD (a compaction records itself, Manifest.Compaction). Only
+// a cache entry a release before v0.58.0 wrote records it, and the cache's
+// format floor refuses that entry.
 type viewState struct {
-	Version   int          `json:"version"`
-	Merged    bool         `json:"merged,omitempty"`
-	Compacted bool         `json:"compacted,omitempty"`
-	Files     []fileState  `json:"files,omitempty"`
-	Chunks    []chunkState `json:"chunks,omitempty"`
+	Version int          `json:"version"`
+	Merged  bool         `json:"merged,omitempty"`
+	Files   []fileState  `json:"files,omitempty"`
+	Chunks  []chunkState `json:"chunks,omitempty"`
 }
 
 // viewStateVersion is the version of what MarshalViewState encodes: 2 since
@@ -168,7 +172,7 @@ func MarshalViewState(m *Manifest) (json.RawMessage, error) {
 	if m == nil {
 		return nil, errors.New("manifest: view state: nil manifest")
 	}
-	s := viewState{Version: viewStateVersion, Merged: m.merged, Compacted: m.compacted}
+	s := viewState{Version: viewStateVersion, Merged: m.merged}
 	for i := range m.Files {
 		f := &m.Files[i]
 		fs := fileState{Index: i, Path: f.Path, S3Key: f.S3Key, ChainDepth: f.chainDepth, FullKey: f.fullKey,
@@ -187,7 +191,7 @@ func MarshalViewState(m *Manifest) (json.RawMessage, error) {
 			s.Chunks = append(s.Chunks, cs)
 		}
 	}
-	if !s.Merged && !s.Compacted && len(s.Files) == 0 && len(s.Chunks) == 0 {
+	if !s.Merged && len(s.Files) == 0 && len(s.Chunks) == 0 {
 		return nil, nil
 	}
 	data, err := json.Marshal(s)
@@ -268,7 +272,7 @@ func UnmarshalViewState(m *Manifest, data []byte) error {
 		}
 		prev = cs.Index
 	}
-	m.merged, m.compacted = s.Merged, s.Compacted
+	m.merged = s.Merged
 	for _, fs := range s.Files {
 		f := &m.Files[fs.Index]
 		f.chainDepth, f.fullKey, f.cleanedKey, f.dupKey = fs.ChainDepth, fs.FullKey, fs.CleanedKey, fs.DupKey

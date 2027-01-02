@@ -25,11 +25,11 @@ func TestMergeChain_ReadsEachEntryByItsOwnVersionsBucket(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			old := &Manifest{Version: "2.0", UploadID: v1, Bucket: "a", Prefix: "y", SourcePath: "/src",
-				Files:  []FileEntry{{Path: "/src/old.txt", S3Key: tc.key, Size: 1}},
+				Files:  []FileEntry{{Path: "/src/old.txt", S3Key: tc.key, Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}},
 				Chunks: []ChunkEntry{{S3Key: tc.key, FileCount: 1, FilePaths: []string{"/src/old.txt"}}}}
 			next := &Manifest{Version: ManifestVersion, UploadID: v2, Bucket: "b", Prefix: "y", SourcePath: "/src",
 				PreviousManifestID: v1, SyncType: SyncTypeIncremental,
-				Files: []FileEntry{{Path: "/src/new.txt", S3Key: UploadKey("y", v2, "files/new.txt"), Size: 1}}}
+				Files: []FileEntry{{Path: "/src/new.txt", S3Key: UploadKey("y", v2, "files/new.txt"), Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 			require.Equal(t, "y/"+chunk, NewObjectKeys(old, "y").Key(tc.key), "V1 read on its own")
 			eff := MergeChain([]*Manifest{next, old})
 			require.Len(t, eff.Chunks, 1)

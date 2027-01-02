@@ -169,11 +169,11 @@ func TestListReconcileLocation_CountsADirectUploadsFilesUnderTheCleanedPrefix(t 
 			}
 			if tc.claims != "" {
 				k := "x/y/uploads/V/" + tc.claims
-				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + tc.claims, S3Key: k, Size: 50})
+				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + tc.claims, S3Key: k, Size: 50, ObjectETag: "e", Mode: new(uint32(0o644))})
 				f.put("b", k, 50, s3types.ObjectStorageClassGlacierIr, cleanedAt.Add(2*time.Hour))
 			}
 			if tc.recorded != "" {
-				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/elsewhere/b.txt", S3Key: tc.recorded, Size: 50})
+				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/elsewhere/b.txt", S3Key: tc.recorded, Size: 50, ObjectETag: "e", Mode: new(uint32(0o644))})
 			}
 			storeManifest2095(t, f, "x//y/uploads/V/manifest.json.gz", m)
 
@@ -310,7 +310,7 @@ func TestBudgetReconcile_CountsAllOfAnUploadsCleanedFilesOrNone(t *testing.T) {
 			var total int64
 			for _, p := range slices.Sorted(maps.Keys(tc.files)) {
 				key := "x/y/uploads/V/" + tc.keyed + p
-				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + p, S3Key: key, Size: tc.files[p]})
+				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + p, S3Key: key, Size: tc.files[p], ObjectETag: "e", Mode: new(uint32(0o644))})
 				f.put("b", key, tc.files[p], s3types.ObjectStorageClassStandard, at)
 				total += tc.files[p]
 			}
@@ -417,7 +417,7 @@ func TestBudgetReconcile_LeavesAnUploadItCantCountWholeUnmeasured(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			reconcileStore(t)
 			m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: "x//y", SourcePath: "/src",
-				Files: []manifest.FileEntry{{Path: "/src/t.txt", S3Key: "x//y/uploads/V/files/t.txt", Size: 5}}}
+				Files: []manifest.FileEntry{{Path: "/src/t.txt", S3Key: "x//y/uploads/V/files/t.txt", Size: 5, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 			f := &fakeBuckets{pageSize: 1, deniedPrefixes: map[string]bool{}}
 			if tc.denied != "" {
 				f.deniedPrefixes["b/"+tc.denied] = true
@@ -426,12 +426,12 @@ func TestBudgetReconcile_LeavesAnUploadItCantCountWholeUnmeasured(t *testing.T) 
 			total, objects := int64(5), int64(1)
 			for _, name := range slices.Sorted(maps.Keys(tc.cleaned)) {
 				key := "x/y/uploads/V/" + name
-				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + strings.TrimPrefix(name, "files/"), S3Key: key, Size: tc.cleaned[name]})
+				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + strings.TrimPrefix(name, "files/"), S3Key: key, Size: tc.cleaned[name], ObjectETag: "e", Mode: new(uint32(0o644))})
 				f.put("b", key, tc.cleaned[name], s3types.ObjectStorageClassStandard, at)
 				total, objects = total+tc.cleaned[name], objects+1
 			}
 			if tc.recorded != "" {
-				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/elsewhere/c.txt", S3Key: tc.recorded, Size: 50})
+				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/elsewhere/c.txt", S3Key: tc.recorded, Size: 50, ObjectETag: "e", Mode: new(uint32(0o644))})
 				total, objects = total+50, objects+1
 			}
 			for k, n := range tc.besides {
@@ -489,8 +489,8 @@ func TestBudgetReconcile_AnUploadLeftUnmeasuredElsewhereKeepsItsEntryOpen(t *tes
 			reconcileStore(t)
 			m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: "x//y", SourcePath: "/src",
 				Files: []manifest.FileEntry{
-					{Path: "/src/t.txt", S3Key: "x//y/uploads/V/files/t.txt", Size: 5},
-					{Path: "/src/a.txt", S3Key: "x/y/uploads/V/files/a.txt", Size: 1000},
+					{Path: "/src/t.txt", S3Key: "x//y/uploads/V/files/t.txt", Size: 5, ObjectETag: "e", Mode: new(uint32(0o644))},
+					{Path: "/src/a.txt", S3Key: "x/y/uploads/V/files/a.txt", Size: 1000, ObjectETag: "e", Mode: new(uint32(0o644))},
 				}}
 			f := &fakeBuckets{pageSize: 1, deniedPrefixes: map[string]bool{}}
 			if tc.denied != "" {

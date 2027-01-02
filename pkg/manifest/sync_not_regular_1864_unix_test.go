@@ -37,7 +37,7 @@ func TestComputeDelta_ATrackedFileThatIsNowNotRegular(t *testing.T) {
 	prev := &Manifest{UploadID: "v1", SourcePath: root}
 	for _, f := range tree.Files {
 		prev.Files = append(prev.Files, FileEntry{Path: filepath.Join(root, f.Path), Size: f.Size, ModTime: f.ModTime,
-			S3Key: "uploads/v1/" + f.Path})
+			S3Key: "uploads/v1/" + f.Path, ObjectETag: "e", Mode: new(uint32(0o644))})
 	}
 
 	require.NoError(t, os.Remove(filepath.Join(root, "b.txt")))

@@ -61,7 +61,7 @@ func (e *uploadEmulator) plantTombstones2614(t *testing.T, prefix string, v1, he
 		planted.DeletedPaths = append(planted.DeletedPaths, pathOf(t, v1, b))
 	}
 	on := true
-	planted.TrackDeletes = &on
+	planted.TrackDeletes = on
 	planted.CreatedAt = time.Now()
 	body, err := planted.ToJSONCompressed()
 	require.NoError(t, err)

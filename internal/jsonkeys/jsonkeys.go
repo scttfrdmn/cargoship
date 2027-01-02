@@ -30,9 +30,13 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 )
 
 var (
+	errNotObject = errors.New("isn't a JSON object")
+	errNotList   = errors.New("isn't a JSON list")
+
 	unmarshalerType     = reflect.TypeFor[json.Unmarshaler]()
 	textUnmarshalerType = reflect.TypeFor[encoding.TextUnmarshaler]()
 )
@@ -61,16 +65,24 @@ func Missing(data []byte, v any) ([]string, error) {
 	if !json.Valid(data) {
 		return nil, errors.New("the document isn't valid JSON")
 	}
+	return MissingDecoded(data, v)
+}
+
+// MissingDecoded is Missing of data that json.Unmarshal has just read
+// without an error, so valid JSON: it reads data once, as Missing does, and
+// skips Missing's check that data is valid, another read of it, which a
+// manifest of a million entries makes long. Of data that isn't valid, its
+// answer is undefined.
+func MissingDecoded(data []byte, v any) ([]string, error) {
 	if isNull(data) {
 		data = []byte("{}") // encoding/json decodes null into a struct as nothing at all
 	}
-	t := reflect.TypeOf(v)
-	var missing []string
-	if err := missingIn(data, t, "", &missing); err != nil {
+	var w walker
+	if _, err := w.value(data, skipSpace(data, 0), descOf(reflect.TypeOf(v))); err != nil {
 		return nil, err
 	}
-	sort.Strings(missing)
-	return missing, nil
+	sort.Strings(w.missing)
+	return w.missing, nil
 }
 
 // Required returns the paths of the keys every encode of v's type writes,
@@ -109,153 +121,307 @@ func required(t reflect.Type, at string, seen map[reflect.Type]bool, out *[]stri
 	}
 }
 
-// missingIn adds to missing the keys data, a valid JSON value, lacks for
-// type t, at path at. It reads data in place: a value is a subslice of it,
-// never a copy, so a large state's summary costs no more than its read
-// (#1924 review round 2).
-func missingIn(data []byte, t reflect.Type, at string, missing *[]string) error {
-	t = deref(t)
-	if Leaf(t) || isNull(data) {
-		return nil
-	}
-	switch t.Kind() {
-	case reflect.Slice, reflect.Array:
-		if !nests(t.Elem()) {
-			return nil
-		}
-		return elements(data, at, func(i int, item []byte) error {
-			return missingInItem(item, t.Elem(), fmt.Sprintf("%s[%d]", at, i), missing)
-		})
-	case reflect.Map:
-		if !nests(t.Elem()) {
-			return nil
-		}
-		return missingInMap(data, t.Elem(), at, missing)
-	case reflect.Struct:
-		return missingInStruct(data, t, at, missing)
-	}
-	return nil
+// walker is one Missing's read of a document. It reads each byte of the
+// document once, in place: a value is a subslice of it, never a copy, so a
+// large state's summary costs no more than its read (#1924 review round 2).
+// And a manifest's million entries cost no allocation each: what it reads
+// of a type is worked out once (descOf, infoOf), each depth reuses one
+// buffer of what its object records, a key is matched to its field without
+// a copy, and a path is written out only for a key that is missing.
+type walker struct {
+	path    []segment // where the value being read is
+	seen    [][]uint8 // per depth, what an object records of each field
+	missing []string
 }
 
-// missingInItem is missingIn for item, an element of a list or a value of a
-// map of type t, at p: a null one is missing, unless t can hold null.
-func missingInItem(item []byte, t reflect.Type, p string, missing *[]string) error {
-	if isNull(item) && !Nullable(t) {
-		*missing = append(*missing, p)
-		return nil
-	}
-	return missingIn(item, t, p, missing)
+// What an object records of a field.
+const (
+	unseen uint8 = iota
+	present
+	null
+)
+
+// segment is one step of a path: a field's or a map key's name, or a list
+// element's index.
+type segment struct {
+	name  string
+	index int  // a list element's, when name is "" and key is false
+	key   bool // name is a map key
 }
 
-// missingInMap is missingIn for data, a map whose values are of type elem.
-func missingInMap(data []byte, elem reflect.Type, at string, missing *[]string) error {
-	items := map[string][]byte{}
-	if err := members(data, at, func(k string, v []byte) { items[k] = v }); err != nil {
-		return err
-	}
-	keys := make([]string, 0, len(items))
-	for k := range items {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		if err := missingInItem(items[k], elem, fmt.Sprintf("%s[%q]", at, k), missing); err != nil {
-			return err
+// at is the path to the value being read, then name, if it isn't "", as
+// Missing writes a path.
+func (w *walker) at(name string) string {
+	var b strings.Builder
+	for _, s := range w.path {
+		switch {
+		case s.key:
+			fmt.Fprintf(&b, "[%q]", s.name)
+		case s.name == "":
+			fmt.Fprintf(&b, "[%d]", s.index)
+		default:
+			if b.Len() > 0 {
+				b.WriteByte('.')
+			}
+			b.WriteString(s.name)
 		}
 	}
-	return nil
+	if name != "" {
+		if b.Len() > 0 {
+			b.WriteByte('.')
+		}
+		b.WriteString(name)
+	}
+	return b.String()
 }
 
-// missingInStruct is missingIn for data, an object of struct type t. A
+func (w *walker) push(s segment) { w.path = append(w.path, s) }
+func (w *walker) pop()           { w.path = w.path[:len(w.path)-1] }
+
+// notA is the error of a value at w.path that isn't the object or list err
+// says.
+func (w *walker) notA(err error) error { return &pathError{at: shown(w.at("")), err: err} }
+
+// pathError is err, of the value at path at.
+type pathError struct {
+	at  string
+	err error
+}
+
+func (e *pathError) Error() string { return e.at + " " + e.err.Error() } // "settings isn't a JSON object"
+func (e *pathError) Unwrap() error { return e.err }
+
+// value adds to w.missing the keys the value at data[i], of a type d
+// describes, lacks, at w.path, and returns the index just past it. A null
+// names no object, and is read no deeper; its field's or item's reader
+// judges whether it may be null.
+func (w *walker) value(data []byte, i int, d *desc) (int, error) {
+	if d.kind == skip || data[i] == 'n' {
+		return skipValue(data, i), nil
+	}
+	switch d.kind {
+	case list:
+		return w.list(data, i, d.elem)
+	case mapOf:
+		return w.mapOf(data, i, d.elem)
+	}
+	return w.object(data, i, d.info)
+}
+
+// item reads the item at data[i] of a list or a map, of a type elem
+// describes: a null one is missing, unless that type can hold null (#3170
+// review, finding 1).
+func (w *walker) item(data []byte, i int, elem *desc) (int, error) {
+	if data[i] == 'n' && !elem.nullable {
+		w.missing = append(w.missing, w.at(""))
+		return i + len("null"), nil
+	}
+	return w.value(data, i, elem)
+}
+
+// list is value for a list whose items are of a type elem describes.
+func (w *walker) list(data []byte, i int, elem *desc) (int, error) {
+	if data[i] != '[' {
+		return 0, w.notA(errNotList)
+	}
+	i = skipSpace(data, i+1)
+	for n := 0; i < len(data) && data[i] != ']'; n++ {
+		w.push(segment{index: n})
+		end, err := w.item(data, i, elem)
+		w.pop()
+		if err != nil {
+			return 0, err
+		}
+		i = next(data, end)
+	}
+	return i + 1, nil
+}
+
+// mapOf is value for a map whose values are of a type elem describes. A key
+// the map repeats, which no encode writes, is read at each.
+func (w *walker) mapOf(data []byte, i int, elem *desc) (int, error) {
+	if data[i] != '{' {
+		return 0, w.notA(errNotObject)
+	}
+	i = skipSpace(data, i+1)
+	for i < len(data) && data[i] != '}' {
+		end := skipString(data, i)
+		key, err := keyOf(data[i+1:end-1], bytes.IndexByte(data[i+1:end-1], '\\') >= 0)
+		if err != nil {
+			return 0, w.notA(err)
+		}
+		w.push(segment{name: key, key: true})
+		end, err = w.item(data, skipSpace(data, skipSpace(data, end)+1), elem)
+		w.pop()
+		if err != nil {
+			return 0, err
+		}
+		i = next(data, end)
+	}
+	return i + 1, nil
+}
+
+// object is value for an object of a struct type whose keys info holds. A
 // required key whose value is null is missing, unless its field can hold
-// null (#3170 review, finding 1).
-func missingInStruct(data []byte, t reflect.Type, at string, missing *[]string) error {
-	obj := map[string][]byte{}
-	if err := members(data, at, func(k string, v []byte) { obj[k] = v }); err != nil {
-		return err
+// null (#3170 review, finding 1). A key the object repeats, which no encode
+// writes, is read at each, and counts as the last records it.
+func (w *walker) object(data []byte, i int, info *typeInfo) (int, error) {
+	if data[i] != '{' {
+		return 0, w.notA(errNotObject)
 	}
-	for _, f := range Fields(t) {
-		p := join(at, f.Name)
-		raw, ok := lookup(obj, f.Name)
-		if !ok || isNull(raw) && !Nullable(f.Type) {
-			if f.Required {
-				*missing = append(*missing, p)
+	depth := len(w.path)
+	for len(w.seen) <= depth {
+		w.seen = append(w.seen, nil)
+	}
+	seen := append(w.seen[depth][:0], make([]uint8, len(info.fields))...)
+	w.seen[depth] = seen
+	descs := info.descs()
+	at := 0 // the field an encode writes next
+	i = skipSpace(data, i+1)
+	for i < len(data) && data[i] != '}' {
+		end := skipString(data, i)
+		key := data[i+1 : end-1]
+		if bytes.IndexByte(key, '\\') >= 0 {
+			k, err := keyOf(key, true)
+			if err != nil {
+				return 0, w.notA(err)
 			}
-			continue
+			key = []byte(k)
 		}
-		if nests(f.Type) {
-			if err := missingIn(raw, f.Type, p, missing); err != nil {
-				return err
+		f := info.lookup(key, at)
+		i = skipSpace(data, skipSpace(data, end)+1) // past the colon
+		switch {
+		case f < 0:
+			i = skipValue(data, i)
+		case data[i] == 'n':
+			seen[f], at = null, f+1
+			i += len("null")
+		default:
+			seen[f], at = present, f+1
+			w.push(segment{name: info.fields[f].Name})
+			end, err := w.value(data, i, descs[f])
+			w.pop()
+			if err != nil {
+				return 0, err
 			}
+			i = end
+		}
+		i = next(data, i)
+	}
+	for f, field := range info.fields {
+		if field.Required && (seen[f] == unseen || seen[f] == null && !descs[f].nullable) {
+			w.missing = append(w.missing, w.at(field.Name))
 		}
 	}
-	return nil
+	return i + 1, nil
 }
 
-// lookup is obj's value for name as encoding/json matches a key to a field:
-// exactly, or else under another case.
-func lookup(obj map[string][]byte, name string) ([]byte, bool) {
-	if raw, ok := obj[name]; ok {
-		return raw, true
+// next is the index of the next member or item after the one that ends at
+// data[i], or of what closes its object or list.
+func next(data []byte, i int) int {
+	if i = skipSpace(data, i); i < len(data) && data[i] == ',' {
+		i = skipSpace(data, i+1)
 	}
-	for k, raw := range obj {
-		if strings.EqualFold(k, name) {
-			return raw, true
+	return i
+}
+
+// desc is what value reads of a type: whether it can hold null, and which
+// of a list, a map or an object its value is, or one it skips, whose keys,
+// if any, are no field's (a leaf, a string, a number, a list of them).
+type desc struct {
+	kind     descKind
+	nullable bool
+	elem     *desc     // of a list's items, or a map's values
+	info     *typeInfo // of an object
+}
+
+type descKind uint8
+
+const (
+	skip descKind = iota
+	list
+	mapOf
+	object
+)
+
+var descs sync.Map // reflect.Type to *desc
+
+// descOf is t's desc, worked out once.
+func descOf(t reflect.Type) *desc {
+	if d, ok := descs.Load(t); ok {
+		return d.(*desc)
+	}
+	d := &desc{nullable: Nullable(t)}
+	switch u := deref(t); {
+	case !nests(u):
+	case u.Kind() == reflect.Slice || u.Kind() == reflect.Array:
+		d.kind, d.elem = list, descOf(u.Elem())
+	case u.Kind() == reflect.Map:
+		d.kind, d.elem = mapOf, descOf(u.Elem())
+	default:
+		d.kind, d.info = object, infoOf(u)
+	}
+	actual, _ := descs.LoadOrStore(t, d)
+	return actual.(*desc)
+}
+
+// typeInfo is what Missing reads of a struct type: its keys (Fields), each
+// key's field, and, worked out on its first read, the desc of each field's
+// type. A type that holds itself, through a pointer or a list, is read as
+// deep as its document goes.
+type typeInfo struct {
+	fields []Field
+	index  map[string]int
+	once   sync.Once
+	fdescs []*desc
+}
+
+var infos sync.Map // reflect.Type to *typeInfo
+
+// infoOf is t's typeInfo, worked out once.
+func infoOf(t reflect.Type) *typeInfo {
+	if info, ok := infos.Load(t); ok {
+		return info.(*typeInfo)
+	}
+	info := &typeInfo{fields: Fields(t), index: map[string]int{}}
+	for i, f := range info.fields {
+		info.index[f.Name] = i
+	}
+	actual, _ := infos.LoadOrStore(t, info)
+	return actual.(*typeInfo)
+}
+
+// descs is the desc of each field's type.
+func (info *typeInfo) descs() []*desc {
+	info.once.Do(func() {
+		for _, f := range info.fields {
+			info.fdescs = append(info.fdescs, descOf(f.Type))
+		}
+	})
+	return info.fdescs
+}
+
+// lookup is the index of the field key fills, as encoding/json matches a
+// key to a field: by its name exactly, or else under another case; -1 for
+// none. hint is the field an encode writes next, which an encode's key is.
+func (info *typeInfo) lookup(key []byte, hint int) int {
+	if hint < len(info.fields) && string(key) == info.fields[hint].Name {
+		return hint
+	}
+	if i, ok := info.index[string(key)]; ok {
+		return i
+	}
+	for i, f := range info.fields {
+		if bytes.EqualFold(key, []byte(f.Name)) {
+			return i
 		}
 	}
-	return nil, false
+	return -1
 }
 
 // isNull reports whether data, a valid JSON value, is null.
 func isNull(data []byte) bool {
 	return bytes.Equal(bytes.TrimSpace(data), []byte("null"))
-}
-
-// members calls fn with each member of data, a valid JSON value at path at,
-// in order: its key, decoded, and its value, a subslice of data. A key a
-// later member repeats is given again, so the last is kept, as
-// encoding/json keeps it. It returns an error when data isn't an object.
-func members(data []byte, at string, fn func(key string, value []byte)) error {
-	i := skipSpace(data, 0)
-	if i >= len(data) || data[i] != '{' {
-		return fmt.Errorf("%s isn't a JSON object", shown(at))
-	}
-	i = skipSpace(data, i+1)
-	for i < len(data) && data[i] != '}' {
-		end := skipString(data, i)
-		key, err := unquote(data[i:end])
-		if err != nil {
-			return fmt.Errorf("%s: %w", shown(at), err)
-		}
-		i = skipSpace(data, skipSpace(data, end)+1) // past the colon
-		vend := skipValue(data, i)
-		fn(key, data[i:vend])
-		if i = skipSpace(data, vend); i < len(data) && data[i] == ',' {
-			i = skipSpace(data, i+1)
-		}
-	}
-	return nil
-}
-
-// elements calls fn with each element of data, a valid JSON value at path
-// at, in order, a subslice of data. It returns an error when data isn't a
-// list.
-func elements(data []byte, at string, fn func(i int, value []byte) error) error {
-	i := skipSpace(data, 0)
-	if i >= len(data) || data[i] != '[' {
-		return fmt.Errorf("%s isn't a JSON list", shown(at))
-	}
-	i = skipSpace(data, i+1)
-	for n := 0; i < len(data) && data[i] != ']'; n++ {
-		end := skipValue(data, i)
-		if err := fn(n, data[i:end]); err != nil {
-			return err
-		}
-		if i = skipSpace(data, end); i < len(data) && data[i] == ',' {
-			i = skipSpace(data, i+1)
-		}
-	}
-	return nil
 }
 
 // skipSpace is the index of the first byte of data at or after i that isn't
@@ -268,17 +434,24 @@ func skipSpace(data []byte, i int) int {
 }
 
 // skipString is the index just past the string of valid JSON that starts
-// at data[i], a quote.
+// at data[i], a quote: the first quote after it that an even number of
+// backslashes, none included, comes before.
 func skipString(data []byte, i int) int {
-	for j := i + 1; j < len(data); j++ {
-		switch data[j] {
-		case '\\':
-			j++
-		case '"':
-			return j + 1
+	for j := i + 1; ; {
+		k := bytes.IndexByte(data[j:], '"')
+		if k < 0 {
+			return len(data)
 		}
+		q := j + k
+		n := 0
+		for b := q - 1; b > i && data[b] == '\\'; b-- {
+			n++
+		}
+		if n%2 == 0 {
+			return q + 1
+		}
+		j = q + 1
 	}
-	return len(data)
 }
 
 // skipValue is the index just past the value of valid JSON that starts at
@@ -315,13 +488,14 @@ func skipValue(data []byte, i int) int {
 	return j
 }
 
-// unquote decodes quoted, a JSON string.
-func unquote(quoted []byte) (string, error) {
-	if !bytes.ContainsRune(quoted, '\\') {
-		return string(quoted[1 : len(quoted)-1]), nil
+// keyOf decodes key, the bytes between a JSON string's quotes, escaped
+// when they hold an escape.
+func keyOf(key []byte, escaped bool) (string, error) {
+	if !escaped {
+		return string(key), nil
 	}
 	var s string
-	err := json.Unmarshal(quoted, &s)
+	err := json.Unmarshal(append(append([]byte{'"'}, key...), '"'), &s)
 	return s, err
 }
 

@@ -212,18 +212,6 @@ func TestIncrementalWay_Again(t *testing.T) {
 	assert.Equal(t, "the same `cargoship upload --resume --incremental` command", incrementalWay{resumed: "X"}.again("X"))
 }
 
-// TestTracksDeletes pins which states a resume works deletions out again
-// for (#1959 review round 2): a sync's with --track-deletes. #3170 review,
-// finding 3: only one that records it; a state that records deletions and
-// no track_deletes was taken for one, as a release before v0.52.0 saved
-// it, and resume.LoadState refuses it now.
-func TestTracksDeletes(t *testing.T) {
-	assert.True(t, tracksDeletes(&resume.UploadSettings{TrackDeletes: new(true)}))
-	assert.False(t, tracksDeletes(&resume.UploadSettings{TrackDeletes: new(false), DeletedPaths: []string{"/a"}}))
-	assert.False(t, tracksDeletes(&resume.UploadSettings{DeletedPaths: []string{"/a"}}), "records none")
-	assert.False(t, tracksDeletes(&resume.UploadSettings{}))
-}
-
 // TestResumeGuard pins the guard a resume holds the deletions it works out
 // again to (#1959 review round 2): the one the sync's state saved, the
 // default for a state that saved none, and opt-ins that say how to set it.

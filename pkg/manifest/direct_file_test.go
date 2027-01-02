@@ -79,7 +79,6 @@ func TestBuilder_DirectSettersUseFirstEntryForPath(t *testing.T) {
 				b.RecordDirect(p, DirectFileRecord{S3Key: "key" + p, Checksum: "sha" + p, ContentHash: "md5" + p,
 					Size: 2, ModTime: sent, Mode: 0o640})
 			}
-			b.UpdateFileS3KeyByPath("/src/z", 0, "key/src/z", "sha/src/z")
 
 			m := b.Build()
 			var order []string
@@ -97,9 +96,6 @@ func TestBuilder_DirectSettersUseFirstEntryForPath(t *testing.T) {
 			}
 			if f := m.Files[2]; f.Mode != nil || f.ContentHash != "" || f.Size != 8 {
 				t.Errorf("second part of /src/split = %+v, want it untouched (the first entry for a path is updated)", f)
-			}
-			if f := m.Files[0]; f.S3Key != "key/src/z" || f.Checksum != "sha/src/z" {
-				t.Errorf("/src/z = %+v, want UpdateFileS3KeyByPath applied", f)
 			}
 		})
 	}

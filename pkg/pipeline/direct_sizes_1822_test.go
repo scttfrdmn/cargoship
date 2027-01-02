@@ -21,7 +21,6 @@ import (
 // sizesBuilder1822 records the size the direct uploader tells the manifest
 // for each file.
 type sizesBuilder1822 struct {
-	sentBytesBuilder
 	mu    sync.Mutex
 	sizes map[string]int64
 }

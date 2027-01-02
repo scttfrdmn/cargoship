@@ -100,7 +100,7 @@ func TestBatchRestore_TheDuplicatesOfAnOriginalThatFailsItsChecksumFailWithIt(t 
 	m.Chunks[0].Checksum = checksumOf(object) // which proves dedupOther, which records none
 	m.Files[0].Checksum = checksumOf(shared)
 	m.Files = append(m.Files, FileEntry{Path: dedupDup, Size: int64(len(shared)), S3Key: walkKey, IsDuplicate: true,
-		DuplicateOfHash: checksumOf(shared), Checksum: checksumOf(shared), OriginalS3Key: walkKey})
+		DuplicateOfHash: checksumOf(shared), Checksum: checksumOf(shared), OriginalS3Key: walkKey, Mode: new(uint32(0o644))})
 	m.TotalFiles, m.TotalChunks = int64(len(m.Files)), 1
 
 	stats, dest := walkRestore(t, m, object, dedupOrig, dedupOther, dedupDup)
@@ -225,7 +225,7 @@ func TestBatchRestore_AStoppedWalkTakesOneErrorEntry(t *testing.T) {
 		for _, f := range files {
 			m.Chunks[id].FilePaths = append(m.Chunks[id].FilePaths, f.name)
 			m.Files = append(m.Files, FileEntry{Path: f.name, Size: int64(len(f.content)), ModTime: time.Now(),
-				ChunkID: id, S3Key: key, Checksum: checksumOf(f.content)})
+				ChunkID: id, S3Key: key, Checksum: checksumOf(f.content), ObjectETag: "e", Mode: new(uint32(0o644))})
 			targets = append(targets, f.name)
 		}
 	}

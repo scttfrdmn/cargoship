@@ -25,8 +25,13 @@ const MinFrameSize int64 = 64 << 10
 // then, about the records saved at the old one; a field that may be
 // missing is optional, with its default stated where it is read. See the
 // jsonkeys package doc.
+//
+// StateSchema 2 adds settings.track_deletes, which every state records
+// since, false too (#3170); at 1 a state recorded it only of a cycle. No
+// release saved a state at 1, so one is refused, for the key it lacks, with
+// `resume clean`, as a state this release doesn't save.
 const (
-	StateSchema    = 1
+	StateSchema    = 2
 	SnapshotSchema = 1
 )
 
@@ -58,7 +63,7 @@ type requiredFields struct {
 	previous   string   // settings.previous_upload_id
 	cycle      string   // settings.cycle
 	deletions  bool     // settings.deleted_paths holds a path
-	track      bool     // settings.track_deletes is recorded
+	track      bool     // settings.track_deletes
 	mixedRoots bool     // settings.allow_mixed_roots is recorded
 }
 
@@ -71,7 +76,7 @@ func requiredOf(data []byte, state *UploadState) (requiredFields, error) {
 	f := requiredFields{missing: missing}
 	if s := state.Settings; s != nil {
 		f.settings, f.frameSize, f.previous, f.cycle = true, s.FrameSize, s.PreviousUploadID, s.Cycle
-		f.deletions, f.track, f.mixedRoots = len(s.DeletedPaths) > 0, s.TrackDeletes != nil, s.AllowMixedRoots != nil
+		f.deletions, f.track, f.mixedRoots = len(s.DeletedPaths) > 0, s.TrackDeletes, s.AllowMixedRoots != nil
 	}
 	return f, nil
 }
@@ -87,11 +92,10 @@ func requiredOf(data []byte, state *UploadState) (requiredFields, error) {
 //     missing encrypt_manifest resumed an --encrypt-manifest upload with a
 //     plaintext manifest, and a missing frame_size framed none;
 //   - every one records its settings;
-//   - only a `cargoship sync` or ghostship cycle records deletions, and
-//     every cycle records itself (settings.cycle, CycleSync or
-//     CycleGhostship) and whether it tracks deletes (settings.track_deletes):
-//     a resume of a cycle works its deletions out again only when it does,
-//     and took a state without it for one that did when it recorded any;
+//   - only a `cargoship sync` or ghostship cycle records deletions, one
+//     with --track-deletes (settings.track_deletes, which every state
+//     records, false too), and every cycle records itself (settings.cycle,
+//     CycleSync or CycleGhostship);
 //   - one that builds on a version and isn't a cycle's is `upload
 //     --incremental`'s, which records --allow-mixed-roots;
 //   - --frame-size is 0 or at least MinFrameSize.
@@ -149,8 +153,9 @@ func incompleteWhy(f requiredFields) string {
 	case f.deletions && f.cycle == "":
 		why = "records settings.deleted_paths and no settings.cycle: only a cycle records deletions, and every cycle " +
 			"records settings.cycle"
-	case f.cycle != "" && !f.track:
-		why = "records settings.cycle and no settings.track_deletes, which every cycle records"
+	case f.deletions && !f.track:
+		why = "records settings.deleted_paths and settings.track_deletes false: only a cycle with --track-deletes " +
+			"records deletions"
 	case f.previous != "" && f.cycle == "" && !f.mixedRoots:
 		why = "records settings.previous_upload_id and neither settings.cycle nor settings.allow_mixed_roots: every " +
 			"upload that builds on a version records one of them"

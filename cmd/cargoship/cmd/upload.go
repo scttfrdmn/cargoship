@@ -533,12 +533,6 @@ Examples:
 			// and the plan, so both see the same manifest.
 			var prevLoaded *manifest.Manifest
 			var parentVersion *manifest.Manifest // #1888: the version --incremental's builds on
-			// keepsDeleted is set when the version an incremental builds on
-			// records that it doesn't track deletes (#2483 review round 2,
-			// I3), as a sync without --track-deletes does: the new version
-			// records it too, so `dataset prune` keeps holding the files such
-			// a version left out (KeepsDeletedFiles) once it is kept.
-			var keepsDeleted bool
 			// mixedRootsNote is refuseMixedRoot's warning, printed once the
 			// version is known to build on --prev-manifest (#2483 review,
 			// nit 7).
@@ -1092,7 +1086,6 @@ Examples:
 					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
 				})
 				parentVersion = plan.prev
-				keepsDeleted = plan.prev.TrackDeletes != nil && !*plan.prev.TrackDeletes
 				noChanges := len(includeOnlyFiles) == 0
 				// #1562, #1652 review: its stored state is recorded before it's
 				// judged, so a change after the judgment is seen when the new
@@ -1271,14 +1264,6 @@ Examples:
 				return "full"
 			}()
 			pipelineConfig.PreviousUploadID = prevUploadID
-			if keepsDeleted {
-				// #2483 review round 2, I3: as the version it builds on records.
-				// Only then: an upload --incremental on a version that records
-				// nothing records nothing, as before, so prune judges the chains
-				// written before this as it did.
-				keeps := false
-				pipelineConfig.TrackDeletes = &keeps
-			}
 			if incrementalMode && cmd.Flags().Changed("max-delete-percent") {
 				// #2483 review round 2, nit 1: as sync's, it is also the largest
 				// share of the run's files it may leave out because they
@@ -3208,7 +3193,9 @@ func saveParentSnapshot(warn io.Writer, uploadID string, p *syncParent, cycle st
 		if resumableState(uploadID) {
 			return
 		}
-		if err := resume.DeleteParentSnapshot(uploadID); err != nil {
+		// #3170 review, round 6, finding 5: a sound removal, the run is
+		// over, which says on warn what it removed.
+		if err := resume.DeleteParentSnapshotNoting(uploadID, warn); err != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  %v\n", err)
 		}
 	}

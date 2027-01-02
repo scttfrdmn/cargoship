@@ -2487,7 +2487,13 @@ func cleanCompletedStates(warn io.Writer, lock cleanLocker) (int, error) {
 	}
 	// #1625: and the parent snapshots no state is left for. A day old, since a
 	// running upload saves its state only once its first chunk is stored.
-	if _, err := resume.CleanupOrphanedParentSnapshots(24 * time.Hour); err != nil {
+	// #3170 review, round 4: and says each it removed as damaged, or as
+	// this release's own older form.
+	_, notes, err := resume.CleanupOrphanedParentSnapshots(24 * time.Hour)
+	for _, note := range notes {
+		_, _ = fmt.Fprintf(warn, "⚠️  %s\n", termsafe.Line(note)) // the CLI's warning form (#1936)
+	}
+	if err != nil {
 		// #1936 review: a line for each snapshot it couldn't remove.
 		for _, e := range joinedErrors(err) {
 			if floor.Refused(e) { // #3170 review, round 3: a release's before v0.58.0 too

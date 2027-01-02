@@ -47,13 +47,13 @@ func TestRestoreRefusal_RefusesADestinationItCantWriteIn(t *testing.T) {
 		policy ExistingFilePolicy
 		says   string // {dest} is the destination; "" for no refusal
 	}{
-		{"files in it", []FileEntry{{Path: "/src/a.txt", S3Key: "c0"}, {Path: "/src/sub/b.txt", S3Key: "c1"}}, 0,
+		{"files in it", []FileEntry{{Path: "/src/a.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "/src/sub/b.txt", S3Key: "c1", ObjectETag: "e", Mode: new(uint32(0o644))}}, 0,
 			"write in destination directory {dest}: permission denied"},
-		{"a directory the restore makes in it", []FileEntry{{Path: "/src/new/a.txt", S3Key: "c0"}}, 0,
+		{"a directory the restore makes in it", []FileEntry{{Path: "/src/new/a.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}}, 0,
 			"create destination directory: mkdir {dest}/new: permission denied"},
 		{"files only in a directory under it that can be written to",
-			[]FileEntry{{Path: "/src/sub/a.txt", S3Key: "c0"}, {Path: "/src/sub/deeper/b.txt", S3Key: "c1"}}, 0, ""},
-		{"files it keeps, under --skip-existing", []FileEntry{{Path: "/src/kept.txt", S3Key: "c0"}}, ExistingSkip, ""},
+			[]FileEntry{{Path: "/src/sub/a.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "/src/sub/deeper/b.txt", S3Key: "c1", ObjectETag: "e", Mode: new(uint32(0o644))}}, 0, ""},
+		{"files it keeps, under --skip-existing", []FileEntry{{Path: "/src/kept.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}}, ExistingSkip, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dest, sub := lockedDest2459(t)
@@ -91,9 +91,9 @@ func TestDryRunRetrievalRefusal_SaysTheRestoreCantWriteThere(t *testing.T) {
 		files []FileEntry
 		ifs   string // what a refusal the restore may make is made for; "" for no refusal
 	}{
-		{"files in it", []FileEntry{{Path: "/src/a.txt", S3Key: "c0"}}, writeIf},
-		{"a directory the restore makes in it", []FileEntry{{Path: "/src/new/a.txt", S3Key: "c0"}}, mkdirIf},
-		{"files only in a directory under it that can be written to", []FileEntry{{Path: "/src/sub/a.txt", S3Key: "c0"}}, ""},
+		{"files in it", []FileEntry{{Path: "/src/a.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}}, writeIf},
+		{"a directory the restore makes in it", []FileEntry{{Path: "/src/new/a.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}}, mkdirIf},
+		{"files only in a directory under it that can be written to", []FileEntry{{Path: "/src/sub/a.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dest, _ := lockedDest2459(t)

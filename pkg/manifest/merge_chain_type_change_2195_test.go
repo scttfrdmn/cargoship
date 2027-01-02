@@ -11,7 +11,7 @@ import (
 func typeChangeVersion(id string, files []string, deleted ...string) *Manifest {
 	m := &Manifest{UploadID: id, SourcePath: "/src", Prefix: "p", DeletedPaths: deleted}
 	for _, f := range files {
-		m.Files = append(m.Files, FileEntry{Path: "/src/" + f, S3Key: "uploads/" + id + "/files/" + f})
+		m.Files = append(m.Files, FileEntry{Path: "/src/" + f, S3Key: "uploads/" + id + "/files/" + f, ObjectETag: "e", Mode: new(uint32(0o644))})
 	}
 	return m
 }
@@ -145,11 +145,11 @@ func TestPathTypeCollisions(t *testing.T) {
 		})
 	}
 	split := typeChangeVersion("v1", []string{"d", "d/x"})
-	split.Files = append(split.Files, FileEntry{Path: "/src/d/x", S3Key: "uploads/v1/files/d/x", PartIndex: 1})
+	split.Files = append(split.Files, FileEntry{Path: "/src/d/x", S3Key: "uploads/v1/files/d/x", PartIndex: 1, ObjectETag: "e", Mode: new(uint32(0o644))})
 	assert.Equal(t, []PathTypeCollision{{Path: "/src/d", Under: "/src/d/x", Files: 1}}, PathTypeCollisions(split),
 		"a split file's parts are one file")
 	win := &Manifest{UploadID: "v1", SourcePath: `C:\src`, Files: []FileEntry{
-		{Path: `C:\src\d`, S3Key: "k1"}, {Path: `C:\src\d\x`, S3Key: "k2"}}}
+		{Path: `C:\src\d`, S3Key: "k1", ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: `C:\src\d\x`, S3Key: "k2", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	assert.Len(t, PathTypeCollisions(win), 1, "a Windows path's separators are one")
 	assert.Empty(t, PathTypeCollisions(nil))
 }

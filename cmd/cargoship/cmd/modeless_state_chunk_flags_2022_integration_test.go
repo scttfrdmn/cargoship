@@ -64,7 +64,7 @@ func (e *uploadEmulator) storeDirectPartial(t *testing.T, src, prefix, id, name 
 	require.NoError(t, err)
 	b.AddFile(manifest.FileEntry{Path: path, Size: info.Size(), ModTime: info.ModTime()})
 	b.RecordDirect(path, manifest.DirectFileRecord{S3Key: manifest.UploadKey(prefix, id, "files/"+name),
-		Size: info.Size(), ModTime: info.ModTime(), Mode: 0o600})
+		Size: info.Size(), ModTime: info.ModTime(), Mode: 0o600, ETag: "e"})
 	data, err := b.Build().ToJSONCompressed()
 	require.NoError(t, err)
 	e.storeUnder(t, prefix, id, manifest.PartialManifestFileNameGZ, data)

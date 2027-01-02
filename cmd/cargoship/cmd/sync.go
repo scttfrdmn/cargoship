@@ -1222,7 +1222,7 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	cfg.SyncType = p.syncType
 	cfg.PreviousUploadID = p.previousUploadID
 	cfg.DeletedPaths = p.deletedPaths
-	cfg.TrackDeletes = &p.trackDeletes // #1757
+	cfg.TrackDeletes = p.trackDeletes // #1757
 	// #1959 review round 2: the guard, for a resume that plans again.
 	cfg.AllowEmptySource, cfg.MaxDeletePercent = p.allowEmptySource, p.maxDeletePercent
 

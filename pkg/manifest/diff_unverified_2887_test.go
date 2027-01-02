@@ -14,7 +14,7 @@ import (
 // its stored object differing now shows it as modified, unverified.
 func TestDiffFiles_ASameSizeReStoreWithoutAChecksum(t *testing.T) {
 	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	from := FileEntry{Path: "/src/a.txt", Size: 5, ModTime: t0, S3Key: "uploads/v1/files/a.txt"}
+	from := FileEntry{Path: "/src/a.txt", Size: 5, ModTime: t0, S3Key: "uploads/v1/files/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))}
 	for _, tt := range []struct {
 		name       string
 		to         FileEntry
@@ -22,22 +22,22 @@ func TestDiffFiles_ASameSizeReStoreWithoutAChecksum(t *testing.T) {
 		unverified bool
 	}{
 		{"the issue's repro: another time, another object",
-			FileEntry{Path: "/src/a.txt", Size: 5, ModTime: t0.Add(time.Hour), S3Key: "uploads/v2/files/a.txt"}, true, true},
+			FileEntry{Path: "/src/a.txt", Size: 5, ModTime: t0.Add(time.Hour), S3Key: "uploads/v2/files/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))}, true, true},
 		{"another object, the same time",
-			FileEntry{Path: "/src/a.txt", Size: 5, ModTime: t0, S3Key: "uploads/v2/files/a.txt"}, true, true},
+			FileEntry{Path: "/src/a.txt", Size: 5, ModTime: t0, S3Key: "uploads/v2/files/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))}, true, true},
 		{"another time, the same object",
-			FileEntry{Path: "/src/a.txt", Size: 5, ModTime: t0.Add(time.Hour), S3Key: "uploads/v1/files/a.txt"}, true, true},
+			FileEntry{Path: "/src/a.txt", Size: 5, ModTime: t0.Add(time.Hour), S3Key: "uploads/v1/files/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))}, true, true},
 		{"the same time in another zone is the same time",
-			FileEntry{Path: "/src/a.txt", Size: 5, ModTime: t0.In(time.FixedZone("X", 3600)), S3Key: "uploads/v1/files/a.txt"},
+			FileEntry{Path: "/src/a.txt", Size: 5, ModTime: t0.In(time.FixedZone("X", 3600)), S3Key: "uploads/v1/files/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))},
 			false, false},
 		{"the same entry", from, false, false},
 		{"another size is a change, verified",
-			FileEntry{Path: "/src/a.txt", Size: 6, ModTime: t0, S3Key: "uploads/v1/files/a.txt"}, true, false},
+			FileEntry{Path: "/src/a.txt", Size: 6, ModTime: t0, S3Key: "uploads/v1/files/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))}, true, false},
 		{"a checksum on one side only is no proof",
 			FileEntry{Path: "/src/a.txt", Size: 5, ModTime: t0.Add(time.Hour), S3Key: "uploads/v2/files/a.txt",
-				Checksum: "abc"}, true, true},
+				Checksum: "abc", ObjectETag: "e", Mode: new(uint32(0o644))}, true, true},
 		{"another place in the same chunk",
-			FileEntry{Path: "/src/a.txt", Size: 5, ModTime: t0, S3Key: "uploads/v1/files/a.txt", ArchiveOffset: 512},
+			FileEntry{Path: "/src/a.txt", Size: 5, ModTime: t0, S3Key: "uploads/v1/files/a.txt", ArchiveOffset: 512, ObjectETag: "e", Mode: new(uint32(0o644))},
 			true, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -60,7 +60,7 @@ func TestDiffFiles_ASameSizeReStoreWithoutAChecksum(t *testing.T) {
 
 	// Content hashes on both sides decide the content, as checksums do,
 	// when either side has no checksum (sameBytes).
-	a := FileEntry{Path: "/src/a.txt", Size: 5, ModTime: t0, S3Key: "uploads/v1/files/a.txt", ContentHash: "x"}
+	a := FileEntry{Path: "/src/a.txt", Size: 5, ModTime: t0, S3Key: "uploads/v1/files/a.txt", ContentHash: "x", ObjectETag: "e", Mode: new(uint32(0o644))}
 	b := a
 	b.ContentHash = "y"
 	d := DiffFiles([]FileEntry{a}, []FileEntry{b})
@@ -72,8 +72,8 @@ func TestDiffFiles_ASameSizeReStoreWithoutAChecksum(t *testing.T) {
 	assert.Equal(t, 1, d.Unchanged)
 
 	// Checksums on both sides decide, whatever else differs, as before.
-	c1 := FileEntry{Path: "/src/a.txt", Size: 5, ModTime: t0, S3Key: "uploads/v1/files/a.txt", Checksum: "s"}
-	c2 := FileEntry{Path: "/src/a.txt", Size: 5, ModTime: t0.Add(time.Hour), S3Key: "uploads/v2/files/a.txt", Checksum: "s"}
+	c1 := FileEntry{Path: "/src/a.txt", Size: 5, ModTime: t0, S3Key: "uploads/v1/files/a.txt", Checksum: "s", ObjectETag: "e", Mode: new(uint32(0o644))}
+	c2 := FileEntry{Path: "/src/a.txt", Size: 5, ModTime: t0.Add(time.Hour), S3Key: "uploads/v2/files/a.txt", Checksum: "s", ObjectETag: "e", Mode: new(uint32(0o644))}
 	d = DiffFiles([]FileEntry{c1}, []FileEntry{c2})
 	assert.Empty(t, d.Modified, "the same checksum: unchanged")
 	assert.Equal(t, 1, d.Unchanged)

@@ -17,8 +17,8 @@ func blocked2193(t *testing.T) (*Manifest, *mockS3Client, []string) {
 	const key = "uploads/u/shard-0/chunk-0.tar.zst"
 	m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
 		Chunks: []ChunkEntry{{ID: 0, S3Key: key}},
-		Files: []FileEntry{{Path: "/src/data/a.txt", Size: 64, S3Key: key},
-			{Path: "/src/data/b.txt", Size: 64, S3Key: key}}}
+		Files: []FileEntry{{Path: "/src/data/a.txt", Size: 64, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "/src/data/b.txt", Size: 64, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	return m, &mockS3Client{chunks: map[string][]byte{key: buildZstdTar(t, m.Files)}},
 		[]string{"/src/data/a.txt", "/src/data/b.txt"}
 }

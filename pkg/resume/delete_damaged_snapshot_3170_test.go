@@ -68,3 +68,51 @@ func TestDeleteState_RemovesADamagedSnapshotWithItsState(t *testing.T) {
 		}
 	}
 }
+
+// TestCleanupOrphanedParentSnapshots_RemovesADamagedOrphan pins #3170
+// review, round 4, for a parent snapshot no state is left for: the removal
+// of orphans (CleanupOrphanedParentSnapshots, which RemoveStates and each
+// form of `resume clean` run) kept one a read refused, whatever the reason,
+// and failed on it until the file was removed by hand. A snapshot is a
+// cache's record, and an orphan's owner, its state, is gone: one that is
+// this release's own older form, or damaged, is removed now, with a note
+// that names it, why, and that no state is left for it. A later release's
+// snapshot, one it can't read, and one a release before v0.58.0 saved are
+// kept, as before.
+func TestCleanupOrphanedParentSnapshots_RemovesADamagedOrphan(t *testing.T) {
+	snapDamages := []damage{
+		{"incomplete", func(t *testing.T, path string) { rewriteJSON(t, path, func(m map[string]any) { delete(m, "objects") }) }},
+	}
+	for _, d := range damages() {
+		if d.name != "incomplete" {
+			snapDamages = append(snapDamages, d)
+		}
+	}
+	removes := map[string]string{"incomplete": "this release's own older form", "not JSON": "damaged"}
+	for _, d := range snapDamages {
+		t.Run(d.name, func(t *testing.T) {
+			id, statePath, snapPath := keptState(t)
+			t.Cleanup(func() { _ = os.Chmod(snapPath, 0o600); _ = os.Remove(snapPath); _ = RemoveStateAsAsked(id) })
+			require.NoError(t, os.Remove(statePath)) // an orphan
+			d.do(t, snapPath)
+			snap := snapshotOf(t, snapPath)
+
+			var warn bytes.Buffer
+			_, err := RemoveStates(nil, -time.Hour, &warn)
+			said := warn.String()
+			class, removed := removes[d.name]
+			if !removed {
+				require.Error(t, err, "the orphan is kept, and its refusal is the error:\n%s", said)
+				assert.Contains(t, err.Error()+said, "kept the parent snapshot of upload "+id+", "+snapPath+
+					", as it is, not removed")
+				unchanged(t, snapPath, snap, "the orphan")
+				return
+			}
+			require.NoError(t, err, "the orphan is removed:\n%s", said)
+			assert.NoFileExists(t, snapPath, "its owner, the state, is gone")
+			assert.Contains(t, said, "⚠️  removed the parent snapshot of upload "+id+", "+snapPath+", which was "+
+				class+": ")
+			assert.Contains(t, said, ", which no resume state is left for\n")
+		})
+	}
+}

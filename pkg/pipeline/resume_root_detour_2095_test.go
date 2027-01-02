@@ -46,7 +46,7 @@ func TestDirectFileStored_AKeyStoredBeforeTheFixAtARootDetour(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			recorded := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "u", Prefix: tc.prefix,
 				SourcePath: "/src", Files: []manifest.FileEntry{
-					{Path: "/src/a", Size: 1, ModTime: t0, S3Key: tc.recorded, Mode: &mode},
+					{Path: "/src/a", Size: 1, ModTime: t0, S3Key: tc.recorded, Mode: &mode, ObjectETag: "e"},
 				}}
 			s3 := &writeOnlyS3{sizes: map[string]int64{tc.recorded: 1}} // #2270: the check lists
 			p := &Pipeline{config: &PipelineConfig{ResumeMode: true, S3Prefix: tc.prefix, UploadID: "u"},

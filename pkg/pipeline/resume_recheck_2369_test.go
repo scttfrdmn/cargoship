@@ -131,7 +131,7 @@ func TestRecheckStored_DirectFile_2369(t *testing.T) {
 			key := "p/uploads/u/files/f.dat"
 			mode := uint32(0o600)
 			e := manifest.FileEntry{Path: filepath.ToSlash(path), Size: int64(len(old)), ModTime: mtime, S3Key: key,
-				Checksum: sha256Hex(old), Mode: &mode}
+				Checksum: sha256Hex(old), Mode: &mode, ObjectETag: "e"}
 			p := recheckPipeline(dir, e)
 			p.config.Quiet = true
 			p.recheckStored(context.Background(), newSMBMounts())

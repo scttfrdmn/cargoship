@@ -16,9 +16,10 @@ import (
 // level. A resume skipped a direct file whose object S3 listed at its
 // recorded size, whatever bytes it held, so one stored over at that size
 // kept the other bytes. A file is skipped now only while S3 lists, or HEADs,
-// its object at the ETag its entry records the PUT returned; an entry that
-// records none, written before v0.55.0, is judged by its size, as before. A
-// file whose object is stored over is warned of, once a resume.
+// its object at the ETag its entry records the PUT returned. #3170: FromJSON
+// refuses an entry that records none, as one written before v0.55.0, which
+// was judged by its size. A file whose object is stored over is warned of,
+// once a resume.
 func TestDirectFileStored_AnObjectStoredOverAtItsSize(t *testing.T) {
 	const key, keyB = "pfx/uploads/u/files/a", "pfx/uploads/u/files/b"
 	a := chunking.File{Path: "/src/a", Size: 1, ModTime: t0}
@@ -32,9 +33,8 @@ func TestDirectFileStored_AnObjectStoredOverAtItsSize(t *testing.T) {
 		{"the ETag recorded", `"e1"`, map[string]string{key: `"e1"`}, true},
 		{"the ETag recorded, unquoted", `"e1"`, map[string]string{key: "e1"}, true},
 		{"another ETag", `"e1"`, map[string]string{key: `"e2"`}, false},
-		{"no ETag", `"e1"`, nil, false},
+		{"no ETag", `"e1"`, map[string]string{key: noETag}, false},
 		{"an empty ETag", `"e1"`, map[string]string{key: ""}, false},
-		{"none recorded, as before v0.55.0", "", map[string]string{key: `"e2"`}, true},
 	} {
 		for _, head := range []bool{false, true} {
 			name := tc.name
@@ -55,10 +55,10 @@ func TestDirectFileStored_AnObjectStoredOverAtItsSize(t *testing.T) {
 					var err error
 					got, err = p.directFileStored(context.Background(), a, key, s3, "bkt")
 					require.NoError(t, err)
-					// b records no ETag, and is skipped, as before.
+					// b records the ETag S3 gives, and is skipped.
 					gotB, err := p.directFileStored(context.Background(), b, keyB, s3, "bkt")
 					require.NoError(t, err)
-					assert.True(t, gotB, "a file whose entry records no ETag is judged by its size")
+					assert.True(t, gotB, "a file whose object S3 gives at the ETag its entry records")
 				})
 				assert.Equal(t, tc.want, got)
 				if tc.want {
@@ -69,7 +69,7 @@ func TestDirectFileStored_AnObjectStoredOverAtItsSize(t *testing.T) {
 				assert.Contains(t, warned, `"/src/a"`, "the warning names the file")
 				assert.Contains(t, warned, `not the ETag "e1" that run recorded`)
 				switch tc.etags[key] {
-				case "":
+				case "", noETag:
 					assert.Contains(t, warned, "has no ETag, not")
 				default:
 					assert.Contains(t, warned, `has the ETag "e2", not`)

@@ -1833,9 +1833,14 @@ func (s *orphanSnapshotSweep) due(now time.Time) bool {
 // left alone: one is an interrupted cycle's, which `cargoship resume`
 // continues. #1906: a snapshot it can't remove is logged at warn, as the
 // state directory it can't read is; it was printed raw on stderr, outside
-// the agent's log. The ones it removed are logged too.
+// the agent's log. The ones it removed are logged too. #3170 review, round
+// 4: and each it removed as damaged, or as this release's own older form,
+// with the note of that.
 func sweepOrphanedSnapshots(logger *slog.Logger) {
-	n, err := resume.CleanupOrphanedParentSnapshots(orphanSnapshotAge)
+	n, notes, err := resume.CleanupOrphanedParentSnapshots(orphanSnapshotAge)
+	for _, note := range notes {
+		logger.Warn("removed a parent snapshot no resume state is left for", "note", note)
+	}
 	var failed []error
 	for _, e := range joinedErrors(err) {
 		if e == nil {

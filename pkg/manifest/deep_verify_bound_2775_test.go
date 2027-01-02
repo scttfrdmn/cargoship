@@ -46,7 +46,7 @@ func TestVerifyFiles_ABoundFileIsCheckedByItsSHA256WhateverTheViewRecords(t *tes
 			}
 			m := &Manifest{Version: "2.4", UploadID: "u3", DatasetID: "u1", Prefix: "x//y", Bucket: "b",
 				ChecksumAlgorithm: tc.algo, Files: []FileEntry{{Path: "/src/a.txt", S3Key: key, Size: int64(len(body)),
-					Checksum: hex.EncodeToString(sum[:]), ancestorKey: tc.ancestor}}}
+					Checksum: hex.EncodeToString(sum[:]), ancestorKey: tc.ancestor, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 			client := &mockS3Client{chunks: map[string][]byte{key: stored, "x//y/" + key: stored}}
 			res, err := NewDeepVerifier(m, client).VerifyFiles(context.Background())
 			require.NoError(t, err)

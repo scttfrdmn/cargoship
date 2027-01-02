@@ -34,16 +34,16 @@ var dryRunCases = func() []dryRunCase {
 	}
 	return append(cases,
 		dryRunCase{refusalCase: refusalCase{name: "two names one version holds that differ in normalization (#981)",
-			files: []FileEntry{{Path: "/src/caf\u00e9.txt", S3Key: "c0"}, {Path: "/src/cafe\u0301.txt", S3Key: "c1"}}}},
+			files: []FileEntry{{Path: "/src/caf\u00e9.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "/src/cafe\u0301.txt", S3Key: "c1", ObjectETag: "e", Mode: new(uint32(0o644))}}}},
 		dryRunCase{refusalCase: refusalCase{name: "an older version's name, with --newest-name-wins",
-			files: []FileEntry{{Path: "/src/Readme.md", S3Key: "c0", chainDepth: 1}, {Path: "/src/README.md", S3Key: "c1"}}},
+			files: []FileEntry{{Path: "/src/Readme.md", S3Key: "c0", chainDepth: 1, ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "/src/README.md", S3Key: "c1", ObjectETag: "e", Mode: new(uint32(0o644))}}},
 			newest: true},
 		dryRunCase{refusalCase: refusalCase{name: "a file already there, under --overwrite", there: []string{"ok.txt"},
-			policy: ExistingOverwrite, files: []FileEntry{{Path: "/src/ok.txt", S3Key: "c0"}}}},
+			policy: ExistingOverwrite, files: []FileEntry{{Path: "/src/ok.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}}}},
 		dryRunCase{refusalCase: refusalCase{name: "a file there under a name that differs in case", there: []string{"OK.txt"},
-			files: []FileEntry{{Path: "/src/ok.txt", S3Key: "c0"}}}},
+			files: []FileEntry{{Path: "/src/ok.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}}}},
 		dryRunCase{refusalCase: refusalCase{name: "a file there, and two names that differ in case", there: []string{"a.txt"},
-			files: []FileEntry{{Path: "/src/a.txt", S3Key: "c0"}, {Path: "/src/x.txt", S3Key: "c1"}, {Path: "/src/X.txt", S3Key: "c2"}}}},
+			files: []FileEntry{{Path: "/src/a.txt", S3Key: "c0", ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "/src/x.txt", S3Key: "c1", ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "/src/X.txt", S3Key: "c2", ObjectETag: "e", Mode: new(uint32(0o644))}}}},
 	)
 }()
 
@@ -122,7 +122,7 @@ func TestDryRunRefusal_SaysTheAnswersItIsMadeFor(t *testing.T) {
 		{"an older version's name", "/src/Readme.md", "/src/README.md", 1, ErrSupersededNames, "the destination ignores case"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := refusalCase{files: []FileEntry{{Path: tc.file, S3Key: "c0", chainDepth: tc.depth}, {Path: tc.other, S3Key: "c1"}}}
+			c := refusalCase{files: []FileEntry{{Path: tc.file, S3Key: "c0", chainDepth: tc.depth, ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: tc.other, S3Key: "c1", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 			se, targets := c.extractor()
 			var cond *ConditionalRefusal
 			require.ErrorAs(t, se.DryRunRefusal(targets, t.TempDir()), &cond)

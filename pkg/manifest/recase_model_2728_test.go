@@ -273,6 +273,7 @@ func genRecaseModel(rng *rand.Rand) *recaseModel {
 			e := FileEntry{Path: recaseModelRoot + "/" + name, Size: int64(f.rev + 1), Checksum: modelID(f.id)}
 			if rng.IntN(7) != 0 {
 				e.S3Key = fmt.Sprintf("v%d/%s/f%d.%d", v, name, f.id, f.rev)
+				e.ObjectETag, e.Mode = "e", new(uint32(0o644)) // #3170: as a direct upload records it
 			}
 			files = append(files, e)
 		}
@@ -323,7 +324,7 @@ func genRecaseModel(rng *rand.Rand) *recaseModel {
 		if len(m.versions) > 0 {
 			prevID = m.versions[len(m.versions)-1].UploadID
 		}
-		mv := datasetVersion(v, prevID, &tracked, files, deleted...)
+		mv := datasetVersion(v, prevID, tracked, files, deleted...)
 		mv.SourcePath, mv.SourceFoldsCase = modelRoot(rng), folds
 		m.versions = append(m.versions, mv)
 		m.states[mv.UploadID] = maps.Clone(state)
@@ -865,7 +866,7 @@ func (m *recaseModel) describe() string {
 		if v.SourceFoldsCase != nil {
 			folds = strconv.FormatBool(*v.SourceFoldsCase)
 		}
-		fmt.Fprintf(&b, "  %s root=%q folds=%s tracked=%v:", v.UploadID, v.SourcePath, folds, v.TrackDeletes != nil && *v.TrackDeletes)
+		fmt.Fprintf(&b, "  %s root=%q folds=%s tracked=%v:", v.UploadID, v.SourcePath, folds, v.TrackDeletes)
 		for _, f := range v.Files {
 			s := "stored"
 			if f.S3Key == "" {

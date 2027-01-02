@@ -136,40 +136,6 @@ func TestPrune_NamesTheFilesADatasetThatTracksDeletesDrops(t *testing.T) {
 	require.Len(t, deletionTestVersions(t, e, prefix), 1)
 }
 
-// TestPrune_WarnsOfAFileItDropsWhenNoKeptVersionRecordsItsPolicy: a version
-// written before v0.52.0 records no track_deletes, so prune can't tell what
-// the dataset promises. It goes ahead, and names the file it drops (#1757).
-func TestPrune_WarnsOfAFileItDropsWhenNoKeptVersionRecordsItsPolicy(t *testing.T) {
-	e := newUploadEmulator(t)
-	const prefix = "prune-dropped-unknown"
-	id, vs := keptDeletedFileDataset(t, e, prefix)
-	for _, v := range vs {
-		stripManifestField(t, e, prefix, v.UploadID, "track_deletes")
-	}
-
-	url := "s3://" + e.bucket + "/" + prefix
-	out, err := runOut(t, NewDatasetCmd(), "prune", url, "--dataset-id", id, "--keep-last", "1", "--dry-run",
-		"--region", testRegion)
-	require.NoError(t, err, "no kept version says the dataset keeps deleted files:\n%s", out)
-	assert.Contains(t, out, "Drop: 1 file(s)")
-	assert.Contains(t, out, "b.txt")
-}
-
-// stripManifestField rewrites upload id's manifest without field, as a
-// version written before the field existed is.
-func stripManifestField(t *testing.T, e *uploadEmulator, prefix, id, field string) {
-	t.Helper()
-	doc := rawManifest(t, e, prefix, id)
-	delete(doc, field)
-	raw, err := json.Marshal(doc)
-	require.NoError(t, err)
-	m, err := manifest.FromJSONAuto(raw)
-	require.NoError(t, err)
-	require.NoError(t, m.UploadToS3(context.Background(), e.s3, true))
-	_, ok := rawManifest(t, e, prefix, id)[field]
-	require.False(t, ok, "the rewritten manifest has no %s", field)
-}
-
 // TestRunOneSync_RecordsWhetherItTracksDeletes: a ghostship cycle's version
 // records its watch path's track_deletes, as a sync's does (#1757).
 func TestRunOneSync_RecordsWhetherItTracksDeletes(t *testing.T) {

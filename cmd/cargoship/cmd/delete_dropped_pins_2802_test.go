@@ -18,7 +18,7 @@ import (
 // a prune, and when they can't be read the refusal names none, and says
 // why (#2824 review round 1).
 func TestPlanDeleteDrops_ThePruneNamedKeepsWhatABackupPins(t *testing.T) {
-	no := new(bool)
+	no := false
 	target := dropVersion("v1", "d1", 1, "", "", no, "a", "b")
 	full := dropVersion("v2", "d1", 2, "", "v1", no, "a")
 	g := &deleteGuard{finals: []*manifest.Manifest{target, full}}
@@ -80,7 +80,7 @@ func TestPlanDeleteDrops_ThePruneNamedKeepsWhatABackupPins(t *testing.T) {
 	})
 	t.Run("no refusal names a prune", func(t *testing.T) {
 		yes := true
-		promises := dropVersion("v2", "d1", 2, "", "v1", &yes, "a") // tracks deletes: no promise
+		promises := dropVersion("v2", "d1", 2, "", "v1", yes, "a") // tracks deletes: no promise
 		pins, asked := pinning("v1")
 		d, err := planDeleteDrops(t.Context(), target, "v1", &deleteGuard{finals: []*manifest.Manifest{target, promises}},
 			"p", nil, pins)

@@ -60,7 +60,7 @@ func TestKeepStoredTransferMode(t *testing.T) {
 		Files:  []manifest.FileEntry{{Path: "/src/a", S3Key: "uploads/u/shard-0/chunk-1.tar.zst"}},
 	}
 	direct := &manifest.Manifest{Files: []manifest.FileEntry{
-		{Path: "/src/a", S3Key: "pfx/uploads/u/files/a"},
+		{Path: "/src/a", S3Key: "pfx/uploads/u/files/a", ObjectETag: "e", Mode: new(uint32(0o644))},
 		{Path: "/src/b"}, // scanned, not stored
 	}}
 	scannedOnly := &manifest.Manifest{Files: []manifest.FileEntry{{Path: "/src/a"}}}

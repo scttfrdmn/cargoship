@@ -1126,19 +1126,14 @@ with files already at the destination, unless the download passes either flag,
 which replaces it, and says so when it does. That applies to the job's own
 directory only. A download with --output naming another directory applies only
 its own flags, so it refuses files already there unless it passes one; the job
-then names that directory, and no longer records the restore's flag. A job
-saved before v0.52.0 doesn't record them: its download refuses such files
-unless it passes one, and the job stays ready.
+then names that directory, and no longer records the restore's flag.
 
 A job saved by 'restore --allow-relocated' downloads the copied or moved
-upload as that restore read it. A job saved before v0.52.0 doesn't record the
-flag: its download is refused, and the job stays ready for a run with
---allow-relocated.
+upload as that restore read it.
 
 Likewise a job saved by 'restore --allow-mixed-roots' downloads a version whose
-files don't share one source root. A job saved without it, as every job
-before v0.52.0 was, is refused for such a version, and stays ready for a run
-with --allow-mixed-roots.
+files don't share one source root. A job saved without it is refused for such
+a version, and stays ready for a run with --allow-mixed-roots.
 
 Two files that restore to one path at the destination (with --flatten, or on
 a filesystem that ignores case) fail the job, as nothing written could hold

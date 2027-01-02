@@ -114,7 +114,7 @@ func TestStore_KeepsARecordAReadRefuses(t *testing.T) {
 				{name: "RecordChain", write: func(s *Store) error { return s.RecordChain(k, id, chain, nil) }},
 				{name: "RecordPruned", write: func(s *Store) error { return s.RecordPruned(k, id, []string{"gone"}) }},
 				{name: "RecordChainUnread", write: func(s *Store) error { return s.RecordChainUnread(k, id, "denied") }},
-				{name: "Delete", write: func(s *Store) error { return s.Delete(k) }},
+				{name: "Delete", write: func(s *Store) error { return s.Delete(k) }, sound: true}, // #3170 review, round 6
 			},
 		},
 		{
@@ -143,7 +143,7 @@ func TestStore_KeepsARecordAReadRefuses(t *testing.T) {
 						return LastScan{Files: 9, At: time.Now(), Anchor: 9, AnchorAt: time.Now()}, true
 					})
 				}, sound: true},
-				{name: "Delete", write: func(s *Store) error { return s.Delete(k) }},
+				{name: "Delete", write: func(s *Store) error { return s.Delete(k) }, sound: true}, // #3170 review, round 6
 			},
 		},
 		{
@@ -159,7 +159,7 @@ func TestStore_KeepsARecordAReadRefuses(t *testing.T) {
 				{name: "SaveRewrites of none, which removes it", write: func(s *Store) error { return s.SaveRewrites(k, nil) }},
 				{name: "ClearRewrites, once a full version is stored", write: func(s *Store) error { return s.ClearRewrites(k) },
 					sound: true},
-				{name: "Delete", write: func(s *Store) error { return s.Delete(k) }},
+				{name: "Delete", write: func(s *Store) error { return s.Delete(k) }, sound: true}, // #3170 review, round 6
 			},
 		},
 	} {

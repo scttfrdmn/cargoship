@@ -29,11 +29,11 @@ func caseRenameChain(t *testing.T) (*Manifest, *mockS3Client) {
 	k1, k2 := "uploads/v1/shard-0/chunk-0.tar.zst", "uploads/v2/shard-0/chunk-0.tar.zst"
 	v1 := &Manifest{Version: ManifestVersion, UploadID: "v1", Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
 		Chunks: []ChunkEntry{{ID: 0, S3Key: k1}},
-		Files:  []FileEntry{{Path: "/src/Readme.md", Size: 128, S3Key: k1, ChunkID: 0}}}
+		Files:  []FileEntry{{Path: "/src/Readme.md", Size: 128, S3Key: k1, ChunkID: 0, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	v2 := &Manifest{Version: ManifestVersion, UploadID: "v2", PreviousManifestID: "v1", Bucket: "b",
 		CompressionType: "zstd", SourcePath: "/src",
 		Chunks: []ChunkEntry{{ID: 0, S3Key: k2}},
-		Files:  []FileEntry{{Path: "/src/README.md", Size: 128, S3Key: k2, ChunkID: 0}}}
+		Files:  []FileEntry{{Path: "/src/README.md", Size: 128, S3Key: k2, ChunkID: 0, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	client := &mockS3Client{chunks: map[string][]byte{
 		k1: buildZstdTar(t, v1.Files),
 		k2: buildZstdTar(t, v2.Files),

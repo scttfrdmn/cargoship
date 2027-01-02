@@ -49,7 +49,7 @@ func TestRetireCycleStates_KeepsAStateSavedWhileItIsRetired(t *testing.T) {
 	id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
 	state := &resume.UploadState{UploadID: id, StartTime: time.Now(), SourceDir: p.sourcePath, Bucket: p.bucket,
 		Prefix: p.prefix, Settings: &resume.UploadSettings{Cycle: resume.CycleGhostship, WriterID: p.writerID,
-			TrackDeletes: new(false)}}
+			TrackDeletes: false}}
 	require.NoError(t, resume.SaveState(state))
 	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 	ageStates1924(t, id) // saved more than retireQuietPeriod ago

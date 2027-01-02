@@ -19,9 +19,9 @@ import (
 func cleanedChain2704() []*manifest.Manifest {
 	return []*manifest.Manifest{
 		{Version: "2.3", UploadID: "v2", DatasetID: "v1", VersionOrdinal: 2, PreviousManifestID: "v1", Bucket: "b",
-			Prefix: "x//y", SourcePath: "/src", Files: []manifest.FileEntry{{Path: "/src/b.txt", S3Key: "x/y/uploads/v2/files/b.txt", Size: 1}}},
+			Prefix: "x//y", SourcePath: "/src", Files: []manifest.FileEntry{{Path: "/src/b.txt", S3Key: "x/y/uploads/v2/files/b.txt", Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}}},
 		{Version: "2.3", UploadID: "v1", DatasetID: "v1", VersionOrdinal: 1, Bucket: "b", Prefix: "x//y",
-			SourcePath: "/src", Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: "x/y/uploads/v1/files/a.txt", Size: 1}}},
+			SourcePath: "/src", Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: "x/y/uploads/v1/files/a.txt", Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}}},
 	}
 }
 
@@ -33,9 +33,9 @@ func copiedChain2704() []*manifest.Manifest {
 	return []*manifest.Manifest{
 		{Version: manifest.ManifestVersion, UploadID: v2, Bucket: "b", Prefix: "y", SourcePath: "/src", PreviousManifestID: v1,
 			SyncType: manifest.SyncTypeIncremental, Files: []manifest.FileEntry{{Path: "/src/new.txt",
-				S3Key: manifest.UploadKey("y", v2, "files/new.txt"), Size: 1}}},
+				S3Key: manifest.UploadKey("y", v2, "files/new.txt"), Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}}},
 		{Version: manifest.ManifestVersion, UploadID: v1, Bucket: "b", Prefix: "x", SourcePath: "/src",
-			Files: []manifest.FileEntry{{Path: "/src/old.txt", S3Key: manifest.UploadKey("x", v1, "files/old.txt"), Size: 1}}},
+			Files: []manifest.FileEntry{{Path: "/src/old.txt", S3Key: manifest.UploadKey("x", v1, "files/old.txt"), Size: 1, ObjectETag: "e", Mode: new(uint32(0o644))}}},
 	}
 }
 

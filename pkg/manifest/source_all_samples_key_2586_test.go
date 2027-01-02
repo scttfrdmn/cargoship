@@ -488,7 +488,7 @@ func compacted2586(t *testing.T, encs ...ObjectEncryption) (v3 *Manifest, object
 	for i, e := range encs {
 		id := fmt.Sprintf("20261213-%016x", i+1) // sorted as prune sorts the chunks
 		key := UploadKey("p", id, "shard-0/chunk-0.tar.zst")
-		m := &Manifest{UploadID: id, Prefix: "p", Files: []FileEntry{{Path: fmt.Sprintf("f%d", i), S3Key: key}},
+		m := &Manifest{UploadID: id, Prefix: "p", Files: []FileEntry{{Path: fmt.Sprintf("f%d", i), S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}},
 			Chunks: []ChunkEntry{{S3Key: key}}}
 		objects[key] = storedObject{e, at.Add(time.Duration(i) * time.Minute)}
 		if e.KMS() {
@@ -632,7 +632,7 @@ func TestManifestStorageGuard_B2ExemptsOnlyPrunedSamples(t *testing.T) {
 			key := UploadKey("p", id, "shard-0/chunk-0.tar.zst")
 			objects[key] = storedObject{k, at.Add(time.Duration(i) * time.Minute)}
 			chain = append([]*Manifest{{UploadID: id, Prefix: "p", Encryption: &EncryptionMetadata{DataKMSKeyID: k.KMSKeyID},
-				Files: []FileEntry{{Path: fmt.Sprintf("f%d", i), S3Key: key}}, Chunks: []ChunkEntry{{S3Key: key}}}}, chain...)
+				Files: []FileEntry{{Path: fmt.Sprintf("f%d", i), S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}}, Chunks: []ChunkEntry{{S3Key: key}}}}, chain...)
 		}
 		objects[chunkOf("v3")] = storedObject{sses3, at.Add(30 * time.Minute)}
 		chain = append([]*Manifest{{UploadID: "v3", Prefix: "p", Encryption: &EncryptionMetadata{DataKMSKeyID: k.KMSKeyID},

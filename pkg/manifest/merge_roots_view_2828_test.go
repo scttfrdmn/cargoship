@@ -23,7 +23,7 @@ func rootedVersion2828(n int, root string, paths []string, deleted ...string) *M
 	if n > 1 {
 		prev = fmt.Sprintf("u%d", n-1)
 	}
-	m := datasetVersion(n, prev, tracked(true), files, deleted...)
+	m := datasetVersion(n, prev, true, files, deleted...)
 	m.SourcePath = root
 	return m
 }

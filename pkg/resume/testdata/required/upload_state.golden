@@ -1,6 +1,6 @@
 # The keys every *resume.UploadState records (jsonkeys.Required), pinned to resume.StateSchema (#3170).
 # A change to them comes with a step of resume.StateSchema: see the jsonkeys package doc.
-schema 1
+schema 2
 bucket
 completed_bytes
 completed_files
@@ -17,6 +17,7 @@ settings.tier.archive_days
 settings.tier.cold_days
 settings.tier.fallback_to_mtime
 settings.tier.hot_days
+settings.track_deletes
 shards[].completed_bytes
 shards[].completed_files
 shards[].multipart_uploads[].s3_key
@@ -27,4 +28,3 @@ start_time
 total_bytes
 total_files
 upload_id
-

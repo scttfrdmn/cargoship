@@ -31,7 +31,7 @@ func TestIncremental_HashReadStaysInTheRoot(t *testing.T) {
 	hash, err := manifest.ComputeContentHash(a)
 	require.NoError(t, err)
 	prev := &manifest.Manifest{UploadID: "u-1818", SourcePath: src, Files: []manifest.FileEntry{
-		{Path: a, Size: int64(len(content1755)), ContentHash: hash, S3Key: "k"}}}
+		{Path: a, Size: int64(len(content1755)), ContentHash: hash, S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	sc, err := NewIncrementalScanner(prev, "")
 	require.NoError(t, err)
 

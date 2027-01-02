@@ -574,16 +574,10 @@ const (
 // the dataset only when it is known which, so a tombstone after it excuses
 // only the copies on that line:
 //   - a full version that records the version it continues
-//     (ReplacesManifestID, since v0.52.0) continues that one, when versions
-//     hold it;
-//   - one that records none, written before v0.52.0, continues the versions
-//     numbered below it only when they form a single line (lineBelow), and
-//     then its tip;
-//   - one that records none but was written by a sync since v0.52.0, which
-//     records whether it tracks deletes (TrackDeletes), continues nothing
-//     (round 4): such a sync records the version it continues whenever that
-//     is known, so none was, as for `sync --force` in a forked dataset or a
-//     fleet cycle whose cache entry, at an older schema, named no version;
+//     (ReplacesManifestID) continues that one, when versions hold it;
+//   - one that records none continues nothing (round 4): its writer records
+//     the version it continues whenever that is known, so none was, as for
+//     `sync --force` in a forked dataset;
 //   - one whose parent versions don't hold, deleted with `delete
 //     --allow-dependents`, continues nothing: a version numbered below it may
 //     be a sibling of its parent, and is never known to be an ancestor.
@@ -592,7 +586,10 @@ const (
 // it are judged by their own branches, as #1842 judged them. Round 2 took
 // the versions numbered just below it for its parents, so a full version an
 // agent uploaded continued another agent's fork, and its tombstone excused
-// that fork's only copy of a file.
+// that fork's only copy of a file. #3170: a full version a release before
+// v0.52.0 wrote records neither, and was taken to continue the versions
+// numbered below it when they formed a single line (lineBelow); the format
+// floor refuses such a version now, so that rule is gone.
 func descendantIndex(versions []*Manifest) (children [][]int, topo []int) {
 	byID := make(map[string]int, len(versions))
 	for i, m := range versions {
@@ -604,19 +601,13 @@ func descendantIndex(versions []*Manifest) (children [][]int, topo []int) {
 		children[p] = append(children[p], c)
 		parents[c]++
 	}
-	tip := lineBelow(versions)
 	for i, m := range versions {
-		switch {
-		case m.PreviousManifestID != "":
-			if p, ok := byID[m.PreviousManifestID]; ok {
-				link(p, i)
-			}
-		case m.ReplacesManifestID != "":
-			if p, ok := byID[m.ReplacesManifestID]; ok {
-				link(p, i)
-			}
-		case tip[i] >= 0 && m.TrackDeletes == nil:
-			link(tip[i], i)
+		parent := m.PreviousManifestID
+		if parent == "" {
+			parent = m.ReplacesManifestID
+		}
+		if p, ok := byID[parent]; ok && parent != "" {
+			link(p, i)
 		}
 	}
 	topo = make([]int, 0, len(versions))
@@ -633,50 +624,6 @@ func descendantIndex(versions []*Manifest) (children [][]int, topo []int) {
 		}
 	}
 	return children, topo
-}
-
-// lineBelow returns, for each of versions, the tip of the versions numbered
-// below it when they form a single line, and -1 otherwise (#1890 review
-// round 3). They form one when their VersionOrdinals are distinct and each
-// but the lowest builds on the one numbered just below it: its parent, the
-// version it records it continues, or, for a full version written before
-// v0.52.0 that records neither, the tip of the line below it, which is that
-// one. A fork, a tie of ordinals (two agents' versions, or a version written
-// before #521 with none), a missing link, or a full version since v0.52.0
-// that records none (round 4) anywhere below a version leaves it no line.
-func lineBelow(versions []*Manifest) []int {
-	byOrdinal := make([]int, len(versions))
-	for i := range byOrdinal {
-		byOrdinal[i] = i
-	}
-	sort.SliceStable(byOrdinal, func(a, b int) bool {
-		return versions[byOrdinal[a]].VersionOrdinal < versions[byOrdinal[b]].VersionOrdinal
-	})
-	// line[a]: byOrdinal[:a+1] form a single line.
-	line := make([]bool, len(byOrdinal))
-	for a, i := range byOrdinal {
-		if a == 0 {
-			line[a] = true
-			continue
-		}
-		prev, m := versions[byOrdinal[a-1]], versions[i]
-		line[a] = line[a-1] && m.VersionOrdinal > prev.VersionOrdinal &&
-			(m.PreviousManifestID == prev.UploadID ||
-				m.PreviousManifestID == "" && (m.ReplacesManifestID == prev.UploadID ||
-					m.ReplacesManifestID == "" && m.TrackDeletes == nil))
-	}
-	tip := make([]int, len(versions))
-	for a, i := range byOrdinal {
-		// below is the number of versions numbered below byOrdinal[a].
-		below := sort.Search(a, func(b int) bool {
-			return versions[byOrdinal[b]].VersionOrdinal >= versions[i].VersionOrdinal
-		})
-		tip[i] = -1
-		if below > 0 && line[below-1] {
-			tip[i] = byOrdinal[below-1]
-		}
-	}
-	return tip
 }
 
 // branchStates sets state[i], for each version, to what the branches from
@@ -702,7 +649,7 @@ func branchStates(versions []*Manifest, children [][]int, topo []int, how, state
 			// i is the newest mention on the branches below it that
 			// mention the path nowhere.
 			s &^= branchUnmentioned
-			if td := versions[i].TrackDeletes; how[i]&mentionStores != 0 || td != nil && !*td {
+			if how[i]&mentionStores != 0 || !versions[i].TrackDeletes {
 				s |= branchUnrecorded // its own tombstone of a path it stores decides nothing (#1004)
 			}
 		}
@@ -711,14 +658,16 @@ func branchStates(versions []*Manifest, children [][]int, topo []int, how, state
 }
 
 // KeepsDeletedFiles reports whether every version p keeps records that its
-// sync doesn't track deletes (Manifest.TrackDeletes false, #1757). Such a
-// dataset promises that a file deleted from the source stays in the backup,
-// so a prune that drops a file no version recorded deleted (UnrecordedDrops)
-// breaks it. A version that records true, or nothing (written before
-// v0.52.0, or an upload that isn't a sync), makes no such promise.
+// writer doesn't track deletes (Manifest.TrackDeletes false, #1757): a sync
+// or ghostship cycle without --track-deletes, or an upload. Such a dataset
+// promises that a file deleted from the source stays in the backup, so a
+// prune that drops a file no version recorded deleted (UnrecordedDrops)
+// breaks it. A version that records true makes no such promise. #3170: an
+// upload records false; before, it recorded nothing, and neither did a
+// version written before v0.52.0, which made no promise either.
 func (p *PrunePlan) KeepsDeletedFiles() bool {
 	for _, k := range p.Keep {
-		if k.TrackDeletes == nil || *k.TrackDeletes {
+		if k.TrackDeletes {
 			return false
 		}
 	}

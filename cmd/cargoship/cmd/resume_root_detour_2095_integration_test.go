@@ -73,7 +73,7 @@ func (e *uploadEmulator) interruptedAtARootDetourWith(t *testing.T, src, prefix 
 			Key: aws.String(key), Body: bytes.NewReader([]byte(files2052[name]))})
 		require.NoError(t, err)
 		b.AddFile(manifest.FileEntry{Path: p, Size: info.Size(), ModTime: info.ModTime()})
-		b.RecordDirect(p, manifest.DirectFileRecord{S3Key: key, Size: info.Size(), ModTime: info.ModTime(), Mode: 0o600})
+		b.RecordDirect(p, manifest.DirectFileRecord{S3Key: key, Size: info.Size(), ModTime: info.ModTime(), Mode: 0o600, ETag: "e"})
 		stored = append(stored, key)
 	}
 	data, err := b.Build().ToJSONCompressed()

@@ -91,9 +91,7 @@ func TestNewPipeline_RefusesAVersionThatNamesNeitherItsCycleNorItsRoots(t *testi
 	}{
 		{"neither", func(*PipelineConfig) {}, "records settings.previous_upload_id and neither settings.cycle nor " +
 			"settings.allow_mixed_roots"},
-		{"a cycle that doesn't say whether it tracks deletes", func(c *PipelineConfig) { c.SyncCycle = resume.CycleSync },
-			"records settings.cycle and no settings.track_deletes"},
-		{"a cycle", func(c *PipelineConfig) { c.SyncCycle, c.TrackDeletes = resume.CycleSync, &allow }, ""},
+		{"a cycle", func(c *PipelineConfig) { c.SyncCycle = resume.CycleSync }, ""},
 		{"--allow-mixed-roots=false", func(c *PipelineConfig) { c.AllowMixedRoots = &allow }, ""},
 		{"no local state", func(c *PipelineConfig) { c.EnableLocalState = false }, ""},
 	} {

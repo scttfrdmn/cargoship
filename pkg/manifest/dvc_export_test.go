@@ -73,9 +73,9 @@ func TestGenerateDVCFiles_SkipsEntryWithoutHash(t *testing.T) {
 func TestGenerateDVCFiles_OnlyHashedFilesWritten(t *testing.T) {
 	dir := t.TempDir()
 	m := makeTestManifest([]FileEntry{
-		{Path: "a.txt", Size: 5, ContentHash: "5eb63bbbe01eeed093cb22bb8f5acdc3", S3Key: "k1"},
+		{Path: "a.txt", Size: 5, ContentHash: "5eb63bbbe01eeed093cb22bb8f5acdc3", S3Key: "k1", ObjectETag: "e", Mode: new(uint32(0o644))},
 		{Path: "b.txt", Size: 0, ContentHash: ""},
-		{Path: "c.txt", Size: 3, ContentHash: "acbd18db4cc2f85cedef654fccc4a4d8", S3Key: "k2"},
+		{Path: "c.txt", Size: 3, ContentHash: "acbd18db4cc2f85cedef654fccc4a4d8", S3Key: "k2", ObjectETag: "e", Mode: new(uint32(0o644))},
 	})
 
 	n, err := m.GenerateDVCFiles(dir, nil)
@@ -93,7 +93,7 @@ func TestGenerateDVCFiles_SubdirectoryPreserved(t *testing.T) {
 			Path:        filepath.Join("models", "weights.pt"),
 			Size:        8,
 			ContentHash: "acbd18db4cc2f85cedef654fccc4a4d8",
-			S3Key:       "some/key",
+			S3Key:       "some/key", ObjectETag: "e", Mode: new(uint32(0o644)),
 		},
 	})
 
@@ -116,7 +116,7 @@ func TestGenerateDVCFiles_DeepNesting(t *testing.T) {
 			Path:        filepath.Join("a", "b", "c", "deep.csv"),
 			Size:        1,
 			ContentHash: "acbd18db4cc2f85cedef654fccc4a4d8",
-			S3Key:       "k",
+			S3Key:       "k", ObjectETag: "e", Mode: new(uint32(0o644)),
 		},
 	})
 
@@ -137,9 +137,9 @@ func TestGenerateDVCFiles_EmptyManifest(t *testing.T) {
 func TestGenerateDVCFiles_MultipleFiles(t *testing.T) {
 	dir := t.TempDir()
 	files := []FileEntry{
-		{Path: "data/train.csv", Size: 100, ContentHash: "aaa", S3Key: "k1"},
-		{Path: "data/test.csv", Size: 50, ContentHash: "bbb", S3Key: "k2"},
-		{Path: "models/net.pt", Size: 200, ContentHash: "ccc", S3Key: "k3"},
+		{Path: "data/train.csv", Size: 100, ContentHash: "aaa", S3Key: "k1", ObjectETag: "e", Mode: new(uint32(0o644))},
+		{Path: "data/test.csv", Size: 50, ContentHash: "bbb", S3Key: "k2", ObjectETag: "e", Mode: new(uint32(0o644))},
+		{Path: "models/net.pt", Size: 200, ContentHash: "ccc", S3Key: "k3", ObjectETag: "e", Mode: new(uint32(0o644))},
 	}
 	m := makeTestManifest(files)
 
@@ -189,7 +189,7 @@ func TestGenerateDVCFiles_YAMLContainsRequiredFields(t *testing.T) {
 func TestGenerateDVCFiles_DVC3HashScheme(t *testing.T) {
 	dir := t.TempDir()
 	m := makeTestManifest([]FileEntry{
-		{Path: "crlf.txt", Size: 20, ContentHash: "a775daabdb44c57a65eaadeef4edfe51", S3Key: "k"},
+		{Path: "crlf.txt", Size: 20, ContentHash: "a775daabdb44c57a65eaadeef4edfe51", S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))},
 		{Path: "sub/model.bin", Size: 7, ContentHash: "bc141bd1a40959c68fe18bb1b3896c38"},
 	})
 	n, err := m.GenerateDVCFiles(dir, nil)
@@ -211,7 +211,7 @@ func TestGenerateDVCFiles_DVC3HashScheme(t *testing.T) {
 func TestGenerateDVCFiles_PathInDVCIsBasenameOnly(t *testing.T) {
 	dir := t.TempDir()
 	m := makeTestManifest([]FileEntry{
-		{Path: "data/subdir/my_file.csv", Size: 1, ContentHash: "abc123", S3Key: "k"},
+		{Path: "data/subdir/my_file.csv", Size: 1, ContentHash: "abc123", S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))},
 	})
 
 	_, err := m.GenerateDVCFiles(dir, nil)
@@ -250,7 +250,7 @@ func TestGenerateDVCFiles_LeavesManifestUnchanged(t *testing.T) {
 func TestGenerateDVCFiles_Idempotent(t *testing.T) {
 	dir := t.TempDir()
 	m := makeTestManifest([]FileEntry{
-		{Path: "data.txt", Size: 5, ContentHash: "abc", S3Key: "k"},
+		{Path: "data.txt", Size: 5, ContentHash: "abc", S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))},
 	})
 
 	n1, err := m.GenerateDVCFiles(dir, nil)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -159,26 +160,57 @@ type pinnedPlanted struct {
 // TestRequiredSetPinned pins the guard of #3170 review, finding 2: a record
 // type's required set changes only with a step of its schema version.
 func TestRequiredSetPinned(t *testing.T) {
-	golden := []byte(renderPinned(&pinnedV1{}, "testSchema", 1, []string{"id"}))
-	assert.Empty(t, pinnedProblem(&pinnedV1{}, "testSchema", 1, "v1.golden", golden), "the set as pinned")
+	golden := []byte(renderPinned(&pinnedV1{}, "testSchema", "1", []string{"id"}))
+	assert.Empty(t, pinnedProblem(&pinnedV1{}, "testSchema", "1", "v1.golden", golden), "the set as pinned")
 
-	problem := pinnedProblem(&pinnedPlanted{}, "testSchema", 1, "v1.golden", golden)
+	problem := pinnedProblem(&pinnedPlanted{}, "testSchema", "1", "v1.golden", golden)
 	assert.Contains(t, problem, "added [added], removed []", "a field added without omitempty, at the same schema")
 	assert.Contains(t, problem, "testSchema is still 1")
 	assert.Contains(t, problem, "make the field optional (omitempty), with its default stated where it is read, "+
 		"or step testSchema and decide what becomes of the records at 1")
 	assert.Contains(t, problem, "schema 1\nadded\nid\n", "and what to write, once decided")
 
-	problem = pinnedProblem(&pinnedPlanted{}, "testSchema", 2, "v1.golden", golden)
+	problem = pinnedProblem(&pinnedPlanted{}, "testSchema", "2", "v1.golden", golden)
 	assert.Contains(t, problem, "testSchema is 2, and v1.golden pins the required set of 1: write it anew, for 2")
 	assert.NotContains(t, problem, "is still", "a stepped schema is the way a set changes")
 
-	removed := []byte(renderPinned(&pinnedPlanted{}, "testSchema", 1, []string{"added", "id"}))
-	assert.Contains(t, pinnedProblem(&pinnedV1{}, "testSchema", 1, "v1.golden", removed), "added [], removed [added]",
+	removed := []byte(renderPinned(&pinnedPlanted{}, "testSchema", "1", []string{"added", "id"}))
+	assert.Contains(t, pinnedProblem(&pinnedV1{}, "testSchema", "1", "v1.golden", removed), "added [], removed [added]",
 		"a field that gains omitempty changes the set too")
 
-	assert.Contains(t, pinnedProblem(&pinnedV1{}, "testSchema", 1, "none.golden", nil), "none.golden pins no required set")
-	assert.Contains(t, pinnedProblem(&pinnedV1{}, "testSchema", 1, "bad.golden", []byte("id\n")), `holds no "schema N" line`)
-	assert.Contains(t, pinnedProblem(&pinnedV1{}, "testSchema", 1, "bad.golden", []byte("schema x\nid\n")),
+	assert.Contains(t, pinnedProblem(&pinnedV1{}, "testSchema", "1", "none.golden", nil), "none.golden pins no required set")
+	assert.Contains(t, pinnedProblem(&pinnedV1{}, "testSchema", "1", "bad.golden", []byte("id\n")), `holds no "schema N" line`)
+	assert.Contains(t, pinnedProblem(&pinnedV1{}, "testSchema", "1", "bad.golden", []byte("schema 1 2\nid\n")),
 		`holds no "schema N" line`)
+	dotted := []byte(renderPinned(&pinnedV1{}, "testVersion", "2.3", []string{"id"}))
+	assert.Empty(t, pinnedProblem(&pinnedV1{}, "testVersion", "2.3", "v.golden", dotted), "a version as a string")
+	assert.Contains(t, pinnedProblem(&pinnedV1{}, "testVersion", "2.4", "v.golden", dotted),
+		"testVersion is 2.4, and v.golden pins the required set of 2.3")
+}
+
+// TestComplete pins the completion of a hand-written document (#3170): each
+// required key it lacks, at every depth, holds its zero value, as a writer
+// writes it, and what it states stays.
+func TestComplete(t *testing.T) {
+	type leaf struct {
+		ID   int    `json:"id"`
+		Note string `json:"note,omitempty"`
+	}
+	type doc struct {
+		Name  string          `json:"name"`
+		When  time.Time       `json:"when"`
+		Inner leaf            `json:"inner"`
+		Ptr   *leaf           `json:"ptr"`
+		List  []leaf          `json:"list"`
+		ByKey map[string]leaf `json:"by_key"`
+		Opt   string          `json:"opt,omitempty"`
+	}
+	got := Complete(t, []byte(`{"name":"n","list":[{"note":"x"}],"by_key":{"a":{}},"ptr":{}}`), &doc{})
+	assert.JSONEq(t, `{"name":"n","when":"0001-01-01T00:00:00Z","inner":{"id":0},"ptr":{"id":0},`+
+		`"list":[{"id":0,"note":"x"}],"by_key":{"a":{"id":0}}}`, string(got))
+	missing, err := jsonkeys.Missing(got, &doc{})
+	require.NoError(t, err)
+	assert.Empty(t, missing)
+	assert.JSONEq(t, `{"name":"","when":"0001-01-01T00:00:00Z","inner":{"id":0},"ptr":null,"list":null,"by_key":null}`,
+		string(Complete(t, []byte(`{}`), &doc{})), "a pointer, a list and a map are null, as a writer writes a nil one")
 }

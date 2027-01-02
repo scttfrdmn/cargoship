@@ -33,7 +33,7 @@ func crafted2303Manifest() (*Manifest, string) {
 	const key = "uploads/u/shard-0/chunk-0.tar.zst"
 	return &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
 		Chunks: []ChunkEntry{{ID: 0, S3Key: key}},
-		Files:  []FileEntry{{Path: "/src/a.txt", Size: 1, S3Key: key}}}, key
+		Files:  []FileEntry{{Path: "/src/a.txt", Size: 1, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}}}, key
 }
 
 // TestRestore_AChunkDeclaringAHugeWindowFailsFast pins #2303 at the
@@ -119,7 +119,7 @@ func TestRestore_ChunksLargerThanTheWindowStillDecode(t *testing.T) {
 			m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
 				ChecksumAlgorithm: ChecksumAlgorithmSHA256,
 				Chunks:            []ChunkEntry{{ID: 0, S3Key: key, CompressedSize: int64(len(chunk))}},
-				Files:             []FileEntry{{Path: "/src/big.txt", Size: size, S3Key: key, Checksum: sum}}}
+				Files:             []FileEntry{{Path: "/src/big.txt", Size: size, S3Key: key, Checksum: sum, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 			client := &mockS3Client{chunks: map[string][]byte{key: chunk}}
 
 			dest := t.TempDir()

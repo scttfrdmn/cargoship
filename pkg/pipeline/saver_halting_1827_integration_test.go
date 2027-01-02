@@ -55,7 +55,7 @@ func saverPipeline(t *testing.T, f *modeFixture, rt http.RoundTripper) *Pipeline
 	})
 	require.NoError(t, err)
 	require.NotNil(t, p.uploadState, "the run saves a local state")
-	p.manifestBuilder.(*manifest.Builder).AddFile(manifest.FileEntry{Path: "a.txt", Size: 1, S3Key: "k"})
+	p.manifestBuilder.(*manifest.Builder).AddFile(manifest.FileEntry{Path: "a.txt", Size: 1, S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))})
 	p.markFirstStored()
 	return p
 }

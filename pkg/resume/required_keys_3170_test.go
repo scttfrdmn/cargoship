@@ -23,7 +23,7 @@ func fullState(id string) *UploadState {
 	return &UploadState{UploadID: id, StartTime: time.Now(), SourceDir: "/data", Bucket: "b", Prefix: "p",
 		EncryptManifest: true, TotalFiles: 2, TotalBytes: 20, CompletedFiles: 1, CompletedBytes: 10,
 		Settings: &UploadSettings{FileChecksums: true, FrameSize: MinFrameSize, PreviousUploadID: "parent",
-			Cycle: CycleSync, TrackDeletes: &yes, DeletedPaths: []string{"gone.txt"},
+			Cycle: CycleSync, TrackDeletes: yes, DeletedPaths: []string{"gone.txt"},
 			DVCPipeline: &manifest.DVCPipeline{StageName: "train", Deps: []manifest.DVCDep{{Path: "in"}},
 				Outputs: []manifest.DVCOut{{Path: "out"}}},
 			Tier: &TierSettings{HotDays: 30, ColdDays: 90, ArchiveDays: 365, FallbackToMtime: true}},

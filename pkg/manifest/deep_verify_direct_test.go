@@ -35,8 +35,8 @@ func TestVerifyFiles_DirectMode_PresentFilesAreNotReportedMissing(t *testing.T) 
 		"pfx/obj-b": b,
 	}}
 	m := directManifest([]FileEntry{
-		{Path: "a.txt", S3Key: "obj-a", Size: int64(len(a)), Checksum: sha256hex(a)},
-		{Path: "b.txt", S3Key: "obj-b", Size: int64(len(b)), Checksum: sha256hex(b)},
+		{Path: "a.txt", S3Key: "obj-a", Size: int64(len(a)), Checksum: sha256hex(a), ObjectETag: "e", Mode: new(uint32(0o644))},
+		{Path: "b.txt", S3Key: "obj-b", Size: int64(len(b)), Checksum: sha256hex(b), ObjectETag: "e", Mode: new(uint32(0o644))},
 	})
 
 	res, err := NewDeepVerifier(m, dl).VerifyFiles(context.Background())
@@ -56,7 +56,7 @@ func TestVerifyFiles_DirectMode_DetectsCorruptedObject(t *testing.T) {
 
 	dl := &fakeDownloader{objects: map[string][]byte{"pfx/obj-a": stored}}
 	m := directManifest([]FileEntry{
-		{Path: "a.txt", S3Key: "obj-a", Size: int64(len(stored)), Checksum: sha256hex(good)},
+		{Path: "a.txt", S3Key: "obj-a", Size: int64(len(stored)), Checksum: sha256hex(good), ObjectETag: "e", Mode: new(uint32(0o644))},
 	})
 
 	res, err := NewDeepVerifier(m, dl).VerifyFiles(context.Background())
@@ -73,7 +73,7 @@ func TestVerifyFiles_DirectMode_DetectsCorruptedObject(t *testing.T) {
 func TestVerifyFiles_DirectMode_AbsentObjectIsStillMissing(t *testing.T) {
 	dl := &fakeDownloader{objects: map[string][]byte{}} // nothing stored
 	m := directManifest([]FileEntry{
-		{Path: "a.txt", S3Key: "obj-a", Size: 10, Checksum: sha256hex([]byte("whatever"))},
+		{Path: "a.txt", S3Key: "obj-a", Size: 10, Checksum: sha256hex([]byte("whatever")), ObjectETag: "e", Mode: new(uint32(0o644))},
 	})
 
 	res, err := NewDeepVerifier(m, dl).VerifyFiles(context.Background())
@@ -92,7 +92,7 @@ func TestVerifyFiles_DirectMode_NoChecksumIsUnverifiableNotMissing(t *testing.T)
 
 	dl := &fakeDownloader{objects: map[string][]byte{"pfx/obj-a": a}}
 	m := directManifest([]FileEntry{
-		{Path: "a.txt", S3Key: "obj-a", Size: int64(len(a))}, // no Checksum: the pre-#725 shape
+		{Path: "a.txt", S3Key: "obj-a", Size: int64(len(a)), ObjectETag: "e", Mode: new(uint32(0o644))}, // no Checksum: the pre-#725 shape
 	})
 
 	res, err := NewDeepVerifier(m, dl).VerifyFiles(context.Background())
@@ -111,7 +111,7 @@ func TestVerifyFiles_DirectMode_NoChecksumIsUnverifiableNotMissing(t *testing.T)
 func TestVerifyFiles_DirectMode_SizeMismatchIsReportedWithoutAChecksum(t *testing.T) {
 	dl := &fakeDownloader{objects: map[string][]byte{"pfx/obj-a": []byte("only 14 bytes")}}
 	m := directManifest([]FileEntry{
-		{Path: "a.txt", S3Key: "obj-a", Size: 9999}, // manifest claims far more
+		{Path: "a.txt", S3Key: "obj-a", Size: 9999, ObjectETag: "e", Mode: new(uint32(0o644))}, // manifest claims far more
 	})
 
 	res, err := NewDeepVerifier(m, dl).VerifyFiles(context.Background())
@@ -127,7 +127,7 @@ func TestVerifyFiles_DirectMode_UnknownAlgorithmIsUnverifiable(t *testing.T) {
 	a := []byte("contents")
 	dl := &fakeDownloader{objects: map[string][]byte{"pfx/obj-a": a}}
 	m := directManifest([]FileEntry{
-		{Path: "a.txt", S3Key: "obj-a", Size: int64(len(a)), Checksum: sha256hex(a)},
+		{Path: "a.txt", S3Key: "obj-a", Size: int64(len(a)), Checksum: sha256hex(a), ObjectETag: "e", Mode: new(uint32(0o644))},
 	})
 	m.ChecksumAlgorithm = "not-a-real-algorithm"
 
@@ -155,7 +155,7 @@ func TestVerifyFiles_MixedChunkedAndStandaloneFiles(t *testing.T) {
 		Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0", Checksum: sha256hex(chunk)}},
 		Files: []FileEntry{
 			{Path: "packed.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(packed)), Checksum: sha256hex(packed)},
-			{Path: "loose.txt", S3Key: "obj-l", Size: int64(len(loose)), Checksum: sha256hex(loose)},
+			{Path: "loose.txt", S3Key: "obj-l", Size: int64(len(loose)), Checksum: sha256hex(loose), ObjectETag: "e", Mode: new(uint32(0o644))},
 		},
 	}
 

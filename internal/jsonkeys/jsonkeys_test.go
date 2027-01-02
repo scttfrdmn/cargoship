@@ -146,6 +146,8 @@ func TestMissing_ReadsTheDocumentAsWritten(t *testing.T) {
 	var m map[string]any
 	require.NoError(t, json.Unmarshal([]byte(full), &m))
 	m["name"] = `a "quoted" } ] , \ value`
+	m["Untag"] = `ends in a backslash \` // "...\\": the quote after two backslashes ends it
+	m["shared"] = `\"`                   // "\\\"": the one after three doesn't
 	m["raw"] = map[string]any{"s": "}]\"", "l": []any{1.5e3, true, false, nil, map[string]any{}}}
 	data, err := json.MarshalIndent(m, "", "\t")
 	require.NoError(t, err)
@@ -163,7 +165,7 @@ func TestMissing_ReadsTheDocumentAsWritten(t *testing.T) {
 	repeated = bytes.Replace(repeated, []byte(`"inner": {`+"\n\t\t\"id\": 1\n\t}"), []byte(`"inner": {}`), 1)
 	got, err = Missing(repeated, &doc{})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"inner.id"}, got, "of a repeated key, the last, as encoding/json keeps it")
+	assert.Equal(t, []string{"inner.id"}, got, "a repeated key, which no encode writes, is read at each")
 }
 
 // TestRequired pins the general paths of every required key.

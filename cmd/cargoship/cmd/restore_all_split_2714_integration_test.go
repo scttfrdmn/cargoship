@@ -5,12 +5,9 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"os"
-	"path/filepath"
-	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/restore"
 )
 
 // splitBig2714 is the path the #2714 round-3 manifest records its split
@@ -67,14 +65,15 @@ func seedSplitFrozen2714(t *testing.T) string {
 	return "s3://" + bucket + "/" + prefix + "/uploads/" + uploadID
 }
 
-// TestRestore_AllNamesASplitFileOnce pins the #2714 review, round 3.
-// `restore --all` named each file entry's path, so a file split in two parts
-// was named twice. It was the one selection not named once
-// (DistinctTargets) before the pre-flight. Its dry run listed the file twice
-// in would_fail, its pre-flight counted it twice, and the job a restore
-// waiting on Glacier saved recorded it twice, while the restore restored it
-// once. Each now names it once.
-func TestRestore_AllNamesASplitFileOnce(t *testing.T) {
+// TestRestore_RefusesASplitFilesPart pins #3170: no upload stores a split
+// file's part, as NewPipeline refuses file splitting (#1628), so a manifest
+// that records one is damaged or was planted. The read refuses it, exit 1,
+// naming the upload and the field, with the way on once, before anything is
+// requested or saved: a dry run, and a restore that would wait on Glacier,
+// which saves no job. It replaces TestRestore_AllNamesASplitFileOnce (the
+// #2714 review, round 3), which pinned how `restore --all` named such a
+// file, once, in its dry run, its pre-flight and its job.
+func TestRestore_RefusesASplitFilesPart(t *testing.T) {
 	url := seedSplitFrozen2714(t)
 	proxy := newGlacierProxy(t)
 	t.Setenv("AWS_ENDPOINT_URL", proxy.url)
@@ -82,36 +81,24 @@ func TestRestore_AllNamesASplitFileOnce(t *testing.T) {
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 
-	t.Run("the dry run and its pre-flight", func(t *testing.T) {
-		// A file at d: the destination can't create d/big.bin, so the
-		// pre-flight fails it before it requests anything for it (#2104).
-		dest := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(dest, "d"), []byte("a file, not a directory"), 0o600))
-		c := NewRestoreCmd()
-		c.SetOut(io.Discard)
-		c.SetErr(io.Discard)
-		c.SetArgs([]string{url, dest, "--all", "--dry-run", "--json", "--region", testRegion})
-		var stdout string
-		var err error
-		stderr := captureStderr(t, func() { stdout = captureStdout(t, func() { err = c.Execute() }) })
-		require.NoError(t, err, "%s\n%s", stdout, stderr)
-		var plan struct {
-			WouldFail []wouldFail `json:"would_fail"`
-		}
-		require.NoError(t, json.Unmarshal([]byte(stdout), &plan), "stdout is the JSON alone: %s", stdout)
-		require.Len(t, plan.WouldFail, 1, "the split file would fail once: %s", stdout)
-		assert.Equal(t, splitBig2714, plan.WouldFail[0].Path)
-		assert.Contains(t, stderr, "1 file(s) would fail", "the pre-flight counts it once")
-		assert.NotContains(t, stderr, "2 file(s) would fail")
-	})
-
-	t.Run("the job a restore waiting on Glacier saves", func(t *testing.T) {
-		out, err := runOut(t, NewRestoreCmd(), url, t.TempDir(), "--all", "--region", testRegion)
-		require.Error(t, err, out)
-		assert.Contains(t, err.Error(), "restore pending")
-		_, job := onlyJob(t)
-		got := job.Selection.FilePaths
-		slices.Sort(got)
-		assert.Equal(t, []string{"/src/a.txt", splitBig2714}, got, "the job names each file once")
-	})
+	for _, args := range [][]string{{"--all", "--dry-run", "--json"}, {"--all"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			dest := t.TempDir()
+			out, err := runOut(t, NewRestoreCmd(), append([]string{url, dest}, append(args, "--region", testRegion)...)...)
+			require.Error(t, err, out)
+			said := err.Error()
+			assert.Contains(t, said, "the manifest of upload u-split-2714 records files[0] with a total_parts 2, as only a "+
+				"split file's part does, and no upload stores one (file splitting is refused, #1628)")
+			assert.Equal(t, 1, strings.Count(said, manifest.IncompleteWayOn), "the way on once: %s", said)
+			assert.NotContains(t, said, "restore pending")
+			entries, rerr := os.ReadDir(dest)
+			require.NoError(t, rerr)
+			assert.Empty(t, entries, "nothing is written")
+			store, serr := restore.NewDefaultStore()
+			require.NoError(t, serr)
+			jobs, lerr := store.List()
+			require.NoError(t, lerr)
+			assert.Empty(t, jobs, "no job is saved")
+		})
+	}
 }

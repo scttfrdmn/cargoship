@@ -38,7 +38,7 @@ const (
 // whose files are under x/y.
 func manifestV2136() *manifest.Manifest {
 	return &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: "x//y", SourcePath: "/src",
-		Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: fileA2136, Size: 10}, {Path: "/src/b.txt", S3Key: fileB2136, Size: 20}}}
+		Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: fileA2136, Size: 10, ObjectETag: "e", Mode: new(uint32(0o644))}, {Path: "/src/b.txt", S3Key: fileB2136, Size: 20, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 }
 
 // recordV2136 records upload V in the budget store, 30 bytes in 2 objects at
@@ -195,7 +195,7 @@ func TestBudgetReconcile_ListsTheCleanedRootOfAnUploadWithNoManifest(t *testing.
 			// wrote one (#2088 refuses it since).
 			storeManifest2095(t, f, "x//y/uploads/W/manifest.json.gz", &manifest.Manifest{Version: manifest.ManifestVersion,
 				UploadID: "W", Bucket: "b", Prefix: "x//y", SourcePath: "/src",
-				Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: fileA2136, Size: 10}}})
+				Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: fileA2136, Size: 10, ObjectETag: "e", Mode: new(uint32(0o644))}}})
 			recordV2136(t, tc.location)
 
 			var stderr bytes.Buffer

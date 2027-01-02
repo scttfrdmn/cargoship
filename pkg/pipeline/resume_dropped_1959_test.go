@@ -22,19 +22,19 @@ import (
 // WithoutUnboundChunks chooses.
 func TestReplacedDirectFiles(t *testing.T) {
 	kept := &manifest.Manifest{Files: []manifest.FileEntry{
-		{Path: "keep", S3Key: "p/uploads/u/files/keep"},
+		{Path: "keep", S3Key: "p/uploads/u/files/keep", ObjectETag: "e", Mode: new(uint32(0o644))},
 		// #1959 review round 1: a duplicate names the object it shares by
 		// OriginalS3Key alone, so that key is in the bound too.
-		{Path: "dup", IsDuplicate: true, OriginalS3Key: "p/uploads/u/files/orig"},
+		{Path: "dup", IsDuplicate: true, OriginalS3Key: "p/uploads/u/files/orig", Mode: new(uint32(0o644))},
 	}}
 	dropped := []manifest.FileEntry{
-		{Path: "gone", S3Key: "p/uploads/u/files/gone"},
-		{Path: "orig", S3Key: "p/uploads/u/files/orig"},
+		{Path: "gone", S3Key: "p/uploads/u/files/gone", ObjectETag: "e", Mode: new(uint32(0o644))},
+		{Path: "orig", S3Key: "p/uploads/u/files/orig", ObjectETag: "e", Mode: new(uint32(0o644))},
 		{Path: "unstored"},
-		{Path: "gone", S3Key: "p/uploads/u/files/gone"},
+		{Path: "gone", S3Key: "p/uploads/u/files/gone", ObjectETag: "e", Mode: new(uint32(0o644))},
 	}
 	direct := &Pipeline{directUploader: &DirectUploaderStage{}}
-	assert.Equal(t, []manifest.FileEntry{{Path: "gone", S3Key: "p/uploads/u/files/gone"}},
+	assert.Equal(t, []manifest.FileEntry{{Path: "gone", S3Key: "p/uploads/u/files/gone", ObjectETag: "e", Mode: new(uint32(0o644))}},
 		direct.replacedDirectFiles(kept, dropped))
 	assert.Nil(t, direct.replacedDirectFiles(kept, nil))
 	assert.Nil(t, (&Pipeline{}).replacedDirectFiles(kept, dropped), "a chunked run deletes no file object")
@@ -143,7 +143,7 @@ func TestNoteDropped(t *testing.T) {
 			dropped: append(entries("big", "big"), entries("a")...),
 			want:    "⚠️  2 files upload u stored are not in /src/ now, so the resume leaves them out of the upload:\n     a\n     big\n"},
 		{name: "tracked deletes", m: manifest.Manifest{UploadID: "u", SourcePath: "/src", PreviousManifestID: "v1",
-			TrackDeletes: &track}, dropped: entries("a"),
+			TrackDeletes: track}, dropped: entries("a"),
 			want: "⚠️  1 file upload u stored is not in /src now, so the resume leaves it out of the upload, and records " +
 				"it deleted:\n     a\n"},
 		{name: "twelve", m: manifest.Manifest{UploadID: "u", SourcePath: "/src"}, dropped: entries(twelve...),

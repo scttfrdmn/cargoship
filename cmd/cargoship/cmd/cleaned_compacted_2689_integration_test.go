@@ -219,7 +219,7 @@ func (e *uploadEmulator) plantedSums2689(t *testing.T, prefix, id, ds string, fi
 	for _, rel := range slices.Sorted(maps.Keys(files)) { // in order, as an uploader records them
 		p, key := "/src/"+rel, files[rel]
 		b.AddFile(manifest.FileEntry{Path: p, Size: 4096, ModTime: now})
-		b.RecordDirect(p, manifest.DirectFileRecord{S3Key: key, Size: 4096, ModTime: now, Mode: 0o600, Checksum: sum(key)})
+		b.RecordDirect(p, manifest.DirectFileRecord{S3Key: key, Size: 4096, ModTime: now, Mode: 0o600, Checksum: sum(key), ETag: "e"})
 	}
 	m := b.Finalize()
 	m.DatasetID, m.VersionOrdinal, m.SyncType = ds, 2, manifest.SyncTypeFull

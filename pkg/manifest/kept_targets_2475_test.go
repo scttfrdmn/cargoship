@@ -28,8 +28,8 @@ func TestBatchRestore_ReadsNoneOfTheKeptTargets(t *testing.T) {
 	const keyA, keyB = "uploads/u/shard-0/chunk-0.tar.zst", "uploads/u/shard-0/chunk-1.tar.zst"
 	m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
 		Chunks: []ChunkEntry{{ID: 0, S3Key: keyA}, {ID: 1, S3Key: keyB}},
-		Files: []FileEntry{{Path: "/src/data/a.txt", Size: 64, ChunkID: 0, S3Key: keyA},
-			{Path: "/src/data/b.txt", Size: 64, ChunkID: 1, S3Key: keyB}}}
+		Files: []FileEntry{{Path: "/src/data/a.txt", Size: 64, ChunkID: 0, S3Key: keyA, ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "/src/data/b.txt", Size: 64, ChunkID: 1, S3Key: keyB, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	targets := []string{"/src/data/a.txt", "/src/data/b.txt"}
 	const file, symlink, dir, unsearchable = "file", "symlink", "directory", "unsearchable"
 

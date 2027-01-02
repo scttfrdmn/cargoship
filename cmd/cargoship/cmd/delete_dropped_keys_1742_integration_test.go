@@ -78,7 +78,7 @@ func TestDelete_AKeptVersionLosesAFileOnlyWithItsObject(t *testing.T) {
 			v1 := vs[0]
 			require.NotEmpty(t, v1.Chunks, "v1 must be chunked")
 			require.NotNil(t, v1.TrackDeletes)
-			require.False(t, *v1.TrackDeletes, "the dataset promises to keep a file deleted from the source")
+			require.False(t, v1.TrackDeletes, "the dataset promises to keep a file deleted from the source")
 			c.at(e, t, v1)
 			v2 := e.keptCopy1742(t, v1, prefix)
 			restoresAll(t, v2, want)

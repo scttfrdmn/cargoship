@@ -81,7 +81,7 @@ func rootedAt(n int, prev string, td bool, root, sep string, names []string, del
 	for _, d := range deleted {
 		gone = append(gone, root+sep+d)
 	}
-	v := datasetVersion(n, prev, tracked(td), files, gone...)
+	v := datasetVersion(n, prev, td, files, gone...)
 	v.SourcePath = root
 	return v
 }

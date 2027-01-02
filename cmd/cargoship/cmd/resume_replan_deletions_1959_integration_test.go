@@ -50,7 +50,7 @@ func interruptedTrackedSync(t *testing.T, e *uploadEmulator, prefix, gone string
 		cfg.SyncType, cfg.PreviousUploadID = manifest.SyncTypeIncremental, v.parent
 		cfg.IncludeOnlyFiles = changed
 		cfg.DatasetID, cfg.VersionOrdinal = v.datasetID, 3
-		cfg.TrackDeletes, cfg.SyncCycle = new(true), resume.CycleSync
+		cfg.TrackDeletes, cfg.SyncCycle = true, resume.CycleSync
 		cfg.DeletedPaths = deleted
 		if set != nil {
 			set(cfg)
@@ -109,6 +109,8 @@ func TestResumes_TheDeletionsWorkedOutAgainAreRecorded(t *testing.T) {
 // deletions, and read as one that doesn't otherwise, so a resumed
 // --track-deletes cycle recorded none. It is refused, naming its file and
 // the key, with the way on once; nothing is stored, and the state is kept.
+// #3170 part 1: every state records the key since StateSchema 2, false
+// too, so the refusal is that of any state without a key it records.
 func TestResumes_ACycleStateWithoutTrackDeletesIsRefused(t *testing.T) {
 	const name = "f2500.dat" // unchanged since the first version
 	for _, rc := range replanResumes {
@@ -141,7 +143,7 @@ func TestResumes_ACycleStateWithoutTrackDeletesIsRefused(t *testing.T) {
 			out, err := rc.resume(t, e, src, prefix, id)
 			require.Error(t, err, out)
 			assert.ErrorIs(t, err, resume.ErrIncomplete)
-			assert.ErrorContains(t, err, "records settings.cycle and no settings.track_deletes")
+			assert.ErrorContains(t, err, "records no settings.track_deletes")
 			floortest.AssertEachWayOnOnce(t, err.Error(), "`cargoship resume clean "+id+"` removes it")
 			assert.ElementsMatch(t, before, e.keys(t, prefix+"/uploads/"+id), "nothing is stored or deleted")
 			after, rerr := os.ReadFile(path) // #nosec G304 -- the test's own state file

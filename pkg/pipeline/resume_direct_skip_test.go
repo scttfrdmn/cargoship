@@ -16,16 +16,15 @@ import (
 )
 
 // directStoredState is a direct upload's partial manifest: a and b were stored
-// as their own objects, c was scanned but not stored. torn was stored, and
-// saved torn by a release from v0.47.0 to v0.51.1, with no mode or MD5
-// (#1628).
+// as their own objects, c was scanned but not stored. #3170: one saved torn
+// by a release from v0.47.0 to v0.51.1, stored with no mode or MD5 (#1628),
+// is refused on read (FromJSON), so a resume never judges its entry.
 func directStoredState() *manifest.Manifest {
 	mode := uint32(0o640)
 	return &manifest.Manifest{Files: []manifest.FileEntry{
-		{Path: "/src/a", Size: 1, ModTime: t0, S3Key: "pfx/uploads/u/files/a", Mode: &mode, ContentHash: "md5a"},
-		{Path: "/src/b", Size: 2, ModTime: t0, S3Key: "pfx/uploads/u/files/b", Mode: &mode, ContentHash: "md5b"},
+		{Path: "/src/a", Size: 1, ModTime: t0, S3Key: "pfx/uploads/u/files/a", Mode: &mode, ContentHash: "md5a", ObjectETag: "e"},
+		{Path: "/src/b", Size: 2, ModTime: t0, S3Key: "pfx/uploads/u/files/b", Mode: &mode, ContentHash: "md5b", ObjectETag: "e"},
 		{Path: "/src/c", Size: 3, ModTime: t0},
-		{Path: "/src/torn", Size: 4, ModTime: t0, S3Key: "pfx/uploads/u/files/torn"},
 	}}
 }
 
@@ -33,13 +32,12 @@ func directStoredState() *manifest.Manifest {
 // may skip a file only when the interrupted run stored it, unchanged, at the
 // key this run would use, and the object must also still be there at the
 // recorded size (#2201: on every resume, not only with SkipExisting; #2270:
-// in a listing of the upload's root). #1628: and recorded it with a mode,
-// which a torn save left out.
+// in a listing of the upload's root).
 func TestDirectFileStored(t *testing.T) {
 	const key = "pfx/uploads/u/files/a"
 	a := chunking.File{Path: "/src/a", Size: 1, ModTime: t0}
 	stored := func(sizes ...int64) *writeOnlyS3 {
-		s := &writeOnlyS3{sizes: map[string]int64{"pfx/uploads/u/files/torn": 4}}
+		s := &writeOnlyS3{sizes: map[string]int64{}}
 		for _, n := range sizes {
 			s.sizes[key] = n
 		}
@@ -63,8 +61,6 @@ func TestDirectFileStored(t *testing.T) {
 		{name: "modified size", resume: true, file: chunking.File{Path: "/src/a", Size: 9, ModTime: t0}, key: key, s3: stored(9)},
 		{name: "modified mtime", resume: true, file: chunking.File{Path: "/src/a", Size: 1, ModTime: t0.Add(time.Second)}, key: key, s3: stored(1)},
 		{name: "stored at another key", resume: true, file: a, key: "pfx/uploads/other/files/a", s3: stored(1)},
-		{name: "stored, torn by a v0.47.0-v0.51.1 save", resume: true, file: chunking.File{Path: "/src/torn", Size: 4, ModTime: t0},
-			key: "pfx/uploads/u/files/torn", s3: stored()},
 		{name: "wrong size", resume: true, file: a, key: key, s3: stored(7)},
 		{name: "object gone", resume: true, file: a, key: key, s3: stored()},
 		{name: "listing fails", resume: true, file: a, key: key, s3: &writeOnlyS3{listErr: errors.New("boom")}, wantErr: true},

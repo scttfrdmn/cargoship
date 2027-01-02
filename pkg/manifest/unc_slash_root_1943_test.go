@@ -16,7 +16,7 @@ import (
 func uncChain1943(t *testing.T, mt time.Time) *Manifest {
 	t.Helper()
 	entry := func(p string) FileEntry {
-		return FileEntry{Path: p, Size: 4, ModTime: mt, S3Key: "uploads/u/" + p[len(p)-5:]}
+		return FileEntry{Path: p, Size: 4, ModTime: mt, S3Key: "uploads/u/" + p[len(p)-5:], ObjectETag: "e", Mode: new(uint32(0o644))}
 	}
 	chain := []*Manifest{
 		{UploadID: "u2", PreviousManifestID: "u1", SourcePath: "//SRV/share", Files: []FileEntry{entry("//SRV/share/y.txt")}},

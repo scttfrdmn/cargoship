@@ -64,6 +64,13 @@ var soundReplacements = map[string]string{
 		"(ReplaceParentSnapshot)",
 	"pkg/resume.DeleteStateNoting": "the removal of the parent snapshot beside a resume state once the state, its " +
 		"owner, is removed, which CheckSound let (#3170 review, round 4, finding 4)",
+	"pkg/resume.DeleteParentSnapshotNoting": "the removal of the parent snapshot of an upload once its run, the " +
+		"snapshot's owner, is over and left no state to resume (saveParentSnapshot's drop; #3170 review, round 6, " +
+		"finding 5)",
+	"pkg/manifestcache.Store.Delete": "the removal of every record of a source no cycle runs for, their owner, " +
+		"which CheckSound let (#3170 review, round 6, finding 5)",
+	"pkg/resume.CleanupOrphanedParentSnapshots": "the removal of a parent snapshot no resume state is left for, " +
+		"its owner gone, once it is older than a running upload's first save (#3170 review, round 4)",
 }
 
 // soundMethods are the keep.Record methods of a sound replacement.

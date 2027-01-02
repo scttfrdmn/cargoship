@@ -21,7 +21,7 @@ func pathTypesManifest(t *testing.T, paths ...string) (*Manifest, *mockS3Client)
 		Chunks: []ChunkEntry{{ID: 0, S3Key: key}},
 	}
 	for _, p := range paths {
-		m.Files = append(m.Files, FileEntry{Path: p, Size: 40, ChunkID: 0, S3Key: key})
+		m.Files = append(m.Files, FileEntry{Path: p, Size: 40, ChunkID: 0, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))})
 	}
 	return m, &mockS3Client{chunks: map[string][]byte{key: buildZstdTar(t, m.Files)}}
 }

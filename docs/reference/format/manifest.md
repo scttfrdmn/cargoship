@@ -100,13 +100,13 @@ type Manifest struct {
 	// Absent on pre-#555 manifests (treated as "no deletes").
 	DeletedPaths []string `json:"deleted_paths,omitempty"`
 
-	// TrackDeletes records whether the sync that wrote this version records
-	// the files deleted from its source (#1757): true for `sync
+	// TrackDeletes records whether the writer of this version records the
+	// files deleted from its source (#1757): true for `sync
 	// --track-deletes` and `ghostship run --track-deletes`, false for one
-	// without. Nil on an upload that isn't a sync and on every manifest
-	// written before v0.52.0: not known. Omitempty and inert; a reader that
-	// doesn't know it ignores it.
-	TrackDeletes *bool `json:"track_deletes,omitempty"`
+	// without, and for every `upload`, which never records a deletion.
+	// Required since v0.58.0 (#3170): every manifest records it, false too.
+	// Before, an upload recorded none, and a reader took that for "not known".
+	TrackDeletes bool `json:"track_deletes"`
 
 	// ReplacesManifestID is the version a full version written in place of
 	// an incremental one continues (#1890). Such a version builds on
@@ -132,8 +132,8 @@ type Manifest struct {
 	NotBefore time.Time `json:"not_before,omitzero"`
 
 	// Compaction records that dataset prune stored this manifest as the
-	// compaction of its version (since v0.55.0). Nil on any other manifest,
-	// and on a compaction stored before v0.55.0. Omitempty; see below.
+	// compaction of its version (since v0.55.0). Nil on any other manifest;
+	// every compaction records it. Omitempty; see below.
 	Compaction *CompactionRecord `json:"compaction,omitempty"`
 
 	// SourceFoldsCase records whether the filesystem the files were read
@@ -371,9 +371,11 @@ type FileEntry struct {
 
 	// Unix mode bits of a direct-upload file (#1241, since v0.47.0). See below.
 	// nil = not recorded; a recorded 0 (a mode-0000 file) is written as 0.
+	// Required since v0.58.0 on each direct file stored and each duplicate.
 	Mode *uint32 `json:"mode,omitempty"`
 
 	// The ETag of the PUT that stored a direct-upload file (#2700, since v0.55.0).
+	// Required since v0.58.0 on each direct file stored that isn't a duplicate.
 	ObjectETag string `json:"object_etag,omitempty"`
 
 	// Optional metadata
@@ -421,14 +423,16 @@ writers recorded `0666` for a writable file).
 Restore applies `mode` under the same rules as a tar header's mode (since
 v0.44.0): the permission bits only, never setuid, setgid or sticky. Without a
 recorded mode, a restored file keeps the mode of the file it replaces under
-`--overwrite`, or else gets `0644`. The field is additive and omitted when not
-recorded, so the manifest version stays `2.2`: a reader that predates it ignores
-the key and restores direct files as it always did.
+`--overwrite`, or else gets `0644`. The field is omitted on a chunked file, so
+the manifest version stays `2.2`: a reader that predates it ignores the key and
+restores direct files as it always did. Since v0.58.0 every direct file stored
+and every duplicate records it, on every platform, and CargoShip refuses a
+manifest where one doesn't (see [Required keys](#required-keys-since-v0-58-0)).
 
 A chunked `--enable-dedup` duplicate has no tar member of its own: its bytes are
 the original's member. Since v0.51.0, restore gives a duplicate the `mode` it
-records, if any (#1431). A duplicate with no recorded mode gets the mode in the
-original's tar header, as every release before v0.51.0 did.
+records (#1431). The scanner records it with the entry, the one place a
+duplicate is made.
 
 A `mode` of `0` is a recorded mode: the file was mode `0000` (RHEL ships
 `/etc/shadow` that way), and it restores as `0000`, as a tar header's `0000`
@@ -443,9 +447,12 @@ treats `"mode": 0` the same way.
 quotes included. A resume checks it: it skips sending a file the interrupted run
 stored only while S3 lists the object at that ETag, as well as at the recorded
 size. An object stored over since, at the same size, holds other bytes, so the
-file is sent again (#2700). An entry written before v0.55.0 has no `object_etag`,
-and its object is judged by its size, as before. Chunked files don't carry it.
-The field is additive and omitted when not recorded, so a reader that predates it
+file is sent again (#2700). Chunked files and duplicates don't carry it. Since
+v0.58.0 every direct file stored that isn't a duplicate records it: the direct
+uploader fails a PUT whose answer has no ETag, naming the object and the
+endpoint, and records nothing stored for it, so the upload stays resumable.
+CargoShip refuses a manifest whose such entry has none (see
+[Required keys](#required-keys-since-v0-58-0)). A reader that predates the field
 ignores the key. It is not an integrity check of the bytes: `checksum` is.
 
 ::: warning Two different hashes — know which is which
@@ -494,24 +501,22 @@ lists their entries, each with the key its own upload wrote:
 type CompactionRecord struct {
 	CompactedAt      time.Time `json:"compacted_at"`                // when prune built it
 	CargoshipVersion string    `json:"cargoship_version"`           // the release that built it
-	NewestCreatedAt  time.Time `json:"newest_created_at,omitzero"` // the newest created_at it merged
+	NewestCreatedAt  time.Time `json:"newest_created_at"`          // the newest created_at it merged
 }
 ```
 
 `balance` takes a manifest that records it for one that may list another
-upload's entries, as it takes one with a `.pre-compact.bak` beside it. Before
-v0.55.0 that backup was the only record of a compaction, and prune's recovery
-advice said to delete it
-([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)). Either record is
-enough; a compaction stored before v0.55.0 whose backup is gone has neither.
-What a compaction records of the versions it merged belongs in this object
-too.
+upload's entries. Before v0.55.0 the `.pre-compact.bak` prune keeps beside the
+version was the only record of a compaction, and prune's recovery advice said
+to delete it ([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)).
+Since v0.58.0 `balance` no longer reads the backup
+([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)): the
+[format floor](/reference/format/#format-floor-since-v0-58-0) refuses a
+compaction a release before v0.55.0 stored, which records none. What a
+compaction records of the versions it merged belongs in this object too.
 
-The field is additive and omitted when not recorded, so the format version
-stays `2.3` and it isn't a required feature: every release reads the manifest,
-and one before v0.55.0 ignores it. Such a release drops it when it rewrites
-the manifest (its `balance --execute`), which leaves the backup as the only
-record, as before v0.55.0.
+The field is omitted on a manifest no compaction stored, so the format version
+stays `2.3` and it isn't a required feature.
 
 `newest_created_at` is the newest `created_at` of the versions the compaction
 merged, its own included, and of what a compaction among them recorded here
@@ -524,10 +529,8 @@ clock stepped back, that can be older than a change it merged, so a date
 between the two took the compaction, which holds the later change. Such a read
 counts a compaction from the later of `created_at` and `newest_created_at`.
 `created_at` itself is unchanged, so `dataset versions` and every other reader show
-the version's own time. The field is omitted when zero. A compaction stored
-without it (by a release before v0.55.0, which records no `compaction` at all)
-is counted from its `created_at`, as before, and a release before v0.55.0
-counts every compaction so: it reads the manifest, and ignores the field.
+the version's own time. Every compaction records it; since v0.58.0 it is
+required in a `compaction` ([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)).
 
 ### `not_before` (since v0.57.0)
 
@@ -945,12 +948,37 @@ fields populated):
 }
 ```
 
+## Required keys (since v0.58.0)
+
+CargoShip v0.58.0 and later refuse a manifest, final or partial, that lacks
+a key every manifest this release writes records
+([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)), as damaged or
+planted, since the [format floor](/reference/format/#format-floor-since-v0-58-0)
+already refuses one a release before v0.58.0 wrote. Every read refuses it,
+exit 1, naming the object, the upload and the keys, with the way on once:
+restore from another version of the dataset, or upload the source again. The
+required keys are:
+
+- every key of a field the schema above writes with neither `omitempty` nor
+  `omitzero`, at every depth, `false`, `0` and `""` included: among them
+  `track_deletes` and, in a `compaction`, `newest_created_at`. A `null` for one
+  that can't hold it counts as missing;
+- of each file a direct upload stored (a `files` entry with an `s3_key`, in a
+  manifest with no chunks) that isn't a duplicate: `object_etag` and `mode`;
+- of each duplicate: `mode`.
+
+A manifest that records a split file's part (`offset`, `length`, `part_index`
+or `total_parts` on an entry) is refused the same way: no upload stores one
+(see [Split files](/reference/format/split-files)). The set is pinned to the
+manifest's format version by a golden file in the tests, so a change to it
+changes that version too.
+
 ## Consistency invariants
 
 A well-formed manifest satisfies:
 
-- `total_files == len(files)` (counting parts of split files as entries),
-  `total_chunks == len(chunks)`, `shard_count == len(shards)`.
+- `total_files == len(files)`, `total_chunks == len(chunks)`,
+  `shard_count == len(shards)`.
 - Every `FileEntry.chunk_id` refers to a chunk in `chunks`; every
   `chunk.shard_id` of the manifest's own refers to a shard in `shards` (a
   compacted version's merged chunk is in a shard of the upload that stored

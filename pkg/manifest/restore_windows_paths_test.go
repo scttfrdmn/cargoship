@@ -18,8 +18,8 @@ func windowsArchive(t *testing.T) (*Manifest, *mockS3Client) {
 		SourcePath: `C:\Users\lab\data`,
 		Chunks:     []ChunkEntry{{ID: 0, S3Key: key}},
 		Files: []FileEntry{
-			{Path: `C:\Users\lab\data\top.txt`, Size: 128, S3Key: key},
-			{Path: `C:\Users\lab\data\runs\day1\result.csv`, Size: 128, S3Key: key},
+			{Path: `C:\Users\lab\data\top.txt`, Size: 128, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: `C:\Users\lab\data\runs\day1\result.csv`, Size: 128, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))},
 		}}
 	return m, &mockS3Client{chunks: map[string][]byte{key: buildZstdTar(t, m.Files)}}
 }

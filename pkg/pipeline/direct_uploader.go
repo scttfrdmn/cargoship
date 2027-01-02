@@ -575,6 +575,13 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 			continue
 		}
 		s.noteStored(s3Key)
+		// #3170: a direct file records the ETag S3 gave its PUT (#2700),
+		// which FromJSON requires of it. S3 gives one for every PUT, so none
+		// comes of an endpoint that drops it: nothing is recorded as stored,
+		// and no retry is sent, which gets none either. A resume sends it.
+		if !manifest.ETagGiven(sent.etag) {
+			return "", 0, noETagError(s.config.Bucket, s3Key, file.Path)
+		}
 
 		// Record what was sent in the manifest: the key, the checksum of the
 		// bytes sent (when enabled), and their size and modification time (#1015).
@@ -955,6 +962,15 @@ func (s *DirectUploaderStage) SentKeys() []string {
 	s.sentMu.Lock()
 	defer s.sentMu.Unlock()
 	return append([]string(nil), s.sent...)
+}
+
+// noETagError is the failure of the upload of path, whose PUT to key in
+// bucket S3 answered as stored with no ETag (#3170).
+func noETagError(bucket, key, path string) error {
+	return fmt.Errorf("S3 gave no ETag for the PUT of s3://%s/%s, the object of %s, so a resume can't tell it "+
+		"from an object stored over it since (#2700), and it isn't recorded as stored. S3 gives one for every PUT; "+
+		"an endpoint in front of S3 that drops the ETag header, as a proxy or an S3-compatible store may, has to "+
+		"pass it on. A resume of this upload sends the file again", bucket, key, path)
 }
 
 // noteStored records that S3 answered a PUT of key, which noteSent noted,

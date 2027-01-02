@@ -49,8 +49,8 @@ func TestDeepVerify_ArchivedObjectsAreNotMissing(t *testing.T) {
 		Chunks: []ChunkEntry{{ID: 0, S3Key: "uploads/u/shard-0/chunk-0.tar.zst", Checksum: sha256hex(chunk)}},
 		Files: []FileEntry{
 			{Path: "a.txt", S3Key: "uploads/u/shard-0/chunk-0.tar.zst", Size: int64(len(a)), Checksum: sha256hex(a)},
-			{Path: "dup.txt", S3Key: "uploads/u/shard-0/chunk-0.tar.zst", Size: int64(len(a)), IsDuplicate: true, Checksum: sha256hex(a)},
-			{Path: "d.txt", S3Key: "uploads/u/files/d.txt", Size: int64(len(d)), Checksum: sha256hex(d)},
+			{Path: "dup.txt", S3Key: "uploads/u/shard-0/chunk-0.tar.zst", Size: int64(len(a)), IsDuplicate: true, Checksum: sha256hex(a), Mode: new(uint32(0o644))},
+			{Path: "d.txt", S3Key: "uploads/u/files/d.txt", Size: int64(len(d)), Checksum: sha256hex(d), ObjectETag: "e", Mode: new(uint32(0o644))},
 		},
 	}
 	dl := &archivedDownloader{
@@ -151,8 +151,8 @@ func TestVerifyFiles_ChunkErrorsCountEachFileOnce(t *testing.T) {
 			Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0"}},
 			Files: []FileEntry{
 				{Path: "first.txt", S3Key: "chunk-0", Size: int64(len(first)), Checksum: sha256hex(first)},
-				{Path: "dup-of-first.txt", S3Key: "chunk-0", Size: int64(len(first)), IsDuplicate: true, Checksum: sha256hex(first)},
-				{Path: "dup-of-third.txt", S3Key: "chunk-0", Size: int64(len(third)), IsDuplicate: true, Checksum: sha256hex(third)},
+				{Path: "dup-of-first.txt", S3Key: "chunk-0", Size: int64(len(first)), IsDuplicate: true, Checksum: sha256hex(first), Mode: new(uint32(0o644))},
+				{Path: "dup-of-third.txt", S3Key: "chunk-0", Size: int64(len(third)), IsDuplicate: true, Checksum: sha256hex(third), Mode: new(uint32(0o644))},
 			},
 		}
 		dl := &fakeDownloader{objects: map[string][]byte{"pfx/chunk-0": chunk}}

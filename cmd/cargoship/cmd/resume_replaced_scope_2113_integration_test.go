@@ -124,7 +124,7 @@ func (e *uploadEmulator) interruptedWithKeys(t *testing.T, src, prefix, id strin
 			e.putKey(t, key, files2052[name])
 		}
 		b.AddFile(manifest.FileEntry{Path: p, Size: info.Size(), ModTime: info.ModTime()})
-		b.RecordDirect(p, manifest.DirectFileRecord{S3Key: key, Size: info.Size(), ModTime: info.ModTime(), Mode: 0o600})
+		b.RecordDirect(p, manifest.DirectFileRecord{S3Key: key, Size: info.Size(), ModTime: info.ModTime(), Mode: 0o600, ETag: "e"})
 	}
 	data, err := b.Build().ToJSONCompressed()
 	require.NoError(t, err)

@@ -33,7 +33,7 @@ func resumed2149(t *testing.T, f *fakeBuckets, at time.Time, sizes map[string]in
 		if slices.Contains(cleaned, p) {
 			key = manifest.UploadKey("x/y", "V", "files/"+p)
 		}
-		m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + p, S3Key: key, Size: sizes[p]})
+		m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + p, S3Key: key, Size: sizes[p], ObjectETag: "e", Mode: new(uint32(0o644))})
 		f.put("b", key, sizes[p], s3types.ObjectStorageClassStandard, at)
 	}
 	storeManifest2095(t, f, "x//y/uploads/V/manifest.json.gz", m)

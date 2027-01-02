@@ -45,7 +45,7 @@ func syncedVersion(id, prev string, shards int, files ...placed) *manifest.Manif
 		m.Shards[f.shard].FileCount++
 		m.Shards[f.shard].UncompressedSize += f.size
 		m.Shards[f.shard].CompressedSize += f.size
-		m.Files = append(m.Files, manifest.FileEntry{Path: f.path, Size: f.size, ShardID: f.shard, S3Key: key})
+		m.Files = append(m.Files, manifest.FileEntry{Path: f.path, Size: f.size, ShardID: f.shard, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))})
 		m.TotalBytes += f.size
 	}
 	m.TotalChunks, m.TotalFiles = len(m.Chunks), int64(len(m.Files))

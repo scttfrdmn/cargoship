@@ -31,7 +31,7 @@ func millionFileState3170(id string) *UploadState {
 	return &UploadState{UploadID: id, StartTime: time.Now(), SourceDir: "/data", Bucket: "b", Prefix: "p",
 		TotalFiles: n, TotalBytes: n * 4096,
 		Settings: &UploadSettings{FileChecksums: true, IncludeOnlyFiles: files, SyncType: "incremental",
-			PreviousUploadID: "20261231-parent", Cycle: CycleSync, TrackDeletes: new(false),
+			PreviousUploadID: "20261231-parent", Cycle: CycleSync,
 			Tier: &TierSettings{HotDays: 30, ColdDays: 90, ArchiveDays: 365, AccessRecords: access}}}
 }
 

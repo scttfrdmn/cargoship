@@ -61,16 +61,17 @@ type Manifest struct {
 	// Absent on pre-#555 manifests (treated as "no deletes").
 	DeletedPaths []string `json:"deleted_paths,omitempty"`
 
-	// TrackDeletes records whether the sync that wrote this version records
-	// the files deleted from its source (#1757): true for `sync
+	// TrackDeletes records whether the writer of this version records the
+	// files deleted from its source (#1757): true for `sync
 	// --track-deletes` and `ghostship run --track-deletes`, false for one
-	// without. A dataset whose versions record false promises that a
-	// file deleted locally stays in the backup, so `dataset prune` refuses to
-	// remove the last version that holds one the kept versions don't. Nil on
-	// an upload that isn't a sync and on every manifest written before
-	// v0.52.0: not known. Omitempty and inert; a reader that doesn't know it
-	// ignores it.
-	TrackDeletes *bool `json:"track_deletes,omitempty"`
+	// without, and for every `upload`, which never records a deletion. A
+	// dataset whose versions record false promises that a file deleted
+	// locally stays in the backup, so `dataset prune` refuses to remove the
+	// last version that holds one the kept versions don't. Required (#3170):
+	// every manifest records it, false too, and a reader refuses one that
+	// doesn't (ErrIncomplete). Before, an upload recorded none, and neither
+	// did a release before v0.52.0, and a reader took that for "not known".
+	TrackDeletes bool `json:"track_deletes"`
 
 	// ReplacesManifestID is the version a full version written in place of
 	// an incremental one continues (#1890 review rounds 3, 4). Such a version
@@ -83,11 +84,11 @@ type Manifest struct {
 	// version records the writer's own last version, as its manifest cache
 	// names it, or, when the cycle read its versions from S3, the version it
 	// replaced only when that is the dataset's only head. Empty on any other
-	// version, when the version isn't known (a forked dataset, a cache entry
-	// at an older schema), and on every manifest written before v0.52.0. A
-	// full version that a sync wrote since v0.52.0 (TrackDeletes set) and
-	// records none continues nothing. Omitempty and inert; a reader that
-	// doesn't know it ignores it.
+	// version, and when the version isn't known, as in a forked dataset: a
+	// full version that records none continues nothing (#3170: a release
+	// before v0.52.0 recorded none, and prune took such a version to
+	// continue the line below it, lineBelow). Omitempty and inert; a reader
+	// that doesn't know it ignores it.
 	ReplacesManifestID string `json:"replaces_manifest_id,omitempty"`
 
 	// NotBefore is the earliest time a read by date (dataset --as-of) counts
@@ -114,11 +115,11 @@ type Manifest struct {
 	// Compaction records that dataset prune compacted this version: merged
 	// the versions it built on into it, so it lists their entries, each with
 	// the key its own upload wrote (EntryOwners). See CompactionRecord. nil
-	// on a manifest no compaction stored, and on every compaction a release
-	// before v0.55.0 stored, which only the backup prune keeps beside it
-	// tells (NoteCompactionBackup). Omitempty; a reader that doesn't know it
-	// ignores it, and a writer that doesn't know it drops it when it rewrites
-	// the manifest, which leaves the backup the only record.
+	// on a manifest no compaction stored; every compaction records it. A
+	// compaction a release before v0.55.0 stored records none, and only the
+	// backup prune keeps beside it told it (#3170): the format floor refuses
+	// it, as it does every manifest a release before v0.58.0 wrote (#3166),
+	// so no backup is looked for. Omitempty.
 	Compaction *CompactionRecord `json:"compaction,omitempty"`
 
 	// SourceFoldsCase records whether the filesystem the files were read
@@ -223,14 +224,9 @@ type Manifest struct {
 
 	// merged is whether MergeChain merged the manifest from a chain whose
 	// older versions it holds an entry of, so it lists another upload's
-	// entries (EntryOwners). Not serialized: a compaction stored of it is
-	// told by the backup prune keeps beside it (compacted).
+	// entries (EntryOwners). Not serialized: a compaction stored of it
+	// records itself (Compaction).
 	merged bool
-
-	// compacted is whether NoteCompactionBackup found the backup dataset
-	// prune keeps beside a version it compacted, so the manifest may list
-	// another upload's entries (EntryOwners). Not serialized.
-	compacted bool
 }
 
 // VersionInfo holds dataset version and experiment tracking metadata (Issue #172).
@@ -568,9 +564,10 @@ type CompactionRecord struct {
 	// newest CreatedAt of it and its ancestors (#1640), and a compaction
 	// keeps its own CreatedAt but has no ancestors: after a writer's clock
 	// stepped back, it was counted from before a change it merged, so a
-	// date between them took it. Zero, and omitted, on a compaction a
-	// release before v0.55.0 stored, which is counted from its CreatedAt.
-	NewestCreatedAt time.Time `json:"newest_created_at,omitzero"`
+	// date between them took it. Required (#3170): every compaction records
+	// it. Before, a compaction a release before v0.55.0 stored recorded none,
+	// and was counted from its CreatedAt.
+	NewestCreatedAt time.Time `json:"newest_created_at"`
 }
 
 // NewestCreatedAt is the newest time m records a change of: its CreatedAt,

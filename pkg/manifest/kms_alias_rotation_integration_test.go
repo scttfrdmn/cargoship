@@ -50,7 +50,7 @@ func TestEncryptedManifest_ReadableAfterAliasRotation(t *testing.T) {
 	prefix := fmt.Sprintf("alias-rotation-%d", time.Now().UnixNano())
 	m := &Manifest{
 		Version: ManifestVersion, UploadID: "u-rotate", Bucket: integTestBucket, Prefix: prefix,
-		Files:      []FileEntry{{Path: "a.txt", Size: 1, S3Key: "uploads/u-rotate/a.txt"}},
+		Files:      []FileEntry{{Path: "a.txt", Size: 1, S3Key: "uploads/u-rotate/a.txt", ObjectETag: "e", Mode: new(uint32(0o644))}},
 		Encryption: &EncryptionMetadata{Enabled: true, ManifestEncrypted: true, ManifestKMSKeyID: alias},
 	}
 	require.NoError(t, m.UploadToS3WithEncryption(ctx, s3c, kc, true))

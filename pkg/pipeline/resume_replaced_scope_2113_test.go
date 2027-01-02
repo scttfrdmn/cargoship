@@ -28,7 +28,7 @@ import (
 // resume left out of its manifest, as its partial manifest recorded it: at
 // key, of 10 bytes.
 func droppedFile(key string) manifest.FileEntry {
-	return manifest.FileEntry{Path: "/src/a.txt", S3Key: key, Size: 10}
+	return manifest.FileEntry{Path: "/src/a.txt", S3Key: key, Size: 10, ObjectETag: "e", Mode: new(uint32(0o644))}
 }
 
 // droppedFileWhat is how deleteReplaced names droppedFile's object.
@@ -440,7 +440,7 @@ func TestReportUnnamed_NamesOnlyTheUploadsOwnReplacedObjects(t *testing.T) {
 	p := sweepPipeline(started)
 	p.config.SyncCycle, p.config.Quiet = resume.CycleGhostship, false
 	p.directUploader = &DirectUploaderStage{}
-	p.replacedFiles = []manifest.FileEntry{droppedFile(own), {Path: "/src/b.txt", S3Key: other, Size: 20}}
+	p.replacedFiles = []manifest.FileEntry{droppedFile(own), {Path: "/src/b.txt", S3Key: other, Size: 20, ObjectETag: "e", Mode: new(uint32(0o644))}}
 	f := &fakeSweep{objects: []types.Object{object(own, 10, started.Add(-time.Hour)), object(other, 20, started.Add(-time.Hour))}}
 	stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, &manifest.Manifest{}) })
 	t.Log(stderr)

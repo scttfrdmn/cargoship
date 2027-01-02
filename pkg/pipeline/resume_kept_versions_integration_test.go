@@ -31,7 +31,7 @@ func directManifest2381(t *testing.T, f *modeFixture, prefix, id string, keys ..
 	for i, k := range keys {
 		p := fmt.Sprintf("/src/f%d.txt", i)
 		b.AddFile(manifest.FileEntry{Path: p, Size: 1, ModTime: now})
-		b.RecordDirect(p, manifest.DirectFileRecord{S3Key: k, Size: 1, ModTime: now, Mode: 0o600})
+		b.RecordDirect(p, manifest.DirectFileRecord{S3Key: k, Size: 1, ModTime: now, Mode: 0o600, ETag: "e"})
 	}
 	return b
 }

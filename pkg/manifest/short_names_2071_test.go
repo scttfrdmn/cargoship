@@ -245,7 +245,7 @@ func TestBatchRestore_AGenuineShortNameIsOverwritten(t *testing.T) {
 	const key = "uploads/u/shard-0/chunk-0.tar.zst"
 	m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
 		Chunks: []ChunkEntry{{ID: 0, S3Key: key}},
-		Files:  []FileEntry{{Path: "/src/LONGFI~1.TXT", Size: 128, S3Key: key}}}
+		Files:  []FileEntry{{Path: "/src/LONGFI~1.TXT", Size: 128, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	client := &mockS3Client{chunks: map[string][]byte{key: buildZstdTar(t, m.Files)}}
 	dest := t.TempDir()
 	there := filepath.Join(dest, "LONGFI~1.TXT")

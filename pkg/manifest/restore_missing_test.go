@@ -20,8 +20,8 @@ func twoFileChunkManifest() *Manifest {
 		CompressionType: "zstd",
 		Chunks:          []ChunkEntry{{ID: 0, S3Key: key}},
 		Files: []FileEntry{
-			{Path: "data/a.txt", Size: 40, ChunkID: 0, S3Key: key},
-			{Path: "data/b.txt", Size: 40, ChunkID: 0, S3Key: key},
+			{Path: "data/a.txt", Size: 40, ChunkID: 0, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))},
+			{Path: "data/b.txt", Size: 40, ChunkID: 0, S3Key: key, ObjectETag: "e", Mode: new(uint32(0o644))},
 		},
 	}
 }

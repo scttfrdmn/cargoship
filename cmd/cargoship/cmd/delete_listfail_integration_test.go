@@ -47,7 +47,7 @@ func TestDelete_ListFailureNeverFailsOpen(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
 	m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "20260101-target", Bucket: e.bucket, Prefix: "ds",
-		Files: []manifest.FileEntry{{Path: "/src/a", Size: 1, S3Key: "ds/uploads/20260101-target/files/a"}}}
+		Files: []manifest.FileEntry{{Path: "/src/a", Size: 1, S3Key: "ds/uploads/20260101-target/files/a", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	require.NoError(t, m.UploadToS3(ctx, e.s3, true))
 	_, err := e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String("ds/uploads/20260101-target/files/a"),
 		Body: http.NoBody})

@@ -2,7 +2,6 @@ package manifest
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,9 +9,6 @@ import (
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
 )
-
-// tracked returns a *bool of v.
-func tracked(v bool) *bool { return &v }
 
 // TestDroppedPaths names the files a pruned version holds and no kept
 // version does (#1757): one a full version left out, and one a kept
@@ -48,17 +44,16 @@ func TestDroppedPaths(t *testing.T) {
 }
 
 // TestKeepsDeletedFiles: only a plan whose every kept version records that
-// its sync doesn't track deletes promises to keep a deleted file (#1757).
+// its writer doesn't track deletes promises to keep a deleted file (#1757).
+// #3170: every version records it; an upload records false.
 func TestKeepsDeletedFiles(t *testing.T) {
 	for _, c := range []struct {
 		name string
-		kept []*bool
+		kept []bool
 		want bool
 	}{
-		{"every kept version records false", []*bool{tracked(false), tracked(false)}, true},
-		{"one records true", []*bool{tracked(false), tracked(true)}, false},
-		{"one records nothing (before v0.52.0)", []*bool{tracked(false), nil}, false},
-		{"none record anything", []*bool{nil}, false},
+		{"every kept version records false", []bool{false, false}, true},
+		{"one records true", []bool{false, true}, false},
 		{"nothing kept", nil, false},
 	} {
 		plan := &PrunePlan{}
@@ -83,23 +78,24 @@ func TestTrackDeletes_AgainstTheReleasedFixtures(t *testing.T) {
 	}
 }
 
-// TestTrackDeletes_ThroughJSON: through JSON the field keeps all three
-// states, and a manifest that records it adds no format feature, so a
-// release that doesn't know it still reads it (#1757).
+// TestTrackDeletes_ThroughJSON: through JSON the field keeps both states,
+// and is written in each, false too (#3170), and a manifest that records it
+// adds no format feature, so a release that doesn't know it still reads it
+// (#1757).
 func TestTrackDeletes_ThroughJSON(t *testing.T) {
 	m := floorManifest(false)
-	assert.Nil(t, m.TrackDeletes)
-	assert.False(t, (&PrunePlan{Keep: []*Manifest{m}}).KeepsDeletedFiles())
+	assert.False(t, m.TrackDeletes)
+	assert.True(t, (&PrunePlan{Keep: []*Manifest{m}}).KeepsDeletedFiles(), "a version that records false")
 	base, err := m.ToJSON()
 	require.NoError(t, err)
 	ref, err := FromJSON(base)
 	require.NoError(t, err)
-	for _, td := range []*bool{nil, tracked(false), tracked(true)} {
+	for _, td := range []bool{false, true} {
 		c := *m
 		c.TrackDeletes = td
 		data, err := c.ToJSON()
 		require.NoError(t, err)
-		assert.Equal(t, td != nil, strings.Contains(string(data), `"track_deletes"`))
+		assert.Contains(t, string(data), `"track_deletes"`)
 		back, err := FromJSON(data)
 		require.NoError(t, err)
 		assert.Equal(t, td, back.TrackDeletes)
@@ -109,21 +105,17 @@ func TestTrackDeletes_ThroughJSON(t *testing.T) {
 }
 
 // TestNewBuilderFromExisting_KeepsTrackDeletes: a resumed upload's builder
-// keeps what the interrupted one's manifest records (#1757), as a copy.
+// keeps what the interrupted one's manifest records (#1757).
 func TestNewBuilderFromExisting_KeepsTrackDeletes(t *testing.T) {
-	src := &Manifest{UploadID: "u1", Bucket: "b", Prefix: "p", TrackDeletes: tracked(false)}
-	b, err := NewBuilderFromExisting(src)
-	require.NoError(t, err)
-	m := b.Finalize()
-	require.NotNil(t, m.TrackDeletes)
-	assert.False(t, *m.TrackDeletes)
-	*m.TrackDeletes = true
-	assert.False(t, *src.TrackDeletes, "a copy, not an alias")
+	for _, td := range []bool{false, true} {
+		src := &Manifest{UploadID: "u1", Bucket: "b", Prefix: "p", TrackDeletes: td}
+		b, err := NewBuilderFromExisting(src)
+		require.NoError(t, err)
+		assert.Equal(t, td, b.Finalize().TrackDeletes)
+	}
 
-	b, err = NewBuilder("u2", "/s", "b", "p", "r")
+	b, err := NewBuilder("u2", "/s", "b", "p", "r")
 	require.NoError(t, err)
 	b.SetTrackDeletes(true)
-	m = b.Finalize()
-	require.NotNil(t, m.TrackDeletes)
-	assert.True(t, *m.TrackDeletes)
+	assert.True(t, b.Finalize().TrackDeletes)
 }

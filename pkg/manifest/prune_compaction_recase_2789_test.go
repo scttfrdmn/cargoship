@@ -45,7 +45,7 @@ func TestMergeView_RecordsEachTypeHiddenPathOnce(t *testing.T) {
 	split := func(path, key string, parts int) []FileEntry {
 		var out []FileEntry
 		for i := range parts {
-			out = append(out, FileEntry{Path: path, S3Key: key, Size: 1, PartIndex: i + 1, TotalParts: parts})
+			out = append(out, FileEntry{Path: path, S3Key: key, Size: 1, PartIndex: i + 1, TotalParts: parts, ObjectETag: "e", Mode: new(uint32(0o644))})
 		}
 		return out
 	}

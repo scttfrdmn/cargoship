@@ -105,7 +105,7 @@ func TestIncremental_HashReadsTheFileTheScanFound(t *testing.T) {
 	hash, err := manifest.ComputeContentHash(b)
 	require.NoError(t, err)
 	prev := &manifest.Manifest{UploadID: "u-1755", SourcePath: src, Files: []manifest.FileEntry{
-		{Path: b, Size: int64(len(content1755)), ContentHash: hash, S3Key: "k"}}}
+		{Path: b, Size: int64(len(content1755)), ContentHash: hash, S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 
 	require.NoError(t, os.Remove(b))
 	require.NoError(t, os.Symlink(outside, b))
@@ -219,7 +219,7 @@ func TestIncremental_ALinkOrAFIFOIsNotStored(t *testing.T) {
 			b := filepath.Join(src, "b.txt")
 			write1732(t, b, "")
 			prev := &manifest.Manifest{UploadID: "u-1818", SourcePath: src, Files: []manifest.FileEntry{
-				{Path: b, Size: tc.size, ModTime: mtime, S3Key: "k"}}}
+				{Path: b, Size: tc.size, ModTime: mtime, S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 			tc.swap(t, b)
 			sc, err := NewIncrementalScanner(prev, "")
 			require.NoError(t, err)
@@ -248,7 +248,7 @@ func TestIncremental_AFIFOAtAnEmptyFilesPathIsntRead(t *testing.T) {
 	hash, err := manifest.ComputeContentHash(b)
 	require.NoError(t, err)
 	prev := &manifest.Manifest{UploadID: "u-1818", SourcePath: src, Files: []manifest.FileEntry{
-		{Path: b, Size: 0, ContentHash: hash, S3Key: "k"}}}
+		{Path: b, Size: 0, ContentHash: hash, S3Key: "k", ObjectETag: "e", Mode: new(uint32(0o644))}}}
 	require.NoError(t, os.Remove(b))
 	require.NoError(t, unix.Mkfifo(b, 0o600))
 	unblockFIFO1818(t, b)

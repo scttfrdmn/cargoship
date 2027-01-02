@@ -133,7 +133,13 @@ func TestStateWrites_KeepAStateAReadRefuses(t *testing.T) {
 // parent snapshot: SaveParentSnapshot wrote over any, DeleteParentSnapshot
 // removed any, and CleanupOrphanedParentSnapshots kept only a later
 // release's. A resume takes a snapshot it can't use anew (#3170 review,
-// finding 2), and now keeps the one it can't read.
+// finding 2), and now keeps the one it can't read. Round 4: but an orphan,
+// whose state is gone, CleanupOrphanedParentSnapshots removes when it is
+// this release's own older form, or damaged
+// (TestCleanupOrphanedParentSnapshots_RemovesADamagedOrphan). Round 6,
+// finding 5: and so does DeleteParentSnapshot, the removal once the run it
+// was saved for is over
+// (TestDeleteParentSnapshot_RemovesADamagedSnapshotOfARunThatIsOver).
 func TestSnapshotWrites_KeepASnapshotAReadRefuses(t *testing.T) {
 	snapDamages := []damage{
 		{"incomplete", func(t *testing.T, path string) { rewriteJSON(t, path, func(m map[string]any) { delete(m, "objects") }) }},
@@ -151,10 +157,13 @@ func TestSnapshotWrites_KeepASnapshotAReadRefuses(t *testing.T) {
 			"DeleteParentSnapshot": func(_ *testing.T, id, _ string) error { return DeleteParentSnapshot(id) },
 			"CleanupOrphanedParentSnapshots": func(t *testing.T, _, statePath string) error {
 				require.NoError(t, os.Remove(statePath)) // an orphan
-				_, err := CleanupOrphanedParentSnapshots(-time.Hour)
+				_, _, err := CleanupOrphanedParentSnapshots(-time.Hour)
 				return err
 			},
 		} {
+			if name != "SaveParentSnapshot" && (d.name == "incomplete" || d.name == "not JSON") {
+				continue // removed, its owner gone
+			}
 			t.Run(d.name+", "+name, func(t *testing.T) {
 				id, statePath, snapPath := keptState(t)
 				t.Cleanup(func() { _ = os.Chmod(snapPath, 0o600); _ = os.Remove(snapPath); _ = RemoveStateAsAsked(id) })

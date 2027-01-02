@@ -17,7 +17,7 @@ import (
 // records td as whether its sync tracks deletes.
 func syncVersion(n int, prev string, td bool, files []string, deleted ...string) *manifest.Manifest {
 	m := &manifest.Manifest{UploadID: fmt.Sprintf("u%d", n), DatasetID: "u1", VersionOrdinal: n,
-		PreviousManifestID: prev, TrackDeletes: &td, DeletedPaths: deleted}
+		PreviousManifestID: prev, TrackDeletes: td, DeletedPaths: deleted}
 	for _, f := range files {
 		m.Files = append(m.Files, manifest.FileEntry{Path: f, S3Key: fmt.Sprintf("d%d/%s", n, f), Size: 1})
 	}

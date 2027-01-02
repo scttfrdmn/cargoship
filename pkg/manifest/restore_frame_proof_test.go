@@ -47,7 +47,7 @@ func framedUncheckedChunk(t *testing.T) (*Manifest, []byte, []byte, []byte) {
 
 	m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
 		ChecksumAlgorithm: ChecksumAlgorithmSHA256, FormatFeatures: []string{FormatFeatureFrames}}
-	m.Files = []FileEntry{{Path: name, Size: int64(len(content)), S3Key: key, ArchiveOffset: 512}}
+	m.Files = []FileEntry{{Path: name, Size: int64(len(content)), S3Key: key, ArchiveOffset: 512, ObjectETag: "e", Mode: new(uint32(0o644))}}
 	m.Chunks = []ChunkEntry{{ID: 0, S3Key: key, CompressedSize: int64(len(good)), Frames: []FrameEntry{
 		{CompressedOffset: 0, CompressedSize: int64(len(f1)), UncompressedOffset: 0, UncompressedSize: cut, Checksum: sha256hex(f1)},
 		{CompressedOffset: int64(len(f1)), CompressedSize: int64(len(f2)), UncompressedOffset: cut,

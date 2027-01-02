@@ -30,7 +30,7 @@ func benchChain1982(root string) []*Manifest {
 		m.Files = make([]FileEntry, n)
 		for j := range n {
 			m.Files[j] = FileEntry{Path: root + sep + "d" + strconv.Itoa((first+j)%files/1000) + sep +
-				"f" + strconv.Itoa((first+j)%files), S3Key: key, Size: 1, ArchiveOffset: int64(512 * (j + 1))}
+				"f" + strconv.Itoa((first+j)%files), S3Key: key, Size: 1, ArchiveOffset: int64(512 * (j + 1)), ObjectETag: "e", Mode: new(uint32(0o644))}
 		}
 		chain[versions-1-v] = m
 	}
