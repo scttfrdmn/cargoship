@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
@@ -65,26 +64,12 @@ func (l scopedLister3010) ListMultipartUploads(ctx context.Context, in *s3.ListM
 	return l.srv.ListMultipartUploads(ctx, in, opts...)
 }
 
-// swapLister3010 lists with c, which a test can swap for another, as what
-// S3 holds changes.
-type swapLister3010 struct{ c *s3.Client }
-
-func (l *swapLister3010) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input,
-	opts ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
-	return l.c.ListObjectsV2(ctx, in, opts...)
-}
-
-func (l *swapLister3010) ListMultipartUploads(ctx context.Context, in *s3.ListMultipartUploadsInput,
-	opts ...func(*s3.Options)) (*s3.ListMultipartUploadsOutput, error) {
-	return l.c.ListMultipartUploads(ctx, in, opts...)
-}
-
 // allowed3010 returns the prefixes, as keys in bucket b, that msg, a
 // refusal of a listing that failed, says to allow s3:ListBucket on, and
 // whether it says to allow s3:ListBucketMultipartUploads.
 func allowed3010(t *testing.T, msg string) (prefixes []string, multiparts bool) {
 	t.Helper()
-	m := regexp.MustCompile(`Allow s3:ListBucket on the prefixes? (.+?), and those under (?:them|it)`).FindStringSubmatch(msg)
+	m := regexp.MustCompile(`Allow s3:ListBucket on the prefix(?:es)? (.+?), and those under (?:them|it)`).FindStringSubmatch(msg)
 	require.NotNil(t, m, "the refusal says what to allow:\n%s", msg)
 	for _, p := range strings.Split(strings.ReplaceAll(m[1], " and ", ", "), ", ") {
 		k, ok := strings.CutPrefix(p, "s3://b/")
@@ -95,8 +80,7 @@ func allowed3010(t *testing.T, msg string) (prefixes []string, multiparts bool) 
 }
 
 // priorKeys3010 is upload A's manifest under the prefix "uploads", its one
-// chunk one a balance made before #1637, whose key before #1637 is the key
-// it records, in the bucket root's uploads/A/, and that key.
+// chunk one a balance made, recorded relative to the prefix, and that key.
 func priorKeys3010() (*manifest.Manifest, string) {
 	const chunk = "uploads/A/shard-0/chunk-rebalance-0.tar.zst"
 	return &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "A", Prefix: "uploads", Bucket: "b",
@@ -121,13 +105,15 @@ func manifest3010(extra ...string) *manifest.Manifest {
 
 // TestBalanceTakenKeys pins which chunks a balance takes as its upload's
 // own (#3010), resolved as it resolves them: those whose key names the
-// upload, or names none in a manifest wholly its upload's. Another upload's
-// chunk, which a balance leaves where it is (#2659), and a direct upload's
-// files, which no chunk holds, are none.
+// upload under the prefix. A key that names no upload there is none, in a
+// manifest wholly its upload's too (#3168). Another upload's chunk, which a
+// balance leaves where it is (#2659), and a direct upload's files, which no
+// chunk holds, are none.
 func TestBalanceTakenKeys(t *testing.T) {
 	m := manifest3010("p/sub/uploads/C/shard-0/chunk-0.tar.zst", "uploads/A/x/uploads/B/shard-0/chunk-0.tar.zst")
-	assert.Equal(t, []string{"p/sub/uploads/C/shard-0/chunk-0.tar.zst", "p/uploads/A/shard-0/chunk-0.tar.zst",
-		"p/uploads/A/x/uploads/B/shard-0/chunk-0.tar.zst"}, balanceTakenKeys(m))
+	assert.Equal(t, []string{"p/uploads/A/shard-0/chunk-0.tar.zst",
+		"p/uploads/A/x/uploads/B/shard-0/chunk-0.tar.zst"}, balanceTakenKeys(m),
+		"a key that names no upload under the prefix is none")
 
 	other := manifest3010("uploads/B/shard-0/chunk-0.tar.zst")
 	assert.Equal(t, []string{"p/uploads/A/shard-0/chunk-0.tar.zst"}, balanceTakenKeys(other),
@@ -139,11 +125,12 @@ func TestBalanceTakenKeys(t *testing.T) {
 }
 
 // TestRefuseBalanceForeign pins #3010's check before a balance plans: a
-// chunk the manifest takes as its upload's own outside that upload's roots,
-// in a nested upload root that holds that upload's manifest, or in, or
-// beside, one that holds only its chunks (the #3010 review, round 2, 2),
-// refuses it, named, with commands that run as given (round 2, 1); and a
-// listing that fails refuses it, saying what to allow (round 2, 5).
+// chunk the manifest takes as its upload's own in a nested upload root that
+// holds that upload's manifest, or in, or beside, one that holds only its
+// chunks (the #3010 review, round 2, 2), refuses it, named, with commands
+// that run as given (round 2, 1); and a listing that fails refuses it,
+// saying what to allow (round 2, 5). A chunk whose key names no upload
+// under the prefix, which a balance doesn't take (#3168), is none.
 func TestRefuseBalanceForeign(t *testing.T) {
 	ctx := context.Background()
 	src := manifest.ManifestSource{Key: "p/uploads/A/manifest.json.gz"}
@@ -160,17 +147,13 @@ func TestRefuseBalanceForeign(t *testing.T) {
 	require.Error(t, refusal)
 	msg := refusal.Error()
 	for _, want := range []string{
-		"refusing to balance upload A, so nothing was read or written: its manifest names 4 chunk(s)",
+		"refusing to balance upload A, so nothing was read or written: its manifest names 2 chunk(s)",
 		"s3://b/p/uploads/A/,",
-		"- s3://b/p/sub/uploads/C/shard-0/chunk-0.tar.zst: outside this upload's root, in the upload root " +
-			"s3://b/p/sub/uploads/C/\n",
-		"- s3://b/p/q/x.bin: outside this upload's root, in no upload root",
 		"- s3://b/p/uploads/A/x/uploads/B/shard-0/chunk-0.tar.zst: that is in s3://b/p/uploads/A/x/uploads/B/, the " +
 			"root of another upload, whose manifest is stored there",
 		"- s3://b/p/uploads/A/y/uploads/D/shard-0/chunk-0.tar.zst: that is in, or beside, " +
 			"s3://b/p/uploads/A/y/uploads/D/, an upload root inside this upload's own that holds shard-0/chunk-0.tar.zst",
 		"aws s3api head-object --bucket b --key p/uploads/A/manifest.json.gz",
-		"\n  cargoship list s3://b/p/sub/uploads/C\n",
 		"\n  cargoship list s3://b/p/uploads/A/x/uploads/B\n",
 		"\n  cargoship list s3://b/p/uploads/A/y/uploads/D\n",
 		"aws s3 ls --recursive s3://b/p/uploads/A/y/uploads/D/",
@@ -181,7 +164,8 @@ func TestRefuseBalanceForeign(t *testing.T) {
 	} {
 		assert.Contains(t, msg, want)
 	}
-	assert.NotContains(t, msg, "cargoship list s3://b/p/sub ", "list takes an upload's URL, not a dataset's")
+	assert.NotContains(t, msg, "s3://b/p/sub/", "a chunk a balance doesn't take is none")
+	assert.NotContains(t, msg, "x.bin", "a chunk a balance doesn't take is none")
 	assert.Less(t, strings.Index(msg, "To tell whether the manifest is genuine"), strings.Index(msg, "What to do"),
 		"how to tell the manifest is genuine comes first")
 
@@ -193,383 +177,13 @@ func TestRefuseBalanceForeign(t *testing.T) {
 		"and those under it, and run the balance again, as a dry run first")
 }
 
-// TestRefuseBalanceForeign_PriorKeys pins the #3010 review, round 2, 3, for
-// a chunk balance made before #1637 under the prefix "uploads": its key
-// before #1637 is in the bucket root's uploads/<id>/, outside the upload's
-// roots, where a balance reads it when S3 doesn't hold it at its key. One
-// there that holds a manifest, as the same upload copied there does,
-// refuses it; one that holds none doesn't, and the deletes keep it
-// (keepVacated).
-//
-// Round 3, 3: only when S3 doesn't hold it at its key. One it holds there
-// is read there, and the other key isn't, so what that key's root holds is
-// no reason to refuse: round 2 refused the balance of a genuine upload whose
-// copy at the bucket root holds a manifest, which v0.56.0 ran.
-func TestRefuseBalanceForeign_PriorKeys(t *testing.T) {
-	ctx := context.Background()
-	m, chunk := priorKeys3010()
-	cs := balanceReadKeys(m)
-	require.Len(t, cs, 1)
-	require.Contains(t, cs[0].at, chunk, "its key before #1637 is the key it records")
-	own := "uploads/" + chunk
-	src := manifest.ManifestSource{Key: "uploads/uploads/A/manifest.json.gz"}
-
-	srv := s3listtest.NewServer(t, s3listtest.Keys("uploads/uploads/A/manifest.json.gz", chunk), nil)
-	assert.NoError(t, refuseBalanceForeign(ctx, srv.Client(), "b", "uploads", m, src),
-		"a root there that holds no manifest")
-
-	srv = s3listtest.NewServer(t, s3listtest.Keys("uploads/uploads/A/manifest.json.gz", chunk,
-		"uploads/A/manifest.json.gz"), nil)
-	err := refuseBalanceForeign(ctx, srv.Client(), "b", "uploads", m, src)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "- s3://b/"+own+", which a balance may "+
-		"read at s3://b/"+chunk+": that is in s3://b/uploads/A/, the root of another upload, whose manifest is stored there")
-	assert.Contains(t, err.Error(), "\n  cargoship list s3://b/uploads/A\n")
-
-	srv = s3listtest.NewServer(t, s3listtest.Keys("uploads/uploads/A/manifest.json.gz", own, chunk,
-		"uploads/A/manifest.json.gz"), nil)
-	assert.NoError(t, refuseBalanceForeign(ctx, srv.Client(), "b", "uploads", m, src),
-		"a chunk S3 holds at its key, which a balance reads there, whatever its other keys' roots hold")
-}
-
-// headObject3010 is how the refusal names an object at key, in the bucket b,
-// with the command that checks it.
-func headObject3010(key string) string {
-	return "\n  - s3://b/" + key + ": aws s3api head-object --bucket b --key " + key + "\n"
-}
-
-// multipart3010 is how the refusal names the multipart upload id at key, in
-// the bucket b, with the command that checks it.
-func multipart3010(key, id string) string {
-	return "\n  - a multipart upload at s3://b/" + key + ", upload ID " + id +
-		": aws s3api list-multipart-uploads --bucket b --prefix " + key + "\n"
-}
-
-// requireNoRemoval3010 fails unless msg gives no command that removes
-// anything: whether to remove one is the user's call (the #3010 review,
-// round 6).
-func requireNoRemoval3010(t *testing.T, msg string) {
-	t.Helper()
-	for _, rm := range []string{"aws s3 rm", "abort-multipart-upload", "--recursive s3://b/uploads/A/shard-", "rm -r"} {
-		assert.NotContains(t, msg, rm, "no command that removes anything")
-	}
-}
-
-// requireKept3010 fails unless msg names each of keys, the keys under the
-// root a balance may read this manifest's chunks at, as keys to keep, after
-// what it names that refuses the balance, and not as one of those.
-func requireKept3010(t *testing.T, msg string, keys ...string) {
-	t.Helper()
-	const keep = "Keep these: this upload reads them"
-	require.Contains(t, msg, keep)
-	for _, k := range keys {
-		assert.Contains(t, msg, "\n  - s3://b/"+k+"\n", "each key to keep is named")
-		assert.Less(t, strings.Index(msg, keep), strings.Index(msg, "\n  - s3://b/"+k+"\n"), "under the keep heading")
-		assert.NotContains(t, msg, headObject3010(k), "not as one that refuses the balance")
-	}
-}
-
-// TestRefuseBalanceForeign_CounterpartRoot pins the #3010 review, round 3,
-// 4: the bucket root's uploads/A/, where a balance reads a chunk of
-// uploads/uploads/A/ at its key before #1637, is no root nested in the
-// upload's own, so the look for a nested upload didn't look at what it
-// holds itself. An upload still storing its first chunks there, which has
-// stored no manifest yet, refuses the balance as one in a nested root does:
-// a chunk of its, a file of its files/, or a multipart upload. The chunks
-// the manifest names, which the balance reads there, and an object no
-// CargoShip run writes, don't.
-//
-// Round 4, 1, and round 5, 1: a chunk under shard-N/, or a multipart upload
-// of one, may be the upload's own leftover, which can't be told from
-// another upload's under the same ID; a file under files/ or a manifest,
-// which no balance writes, is another upload's, and refuses it outright.
-//
-// Round 6: the refusal gives the command that checks each it names, with
-// its exact key, what refuses it first. A multipart upload counts as an
-// object at its key does. And the keys under the root this manifest's
-// chunks are read at are named as keys to keep, so a listing of the root
-// can't be misread. It gave no command that removes anything; since #3079,
-// 1, it gives the one that aborts each multipart upload a balance may have
-// left, once it has said how to tell it is one, and still none for a chunk,
-// which is to be kept, nor for another upload's (requireRecipe3079). One
-// at a key no run writes, which refused nothing, refuses outright since
-// #3079, 2 (TestRefuseBalanceForeign_AKeyNoRunWritesInACounterpartRoot).
-func TestRefuseBalanceForeign_CounterpartRoot(t *testing.T) {
-	ctx := context.Background()
-	m, chunk := priorKeys3010()
-	src := manifest.ManifestSource{Key: "uploads/uploads/A/manifest.json.gz"}
-	stored := s3listtest.Keys("uploads/uploads/A/manifest.json.gz", chunk)
-	const orphan, mpu = "uploads/A/shard-1/chunk-rebalance-7.tar.zst", "uploads/A/shard-2/chunk-rebalance-8.tar.zst"
-	const file, big = "uploads/A/files/a.txt", "uploads/A/files/big.bin"
-	for _, tc := range []struct {
-		name    string
-		objects []string
-		uploads []s3listtest.Upload
-		named   []string // each line the refusal names, in order
-		another bool     // what is named is another upload's
-	}{
-		{name: "a chunk", objects: []string{orphan}, named: []string{headObject3010(orphan)}},
-		{name: "a multipart upload", uploads: []s3listtest.Upload{{Key: mpu, UploadID: "mpu-8"}},
-			named: []string{multipart3010(mpu, "mpu-8")}},
-		{name: "a chunk and a multipart upload", objects: []string{orphan},
-			uploads: []s3listtest.Upload{{Key: mpu, UploadID: "mpu-8"}},
-			named:   []string{headObject3010(orphan), multipart3010(mpu, "mpu-8")}},
-		{name: "a file", objects: []string{file}, named: []string{headObject3010(file)}, another: true},
-		{name: "a manifest", objects: []string{"uploads/A/manifest.tmp"},
-			named: []string{headObject3010("uploads/A/manifest.tmp")}, another: true},
-		{name: "a multipart upload of a file", uploads: []s3listtest.Upload{{Key: big, UploadID: "mpu-9"}},
-			named: []string{multipart3010(big, "mpu-9")}, another: true},
-		{name: "each of them", objects: []string{orphan, file},
-			uploads: []s3listtest.Upload{{Key: mpu, UploadID: "mpu-8"}, {Key: big, UploadID: "mpu-9"}},
-			named: []string{headObject3010(file), multipart3010(big, "mpu-9"), headObject3010(orphan),
-				multipart3010(mpu, "mpu-8")}, another: true},
-		{name: "nothing else"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := s3listtest.NewServer(t, append(slices.Clone(stored), s3listtest.Keys(tc.objects...)...), tc.uploads)
-			err := refuseBalanceForeign(ctx, srv.Client(), "b", "uploads", m, src)
-			if len(tc.named) == 0 {
-				assert.NoError(t, err)
-				return
-			}
-			require.Error(t, err)
-			msg := err.Error()
-			t.Log(msg)
-			assert.Contains(t, msg, "refusing to balance upload A, so nothing was read or written")
-			assert.Contains(t, msg, "- s3://b/uploads/"+chunk+", which a balance may read at s3://b/"+chunk+": that is in "+
-				"s3://b/uploads/A/, an upload root outside this upload's own that holds what CargoShip writes in one, "+
-				"besides the chunks this manifest names")
-			at := 0
-			for _, n := range tc.named {
-				i := strings.Index(msg, n)
-				require.GreaterOrEqual(t, i, 0, "each is named, with the command that checks it: %q", n)
-				assert.Greater(t, i, at, "in order, what refuses it first: %q", n)
-				at = i
-			}
-			requireKept3010(t, msg, chunk)
-			if tc.another {
-				requireNoRemoval3010(t, msg)
-				assert.Contains(t, msg, "is another upload's, stored under this upload's ID")
-				assert.NotContains(t, msg, "leftover")
-				assert.NotContains(t, msg, "unless")
-				assert.Contains(t, msg, "What to do: don't balance this upload")
-				return
-			}
-			requireRecipe3079(t, msg, tc.objects, tc.uploads)
-			assert.Contains(t, msg, "may be this upload's own leftovers, or another upload's under this upload's ID: "+
-				"CargoShip can't tell which")
-			requireWhatToDo3079(t, msg, len(tc.objects) > 0)
-
-			// Once they are gone, the balance runs.
-			srv = s3listtest.NewServer(t, slices.Clone(stored), nil)
-			assert.NoError(t, refuseBalanceForeign(ctx, srv.Client(), "b", "uploads", m, src))
-		})
-	}
-}
-
-// priorKeysN3010 is priorKeys3010 with n chunks, each at its key before
-// #1637, and those keys, in the order a listing gives them. Each is spelled
-// as a balance spells it, M unpadded (the #3079 review, round 3, 1).
-func priorKeysN3010(n int) (*manifest.Manifest, []string) {
-	m, _ := priorKeys3010()
-	m.Chunks, m.Files = nil, nil
-	var keys []string
-	for i := range n {
-		k := fmt.Sprintf("uploads/A/shard-0/chunk-rebalance-%d.tar.zst", i)
-		keys = append(keys, k)
-		m.Chunks = append(m.Chunks, manifest.ChunkEntry{ID: i, S3Key: k})
-		m.Files = append(m.Files, manifest.FileEntry{Path: fmt.Sprintf("f%02d.dat", i), Size: 1, ChunkID: i, S3Key: k})
-	}
-	m.TotalChunks, m.TotalFiles = n, int64(n)
-	slices.Sort(keys)
-	return m, keys
-}
-
-// TestCounterpartMark_NamesTen pins the #3010 review, round 5, 2, and round
-// 6: what a counterpart root holds that is another upload's is named up to
-// ten, with how many it holds and the command that checks each named, what
-// refuses the balance first, so a multipart upload under files/ isn't lost
-// behind thousands of chunks; the keys to keep are named up to ten too; and
-// a root of thousands gives a refusal of tens of lines, with no command that
-// removes anything. What may be this upload's leftovers is named every one
-// since #3079, 1 (TestCounterpartMark_NamesEveryLeftover).
-func TestCounterpartMark_NamesTen(t *testing.T) {
-	ctx := context.Background()
-	m, chunk := priorKeys3010()
-	src := manifest.ManifestSource{Key: "uploads/uploads/A/manifest.json.gz"}
-	var keys []string
-	for i := range 3000 {
-		keys = append(keys, fmt.Sprintf("uploads/A/shard-1/chunk-rebalance-%d.tar.zst", i))
-	}
-	slices.Sort(keys) // in the order a listing gives them
-	objects := append(s3listtest.Keys("uploads/uploads/A/manifest.json.gz", chunk), s3listtest.Keys(keys...)...)
-	var uploads []s3listtest.Upload
-	for i := range 3 {
-		uploads = append(uploads, s3listtest.Upload{Key: fmt.Sprintf("uploads/A/shard-2/chunk-rebalance-%d.tar.zst", i),
-			UploadID: fmt.Sprintf("mpu-%d", i)})
-	}
-
-	t.Run("another upload's, what refuses it first", func(t *testing.T) {
-		const big = "uploads/A/files/big.bin"
-		srv := s3listtest.NewServer(t, objects, append(slices.Clone(uploads), s3listtest.Upload{Key: big, UploadID: "mpu-f"}))
-		err := refuseBalanceForeign(ctx, srv.Client(), "b", "uploads", m, src)
-		require.Error(t, err)
-		msg := err.Error()
-		t.Log(msg)
-		assert.Less(t, strings.Count(msg, "\n"), 60, "a refusal of tens of lines")
-		assert.Contains(t, msg, "is another upload's, stored under this upload's ID")
-		require.Contains(t, msg, multipart3010(big, "mpu-f"), "the multipart upload that refuses it is named")
-		assert.Less(t, strings.Index(msg, multipart3010(big, "mpu-f")), strings.Index(msg, headObject3010(keys[0])),
-			"before the chunks")
-		assert.NotContains(t, msg, keys[9], "it takes one of the ten")
-		assert.Contains(t, msg, "\n  ... and 2994 more\n")
-		requireNoRemoval3010(t, msg)
-	})
-
-	t.Run("the keys to keep", func(t *testing.T) {
-		m, reads := priorKeysN3010(12)
-		const orphan = "uploads/A/shard-1/chunk-rebalance-7777.tar.zst"
-		srv := s3listtest.NewServer(t, s3listtest.Keys(append([]string{"uploads/uploads/A/manifest.json.gz", orphan},
-			reads...)...), nil)
-		err := refuseBalanceForeign(ctx, srv.Client(), "b", "uploads", m, src)
-		require.Error(t, err)
-		msg := err.Error()
-		t.Log(msg)
-		requireKept3010(t, msg, reads[:10]...)
-		assert.NotContains(t, msg, "\n  - s3://b/"+reads[10]+"\n", "the first ten are named")
-		assert.Greater(t, strings.LastIndex(msg, "\n  ... and 2 more\n"), strings.Index(msg, "Keep these"),
-			"and how many more")
-		assert.Contains(t, msg, headObject3010(orphan))
-	})
-}
-
-// TestRefuseBalanceForeign_AMultipartUploadAtAKeyItReads pins the #3010
-// review, round 7, 2: a multipart upload open at the key a balance reads a
-// chunk at, in the bucket root's uploads/A/, was named as a possible
-// leftover while the object at that key was named to keep. A balance writes
-// only new chunk-rebalance-M keys, never one the manifest names, so it is
-// another upload's: the refusal is outright, with no "unless".
-func TestRefuseBalanceForeign_AMultipartUploadAtAKeyItReads(t *testing.T) {
-	ctx := context.Background()
-	m, chunk := priorKeys3010()
-	src := manifest.ManifestSource{Key: "uploads/uploads/A/manifest.json.gz"}
-	srv := s3listtest.NewServer(t, s3listtest.Keys("uploads/uploads/A/manifest.json.gz", chunk),
-		[]s3listtest.Upload{{Key: chunk, UploadID: "mpu-r"}})
-	err := refuseBalanceForeign(ctx, srv.Client(), "b", "uploads", m, src)
-	require.Error(t, err)
-	msg := err.Error()
-	t.Log(msg)
-	assert.Contains(t, msg, "is another upload's, stored under this upload's ID")
-	assert.Contains(t, msg, multipart3010(chunk, "mpu-r"))
-	requireKept3010(t, msg, chunk)
-	assert.NotContains(t, msg, "leftover")
-	assert.NotContains(t, msg, "unless")
-	requireNoRemoval3010(t, msg)
-}
-
-// TestCounterpartMark_ListsShareNoKey pins the #3010 review, round 7, over
-// each layout of a counterpart root's objects and multipart uploads, with
-// keys a balance reads chunks at, under shard-N/, under files/ and at a
-// partial manifest:
-//
-//   - 1: a key the manifest's chunks are read at under files/, or at a
-//     manifest, is another upload's, read or not: no CargoShip chunk is
-//     stored there, so the manifest that reads one there isn't one
-//     CargoShip wrote. Round 6 named it to keep, and it marked nothing.
-//   - 2: no key is named both as a possible leftover and to keep; a
-//     multipart upload at a key the manifest reads is another upload's.
-func TestCounterpartMark_ListsShareNoKey(t *testing.T) {
-	ctx := context.Background()
-	m, _ := priorKeys3010()
-	src := manifest.ManifestSource{Key: "uploads/uploads/A/manifest.json.gz"}
-	const root = "uploads/A/"
-	const (
-		readChunk = root + "shard-0/chunk-rebalance-0.tar.zst"
-		readFile  = root + "files/x.dat"
-		readMan   = root + "manifest.partial.json"
-		orphan    = root + "shard-1/chunk-rebalance-7.tar.zst"
-		open      = root + "shard-2/chunk-rebalance-8.tar.zst"
-	)
-	reads := []string{readChunk, readFile, readMan}
-	objects := []string{readChunk, readFile, readMan, orphan}
-	uploads := []string{readChunk, open, readFile}
-	n := len(objects) + len(uploads)
-	for set := range 1 << n {
-		var objs []string
-		var ups []s3listtest.Upload
-		for i, k := range objects {
-			if set&(1<<i) != 0 {
-				objs = append(objs, k)
-			}
-		}
-		for i, k := range uploads {
-			if set&(1<<(len(objects)+i)) != 0 {
-				ups = append(ups, s3listtest.Upload{Key: k, UploadID: fmt.Sprintf("mpu-%d", i)})
-			}
-		}
-		srv := s3listtest.NewServer(t, s3listtest.Keys(objs...), ups)
-		r := newChunkReadCheck(srv.Client(), "b", "uploads", m, src)
-		for _, k := range reads {
-			r.readable[k] = true
-		}
-		require.NoError(t, r.list(ctx, []string{root}))
-		require.NoError(t, r.mark(ctx, []string{root}))
-		c := r.marks[root]
-		layout := fmt.Sprintf("objects %q, multipart uploads %q", objs, ups)
-		readOther := slices.Contains(objs, readFile) || slices.Contains(objs, readMan)
-		uploadRead := slices.ContainsFunc(ups, func(u s3listtest.Upload) bool { return slices.Contains(reads, u.Key) })
-		if readOther || uploadRead {
-			require.NotNil(t, c, "refused: %s", layout)
-			assert.True(t, c.another(), "outright, as another upload's: %s", layout)
-		}
-		if c == nil {
-			continue
-		}
-		leftovers := slices.Clone(c.chunks)
-		for _, u := range c.multiparts {
-			leftovers = append(leftovers, u.key)
-		}
-		for _, k := range leftovers {
-			assert.NotContains(t, c.reads, k, "named both as a possible leftover and to keep: %s", layout)
-			assert.NotContains(t, reads, k, "a key it reads, named as a possible leftover: %s", layout)
-		}
-		for _, k := range c.reads {
-			assert.Equal(t, readChunk, k, "only a key under shard-N/ is named to keep: %s", layout)
-		}
-	}
-}
-
-// TestRefuseBalanceForeign_NamesWhatItLists pins the #3010 review, round 3,
-// 2: the refusal of a listing that failed names the prefixes the check
-// lists, so a role allowed s3:ListBucket on exactly those, and those under
-// them, gets past it. Round 2 named the upload's roots and the counterpart
-// root, not the roots StoredUploads.Holding lists for a key a chunk may be
-// read at, such as the bucket root's /uploads/A/.
-func TestRefuseBalanceForeign_NamesWhatItLists(t *testing.T) {
-	ctx := context.Background()
-	m, chunk := priorKeys3010()
-	src := manifest.ManifestSource{Key: "uploads/uploads/A/manifest.json.gz"}
-	srv := s3listtest.NewServer(t, s3listtest.Keys("uploads/uploads/A/manifest.json.gz", chunk), nil)
-
-	var asked []string
-	err := refuseBalanceForeign(ctx, scopedLister3010{srv: srv.Client(), asked: &asked}, "b", "uploads", m, src)
-	require.Error(t, err, "nothing is allowed")
-	allow, multiparts := allowed3010(t, err.Error())
-	t.Log(err)
-
-	asked = nil
-	err = refuseBalanceForeign(ctx, scopedLister3010{srv: srv.Client(), allow: allow, multiparts: multiparts,
-		asked: &asked}, "b", "uploads", m, src)
-	assert.NoError(t, err, "allowed what the refusal named, %q, it listed %q", allow, asked)
-}
-
 // TestBalanceForeignRefusal_ListsTen: the refusal names the first ten.
 func TestBalanceForeignRefusal_ListsTen(t *testing.T) {
 	var found []balanceForeignKey
 	for i := range 12 {
 		found = append(found, balanceForeignKey{key: "q/" + string(rune('a'+i))})
 	}
-	msg := balanceForeignRefusal("b", "A", "p/uploads/A/", "p/uploads/A/manifest.json.gz", found, false).Error()
+	msg := balanceForeignRefusal("b", "A", "p/uploads/A/", "p/uploads/A/manifest.json.gz", found).Error()
 	assert.Contains(t, msg, "s3://b/q/j:")
 	assert.NotContains(t, msg, "s3://b/q/k:")
 	assert.Contains(t, msg, "... and 2 more")
@@ -662,66 +276,24 @@ func TestKeepVacated(t *testing.T) {
 	assert.Empty(t, kept)
 }
 
-// TestChunkReadCheck_ReadElsewhere pins the #3010 review, round 3, 3: a key
-// S3 gives a chunk at other than its own is checked there before anything
-// is written, and refused as the check before the plan refuses one, saying
-// nothing was written; even one the check before the plan asked about, which
-// is listed afresh (round 4, 2); and one whose listing fails refuses, naming
-// what to allow.
-func TestChunkReadCheck_ReadElsewhere(t *testing.T) {
+// TestRefuseBalanceForeign_NamesWhatItLists pins the #3010 review, round 3,
+// 2: the refusal of a listing that failed names the prefixes the check
+// lists, so a role allowed s3:ListBucket on exactly those, and those under
+// them, gets past it.
+func TestRefuseBalanceForeign_NamesWhatItLists(t *testing.T) {
 	ctx := context.Background()
 	m, chunk := priorKeys3010()
-	own := "uploads/" + chunk
 	src := manifest.ManifestSource{Key: "uploads/uploads/A/manifest.json.gz"}
-	srv := s3listtest.NewServer(t, s3listtest.Keys("uploads/uploads/A/manifest.json.gz", own, chunk,
-		"uploads/A/manifest.json.gz"), nil)
+	srv := s3listtest.NewServer(t, s3listtest.Keys("uploads/uploads/A/manifest.json.gz", "uploads/"+chunk), nil)
 
-	r := newChunkReadCheck(srv.Client(), "b", "uploads", m, src)
-	require.NoError(t, r.refuse(ctx), "S3 lists the chunk at its key")
-	err := r.readElsewhere(ctx, own, chunk)
-	require.Error(t, err, "and gives it at its key before #1637, in the root of another upload")
-	msg := err.Error()
-	assert.Contains(t, msg, "refusing to balance upload A, so nothing was written: S3 gave 1 chunk(s)")
-	assert.Contains(t, msg, "- s3://b/"+own+", which a balance may read at s3://b/"+chunk+": that is in s3://b/uploads/A/, "+
-		"the root of another upload, whose manifest is stored there")
-	assert.Contains(t, msg, "If aws s3api head-object --bucket b --key "+own+" finds the chunk at its own key now")
+	var asked []string
+	err := refuseBalanceForeign(ctx, scopedLister3010{srv: srv.Client(), asked: &asked}, "b", "uploads", m, src)
+	require.Error(t, err, "nothing is allowed")
+	allow, multiparts := allowed3010(t, err.Error())
+	t.Log(err)
 
-	// Round 4, 2: a key the check before the plan asked about is asked
-	// about again, listed afresh, as what was stored there since is unseen
-	// otherwise: a chunk an upload began storing in the root, or its
-	// manifest.
-	clean := s3listtest.Keys("uploads/uploads/A/manifest.json.gz", chunk)
-	for _, tc := range []struct {
-		name, added, says string
-	}{
-		{"nothing since", "", ""},
-		{"a chunk since", "uploads/A/shard-1/chunk-0.tar.zst", headObject3010("uploads/A/shard-1/chunk-0.tar.zst")},
-		{"a manifest since", "uploads/A/manifest.json.gz", "the root of another upload, whose manifest is stored there"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			l := &swapLister3010{c: s3listtest.NewServer(t, clean, nil).Client()}
-			r := newChunkReadCheck(l, "b", "uploads", m, src)
-			require.NoError(t, r.refuse(ctx), "the chunk is gone from its key, and nothing else is where it is read")
-			objects := slices.Clone(clean)
-			if tc.added != "" {
-				objects = append(objects, s3listtest.Keys(tc.added)...)
-			}
-			l.c = s3listtest.NewServer(t, objects, nil).Client()
-			err := r.readElsewhere(ctx, own, chunk)
-			if tc.says == "" {
-				assert.NoError(t, err)
-				return
-			}
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "refusing to balance upload A, so nothing was written")
-			assert.Contains(t, err.Error(), tc.says)
-		})
-	}
-
-	r = newChunkReadCheck(failingLister3010{errors.New("AccessDenied")}, "b", "uploads", m, src)
-	err = r.readElsewhere(ctx, own, chunk)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "refusing to balance upload A, so nothing was written: unable to tell")
-	assert.Contains(t, err.Error(), "Allow s3:ListBucket on the prefix s3://b/uploads/A/, "+
-		"and those under it, and s3:ListBucketMultipartUploads on the bucket")
+	asked = nil
+	err = refuseBalanceForeign(ctx, scopedLister3010{srv: srv.Client(), allow: allow, multiparts: multiparts,
+		asked: &asked}, "b", "uploads", m, src)
+	assert.NoError(t, err, "allowed what the refusal named, %q, it listed %q", allow, asked)
 }

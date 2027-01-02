@@ -22,7 +22,6 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
-	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // replacedStore is an S3 endpoint for deleteReplaced, holding held, each
@@ -177,9 +176,7 @@ const (
 // class, which without --auto-tier is the class configured, with nothing
 // read. So a chunk a lifecycle rule moved since it was stored, to GLACIER at
 // 90 days under the archive-optimization template, was booked STANDARD, and
-// the rest of its minimum was dropped. Under --auto-tier, a state whose
-// prefix stores its chunks under the legacy root p//uploads/<id>/ listed only
-// p/uploads/<id>/, and fell back to the class configured too. Since round 2
+// the rest of its minimum was dropped. Since round 2
 // deleteReplaced reads the class S3 holds each in with a HEAD of its key, and
 // lists nothing.
 func TestDeleteReplaced_BooksTheClassS3Holds(t *testing.T) {
@@ -191,9 +188,6 @@ func TestDeleteReplaced_BooksTheClassS3Holds(t *testing.T) {
 	}{
 		{name: "moved to DEEP_ARCHIVE, without --auto-tier", prefix: "p", configured: "STANDARD",
 			held: map[string]types.ObjectStorageClass{"p/" + replacedChunk3: types.ObjectStorageClassDeepArchive},
-			want: types.StorageClassDeepArchive},
-		{name: "a p/ state's chunk under the legacy root, under --auto-tier", prefix: "p/", configured: "STANDARD",
-			autoTier: true, held: map[string]types.ObjectStorageClass{"p//" + replacedChunk3: types.ObjectStorageClassDeepArchive},
 			want: types.StorageClassDeepArchive},
 		{name: "moved to STANDARD, which a HEAD names no class for", prefix: "p", configured: "GLACIER_IR",
 			held: map[string]types.ObjectStorageClass{"p/" + replacedChunk3: types.ObjectStorageClassStandard},
@@ -270,47 +264,4 @@ func TestDeleteReplaced_ASlowClassReadStillDeletes(t *testing.T) {
 		p.replacedDeleted)
 	assert.Contains(t, stderr, "⚠️  Could not read the storage class of 2 stored objects this resume deletes (")
 	assert.Contains(t, stderr, "context deadline exceeded")
-}
-
-// TestSweepWith_ALeftoverOfOneNameUnderEachRoot pins #2049 review L2. The
-// sweep took an object listed under both of a p/ state's roots once, by its
-// collapsed key. On S3 p/uploads/<id>/x and p//uploads/<id>/x are two
-// objects, so of a stopped run's two leftovers of one name, the second
-// stayed, billed and named nowhere. Both are taken now, and nothing the
-// manifest names or this run sent.
-func TestSweepWith_ALeftoverOfOneNameUnderEachRoot(t *testing.T) {
-	started := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
-	before := started.Add(-time.Hour)
-	m := &manifest.Manifest{Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u/shard-0/chunk-0.tar.zst"}}}
-	leftovers := []string{"p/uploads/u/shard-9/chunk-999.tar.zst", "p//uploads/u/shard-9/chunk-999.tar.zst"}
-	for _, cycle := range []string{"", resume.CycleGhostship} {
-		t.Run("cycle "+cycle, func(t *testing.T) {
-			f := &fakeSweep{objects: []types.Object{
-				object("p//uploads/u/shard-0/chunk-0.tar.zst", 10, before), // the manifest's
-				object("p//uploads/u/shard-1/chunk-1.tar.zst", 11, before), // this run's
-				object(leftovers[0], 12, before),                           // a stopped run's, at the upload's root
-				object(leftovers[1], 13, before),                           // a stopped run's, at the legacy root
-			}}
-			p := sweepPipeline(started)
-			p.config.S3Prefix, p.config.SyncCycle = "p/", cycle
-			p.multiPrefixUploader = &S3MultiPrefixUploaderStage{}
-			p.multiPrefixUploader.noteSent("uploads/u/shard-1/chunk-1.tar.zst")
-			stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, m) })
-			if cycle == "" {
-				assert.ElementsMatch(t, leftovers, f.deleted)
-				return
-			}
-			assert.Empty(t, f.deleted)
-			assert.Contains(t, stderr, "2 objects (25 B) a stopped cycle stored that no manifest names, which the "+
-				"budget counts")
-			for _, k := range leftovers {
-				assert.Contains(t, stderr, "s3://b/"+k)
-			}
-			for _, k := range []string{"chunk-0", "chunk-1."} {
-				assert.NotContains(t, stderr, k)
-			}
-			assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Bytes: 25, Stored: 25, Objects: 2}},
-				p.undeleted, "both leftovers are counted, at the sizes S3 lists them at")
-		})
-	}
 }

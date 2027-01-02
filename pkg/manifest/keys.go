@@ -1,11 +1,9 @@
 package manifest
 
 import (
-	"context"
 	"path"
+	"slices"
 	"strings"
-
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 // Encrypted final-manifest object names (--encrypt-manifest, #163).
@@ -46,21 +44,6 @@ func UploadsPrefix(prefix string) string {
 // UploadKey returns the key of object name in upload uploadID under prefix.
 func UploadKey(prefix, uploadID, name string) string {
 	return UploadsPrefix(prefix) + uploadID + "/" + name
-}
-
-// markRead marks m, read from readPrefix in bucket with c: the entries of a
-// compacted version that name its dataset root's files where a direct upload
-// before #2052 stored them, when no dataset at the prefix as path.Join
-// cleaned it can own them (markCompactedAncestors, #2689), so every read of
-// the version, and of a chain built on it, reads them there. Read from
-// readPrefix, another prefix than m records, they are read under
-// readPrefix, and nothing is listed for them (#2689 review round 9). Every
-// read of a manifest from S3 in this package calls it. A nil c reads
-// nothing.
-func markRead(ctx context.Context, c *s3.Client, bucket, readPrefix string, m *Manifest) {
-	if c != nil {
-		markCompactedAncestors(ctx, c, bucket, readPrefix, m) // #2689
-	}
 }
 
 // manifestReadOrder returns the keys a read of upload uploadID's final manifest
@@ -125,3 +108,23 @@ func UploadIDFromKey(listPrefix, key string) (uploadID, name string, ok bool) {
 	}
 	return uploadID, name, true
 }
+
+// IsUploadIDSegment reports whether id is one key segment path.Join keeps as
+// it is.
+func IsUploadIDSegment(id string) bool {
+	return id != "" && id != "." && id != ".." && !strings.Contains(id, "/")
+}
+
+// InUploadRootBelow reports whether key is in an upload root below root, an
+// upload's own: one of the roots of key's uploads/ segments (UploadRootsOf)
+// that is longer than root and starts with it, …/files/sub/uploads/B/ below
+// …/uploads/A/ (#2125 review B1′).
+func InUploadRootBelow(root, key string) bool {
+	return slices.ContainsFunc(UploadRootsOf(key), func(r string) bool {
+		return len(r) > len(root) && strings.HasPrefix(r, root)
+	})
+}
+
+// directFilesDir is the directory a direct upload's files sit in under its
+// upload root since v0.44.0 (#1020): "<prefix>/uploads/<id>/files/".
+const directFilesDir = "files/"

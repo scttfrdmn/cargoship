@@ -202,9 +202,8 @@ func unreadableAncestor(m *manifest.Manifest, g *deleteGuard) string {
 }
 
 // removedBy returns whether an entry of a manifest read from prefix names an
-// object at one of keys, which the delete removes, at its key or one of its
-// Alternates, as ReferencingUploads finds a version that names one; nil when
-// keys is empty.
+// object at one of keys, which the delete removes, as ReferencingUploads
+// finds a version that names one; nil when keys is empty.
 func removedBy(prefix string, keys []string) func(*manifest.Manifest, *manifest.FileEntry) bool {
 	if len(keys) == 0 {
 		return nil
@@ -220,8 +219,7 @@ func removedBy(prefix string, keys []string) func(*manifest.Manifest, *manifest.
 			k = manifest.NewObjectKeys(m, prefix)
 			at[m] = k
 		}
-		key := k.Key(f.S3Key)
-		return gone[key] || slices.ContainsFunc(k.Alternates(key), func(alt string) bool { return gone[alt] })
+		return gone[k.Key(f.S3Key)]
 	}
 }
 

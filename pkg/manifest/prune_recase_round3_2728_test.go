@@ -28,8 +28,8 @@ func recaseVersion(n int, prev, root string, folds bool, files []FileEntry, dele
 func TestMergeChain_ARecaseComparesOnlyBelowOneRoot(t *testing.T) {
 	versions := func(name string) []*Manifest {
 		return []*Manifest{
-			recaseVersion(1, "", "/Data", false, []FileEntry{fileEntry("/Data/a.txt", "d1a", 1)}),
-			recaseVersion(2, "u1", "/data", true, []FileEntry{fileEntry("/data/"+name, "d2a", 2)}),
+			recaseVersion(1, "", "/Data", false, []FileEntry{fileEntry("/Data/a.txt", "uploads/u1/files/d1a", 1)}),
+			recaseVersion(2, "u1", "/data", true, []FileEntry{fileEntry("/data/"+name, "uploads/u2/files/d2a", 2)}),
 		}
 	}
 	vs := versions("A.txt")
@@ -48,8 +48,8 @@ func TestMergeChain_ARecaseComparesOnlyBelowOneRoot(t *testing.T) {
 
 	// Under one root the rule holds.
 	one := []*Manifest{
-		recaseVersion(1, "", "/data", true, []FileEntry{fileEntry("/data/a.txt", "d1a", 1)}),
-		recaseVersion(2, "u1", "/data", true, []FileEntry{fileEntry("/data/A.txt", "d2a", 2)}),
+		recaseVersion(1, "", "/data", true, []FileEntry{fileEntry("/data/a.txt", "uploads/u1/files/d1a", 1)}),
+		recaseVersion(2, "u1", "/data", true, []FileEntry{fileEntry("/data/A.txt", "uploads/u2/files/d2a", 2)}),
 	}
 	eff = MergeChain([]*Manifest{one[1], one[0]})
 	require.Len(t, eff.Files, 1)
@@ -68,9 +68,9 @@ func TestMergeChain_ARecaseComparesOnlyBelowOneRoot(t *testing.T) {
 // it.
 func TestDroppedPaths_ARenamedFileDeletedSinceIsDropped(t *testing.T) {
 	vs := []*Manifest{
-		recaseVersion(1, "", "/src", true, []FileEntry{fileEntry("/src/a.txt", "d1a", 1)}),
-		recaseVersion(2, "u1", "/src", true, []FileEntry{fileEntry("/src/A.txt", "d2a", 2)}),
-		recaseVersion(3, "u2", "/src", false, []FileEntry{fileEntry("/src/A.TXT", "d3a", 3)}, "/src/A.txt"),
+		recaseVersion(1, "", "/src", true, []FileEntry{fileEntry("/src/a.txt", "uploads/u1/files/d1a", 1)}),
+		recaseVersion(2, "u1", "/src", true, []FileEntry{fileEntry("/src/A.txt", "uploads/u2/files/d2a", 2)}),
+		recaseVersion(3, "u2", "/src", false, []FileEntry{fileEntry("/src/A.TXT", "uploads/u3/files/d3a", 3)}, "/src/A.txt"),
 	}
 	plan, dropped := planOf(t, vs, 1)
 	require.Equal(t, []string{"u2", "u1"}, ids(plan.Prune))
@@ -78,7 +78,7 @@ func TestDroppedPaths_ARenamedFileDeletedSinceIsDropped(t *testing.T) {
 
 	// When the version that stores A.TXT renamed it again, on a source
 	// that ignores case, the file is kept under its newest name.
-	vs[2] = recaseVersion(3, "u2", "/src", true, []FileEntry{fileEntry("/src/A.TXT", "d3a", 3)})
+	vs[2] = recaseVersion(3, "u2", "/src", true, []FileEntry{fileEntry("/src/A.TXT", "uploads/u3/files/d3a", 3)})
 	_, dropped = planOf(t, vs, 1)
 	assert.Empty(t, dropped)
 }

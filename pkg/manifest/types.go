@@ -221,16 +221,39 @@ type Manifest struct {
 	// Shards - array of shard information
 	Shards []ShardEntry `json:"shards"`
 
-	// merged is whether MergeChain merged the manifest from a chain whose
-	// older versions it holds an entry of, so it lists another upload's
-	// entries (EntryOwners). Not serialized: a compaction stored of it is
-	// told by the backup prune keeps beside it (compacted).
-	merged bool
+	// chain is, of a merged view (mergeChain), the versions of the chain it
+	// was merged from, the newest first, and of a view merged over a view,
+	// that view's too: each the prefix and bucket its manifest records,
+	// which an entry recorded in another than the view's is resolved against
+	// (entryPrefix). FromViewJSON takes an entry's recorded prefix only when
+	// it is one of theirs (#3168). Not serialized: a view's state keeps it
+	// (MarshalViewState).
+	chain []viewVersion
+}
 
-	// compacted is whether NoteCompactionBackup found the backup dataset
-	// prune keeps beside a version it compacted, so the manifest may list
-	// another upload's entries (EntryOwners). Not serialized.
-	compacted bool
+// viewVersion is a version of the chain a merged view was merged from: its
+// upload ID, and the prefix and bucket its manifest records (#3168).
+type viewVersion struct{ id, prefix, bucket string }
+
+// chainOf returns the versions of chain, newest first, a merged view of it
+// records (Manifest.chain): each manifest's, and of one that is itself a
+// view, the versions of its chain, each once.
+func chainOf(chain []*Manifest) []viewVersion {
+	var out []viewVersion
+	seen := map[string]bool{}
+	add := func(v viewVersion) {
+		if !seen[v.id] {
+			seen[v.id] = true
+			out = append(out, v)
+		}
+	}
+	for _, m := range chain {
+		add(viewVersion{id: m.UploadID, prefix: m.Prefix, bucket: m.Bucket})
+		for _, v := range m.chain {
+			add(v)
+		}
+	}
+	return out
 }
 
 // VersionInfo holds dataset version and experiment tracking metadata (Issue #172).
@@ -485,59 +508,9 @@ type FileEntry struct {
 	// Not serialized.
 	chainDepth int
 
-	// fullKey is whether S3Key is the object's full key, as a direct upload
-	// before v0.31.0 recorded it (ObjectKeys). MergeChain sets it, because the
-	// merged view carries the newest manifest's Version while holding older
-	// versions' files. Not serialized.
-	fullKey bool
-
-	// cleanedKey is whether S3Key is where a direct upload before #2052
-	// stored the file, under its prefix as path.Join cleaned it, as the
-	// version that recorded it says (cleanedFileKey). MergeChain sets it, as
-	// it sets fullKey: the merged view carries the newest version's upload ID
-	// while holding older versions' files. Not serialized.
-	cleanedKey bool
-
-	// ancestorKey is whether S3Key is where a direct upload before #2052
-	// stored a file of an upload a dataset prune before v0.52.0 merged into
-	// the version it compacted, the dataset's root or a version between,
-	// which that version names with its SHA-256, and the read that loaded
-	// that version found no dataset at the prefix as path.Join cleaned it
-	// that could own the key (markCompactedAncestors, #2689). Every reader
-	// checks such a file against its SHA-256, with verification off too
-	// (#2689 review round 5). ancestorErr, with ancestorKey
-	// false, is why such a read couldn't tell, or (#2689 review round 10)
-	// found such a dataset: the key is read under the prefix as typed, and
-	// the readers refuse it with ancestorErr. MergeChain keeps both, as it keeps the version's other
-	// fields of the entry. Not serialized.
-	//
-	// Both are one listing's verdict. ancestorOf is what the verdict is of:
-	// the compacted version and the root whose file the entry is, set for
-	// each entry markCompactedAncestors judges. A view read back from a
-	// manifest cache keeps it, and is judged again (MarkCachedView), never
-	// read by the verdict it was saved with (the #2704 review, 1 and 2).
-	ancestorKey bool
-	ancestorErr error
-	ancestorOf  ancestorRoot
-
-	// dupKey is whether S3Key is the key a direct upload before #2052 stored
-	// another file of the entry's own upload at, under its prefix as
-	// path.Join cleaned it, which a --enable-dedup duplicate records with
-	// its SHA-256, as the version that recorded it says (ownDuplicateKey,
-	// #2745). Every reader checks such a file against its SHA-256, with
-	// verification off too. MergeChain sets it, as it sets cleanedKey. Not
-	// serialized, but kept in a view's state (MarshalViewState, the #2775
-	// review, round 3): a view read back judged by its newest version's ID
-	// and format, which aren't the ones that wrote the duplicate.
-	dupKey bool
-	// dupOf is the upload and format of the version that recorded the entry
-	// when dupKey is set, kept in a view's state with it, which holds the
-	// binding to them (stateDupKey, the #2775 review, round 5).
-	dupOf dupRecord
-
 	// recordedIn is the prefix and bucket the version that recorded this
 	// entry records, when they aren't those of the manifest the entry is read
-	// through (#2151). MergeChain sets it, as it sets fullKey: the merged
+	// through (#2151). MergeChain sets it: the merged
 	// view carries the newest version's prefix and bucket while holding older
 	// versions' files. Not serialized.
 	recordedIn entryPrefix

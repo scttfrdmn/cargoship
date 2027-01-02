@@ -71,7 +71,7 @@ func TestDownloadFromS3WithDecryption_RefusesPlantedPlaintext(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			planted := &Manifest{Version: ManifestVersion, UploadID: "u1", Bucket: "b", Prefix: "p", Encryption: enc,
-				Files: []FileEntry{{Path: "kept.txt", Size: 1, S3Key: "uploads/u1/c"}}}
+				Files: []FileEntry{{Path: "kept.txt", Size: 1, S3Key: "uploads/u1/shard-0/chunk-0.tar.zst"}}}
 			client := newObjectStore(t, objectStore{key: gzipManifest(t, planted)})
 
 			_, err := DownloadFromS3WithDecryption(ctx, client, &fakeKMS{}, "b", "p", "u1")

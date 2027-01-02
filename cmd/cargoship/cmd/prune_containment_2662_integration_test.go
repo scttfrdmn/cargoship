@@ -58,7 +58,9 @@ func (e *uploadEmulator) versions2662(t *testing.T, prefix string) []*manifest.M
 // plantKey2662 stores v1's manifest again, with its a.txt entry naming the
 // object at key (under prefix) instead, as anyone who may PutObject under the
 // prefix can. A read trusts it as it trusts v1: nothing here is under a KMS
-// key.
+// key. The entry records key relative to the prefix, but a direct file's key,
+// <prefix>/uploads/<id>/files/<path>, whole, the one form a release since
+// v0.58.0 records one (#3168).
 func (e *uploadEmulator) plantKey2662(t *testing.T, prefix string, v1 *manifest.Manifest, key string) {
 	t.Helper()
 	planted := *v1
@@ -70,6 +72,9 @@ func (e *uploadEmulator) plantKey2662(t *testing.T, prefix string, v1 *manifest.
 		var ok bool
 		rel, ok = strings.CutPrefix(key, prefix+"/")
 		require.True(t, ok, "%s is under %s", key, prefix)
+	}
+	if directShaped2653.MatchString(rel) {
+		rel = key
 	}
 	planted.Files[i].S3Key = rel
 	require.Equal(t, key, manifest.NewObjectKeys(&planted, prefix).Key(rel), "the entry names %s", key)
@@ -102,119 +107,36 @@ func (e *uploadEmulator) otherUpload2662(t *testing.T, prefix string) *manifest.
 // wherever it is. A manifest planted over v1 by anyone who may PutObject
 // under the prefix, its a.txt entry naming another object of the bucket, had
 // `dataset prune --keep-last 1 --force` delete that object, exit 0, and leave
-// v1's own a.txt billed, named by nothing. Prune now refuses, exit 1, with
-// nothing changed, in a dry run too, when an object it would delete is
-// outside the roots the pruned versions store their objects in and in no
-// upload's root: --allow-outside-objects takes it, as a direct upload before
-// v0.31.0 stored its files there, and names it. Another upload's manifest
-// object, or one in the root of an upload whose manifest is stored there, it
-// never deletes, and refuses no prune over (the #2769 review, round 7,
-// finding 3): it names it as Not deleted, flag or not, and prunes the rest.
-// One another manifest names is kept, and the prune goes on, as v0.54.0
-// kept it.
+// v1's own a.txt billed, named by nothing. One another manifest names is
+// kept, and the prune goes on, as v0.54.0 kept it.
+//
+// Since #3168 FromJSON refuses a plant that names an object at a key in no
+// form a release since v0.58.0 records (D1), as one in no upload's root,
+// another upload's manifest, or an object of another upload's root its
+// manifest doesn't name, is: prune refuses while such a manifest is under
+// the prefix (TestPassOver_WarnsOfAManifestThatRecordsARemovedForm).
 func TestPrune_DeletesNothingOutsideThePrunedVersions(t *testing.T) {
-	tests := []struct {
-		name string
-		// target returns the key the plant names, given the prefix and
-		// another upload stored there.
-		target func(prefix string, other *manifest.Manifest) string
-		// named is set when another manifest names target: prune keeps it
-		// and goes on.
-		named bool
-		// why is in the refusal of a taken target, or the Not deleted
-		// listing of another.
-		why string
-		// taken is whether --allow-outside-objects deletes target: else
-		// prune leaves it in place, says so, and goes on, flag or not.
-		taken bool
-	}{
-		{name: "an object in no upload's root", why: "in no upload's root", taken: true,
-			target: func(prefix string, _ *manifest.Manifest) string { return prefix + "/notes/keep.txt" }},
-		{name: "another upload's object its manifest doesn't name",
-			why: "of another upload whose manifest is stored there",
-			target: func(prefix string, other *manifest.Manifest) string {
-				return manifest.UploadKey(prefix, other.UploadID, "extra.txt")
-			}},
-		{name: "another upload's manifest", why: "or its manifest",
-			target: func(prefix string, other *manifest.Manifest) string {
-				return manifest.UploadKey(prefix, other.UploadID, manifest.ManifestFileNameGZ)
-			}},
-		{name: "another upload's object its manifest names", named: true,
-			target: func(prefix string, other *manifest.Manifest) string { return namedDataKeys2614(other, prefix)[0] }},
-	}
-	for i, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			e := newUploadEmulator(t)
-			prefix := "prune-containment-2662-" + string(rune('a'+i))
-			v1, v2 := e.datasetOf2662(t, prefix)
-			other := e.otherUpload2662(t, prefix)
-			target := tt.target(prefix, other)
-			if !slices.Contains(e.keys(t, prefix), target) {
-				e.putObject(t, target, "cargoship-test 2662 not the dataset's\n")
-			}
-			targetBody := e.objectBody(t, target)
-			e.plantKey2662(t, prefix, v1, target)
-			before := e.keys(t, prefix)
-			url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + other.UploadID
+	e := newUploadEmulator(t)
+	const prefix = "prune-containment-2662-d"
+	v1, v2 := e.datasetOf2662(t, prefix)
+	other := e.otherUpload2662(t, prefix)
+	target := namedDataKeys2614(other, prefix)[0]
+	targetBody := e.objectBody(t, target)
+	e.plantKey2662(t, prefix, v1, target)
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + other.UploadID
 
-			for _, dry := range []bool{true, false} {
-				var args []string
-				if dry {
-					args = append(args, "--dry-run")
-				}
-				out, err := e.prune2614(t, prefix, v2.DatasetID, args...)
-				t.Log(out)
-				if tt.named || !tt.taken {
-					require.NoError(t, err, "dry run %v: another manifest names it, or it is another upload's, so "+
-						"prune keeps it and goes on:\n%s", dry, out)
-					if !tt.named {
-						assert.Contains(t, out, "Not deleted: 1 object(s)", "dry run %v", dry)
-						assert.Contains(t, out, "s3://"+e.bucket+"/"+target, "dry run %v", dry)
-						assert.Contains(t, out, tt.why, "dry run %v", dry)
-					}
-					continue
-				}
-				if err == nil {
-					t.Errorf("dry run %v: prune passed, exit 0, and %s is stored: %v", dry, target,
-						slices.Contains(e.keys(t, prefix), target))
-					continue
-				}
-				assert.Equal(t, ExitError, ExitCode(err), "%v", err)
-				assert.ErrorContains(t, err, "refusing to prune dataset "+v2.DatasetID+", so nothing was changed")
-				assert.ErrorContains(t, err, "s3://"+e.bucket+"/"+target)
-				assert.ErrorContains(t, err, tt.why)
-				assert.ErrorContains(t, err, "issues/2662")
-				assert.ErrorContains(t, err, "--allow-outside-objects")
-				assert.Equal(t, before, e.keys(t, prefix), "dry run %v: nothing written or deleted", dry)
-			}
-			if tt.named || !tt.taken {
-				assert.Equal(t, targetBody, e.objectBody(t, target), "the object the plant names is as it was")
-				if !tt.named {
-					_, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, v1.UploadID)
-					assert.True(t, manifest.IsNotFound(err), "v1 is pruned: %v", err)
-				}
-				out, err := runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
-				require.NoError(t, err, "the other upload reads as before:\n%s", out)
-				return
-			}
-
-			// --allow-outside-objects: the dry run names it and changes
-			// nothing; the prune takes it.
-			out, err := e.prune2614(t, prefix, v2.DatasetID, "--allow-outside-objects", "--dry-run")
-			t.Log(out)
-			require.NoError(t, err, "the flag prunes past it:\n%s", out)
-			assert.Contains(t, out, "s3://"+e.bucket+"/"+target)
-			assert.Contains(t, out, "Outside: 1 object(s)")
-			assert.Equal(t, before, e.keys(t, prefix), "a dry run writes and deletes nothing")
-			out, err = e.prune2614(t, prefix, v2.DatasetID, "--allow-outside-objects")
-			t.Log(out)
-			require.NoError(t, err, out)
-			assert.Contains(t, out, "s3://"+e.bucket+"/"+target, "the prune names it")
-			_, err = manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, v1.UploadID)
-			assert.True(t, manifest.IsNotFound(err), "v1 is pruned: %v", err)
-			assert.NotContains(t, e.keys(t, prefix), target, "the flag deletes it with the versions")
-		})
+	for _, dry := range []bool{true, false} {
+		var args []string
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		out, err := e.prune2614(t, prefix, v2.DatasetID, args...)
+		t.Log(out)
+		require.NoError(t, err, "dry run %v: another manifest names it, so prune keeps it and goes on:\n%s", dry, out)
 	}
+	assert.Equal(t, targetBody, e.objectBody(t, target), "the object the plant names is as it was")
+	out, err := runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
+	require.NoError(t, err, "the other upload reads as before:\n%s", out)
 }
 
 // TestPrune_DeletesTheObjectsACompactedVersionNamesInItsAncestorsRoots pins
@@ -282,7 +204,7 @@ func asksAgain2662(t *testing.T, allow bool) {
 	other := e.otherUpload2662(t, prefix)
 	id, err := manifest.NewUploadID(time.Now())
 	require.NoError(t, err)
-	extra := manifest.UploadKey(prefix, id, "extra.txt")
+	extra := manifest.UploadKey(prefix, id, "files/extra.txt")
 	e.putObject(t, extra, "cargoship-test 2662 an upload's, stored before its manifest\n")
 	e.plantKey2662(t, prefix, v1, extra)
 	late := *other

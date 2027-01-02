@@ -46,7 +46,7 @@ func (e *uploadEmulator) balanceDryVia(t *testing.T, prefix, id string, rt http.
 	c.SetIn(strings.NewReader(""))
 	c.SetOut(&out)
 	c.SetErr(&out)
-	err = runRebalancing(ctx, c, m, src, client, e.kms, e.bucket, prefix, id, dryRun, nil, nil)
+	err = runRebalancing(ctx, c, m, src, client, e.kms, e.bucket, prefix, id, dryRun, nil)
 	return out.String(), err
 }
 

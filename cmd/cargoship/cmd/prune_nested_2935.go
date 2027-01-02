@@ -119,8 +119,7 @@ func (p *prunedNested) refusal(changed string) error {
 }
 
 // prunedOwnRoots returns the roots of the versions plan prunes, read under
-// prefix, that prune takes as theirs: each one's upload root, and its root
-// under the prefix as path.Join cleaned it.
+// prefix, that prune takes as theirs: each one's upload root.
 func prunedOwnRoots(prefix string, plan *manifest.PrunePlan) []string {
 	var roots []string
 	for _, m := range plan.Prune {
@@ -134,9 +133,5 @@ func prunedOwnRoots(prefix string, plan *manifest.PrunePlan) []string {
 // prunedVersionRoots returns the roots prune takes as m's, a version it
 // removes, read under prefix (prunedOwnRoots).
 func prunedVersionRoots(prefix string, m *manifest.Manifest) []string {
-	roots := uploadRoots(prefix, m.UploadID)
-	if c := cleanedUploadRoot(prefix, m.UploadID); c != "" {
-		roots = append(roots, c)
-	}
-	return roots
+	return uploadRoots(prefix, m.UploadID)
 }

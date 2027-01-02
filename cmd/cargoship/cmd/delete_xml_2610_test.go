@@ -47,7 +47,7 @@ func TestExistingObjects_KeysXMLCantCarry(t *testing.T) {
 			}
 			objs = append(objs, s3listtest.Object{Key: "p/uploads/u/files/Icon\n", Size: 99}) // another file
 			srv := s3listtest.NewServer(t, objs, nil)
-			found, listed, err := existingObjects(context.Background(), srv.Client(), "bucket", "p", tc.keys, nil)
+			found, listed, err := existingObjects(context.Background(), srv.Client(), "bucket", "p", tc.keys)
 			require.NoError(t, err)
 			assert.Equal(t, want, found, "each object at its own key, with its own size")
 			for _, k := range tc.keys {

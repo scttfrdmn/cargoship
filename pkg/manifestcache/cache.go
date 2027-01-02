@@ -804,10 +804,11 @@ func (s *Store) lockEntry(k Key) (func() error, error) {
 
 // entry reads the entry for k with every check load makes but its age and its
 // manifest's format: it parses, is at SchemaVersion, carries k, its manifest
-// matches its digest, and its View matches its own and describes that manifest
-// (checkView). Of a manifest only a newer cargoship reads, the View's digest
-// alone is checked: its view is that cargoship's, and load refuses the entry
-// as one it wrote (newerEntry, the #2704 review, round 2, 2).
+// matches its digest, and its View matches its own (viewDigest) and describes
+// that manifest, which is read with it (manifest.FromViewJSON). Of a manifest
+// only a newer cargoship reads, the View's digest alone is checked: its view
+// is that cargoship's, and load refuses the entry as one it wrote
+// (newerEntry, the #2704 review, round 2, 2).
 func (s *Store) entry(k Key) (Entry, error) {
 	data, err := os.ReadFile(filepath.Join(s.dir, k.filename())) // #nosec G304 -- dir + a digest-derived name
 	if err != nil {
@@ -830,19 +831,20 @@ func (s *Store) entry(k Key) (Entry, error) {
 	case sha256Hex(e.Manifest) != e.ManifestSHA256:
 		return Entry{}, errors.New("manifestcache: manifest checksum mismatch")
 	}
-	var m *manifest.Manifest
-	if len(e.View) > 0 {
-		read, err := manifest.FromJSON(e.Manifest)
-		switch {
-		case errors.Is(err, manifest.ErrNeedsNewerCargoship): // its format, which entry doesn't check
-		case err != nil:
-			return Entry{}, fmt.Errorf("manifestcache: cached manifest can't be read: %w", err)
-		default:
-			m = read
-		}
+	if len(e.View) == 0 && e.ViewSHA256 == "" {
+		return e, nil
 	}
-	if err := e.checkView(m); err != nil { // the #2704 review, 3: as load checks it
+	if err := e.viewDigest(); err != nil { // the #2704 review, 3: as load checks it
 		return Entry{}, fmt.Errorf("manifestcache: %w", err)
+	}
+	_, err = manifest.FromViewJSON(e.Manifest, e.View)
+	var state *manifest.ViewStateError
+	switch {
+	case errors.Is(err, manifest.ErrNeedsNewerCargoship): // its format, which entry doesn't check
+	case errors.As(err, &state):
+		return Entry{}, fmt.Errorf("manifestcache: cached manifest's view can't be read: %w", err)
+	case err != nil:
+		return Entry{}, fmt.Errorf("manifestcache: cached manifest can't be read: %w", err)
 	}
 	return e, nil
 }
@@ -927,69 +929,65 @@ func (s *Store) load(k Key, maxAge time.Duration, mode loadMode) (*manifest.Mani
 
 	// #1504: through FromJSON, so a manifest from a newer format version, or
 	// one requiring a feature this build doesn't know, is refused here as it
-	// is when read from S3.
-	m, err := manifest.FromJSON(e.Manifest)
-	if errors.Is(err, manifest.ErrNeedsNewerCargoship) {
-		return nil, Entry{}, newerEntry(e, err)
-	}
-	if err != nil {
-		return nil, Entry{}, fmt.Errorf("manifestcache: cached manifest can't be read (ignoring): %w", err)
-	}
-	// #2704: what the view knew of its entries, which its JSON doesn't keep.
-	// The #2704 review, round 2, 2: once the manifest is one this build reads,
-	// and only for a read of the view, not of its identity. The View was
-	// checked first, in every mode, so an entry a newer cargoship wrote, whose
-	// manifest this build can't decode, or whose view describes what this
-	// build reads of it otherwise, was refused as unreadable: corrupt, which a
-	// full sync answers, so the cycle started a new dataset beside the one
-	// the entry names, where #1582 refuses it (ErrWrittenByNewerCargoship).
-	if mode != loadIdentity {
-		// One of an earlier version, saved before the state kept a
-		// duplicate's binding, isn't trusted: the view is read from S3
-		// again, or a write-only writer uploads a full version of the
-		// dataset the entry names (LoadIdentity). #2848: nor one of a later
-		// version (manifest.UnmarshalViewState), as the #2775 review, round
-		// 4, refused as a newer cargoship's entry (newerEntry), though this
-		// build reads its manifest and the dataset it names, so after a
-		// downgrade a write-only writer's every cycle failed until the entry
-		// was removed by hand. A view state is the cache's, read again from
-		// S3, and no format of the manifest's.
-		if err := e.checkView(m); err != nil {
-			return nil, Entry{}, fmt.Errorf("manifestcache: %w (ignoring)", err)
+	// is when read from S3. #2704: with what the view knew of its entries,
+	// which its JSON doesn't keep (manifest.FromViewJSON), once its View
+	// matches its digest (viewDigest). #3168: each key is checked under the
+	// prefix its entry was recorded in, which the View keeps.
+	//
+	// The #2704 review, round 2, 2: the View is checked only for a read of
+	// the view, not of its identity. #2848: one of an earlier or a later
+	// build's version isn't trusted: the view is read from S3 again, or a
+	// write-only writer uploads a full version of the dataset the entry
+	// names (LoadIdentity), which reads the manifest without it, as the
+	// #2775 review, round 4, refused as a newer cargoship's entry
+	// (newerEntry), though this build reads its manifest and the dataset it
+	// names, so after a downgrade a write-only writer's every cycle failed
+	// until the entry was removed by hand. A view state is the cache's, read
+	// again from S3, and no format of the manifest's.
+	view := e.viewDigest()
+	var m *manifest.Manifest
+	if view == nil {
+		var stateErr *manifest.ViewStateError
+		if m, err = manifest.FromViewJSON(e.Manifest, e.View); errors.As(err, &stateErr) {
+			view, m, err = fmt.Errorf("cached manifest's view can't be read: %w", err), nil, nil
 		}
+	}
+	if view != nil {
+		// Without its View, the manifest is read for its format, and for its
+		// identity alone. Its keys aren't judged: those of a view whose
+		// versions record other prefixes (#2151) are checked under them, which
+		// only the View records, so their refusal here would be this read's.
+		m, err = manifest.FromJSON(e.Manifest)
+		switch {
+		case errors.Is(err, manifest.ErrNeedsNewerCargoship):
+		case mode == loadIdentity && err == nil:
+		default:
+			return nil, Entry{}, fmt.Errorf("manifestcache: %w (ignoring)", view)
+		}
+	}
+	switch {
+	case errors.Is(err, manifest.ErrNeedsNewerCargoship):
+		return nil, Entry{}, newerEntry(e, err)
+	case err != nil:
+		return nil, Entry{}, fmt.Errorf("manifestcache: cached manifest can't be read (ignoring): %w", err)
 	}
 	return m, e, nil
 }
 
-// checkView is what every read of e checks of its View (#2704): that it
-// matches its digest, ViewSHA256, both empty or the digest View's, and that
-// it describes m, e's manifest as this build reads it, as
-// manifest.UnmarshalViewState sets it on m, which it does. A nil m, of a
-// manifest only a newer cargoship reads, is checked for the digest alone
-// (the #2704 review, round 2, 2). The #2704 review, 3: one rule, for load and for entry,
-// the read Save, Refresh, RecordChain, RecordPruned and RecordChainUnread
-// make of the entry they replace or change. entry checked the digest alone,
-// so an entry Load refused for a state of another manifest was carried
-// forward: written over as it was, its chain, stamps and pruned versions
-// taken for the next version's.
-func (e Entry) checkView(m *manifest.Manifest) error {
+// viewDigest is what every read of e checks of its View (#2704): that it
+// matches its digest, ViewSHA256, both empty or the digest View's. The #2704
+// review, 3: one rule, for load and for entry, the read Save, Refresh,
+// RecordChain, RecordPruned and RecordChainUnread make of the entry they
+// replace or change. entry checked the digest alone, so an entry Load
+// refused for a state of another manifest was carried forward: written over
+// as it was, its chain, stamps and pruned versions taken for the next
+// version's.
+func (e Entry) viewDigest() error {
 	switch {
-	case len(e.View) == 0 && e.ViewSHA256 == "" && m != nil && manifest.StatelessDuplicate(m):
-		// #2775 review, round 6, 1: an entry of a build before #2704, as
-		// v0.54.0, which saved no state, holds a duplicate only a state
-		// binds in its upload's root. Read back without it, the view reads
-		// the duplicate under the prefix as typed, where nothing is stored.
-		return errors.New("cached manifest has no view state, which a build before this one's didn't save, " +
-			"and a duplicate only one binds: read the view from its versions again")
 	case len(e.View) == 0 && e.ViewSHA256 == "":
 		return nil
 	case len(e.View) == 0 || sha256Hex(e.View) != e.ViewSHA256:
 		return errors.New("manifest view checksum mismatch")
-	case m == nil:
-		return nil
-	}
-	if err := manifest.UnmarshalViewState(m, e.View); err != nil {
-		return fmt.Errorf("cached manifest's view can't be read: %w", err)
 	}
 	return nil
 }

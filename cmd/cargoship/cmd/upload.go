@@ -1778,9 +1778,6 @@ Examples:
 				steps := uploadSteps{dvcAuto: dvcAuto, dvcFiles: generateDVCFiles, dvcDir: dvcOutputDir, source: absPath,
 					metrics: metricsCollector != nil, url: uploadURL(bucket, prefix, result.UploadID)}
 				warnStoppedAfterRecord(cmd.ErrOrStderr(), late, result.UploadID, recorded, uploadStepsLeft(steps))
-				if !quiet {
-					printLegacyKept(termsafe.Stdout(), result.LegacyKept) // #2312: what it left in S3, as the summary says
-				}
 				setJSONResult()
 				// #2754 review, round 3, 4: a DVC step it asked for, left
 				// untaken, exits 1, as one that fails does (#2213).
@@ -1890,7 +1887,6 @@ Examples:
 				}
 				termsafe.Printf("   Duration:          %v\n", result.TotalTime)
 				termsafe.Printf("   Average Throughput: %.2f MB/s\n", float64(result.TotalBytes)/(1024*1024)/result.TotalTime.Seconds())
-				printLegacyKept(termsafe.Stdout(), result.LegacyKept) // #2312
 				termsafe.Printf("\n📍 Location:\n")
 				termsafe.Printf("   S3 URL:            s3://%s/%s\n", bucket, prefix)
 				// #1300: name the manifest this upload wrote (the encrypted one under --encrypt-manifest).
@@ -2773,17 +2769,15 @@ func oneDirectoryButCase(recorded, given string) bool {
 	return err == nil && os.SameFile(a, b)
 }
 
-// loadPrevManifest reads --prev-manifest's file. One that records no upload
-// ID is no upload's manifest, so no version can build on it: a usage error
-// that says so (#1628 review), not a resume refused as building on "upload ".
+// loadPrevManifest reads --prev-manifest's file, and names it in the error of
+// a read that fails. One that records no upload ID is no upload's manifest,
+// so no version can build on it (#1628 review): FromJSON refuses it, as a
+// form no release since v0.58.0 records (#3168), so it isn't a resume
+// refused as building on "upload ".
 func loadPrevManifest(path string) (*manifest.Manifest, error) {
 	prev, err := manifest.LoadManifestFromFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("load previous manifest: %w", err)
-	}
-	if prev.UploadID == "" {
-		return nil, fmt.Errorf("%w: --prev-manifest %s records no upload ID, so it isn't an upload's manifest and no "+
-			"version can build on it; pass the manifest of the upload to build on", ErrUsage, path)
+		return nil, fmt.Errorf("load previous manifest %s: %w", path, err)
 	}
 	return prev, nil
 }

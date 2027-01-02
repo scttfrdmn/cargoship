@@ -378,10 +378,9 @@ whole upload:
   read, the sweep deletes none of the objects it would take for a stopped
   run's, names each on stderr (`⚠️  Kept <n> objects (<size>) a stopped run
   may have left under …: the manifests of the uploads under … couldn't all be
-  read …`), and the budget counts them. The same check runs first on two
-  sets whose warnings say you can delete them: the objects the sweep keeps
-  in an upload root below its own, and the second copies under a prefix
-  `path.Join` cleans (both below). One that another upload's manifest names
+  read …`), and the budget counts them. The same check runs first on the
+  objects the sweep keeps in an upload root below its own, whose warning
+  says you can delete them (below). One that another upload's manifest names
   is kept as that upload's. When the manifests can't all be read, each is
   kept and counted, and none is said to be deletable
   ([#2422](https://github.com/scttfrdmn/cargoship/issues/2422)). The resume
@@ -484,177 +483,61 @@ whole upload:
   v0.52.0, stored its files at the bucket root's
   `uploads/<upload-id>/files/…`, apart from its manifest under
   `x/../uploads/<upload-id>/`. Nothing tells such a file from a bucket-root
-  upload's, so restore and `verify` don't read it there.
-  `cargoship resume <upload-id>`, on the host that started the upload, still finishes it from
-  its local state, and stores each file that run stored again, under
-  `x/../uploads/<upload-id>/files/…`, so the upload restores whole. The first
-  run's copies stay at the bucket root, billed. The resume deletes only the
-  copy of a file the source no longer has, as it deletes any stored object
-  its manifest leaves out
-  ([#1959](https://github.com/scttfrdmn/cargoship/issues/1959)). The sweep
-  and `cargoship delete` leave the rest. They may be your only copy of those
+  upload's, so restore and `verify` don't read it there. Since v0.58.0 no
+  command reads or deletes those files: a resume of such an upload is
+  refused, as above, and a manifest that records such a prefix is refused, as
+  the [format floor](/reference/format/#format-floor-since-v0-58-0) refuses
+  what a release before v0.58.0 wrote
+  ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). The copies
+  stay at the bucket root, billed. They may be your only copy of those
   files: see [Copies at the bucket root from before
   v0.52.0](#copies-at-the-bucket-root-from-before-v0-52-0) before you remove
   them ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)).
 - Before v0.52.0 a direct upload to a prefix with an interior `//`, or a `.`
   or `..` segment (`s3://b/x//y`), stored its files under the prefix cleaned,
   `x/y/uploads/<upload-id>/files/…`, apart from its manifest under
-  `x//y/uploads/<upload-id>/`, so the sweep never saw a stopped run's files.
-  They are stored beside the manifest now. A resume of a run from before the
-  upgrade skips each file that run stored, where it stored it
-  ([#2052](https://github.com/scttfrdmn/cargoship/issues/2052)). Under
-  `--auto-tier` the budget records each such file in the class S3 holds it
-  in, as for any other skipped file
-  ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)). The sweep
-  lists `x/y/uploads/<upload-id>/files/` too, for the files that run stored
-  before its first partial-manifest save, or after its last, and so never
-  recorded ([#2111](https://github.com/scttfrdmn/cargoship/issues/2111)).
-  That prefix holds the uploads stored there, so the sweep deletes such a
-  file, as it deletes one under the upload's own root (dated before the
-  resume, named by no manifest), only when no upload's manifest is stored in
-  any upload root the file's key is in, the rule `cargoship delete` follows
-  there. That is `x/y/uploads/<upload-id>/`, any `…/uploads/<id>/` below it,
-  and any above it when the prefix has an `uploads/<id>/` segment of its
-  own. A key with a `.`, `..` or empty segment below that root is kept. So
-  is a file in a root below `x/y/uploads/<upload-id>/` that holds no
-  manifest, named on stderr (`…: each is in an upload root below this
-  upload's that holds no manifest. …`) and counted by the budget. An upload
-  stored at `x//y/uploads/<upload-id>/files/s` keeps the `//` of its parent,
-  so a direct run of it before v0.52.0 stored its files under
-  `x/y/uploads/<upload-id>/files/s/uploads/<other-id>/`, and its manifest
-  under `x//y/…/s/uploads/<other-id>/`, where nothing listed from the file
-  looks ([#2111](https://github.com/scttfrdmn/cargoship/issues/2111)). Or it
-  is the upload's own, from under a source directory named `uploads/`, which
-  you can delete if no upload is stored at that prefix, as above. It
-  aborts a multipart upload a stopped run left open there by the same rules,
-  except that one in a root below that holds no manifest is aborted, and by
-  the rules above for one under the upload's own root: initiated before the
-  resume, and quiet for 15 minutes.
-  A file in an upload root there that holds an object named like a
-  manifest is kept, named on stderr (`…: each is in an upload root that
-  holds an object named like a manifest, s3://…, which may be another
-  upload's, and no name tells whether they are this upload's files or that
-  upload's. …`), and counted by the budget, which errs high where it is that
-  upload's. A multipart upload there is left, named, and the budget counts
-  its parts. The name is no proof of whose they are: a planted
-  `manifest.json.gz` would make the upload's own files look like another
-  upload's. Before v0.55.0 the sweep left them out, and the budget didn't
-  count them
-  ([#2821](https://github.com/scttfrdmn/cargoship/issues/2821)).
-  If a root can't be checked for a manifest, the upload is left, named on
-  stderr, and the budget counts its parts. The sweep
-  keeps the stopped run's copy of each file the resume stored again, under
-  `x//y/uploads/<upload-id>/files/`. The two keys are one with their slashes
-  collapsed, and a store can hold them as one object, so deleting the copy
-  could delete the resume's file. It names those copies on stderr,
-  `⚠️  Kept <n> files (<size>) a stopped run left in s3://<bucket>/x/y/uploads/<upload-id>/files/,
-  … each has the key, its slashes collapsed, of a file this upload stores in
-  …`, and the budget counts them. S3 keeps the two keys apart, so there each
-  copy is a second one, billed. Delete them with `aws s3 rm` once you know
-  your store keeps the keys apart, as S3 does. Since v0.52.0 `cargoship
-  delete` removes them with the upload, and `cargoship dataset prune` with
-  each version it prunes. Their dry runs list them. Each removes a copy only
-  when no upload's manifest is stored in an upload root its key is in, as for
-  any object at an earlier release's key. A file and its copy may be one
-  object, so they go or stay together. `delete` refuses an upload another
-  upload's manifest depends on, as it always has; with `--allow-dependents`
-  it removes each copy with its file. `dataset prune` never removes the copy
-  of a file another upload's manifest names, or that a version it keeps
-  reads. Each keeps a copy in an upload root below
-  `x/y/uploads/<upload-id>/`, as the sweep does, and names what it keeps
-  ([#2126](https://github.com/scttfrdmn/cargoship/issues/2126)). Where S3
-  denies listing `x/y/uploads/<upload-id>/files/`, as it does a role whose
-  `s3:ListBucket` has an `s3:prefix` condition on `x//y`, it leaves the
-  copies, with a warning on stderr, and deletes the rest. The warning names
-  each copy it would have removed, since once the manifest is gone nothing
-  names them: answer no at the prompt, allow `s3:ListBucket` on `x/y/`, and
-  run it again. After a `--yes` or `--force`, check that
-  `x/y/uploads/<upload-id>/` holds no `manifest…` object, then remove them
-  by hand, as for [the copies at the bucket
-  root](#copies-at-the-bucket-root-from-before-v0-52-0). With a budget
-  store, it doesn't record that upload's deletion, and says so, and `budget
-  reconcile --apply` keeps its entries open while that root holds objects,
-  or S3 denies listing it (see [Budgets](/guides/cost/budgets)). A lifecycle
-  rule on `x//y` doesn't reach them (see [Lifecycle
-  policies](/guides/cost/lifecycle#tagging-data-that-s-already-uploaded)).
-  If the root can't be listed,
-  the resume warns and the files stay. If the root's manifests can't be
-  listed, the files are kept, named, and counted. A cycle's resume names and
-  counts what it would delete there, in its one line (below).
+  `x//y/uploads/<upload-id>/`
+  ([#2052](https://github.com/scttfrdmn/cargoship/issues/2052)). v0.52.0 to
+  v0.57.x read them there, and the resume's sweep, `delete` and `dataset
+  prune` listed and deleted them there, and the copies a resume kept there
+  of the files it stored again under `x//y/uploads/<upload-id>/files/`
+  ([#2111](https://github.com/scttfrdmn/cargoship/issues/2111),
+  [#2126](https://github.com/scttfrdmn/cargoship/issues/2126)). Since
+  v0.58.0 no command reads, lists or deletes anything under the prefix
+  cleaned for such an upload: a resume of it is refused, as above, and a
+  manifest that records such a prefix is refused, as the [format
+  floor](/reference/format/#format-floor-since-v0-58-0) refuses what a
+  release before v0.58.0 wrote. The sweep acts only in the upload's own root,
+  under its canonical prefix. A `delete` of the upload at `x/y`, whose root
+  there holds no manifest, looks in the upload's root under the prefix's
+  other spellings first (`x//y`, `x/./y`, `./x/y`, `x/y/.`), and refuses,
+  naming what it finds there
+  ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). To remove
+  them, see [Deleting an interrupted upload](#deleting-an-interrupted-upload).
 - A direct upload from v0.31.0 through v0.43.x stored each file at
   `uploads/<upload-id>/<path>`, without the `files/` segment
   ([#1020](https://github.com/scttfrdmn/cargoship/issues/1020)), and saved
   no partial manifest
   ([#1318](https://github.com/scttfrdmn/cargoship/issues/1318)). Nothing
-  records which files a stopped run of one stored, so its resume says
-  `📦 No saved progress for <upload-id> in S3 — starting a fresh upload.`
-  and stores every file again, under `files/` or in chunks. The stopped
-  run's copies stay where they are: the resume deletes none of them, those
-  under `files/` or `shard-<n>/` included (the next item). Since v0.54.0 it
-  says them on stderr, once its manifest is
-  stored, `⚠️  Kept <n> objects (<size> in <class>) under
-  s3://<bucket>/<prefix>/uploads/<upload-id>/ at keys a direct upload before
-  v0.44.0 stored its files at, which no manifest names (#2312). …`, lists
-  their keys in `~/.cargoship/legacy-copies/<upload-id>.txt`, and gives them
-  in the summary (`Kept, pre-v0.44.0: …`) and in `--json` as `legacy_kept`
-  ([#2312](https://github.com/scttfrdmn/cargoship/issues/2312)). Before
-  v0.54.0 nothing said them. They stay billed until you remove them, and the
-  budget doesn't count them. See [Copies a direct upload before v0.44.0
-  left](#copies-a-direct-upload-before-v0-44-0-left) to remove them. A
-  ghostship cycle's resume says them the same way. The resume doesn't say:
-  - an object at the upload's root whose name starts with `manifest.`, such
-    as a copy of a source file named `manifest.json`: one of the upload's
-    manifests can be at that key;
-  - the copies under a prefix with an interior `//`, or a `.` or `..`
-    segment (`x//y`), but for those under `files/`: such a run stored them
-    under the prefix cleaned, `x/y/uploads/<upload-id>/<path>`, which the
-    resume doesn't list for them. Look for them there, outside `files/`, as
-    the section below describes.
-- **Such a run's copy under `files/` or `shard-<n>/`.** That run stored a
-  source file whose path starts with `files/` or `shard-`, from a top-level
-  directory named `files` or under a top-level entry named `shard-…`, at
-  `uploads/<upload-id>/files/…` or `uploads/<upload-id>/shard-…`, where a
-  release since v0.44.0 stores its own files and chunks, so nothing in its
-  key tells it from what a stopped run of this release left. Since v0.54.0
-  the resume HEADs each object there that it would delete, or that it
-  would keep for another reason, as a second copy of one of its files or
-  one in an upload root below its own, and keeps one that carries the
-  `cargoship-file-path` metadata such a run gave each copy: it is said,
-  listed and counted with the others (the item above), one in an upload
-  root below after the keys file's `# check first` line. Under a prefix
-  with an interior `//`, or a `.` or `..` segment, the same goes for one
-  under `x/y/uploads/<upload-id>/files/`. One whose HEAD fails, for any
-  reason but a 404, is kept too, said in a warning of its own, and counted
-  by the budget as an object the resume couldn't delete. Before it stores
-  anything, the resume also refuses to store a file or chunk at the key of
-  such a copy, or of an object whose HEAD fails, which would replace it, as
-  when the source holds both `a.txt` and `files/a.txt`: `refusing to resume
-  upload <upload-id> (#2312): 1 object is a copy a direct upload before
-  v0.44.0 stored of a file, … (where it would store a.txt)`. Copy that copy
-  out, delete it, and resume again. For an object whose HEAD S3 denied,
-  grant the run `s3:GetObject` on it, which a HEAD needs, or check its
-  credentials, as a HEAD's 403 has no body to tell expired ones apart;
-  for one whose HEAD failed otherwise, as on `SlowDown`, resume again. If the upload's
-  root can't be listed for that check, the resume warns and goes on. The
-  check HEADs, 16 at a time, each object there that no partial manifest
-  names at a key this resume stores a file or chunk at. A stopped direct
-  upload from v0.44.0 through v0.46.x saved no partial manifest, so its
-  resume HEADs each file it stored whose source file is still there: at S3
-  Standard's $0.0004 per 1,000 requests, about $0.20 and some minutes for
-  500,000 files, before it stores anything. A copy that another upload's
-  manifest names, as a version `cargoship dataset prune` compacted names
-  the objects of the versions it removed, is that upload's data: the
-  resume keeps it and says so, as for its other objects (above), and
-  lists it neither in the warning of copies to remove by hand nor in the
-  keys file. It refuses to store
-  over one, by the rule above: `refusing to resume upload <upload-id>
-  (#2381): upload <id> names 1 object stored under its ID, …`. When those
-  manifests can't all be read, it keeps and counts every copy instead, and
-  its refusal says to check that none names a copy before you delete it.
-  A resume before v0.54.0 deleted such a copy, or stored a file over it,
-  with no word. A ghostship cycle's resume deletes
-  nothing, and names and counts them in its one line; it doesn't check
-  before it stores, as its writer's role can't HEAD what it stored.
+  records which files a stopped run of one stored. v0.54.0 to v0.57.x told
+  that run's copies from a stopped run's own objects, by their keys and by
+  the `cargoship-file-path` metadata such a run gave each copy, kept them,
+  said them on stderr, in the summary (`Kept, pre-v0.44.0: …`) and in
+  `--json` (`legacy_kept`), listed their keys in
+  `~/.cargoship/legacy-copies/<upload-id>.txt`, and refused to store a file
+  over one ([#2312](https://github.com/scttfrdmn/cargoship/issues/2312)).
+  Since v0.58.0 no resume looks for them, says them, or lists them
+  ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)): the format
+  floor refuses the resume state such a run saved, and a resume under its ID
+  (`create upload --resume --upload-id`) finds no saved progress and starts a
+  fresh upload under it. That resume's sweep takes an object under `files/`
+  or `shard-<n>/` that no manifest names, and that S3 dates before the
+  resume, for a stopped run's, and deletes it, as above: such a run's copy
+  of a source file whose path starts with `files/` or `shard-` included. It
+  neither deletes nor says the rest, which stay billed, and which the budget
+  doesn't count. Remove them, as [Copies a direct upload before v0.44.0
+  left](#copies-a-direct-upload-before-v0-44-0-left) describes, before any
+  resume under that ID.
 - A resume of a `cargoship ghostship run` cycle deletes and aborts nothing,
   not even its own partial manifest or the stored chunks it left out of its
   manifest (below), since the writer's role can't, by design. It names what it
@@ -717,12 +600,11 @@ version, though the interrupted run stored it
   upload's root that isn't one of its chunks or files there, such as its
   manifest: `⚠️  Kept s3://<bucket>/<key>, …: it is in upload <id>'s root,
   …, but isn't one of its chunks or files there`. The budget counts neither.
-  A file that a run before v0.52.0 stored under the prefix as `path.Join`
-  cleaned it (above) is deleted there unless an upload's manifest is stored
-  in its root, the rule `cargoship delete` follows there. So is one stored at
-  the bucket root for a prefix that cleans to it, such as `x/..` (below),
-  which `cargoship delete` leaves. If that root can't be listed, the file is
-  kept, and the budget counts it. A ghostship cycle's line leaves out the
+  Before v0.58.0 it also deleted a file that a run before v0.52.0 stored
+  under the prefix as `path.Join` cleaned it, or at the bucket root for a
+  prefix that cleans to it, such as `x/..`; since v0.58.0 no manifest a
+  resume reads names one (above,
+  [#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). A ghostship cycle's line leaves out the
   objects that aren't the upload's own too, so it never asks for another
   upload's object to be deleted.
 - Each file left out is named on stderr: `⚠️  <n> files upload <id> stored
@@ -1165,13 +1047,13 @@ manifest of the upload is stored, or when S3 won't say whether one is (see
   manifest or only its objects show the mode. Before, that resume said it
   packed every file into chunks, and resumed direct. When only its objects
   show it, the resume lists them once, and keeps the mode that listing shows.
-  A direct upload before v0.52.0 to a prefix with an interior `//`, or a `.`
-  or `..` segment, stored its files under the prefix cleaned
-  (`x/y/uploads/<upload-id>/files/` for `s3://b/x//y`), so when the upload's
-  own folder shows neither files nor chunks, the resume lists that folder
-  too. Before, it found no mode: a resume with those flags packed such an
-  upload into chunks, and one without them chose the mode afresh
-  ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)). If
+  It lists only the upload's own folder: v0.52.0 to v0.57.x also listed the
+  prefix cleaned, where a direct upload before v0.52.0 to a prefix such as
+  `x//y` stored its files
+  ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)), and since
+  v0.58.0 a resume of such an upload is refused
+  ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167),
+  [#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). If
   the listing fails (`s3:ListBucket` denied, or S3 still failing after its
   retries), nothing tells the mode, so a resume with those flags exits `1`,
   naming the error, and stores nothing: resume without the flags, or fix the
@@ -1320,25 +1202,23 @@ state, and ran as a new upload under its ID:
   `path.Join` cleans both to one path. A direct upload before v0.52.0 to
   `x//y` stored its files under `x/y/uploads/<upload-id>/files/`, apart from
   its manifest under `x//y`, and a store that maps keys onto a filesystem
-  holds the objects of the two prefixes as one. The check for a completed
-  upload looked only under the prefix as the resume spells it, so a resume
-  under the other spelling stored its files where the upload's are, and its
-  sweep deleted those its own manifest doesn't name. The resume looks under
-  the prefix as `path.Join` cleans it too (the bucket root for `x/..`), and
-  under that path with a `./` before it, a `/.` after it, or one `//` or `/./`
-  between two of its segments, but for the spelling typed: `x/y`, `./x/y`,
-  `x/y/.` and `x/./y` for `x//y`, and `./top` and `top/.` for `top`. For the
-  bucket root it looks under `.`. It refuses an upload with
-  a manifest there:
-  `refusing to resume upload <upload-id> under s3://<bucket>/x/y: it is complete
-  under s3://<bucket>/x//y, another spelling of this prefix …`, or, for one with
-  only a partial manifest there, `… it was started under s3://<bucket>/x//y,
-  …; resume it under s3://<bucket>/x//y, the prefix it was started with`. A
-  spelling with more than one such segment, or with a `..` segment, isn't
-  looked under. The listings S3 denies are said on stderr, in one line
-  that names each spelling, and don't stop the resume. Any other failure, such as a throttle, refuses it, since it says
-  nothing of the upload: retry. A ghostship cycle's prefix is its signed
-  config's, and isn't checked.
+  holds the objects of the two prefixes as one. Before v0.58.0 the resume
+  looked under the prefix's other spellings and refused to resume an upload with a
+  manifest there
+  ([#2381](https://github.com/scttfrdmn/cargoship/issues/2381)). Since
+  v0.58.0 the resume doesn't look there: it runs only under the prefix's
+  canonical spelling, as above
+  ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)), no release
+  since writes under another, and the format floor refuses what a release
+  before it wrote there
+  ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). So a
+  resume under `x/y` with `--upload-id` of an upload a release before v0.52.0
+  stored directly at `x//y` stores its files where that upload's files are,
+  and its sweep deletes those its own manifest doesn't name: don't resume
+  under an upload ID that isn't this upload's. `cargoship delete` of an
+  upload at `x/y` whose root holds no manifest does look under the other
+  spellings first, and refuses what it finds there (see [Deleting an
+  interrupted upload](#deleting-an-interrupted-upload)).
 
 An upload started with `--incremental` builds on another version, and its resume
 checks that version as the upload did. Since v0.52.0 that includes
@@ -1970,48 +1850,37 @@ an interior `//`, or a `.` or `..` segment (`s3://b/x//y`), stored its files
 under the prefix as `path.Join` cleaned it, under `x/y/uploads/<upload-id>/`
 (in its `files/` from v0.44.0), apart from its partial manifest under
 `x//y/uploads/<upload-id>/`. A release before v0.31.0 stored them at
-`x/y/<path>`, which `delete` doesn't take: the plan says `Not looked at:` of
-them. Since v0.54.0 `delete` deletes the files under `x/y/uploads/<upload-id>/`
-too, as it does a completed upload's:
-
-- the files the partial manifest names (`Collapsed prefix:` in the plan);
-- the copies of them a resume kept (`Copies:`);
-- the files the run stored in `x/y/uploads/<upload-id>/files/` after it last
-  saved the partial manifest, which names none of them (`Not in manifest:`),
-  by the rule a resume's sweep deletes those by. It looks there whenever the
-  partial manifest may be a direct upload's, as one saved before the run
-  stored a file names none;
-- the multipart uploads a stopped run left open where it stored the files:
-  in that `files/`, or directly in `x/y/uploads/<upload-id>/` for a release
-  before v0.44.0, which stored them there. It aborts them (`Incomplete:`).
-
-It keeps each object in an upload root that holds an upload's manifest, as
-that upload's, and each the partial manifest doesn't name in an upload root
-below `x/y/uploads/<upload-id>/`, or that another upload's manifest names. It
-leaves open each multipart upload in either kind of upload root, or anywhere
-else there, as it may be another upload's. The plan says which, and why
-(`Kept:`, and `Not aborted:` for a multipart upload). A file there written in
-the last 5 minutes, or a multipart upload there that received a part in the
-last 15, refuses the delete, as one under `x//y/uploads/<upload-id>/` does:
-the run may still be storing them. If S3 denies listing
-`x/y/uploads/<upload-id>/` while the partial manifest names a file there, it
-deletes nothing, and names that prefix: allow `s3:ListBucket` on it, and run
-`delete` again. If S3 denies it while the partial manifest names none there,
-or the partial manifest can't be read (`--allow-unreadable`), the plan says
-`Not looked at:` of that prefix, and nothing there is deleted. A run that
-stopped before it first saved the partial manifest left only its files there:
-`delete` of its ID says where they are, and deletes nothing, as no manifest
-says they are its.
-
-Before v0.54.0, `delete` deleted only what was under the upload's own roots,
-left those files stored and billed, and said `Deletion complete!`; v0.53.0
-counted the files the partial manifest names as `Already gone`
+`x/y/<path>`. v0.54.0 to v0.57.x `delete` deleted the files under
+`x/y/uploads/<upload-id>/` with the upload, and the copies of them a resume
+kept; before v0.54.0 it left them stored and billed
 ([#2568](https://github.com/scttfrdmn/cargoship/issues/2568)).
 
+Since v0.58.0 `delete` reads no partial manifest such a release saved: the
+[format floor](/reference/format/#format-floor-since-v0-58-0) refuses it, and
+`delete` lists and deletes nothing under `x/y/uploads/<upload-id>/` for it.
+A `delete` of `s3://b/x/y/uploads/<upload-id>`, whose root holds no manifest
+there, first looks in the upload's root under each other spelling of the
+prefix, `x//y/uploads/<upload-id>/`, `x/./y/uploads/<upload-id>/`,
+`./x/y/uploads/<upload-id>/` and `x/y/./uploads/<upload-id>/`, with one
+`LIST` of one key in each. An object there refuses the delete, exit `1`,
+before anything is deleted, in a dry run too, naming the object, as the
+format floor refuses what a release before v0.58.0 wrote: its manifest may
+name the files under `x/y/uploads/<upload-id>/`. The way on is the one the
+refusal gives: restore it with that release's signed binary and upload it
+again, then remove it with that release's `cargoship delete`, which from
+v0.54.0 removes those files too. A listing S3 denies refuses the delete as
+well, naming it; `--allow-unreadable` leaves it unchecked, and says so
+([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). It looks
+under the prefix with `./` before it or `/.` after it, and with one `//` or
+`/./` between two of its segments; a deeper spelling, such as `x///y` or
+`x/././y`, isn't looked under.
+
 If you deleted such an upload before, its files are still under
-`x/y/uploads/<upload-id>/`. No manifest names them now, so a `delete` of it
-names that root and deletes nothing. They are laid out as the release that
-stored them laid them out:
+`x/y/uploads/<upload-id>/`, and no manifest names them. Once nothing is
+stored in the upload's root under the other spellings, a `delete` of
+`s3://b/x/y/uploads/<upload-id>` takes them for the objects of an upload
+with no manifest (below), and deletes them. They are laid out as the release
+that stored them laid them out:
 
 - in the root's `files/`, `x/y/uploads/<upload-id>/files/<path>`, for a
   release from v0.44.0;
@@ -2020,7 +1889,7 @@ stored them laid them out:
 
 A v0.44.0–v0.51.1 resume of an upload such a release started can leave both.
 
-Remove them key by key, with the commands in [Removing what a stopped run
+Or remove them key by key, with the commands in [Removing what a stopped run
 stored under a stray prefix](#removing-what-a-stopped-run-stored-under-a-stray-prefix),
 for the root `x/y/uploads/<upload-id>/`. That root is in the `uploads/` tree
 of `x/y`, another dataset's, and no manifest of an upload to `s3://b/x//y` is
@@ -2100,24 +1969,29 @@ A release before v0.31.0 stored each file at `<path>` itself, at the bucket
 root, which these steps don't cover.
 
 Nothing tells such a key from a bucket-root upload's, so `restore` and
-`verify` look for the file under the prefix as typed, and don't find it
+`verify` before v0.58.0 looked for the file under the prefix as typed, and
+didn't find it
 ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)). These copies
 are left by:
 
-- an interrupted direct upload. `cargoship resume <upload-id>` stores each
-  file again under the prefix as typed, so the upload restores whole, and
-  deletes the copy of each file the source no longer has
-  ([#1959](https://github.com/scttfrdmn/cargoship/issues/1959)). It doesn't
-  delete that copy if a `manifest…` object is in `uploads/<upload-id>/`, a
-  bucket-root upload with the same ID, which it names as kept
-  ([#2113](https://github.com/scttfrdmn/cargoship/issues/2113)). It keeps the
+- an interrupted direct upload. A resume from v0.52.0 to v0.57.x stored each
+  file again under the prefix as typed, and deleted the copy of each file the
+  source no longer had
+  ([#1959](https://github.com/scttfrdmn/cargoship/issues/1959)), and kept the
   others;
 - a direct upload that completed there, which can't be restored;
 - each direct version of a dataset synced there, each under its own upload ID.
 
-`cargoship delete` of any of them removes what is under
-`x/../uploads/<upload-id>/`, and leaves the copies at the bucket root, still
-billed.
+Since v0.58.0 no command reads such an upload, or removes its copies as
+its: a resume of it is refused, and the format floor refuses its manifest
+([#3167](https://github.com/scttfrdmn/cargoship/issues/3167),
+[#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). A
+`cargoship delete` of `s3://b/uploads/<upload-id>`, whose root holds no
+manifest, takes the copies for the objects of a bucket-root upload with no
+manifest, and deletes them. It looks in `./uploads/<upload-id>/` first, but
+not under `x/..`, as the spellings that clean to the bucket root have no
+end. So make sure the files are stored elsewhere first (step 1 below)
+before you run it.
 
 The copies are the files themselves, stored as they were. If the source is
 gone, they may be your only copy.
@@ -2166,85 +2040,61 @@ To remove them, for each upload ID:
 
 A direct upload from v0.31.0 through v0.43.x stored each file at
 `uploads/<upload-id>/<path>`, and saved no partial manifest. A resume of one
-stores every file again, and keeps the copies the stopped run stored, which
-no manifest names (see [What a resume keeps](#what-a-resume-keeps)). It
-deletes none, since nothing ties them to the source it resumed: a `create upload --resume --upload-id` that names
-another upload's ID, on a host without that upload's state, finds that
-upload's copies there. Nor can it tell them from the objects of a run of
-that release that is still storing the upload on another host, whose
-manifest would name them
-([#2312](https://github.com/scttfrdmn/cargoship/issues/2312)).
+from v0.54.0 to v0.57.x stored every file again, kept the copies the stopped
+run stored, which no manifest names, told such a run's copy under `files/`
+or `shard-<n>/` from its own objects there by the `cargoship-file-path`
+metadata such a run gave each copy, and listed the copies' keys in
+`~/.cargoship/legacy-copies/<upload-id>.txt`
+([#2312](https://github.com/scttfrdmn/cargoship/issues/2312)). Since v0.58.0
+no command tells those copies from an upload's own objects, says them, or
+lists them: the format floor refuses the resume state such a run saved, and
+a resume under its ID deletes such a run's copies under `files/` or
+`shard-<n>/`, as [How it works](#how-it-works) says
+([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). Copy out what
+you want of them, and remove them, before any resume under that ID.
 
-Such a run's copy of a file whose path starts with `files/` or `shard-`,
-at `uploads/<upload-id>/files/…` or `uploads/<upload-id>/shard-…`, is
-among them: the resume tells it from its own objects there by the
-`cargoship-file-path` metadata such a run gave each copy. When one of this
-resume's files or chunks would be stored at such a copy's key, the resume
-refuses before it stores anything, naming the key: copy it out (step 2),
-delete it, and resume again. When it refuses because a HEAD failed, the
-object may be the stopped run's own: don't delete it, but grant the run
-`s3:GetObject` on it, or check its credentials, if S3 denied the HEAD, and
-resume again. When it refuses because another upload's manifest names the
-object, don't delete it either: it is that upload's data. A resume
-before v0.54.0 deleted such a copy,
-or stored a file over it; a versioned bucket keeps it as a noncurrent
-version, which `aws s3api list-object-versions` lists, and an unversioned
-one doesn't.
-
-The resume lists the keys of the copies it keeps, one per line, in
-`~/.cargoship/legacy-copies/<upload-id>.txt`, and the warning names the
-file. To remove them, in bucket `b`:
+To remove them, in bucket `b`:
 
 1. Make sure no run of the upload by a release before v0.44.0 is still
    going, on any host. Such a run writes its manifest when it finishes,
    naming the copies, and the upload then restores only with them.
-2. Copy out any you want. Each copy is the file as that run read it:
+2. List the upload's root, one key per line:
+   `aws s3api list-objects-v2 --bucket b --prefix '<prefix>/uploads/<upload-id>/' --query 'Contents[].[Key]' --output text > keys.txt`.
+   The copies are each key outside `files/` and `shard-<n>/` (but not a name
+   directly in the root that starts with `manifest.`, which may be one of
+   the upload's manifests), and each key under `files/` or `shard-<n>/`
+   whose object carries the `cargoship-file-path` metadata, which
+   `aws s3api head-object --bucket b --key <key> --query Metadata` shows.
+   The rest are the upload's own: delete their lines from `keys.txt`.
+3. Leave each key in an upload root below this one,
+   `…/uploads/<upload-id>/<dir>/uploads/<other-id>/…`, unless you know the
+   source had that path: it may be another upload's. Delete its line from
+   `keys.txt`.
+4. Copy out any you want. Each copy is the file as that run read it:
    `aws s3 cp 's3://b/<key>' <dir>/` downloads one. If the upload ID was
    another upload's, the copies are that upload's files, which may be the
    only copy of them.
-3. Check each key the file lists after its line `# check first: …`. Each
-   is in an upload root below this one,
-   `…/uploads/<upload-id>/<dir>/uploads/<other-id>/…`, that held no
-   manifest, or that the resume couldn't check for one, so it may be
-   another upload's. The warning names those apart too. Leave any whose root
-   holds a `manifest…` object, and remove the others by hand.
-4. Remove the rest, each exactly as listed. This loop stops at the
-   `# check first` line, so it leaves the keys of step 3:
+5. Remove the rest, each exactly as listed:
 
 ```bash
 while IFS= read -r key; do
-  case $key in '# check first'*) break ;; esac
   aws s3api delete-object --bucket b --key "$key"
-done < ~/.cargoship/legacy-copies/<upload-id>.txt
+done < keys.txt
 ```
 
 On a versioned bucket each stays as a noncurrent version, still billed,
 until you delete that version or a `NoncurrentVersionExpiration` rule
 expires it, as for [the copies at the bucket
-root](#copies-at-the-bucket-root-from-before-v0-52-0). A key with a line
-break in it isn't in the file; the warning says how many there are. When the
-file couldn't be written, the warning says why. List the keys then with
-`aws s3api list-objects-v2 --bucket b --prefix '<prefix>/uploads/<upload-id>/'
---query 'Contents[].[Key]' --output text`, and leave out every name at the
-root that starts with `manifest.`, and every key under `files/` or
-`shard-<n>/` but those the warning names: the rest there are the upload's
-own. When the warning ends `and <n> more`, a key there is a copy when its
-object carries the `cargoship-file-path` metadata, which `aws s3api
-head-object --bucket b --key <key> --query Metadata` shows. Check that way
-too each key under `files/` or `shard-<n>/` that a warning of its own says
-the resume kept: one whose HEAD failed, one S3 dates from the second the
-resume started on, and one in a root it couldn't check for a manifest. It
-can't tell those apart by a HEAD. Check a key in an upload root below this
-one as step 3 says, and leave one that another upload's manifest names, as
-the warning that keeps it says.
+root](#copies-at-the-bucket-root-from-before-v0-52-0). A keys file that a
+resume from v0.54.0 to v0.57.x wrote lists the copies it kept, and after its
+line `# check first: …` the keys in an upload root below this one, which
+step 3 covers.
 
-Under a prefix with an interior `//`, or a `.` or `..` segment, the resume
-lists only the copies under `files/`: such a run stored the rest under the
-prefix cleaned, `x/y/uploads/<upload-id>/` under `x//y`. List that root the
-same way, first checking that it holds no `manifest…` object, and leave out
-the keys under `files/`: the copies there are in the keys file, but for
-those a warning of its own names, which you check as above, and the rest
-are the upload's own.
+Under a prefix with an interior `//`, or a `.` or `..` segment, such a run
+stored its files under the prefix cleaned, `x/y/uploads/<upload-id>/` under
+`x//y`, apart from its manifest. List that root the same way. If it holds a
+`manifest…` object directly in it, STOP: that root holds an upload to
+`s3://b/x/y`. Delete nothing under it.
 
 ### Removing what a stopped run stored under a stray prefix
 
@@ -2306,8 +2156,9 @@ Delete a partial manifest the refusal names by its own key, the same way.
   release before v0.52.0 stored the whole upload again there, with a final
   manifest.
 - **A root under the prefix cleaned is stricter.** For an interior `//`, `.`
-  or `..`, `delete` can name a root such as `x/y/uploads/<upload-id>/` for
-  `x//y`. No manifest of the upload is stored there: they are under
+  or `..`, a direct run before v0.52.0 stored its files in a root such as
+  `x/y/uploads/<upload-id>/` for `x//y`, which `delete` named before
+  v0.58.0. No manifest of the upload is stored there: they are under
   `x//y/uploads/<upload-id>/`.
   - So a `manifest.partial…` object directly in that root means stop too. It
     is an upload's to `x/y`.

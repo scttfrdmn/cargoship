@@ -6,15 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
-	"github.com/aws/smithy-go"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricing"
@@ -258,9 +255,7 @@ type AccessibilityReport struct {
 	TotalSizeGB float64
 }
 
-// Keys returns the key of every object checked, in order: where each was
-// found, which can differ from the key asked for (GlacierRestorer.AltKeys).
-// It leaves out the Refused ones (RefusedKeys).
+// Keys returns the key of every object checked, in order. It leaves out the Refused ones (RefusedKeys).
 func (r *AccessibilityReport) Keys() []string {
 	keys := make([]string, len(r.Objects))
 	for i := range r.Objects {
@@ -297,9 +292,8 @@ func (r *AccessibilityReport) AllAccessible() bool {
 }
 
 // RefusedObject is an object a GlacierRestorer's Refuse refused, archived or
-// with its read billed: its key, where it was found; Asked, the key Check was
-// given for it, which differs when it was found at another location
-// (AltKeys); and why.
+// with its read billed: its key; Asked, the key Check was given for it, the
+// same since a chunk has one key (#3168); and why.
 type RefusedObject struct {
 	Key, Asked string
 	Err        error
@@ -311,13 +305,6 @@ type GlacierRestorer struct {
 	s3Client GlacierS3Client
 	// Days is how long a restored copy remains available after retrieval.
 	Days int32
-	// AltKeys, when set, names the other locations to look for a key whose
-	// HeadObject is NotFound, in the order to try them. Check reports the key
-	// the object was found at, so RequestRestore, WaitForRestore and a saved
-	// restore job use it too. A chunk a balance before #1637 wrote under a
-	// prefix named "uploads" is where that release's resolution named it
-	// (#1637).
-	AltKeys func(key string) []string
 	// Contract is the user's contract pricing (cost_control.pricing, #1391):
 	// Check prices the retrieval fee net of it. nil is none.
 	Contract *pricing.Contract
@@ -515,82 +502,13 @@ func (gr *GlacierRestorer) WaitForRestore(ctx context.Context, bucket string, ke
 	return nil
 }
 
-// locate runs headObject on key and, when it misses there, on each of
-// AltKeys' locations for it in turn. A miss is a NotFound, or an AccessDenied,
-// which S3 returns for a missing key to a caller without s3:ListBucket
-// (#1637); a location that misses either way is passed over. When none holds
-// the object, the first location that failed otherwise is reported, after
-// key's AccessDenied when there was one (#1691), since the denial is then the
-// likelier cause; failing that, a NotFound is reported against key, naming
-// every location, and key's AccessDenied as it is.
+// locate runs headObject on key, the one key a chunk is at (#3168).
 func (gr *GlacierRestorer) locate(ctx context.Context, bucket, key string) (*GlacierObjectInfo, error) {
 	info, err := gr.headObject(ctx, bucket, key)
-	if err == nil {
-		return info, nil
-	}
-	var alts []string
-	if gr.AltKeys != nil && (isNotFound(err) || isAccessDenied(err)) {
-		alts = gr.AltKeys(key)
-	}
-	if len(alts) == 0 {
+	if err != nil {
 		return nil, fmt.Errorf("HeadObject %q: %w", key, err)
 	}
-	var altErr error
-	for _, alt := range alts {
-		info, aerr := gr.headObject(ctx, bucket, alt)
-		switch {
-		case aerr == nil:
-			return info, nil
-		case isNotFound(aerr), isAccessDenied(aerr):
-		case altErr == nil:
-			altErr = fmt.Errorf("HeadObject %q (not at %q): %w", alt, key, aerr)
-		}
-	}
-	switch {
-	case altErr != nil && isAccessDenied(err):
-		return nil, fmt.Errorf("HeadObject %q: %w; and %w", key, err, altErr)
-	case altErr != nil:
-		return nil, altErr
-	case !isNotFound(err):
-		return nil, fmt.Errorf("HeadObject %q: %w", key, err)
-	}
-	quoted := make([]string, len(alts))
-	for i, alt := range alts {
-		quoted[i] = fmt.Sprintf("%q", alt)
-	}
-	return nil, fmt.Errorf("HeadObject %q (and %s): %w", key, strings.Join(quoted, ", "), err)
-}
-
-// isAccessDenied reports whether err is S3 refusing the request, which is
-// what a HeadObject of a missing key gets without s3:ListBucket.
-func isAccessDenied(err error) bool {
-	var apiErr smithy.APIError
-	if errors.As(err, &apiErr) {
-		switch apiErr.ErrorCode() {
-		case "AccessDenied", "Forbidden":
-			return true
-		}
-	}
-	var respErr *awshttp.ResponseError
-	return errors.As(err, &respErr) && respErr.HTTPStatusCode() == http.StatusForbidden
-}
-
-// isNotFound reports whether err is S3's "no such object". A HeadObject 404
-// has no body to carry a NoSuchKey code, so the SDK reports it as NotFound.
-func isNotFound(err error) bool {
-	var nf *s3types.NotFound
-	var nsk *s3types.NoSuchKey
-	if errors.As(err, &nf) || errors.As(err, &nsk) {
-		return true
-	}
-	var apiErr smithy.APIError
-	if errors.As(err, &apiErr) {
-		switch apiErr.ErrorCode() {
-		case "NotFound", "NoSuchKey", "404":
-			return true
-		}
-	}
-	return false
+	return info, nil
 }
 
 // headObject calls HeadObject and parses the result into a GlacierObjectInfo.

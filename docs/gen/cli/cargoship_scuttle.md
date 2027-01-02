@@ -31,23 +31,18 @@ Safety features:
 - Shows detailed preview of what will be deleted
 - --dry-run to preview without deleting
 
-A direct upload before v0.52.0 to a prefix with an interior // or a . or ..
-segment (s3://b/x//y) stored its files under the prefix with those collapsed
-(x/y/uploads/&lt;id&gt;/files/), which isn't under the prefix scuttle deletes.
-Scuttle doesn't delete them, since that prefix holds the uploads stored there
-too. Before it asks to confirm, and in its summary ("Left stored"), it names
-each such upload's root there, what it holds, and the scuttle of that root
-that deletes it. Run that first: the upload's manifest under the prefix is
-what names those files, and once scuttle deletes it, nothing does. A root
-that holds an object named like a manifest of the upload stored at the
-collapsed prefix may hold that upload's objects, so scuttle names no command
-for it, and says they may be that upload's.
-
 While the prefix holds an upload a release before v0.58.0 stored where no
 release since reads one (P//uploads/, /P/uploads/, /P//uploads/, or /uploads/
 at the bucket root), or S3 denies a listing of those, scuttle refuses, in a
 dry run too, and deletes nothing. The refusal names the object and the way
-on, or the grant (#3167).
+on, or the grant (#3167). So it does while it lists an upload's objects
+under a prefix spelled other than canonically (x//y/uploads/, x/./y/uploads/),
+and while an upload root it lists holds no manifest of its upload, and that
+upload's root under another spelling of its prefix (x//y, x/./y, ./x/y or
+x/y/. for x/y) holds an object, or S3 denies that listing (#3168): a release
+before v0.58.0 wrote under whichever spelling it was given, and the manifest
+there may name what scuttle would delete. A spelling with more than one //
+or /./ isn't looked in.
 
 When a budget store exists, what S3 confirms it deleted closes the accrual
 ledger's entries of the uploads under the prefix, booking the rest of a
@@ -57,18 +52,7 @@ part of the upload: scuttle lists the rest of its root after the deletion,
 and the entry stays open on what is left there. An entry recorded with no
 location, as before v0.52.0, is closed by its upload ID, unless the upload is
 also recorded under another location. If that early deletion takes or keeps a
-cost budget over its limit, scuttle warns; it doesn't refuse. An upload's
-files it leaves under the collapsed prefix keep its entry open on them, and a
-"budget reconcile --apply" keeps it open while their root there holds
-objects. Scuttle their root first, and this scuttle closes the entry itself.
-A scuttle of the root after this one records its deletion under the collapsed
-prefix, not the upload's location, so a "budget reconcile --location" of the
-upload's location after it closes the entry. Every object left in that root
-counts on the entry, in files/ or not, whatever manifest is there or the
-upload's manifest records: a name is no proof of whose an object is, so the
-entry errs high where they are another upload's, never low. An upload whose
-root there can't be listed after the deletion is left out of the record, with
-a warning.
+cost budget over its limit, scuttle warns; it doesn't refuse.
 
 Examples:
   # Scuttle all data in a bucket (with triple confirmation)

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
@@ -103,17 +102,9 @@ const (
 	// chunk under uploads/<id>/shard-<n>/, or a direct file under
 	// uploads/<id>/files/.
 	replacedOwn replacedScope = iota
-	// replacedCleaned is a direct file in the files/ root that a direct
-	// upload before #2052 stored its files in, under the prefix as path.Join
-	// cleaned it (cleanedFilesRoot). That root is in the uploads/ tree of the
-	// dataset at the cleaned prefix, the bucket root's for a prefix that
-	// cleans to it, so the file is the upload's only when no upload's
-	// manifest is stored there (#2088 review, H1).
-	replacedCleaned
 	// replacedInRoot is another object in the upload's own root: its
-	// manifest, or a file a direct upload from v0.31.0 to v0.43.x stored
-	// beside it, before files/ (#1020), or an object of the other kind, a
-	// chunk's entry naming a file or a file's naming a chunk (#2114 review).
+	// manifest, or an object of the other kind, a chunk's entry naming a
+	// file or a file's naming a chunk (#2114 review).
 	replacedInRoot
 	// replacedOther is any other key: another upload's object, one outside
 	// every upload, or a key with a segment a store can take for another key
@@ -137,34 +128,7 @@ func (p *Pipeline) scopeOf(key string, chunk bool) (scope replacedScope, root st
 			return replacedInRoot, r
 		}
 	}
-	if chunk {
-		return replacedOther, ""
-	}
-	if r := p.cleanedFilesRoot(); r != "" {
-		if rel, ok := strings.CutPrefix(key, r); ok && plainSegments(rel) {
-			return replacedCleaned, r
-		}
-	}
 	return replacedOther, ""
-}
-
-// cleanedFilesRoot returns the files/ root a direct upload before #2052
-// stored this upload's files in, under the prefix as path.Join cleaned it, or
-// "" when that is the prefix as typed. It is manifest.CleanedFilesRoot, or,
-// for a prefix that cleans to the bucket root (cleansToRoot), the bucket
-// root's uploads/<id>/files/. CleanedFilesRoot names none there, so the
-// readers never take a bucket-root upload's files for this one's. A resume
-// stores each file the source still has again, under the prefix as typed
-// (storedAtKey), and deletes there the copy of one the source no longer has.
-func (p *Pipeline) cleanedFilesRoot() string {
-	id := p.config.UploadID
-	if root := manifest.CleanedFilesRoot(p.config.S3Prefix, id); root != "" {
-		return root
-	}
-	if !cleansToRoot(p.config.S3Prefix) || !manifest.IsUploadIDSegment(id) {
-		return ""
-	}
-	return manifest.UploadKey("", id, DirectFilesSegment+"/")
 }
 
 // plainSegments reports whether rel, a key below a root, has no ".", ".."
@@ -181,8 +145,7 @@ func plainSegments(rel string) bool {
 }
 
 // ownReplaced returns those of objects, what this resume left out of its
-// manifest (replacedObjects), that are the upload's own, and those it can't
-// tell are, with why (#2113).
+// manifest (replacedObjects), that are the upload's own (#2113).
 //
 // Each object's key comes from the partial manifest: a direct file's as its
 // entry records it, a chunk's as objectKeyFor resolves its entry's key.
@@ -190,16 +153,12 @@ func plainSegments(rel string) bool {
 // upload's file, or the upload's own manifest, had it deleted once the
 // resume stored its manifest, and booked as its deletion. An object is the
 // upload's own when its key is a chunk's or a file's in the upload's own root
-// (replacedOwn), as the sweep deletes only those (#2043), or a file's under
-// the prefix cleaned whose root holds no upload's manifest (replacedCleaned),
-// as `cargoship delete` deletes one there (#2088 review, H1). One whose root
-// can't be listed is unchecked (noteUnchecked). Any other is kept, and said
-// on stderr, naming it; the budget doesn't count it, as it may be another
-// upload's, or, in the upload's own root, isn't a chunk or file it stored.
-func (p *Pipeline) ownReplaced(ctx context.Context, client s3.ListObjectsV2APIClient, objects map[string]replacedObject) (
-	own map[string]replacedObject, unchecked map[string]error) {
-	own = make(map[string]replacedObject, len(objects))
-	var stored *manifest.StoredUploads
+// (replacedOwn), as the sweep deletes only those (#2043). Any other is kept,
+// and said on stderr, naming it; the budget doesn't count it, as it may be
+// another upload's, or, in the upload's own root, isn't a chunk or file it
+// stored.
+func (p *Pipeline) ownReplaced(objects map[string]replacedObject) map[string]replacedObject {
+	own := make(map[string]replacedObject, len(objects))
 	for _, key := range slices.Sorted(maps.Keys(objects)) {
 		o := objects[key]
 		scope, in := p.scopeOf(key, o.chunk)
@@ -212,52 +171,12 @@ func (p *Pipeline) ownReplaced(ctx context.Context, client s3.ListObjectsV2APICl
 				"its chunks or files there. The resume doesn't delete it, and the budget doesn't count it\n",
 				p.config.S3Bucket, key, o.what, p.config.UploadID, p.config.S3Bucket, in)
 			continue
-		case replacedCleaned:
-			if stored == nil {
-				stored = manifest.NewStoredUploads(client, p.config.S3Bucket)
-			}
-			root, err := stored.Holding(ctx, key)
-			switch {
-			case err != nil:
-				if unchecked == nil {
-					unchecked = map[string]error{}
-				}
-				unchecked[key] = err
-			case root != "":
-				_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Kept s3://%s/%s, %s: an upload's manifest is stored in s3://%s/%s, the root "+
-					"it is in, so it may be that upload's. The resume doesn't delete it, and the budget doesn't count it\n",
-					p.config.S3Bucket, key, o.what, p.config.S3Bucket, root)
-			default:
-				own[key] = o
-			}
-			continue
 		}
 		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Kept s3://%s/%s, %s: it isn't a chunk or file in upload %s's own root, s3://%s/%s, "+
 			"so it may be another upload's object. The resume doesn't delete it, and the budget doesn't count it\n",
 			p.config.S3Bucket, key, o.what, p.config.UploadID, p.config.S3Bucket, p.sweepRoots()[0])
 	}
-	return own, unchecked
-}
-
-// noteUnchecked says, of each of unchecked, an object of objects whose root
-// ownReplaced couldn't list, that the resume keeps it, and counts it with
-// count, unless it is gone. It is most likely the upload's, so the budget
-// counts it, erring high, as it does an object the resume couldn't delete
-// (#1959).
-func (p *Pipeline) noteUnchecked(objects map[string]replacedObject, unchecked map[string]error, gone map[string]bool,
-	count func(key string, o replacedObject)) {
-	root := strings.TrimSuffix(p.cleanedFilesRoot(), DirectFilesSegment+"/")
-	for _, key := range slices.Sorted(maps.Keys(unchecked)) {
-		o, ok := objects[key]
-		if !ok || gone[key] {
-			continue
-		}
-		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Kept s3://%s/%s, %s: the resume couldn't check whether an upload's manifest is "+
-			"stored in s3://%s/%s, the root it is in (%v), so it may be that upload's. The resume doesn't delete it; "+
-			"the budget counts it, as it counts an object the resume couldn't delete\n",
-			p.config.S3Bucket, key, o.what, p.config.S3Bucket, root, unchecked[key])
-		count(key, o)
-	}
+	return own
 }
 
 // noteUndeleted counts o, an object deleteReplaced couldn't delete, in its

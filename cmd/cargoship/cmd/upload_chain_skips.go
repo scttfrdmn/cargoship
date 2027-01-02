@@ -10,18 +10,14 @@ import (
 
 // chainSkipsStored returns an error when a data object of a file plan skipped
 // on the word of a version before prev (plan.fromChain) isn't stored under
-// bucket/prefix, at the key a read of the merged chain finds it at or one of
-// its alternates, and nil when every one is (#1805 review round 2). The
-// objects are found by a listing made now (chainObjectsStored, #2298): one
-// listing of the uploads tree their roots are in, and of the legacy tree
-// beside it. A *chainObjectsMissingError names every
+// bucket/prefix, at the key a read of the merged chain finds it at, and nil
+// when every one is (#1805 review round 2). The objects are found by a
+// listing made now (chainObjectsStored, #2298): one listing of the uploads
+// tree their roots are in. A *chainObjectsMissingError names every
 // object that isn't stored (#1818 review round 3), so a warning can name the
 // paths no stored copy of remains.
 func chainSkipsStored(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, plan *incrementalPlan) error {
-	type object struct {
-		file, key string
-		alts      []string
-	}
+	type object struct{ file, key string }
 	at := manifest.NewObjectKeys(plan.effective, prefix)
 	objects := make([]object, 0, len(plan.fromChain))
 	var keys []string
@@ -30,10 +26,8 @@ func chainSkipsStored(ctx context.Context, client s3ListObjectsAPI, bucket, pref
 			return fmt.Errorf("%s, which a version before upload %s records, names no data object", f.Path, plan.prevUploadID)
 		}
 		o := object{file: f.Path, key: at.Key(f.S3Key)}
-		o.alts = at.Alternates(o.key)
 		objects = append(objects, o)
 		keys = append(keys, o.key)
-		keys = append(keys, o.alts...)
 	}
 	found, err := chainObjectsStored(ctx, client, bucket, prefix, keys) // #2298
 	if err != nil {
@@ -41,12 +35,7 @@ func chainSkipsStored(ctx context.Context, client s3ListObjectsAPI, bucket, pref
 	}
 	missing := &chainObjectsMissingError{bucket: bucket}
 	for _, o := range objects {
-		stored := false
-		for _, k := range append([]string{o.key}, o.alts...) {
-			_, ok := found[k]
-			stored = stored || ok
-		}
-		if !stored {
+		if _, stored := found[o.key]; !stored {
 			missing.keys = append(missing.keys, o.key)
 			missing.files = append(missing.files, o.file)
 		}

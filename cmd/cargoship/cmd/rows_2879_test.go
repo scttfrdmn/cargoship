@@ -14,7 +14,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/archivefs"
@@ -112,30 +111,14 @@ func TestShell_ANewlineInANameStaysInItsRow(t *testing.T) {
 // as piped stdout, the key is written as it is.
 func TestDeleteAndPrunePlans_ANewlineInAKeyStaysInItsRow(t *testing.T) {
 	key := "p/uploads/u1/files/" + fakeRow2879
-	cleaned := "a/b/uploads/u1/files/" + fakeRow2879
 	writers := []struct {
 		name string
 		fn   func(w io.Writer)
 	}{
-		{"listObjectURLs", func(w io.Writer) { listObjectURLs(w, "b", []string{key}) }},
-		{"printKeptPriors", func(w io.Writer) { printKeptPriors(w, []string{key}) }},
-		{"printKeptAt", func(w io.Writer) { printKeptAt(w, "b", "p/files/", []string{key}, []string{"u2"}) }},
-		{"printCleanedCopies", func(w io.Writer) {
-			printCleanedCopies(w, "b", map[string]bool{key: false}, []string{key}, nil, "the upload", "its")
-		}},
-		{"printCleanedCopies kept", func(w io.Writer) {
-			printCleanedCopies(w, "b", map[string]bool{key: false}, nil, []string{key}, "the upload", "its")
-		}},
 		{"printDeleteKeptRooted", func(w io.Writer) {
 			printDeleteKeptRooted(w, "b", []string{"p/uploads/u9/" + fakeRow2879}, func(string) string { return "p/uploads/u9/" })
 		}},
 		{"outsideJudgment.printKept", func(w io.Writer) { outsideJudgment{kept: [][]string{{key}}}.printKept(w, "b") }},
-		{"warnUnlistedCopies", func(w io.Writer) {
-			root, ok := cleanedFilesRootOf("a//b", cleaned)
-			require.True(t, ok)
-			warnUnlistedCopies(w, "b", "a//b", map[string]string{root: "AccessDenied"}, []string{cleaned}, "the upload's",
-				"delete", "manifest")
-		}},
 		{"prunedOutsideJudgment.print", func(w io.Writer) {
 			o := prunedObject{key: key, by: []string{"u1"}, stored: []string{key}}
 			prunedOutsideJudgment{taken: []prunedObject{o}, kept: []prunedObject{o}}.print(w, "b", "")

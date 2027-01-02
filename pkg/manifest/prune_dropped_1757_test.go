@@ -20,13 +20,13 @@ func tracked(v bool) *bool { return &v }
 // or its chain's, isn't one.
 func TestDroppedPaths(t *testing.T) {
 	v1 := &Manifest{UploadID: "u1", DatasetID: "u1", VersionOrdinal: 1,
-		Files: []FileEntry{fileEntry("a", "d1a", 1), fileEntry("b", "d1b", 1), fileEntry("c", "d1c", 1)}}
+		Files: []FileEntry{fileEntry("a", "uploads/u1/files/d1a", 1), fileEntry("b", "uploads/u1/files/d1b", 1), fileEntry("c", "uploads/u1/files/d1c", 1)}}
 	v2 := &Manifest{UploadID: "u2", DatasetID: "u1", VersionOrdinal: 2, // a full version without b
-		Files: []FileEntry{fileEntry("a", "d2a", 2), fileEntry("c", "d2c", 2)}}
+		Files: []FileEntry{fileEntry("a", "uploads/u2/files/d2a", 2), fileEntry("c", "uploads/u2/files/d2c", 2)}}
 	v3 := &Manifest{UploadID: "u3", DatasetID: "u1", VersionOrdinal: 3, PreviousManifestID: "u2",
 		DeletedPaths: []string{"c"}}
 	v4 := &Manifest{UploadID: "u4", DatasetID: "u1", VersionOrdinal: 4, PreviousManifestID: "u3",
-		Files: []FileEntry{fileEntry("e", "d4e", 4)}}
+		Files: []FileEntry{fileEntry("e", "uploads/u4/files/d4e", 4)}}
 	all := []*Manifest{v1, v2, v3, v4}
 	fetch := chainFetch(map[string]*Manifest{"u1": v1, "u2": v2, "u3": v3, "u4": v4})
 

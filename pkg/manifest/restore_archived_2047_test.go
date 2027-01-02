@@ -119,38 +119,3 @@ func TestBatchRestore_AnArchivedChunkSaysToRestoreItFirst(t *testing.T) {
 		})
 	}
 }
-
-// TestBatchRestore_AnArchivedAlternateKeepsItsKey: an object archived at its
-// prior key (#1637) is named there, and a denial at its key still comes
-// first (ReadAtAlternates). The archived answer is replaced at each key's
-// GetObject, not in what getStoredObject returns, so neither is lost.
-func TestBatchRestore_AnArchivedAlternateKeepsItsKey(t *testing.T) {
-	const prior = "uploads/u1/shard-0/chunk-rebalance-0.tar.zst"
-	m := &Manifest{Version: ManifestVersion, UploadID: "u1", Bucket: "b", Prefix: "uploads",
-		Chunks: []ChunkEntry{{ID: 0, S3Key: prior, FileCount: 1, FilePaths: []string{"f.txt"}}},
-		Files:  []FileEntry{{Path: "f.txt", Size: 1, ChunkID: 0, S3Key: prior}}}
-	key := NewObjectKeys(m, m.Prefix).Key(prior)
-	require.Equal(t, "uploads/"+prior, key, "the chunk's key, with its prior key as an alternate")
-	const archived = `"` + prior + `" (not at "uploads/` + prior + `"): the object is in the GLACIER storage class and can't be ` +
-		"read until it is restored; run cargoship restore first, which requests the retrieval"
-	for _, c := range []struct {
-		name   string
-		atKey  s3Answer
-		denied bool
-	}{
-		{"a miss at its key", s3Answer{http.StatusNotFound, "NoSuchKey"}, false},
-		{"a denial at its key", s3Answer{http.StatusForbidden, "AccessDenied"}, true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			client := answersClient(t, s3Answers{key: c.atKey, prior: {http.StatusForbidden, "InvalidObjectState"}})
-			stats, err := NewSelectiveExtractor(m, client, 0).SetBucket("b").BatchRestore(t.Context(), []string{"f.txt"}, t.TempDir())
-			require.NoError(t, err)
-			require.Len(t, stats.Errors, 1)
-			reason := stats.Errors[0]
-			assert.Contains(t, reason, archived)
-			if c.denied {
-				assert.Regexp(t, `^[^;]*AccessDenied[^;]*; and "`, reason, "the denial at the key comes first")
-			}
-		})
-	}
-}

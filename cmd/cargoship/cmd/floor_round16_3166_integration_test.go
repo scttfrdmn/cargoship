@@ -38,7 +38,8 @@ func s3Error3166(key string, status int, code string) *raceStep {
 
 // namingBody3166 is m's manifest, its first file entry naming the object at
 // key under prefix instead, as a version stored since a prune's plan may
-// name a file there, gzipped as it is stored.
+// name a file there, gzipped as it is stored. It records the key as
+// plantKey2662 does (a direct file's key whole, #3168).
 func namingBody3166(t *testing.T, prefix string, m *manifest.Manifest, key string) []byte {
 	t.Helper()
 	named := *m
@@ -46,6 +47,9 @@ func namingBody3166(t *testing.T, prefix string, m *manifest.Manifest, key strin
 	require.NotEmpty(t, named.Files)
 	rel, ok := strings.CutPrefix(key, prefix+"/")
 	require.True(t, ok, "%s is under %s", key, prefix)
+	if directShaped2653.MatchString(rel) {
+		rel = key
+	}
 	named.Files[0].S3Key = rel
 	require.Equal(t, key, manifest.NewObjectKeys(&named, prefix).Key(rel), "the entry names %s", key)
 	body, err := named.ToJSONCompressed()

@@ -100,8 +100,9 @@ in the bucket ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653)). In 
   outside its data's KMS key, until `--trust-plaintext-manifest` or
   `--trust-manifest-key`;
 - a manifest that names objects outside the upload's own `uploads/<id>/` and in
-  no upload root, as a direct upload before v0.31.0 stored its files, until
-  `--allow-outside-objects`. With this flag or without it, it never deletes
+  no upload root, until `--allow-outside-objects` (a direct upload before
+  v0.31.0 stored its files so, and since v0.58.0 a manifest that records such
+  a key is refused, [#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). With this flag or without it, it never deletes
   another upload's objects (only `--allow-nested-uploads` does, for an upload
   stored inside this one's root, above): one in another upload's root that
   only this manifest names refuses the delete too, until
@@ -157,9 +158,14 @@ and says so ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167),
 v0.58.0](/reference/format/archive-layout#layouts-no-release-reads-since-v0-58-0)).
 
 Under a prefix with an interior `//`, or a `.` or `..` segment (`s3://b/x//y`), a
-resume can keep objects under the [cleaned prefix](/reference/glossary#cleaned-prefix),
-and `delete`, `dataset prune` and `scuttle` leave some of them stored and billed:
-see [Copies under the cleaned prefix](/reference/commands/destructive#copies-under-the-cleaned-prefix).
+direct upload before v0.52.0 stored its files under the [cleaned
+prefix](/reference/glossary#cleaned-prefix), and a resume before v0.58.0 could
+keep copies there. Since v0.58.0 `delete`, `dataset prune` and `scuttle` read and
+delete nothing there for such an upload, and a `delete` of an upload whose root
+holds no manifest refuses, exit `1`, while its root under another spelling of the
+prefix holds an object, or S3 denies that listing
+([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)): see [Copies under
+the cleaned prefix](/reference/commands/destructive#copies-under-the-cleaned-prefix).
 
 An upload under a fleet writer's prefix, `writers/<id>/`, may be the version that
 writer's next cycle builds on. When the writer's heartbeat there checked in within the
@@ -192,30 +198,22 @@ run it with `--dry-run` first and read the list.
 
 It deletes nothing outside the prefix. A direct upload before v0.52.0 to a prefix
 with an interior `//`, or a `.` or `..` segment (`s3://b/x//y`), stored its files
-under the prefix with those collapsed (`x/y/uploads/<id>/files/`). Scuttle leaves
-them, and says so before it asks, naming each upload's root there and the scuttle
-of that root that deletes it
-([#2135](https://github.com/scttfrdmn/cargoship/issues/2135)). Run that scuttle
-first: the upload's manifest under the prefix is what names those files, and once
-scuttle deletes it, nothing does. The same goes for what a v0.52.0 resume of such
-an upload kept there, the copies of its files and the objects its sweep keeps: with
-a budget store, the upload's entry stays open on them
-([#2165](https://github.com/scttfrdmn/cargoship/issues/2165)). Since v0.55.0 every
-object left in that root counts on the upload's entry, in `files/` or not, whatever
-manifest is there or the upload's manifest records, since an object's name is no
-proof of whose it is ([#2799](https://github.com/scttfrdmn/cargoship/issues/2799)).
-Before, a root that held an object named like a manifest of the upload stored at
-`x/y` was taken for that upload's and left out, and the files the v0.31.0 – v0.43.x
-layout stored directly in the root, outside `files/`, counted as nothing left, so the
-scuttle closed the entry whole while they stayed billed. Such a root is named now
-with no command that deletes it, as its objects may be the other upload's, and the
-entry stays open on them until they are gone, which errs high where they are another
-upload's. If they are a copy of the upload, `cargoship budget reconcile --location
-s3://b/x/y --apply` finds it there, keeps the entry open, and names the run with
-`--adopt` that closes it and opens one for the copy, as S3 bills a move. Where an open
-entry of the upload at `s3://b/x/y` counts the copy already, as one `--adopt` opened
-there does, both entries bill it until that reconcile closes the swept upload's entry
-as `gone`, or until you close it by hand with `cargoship budget entry close`.
+under the prefix with those collapsed (`x/y/uploads/<id>/files/`). Before v0.58.0
+scuttle left them, named each upload's root there before it asked, and, with a
+budget store, kept the upload's entry open on what was left there
+([#2135](https://github.com/scttfrdmn/cargoship/issues/2135),
+[#2165](https://github.com/scttfrdmn/cargoship/issues/2165),
+[#2799](https://github.com/scttfrdmn/cargoship/issues/2799)). Since v0.58.0 it
+lists no root under the prefix collapsed. It refuses, exit `1`, with nothing
+deleted, in a dry run too, while it lists a key whose part before an `uploads/`
+segment isn't its canonical spelling (`x//y/uploads/…`, `x/./y/uploads/…`), and,
+for each upload root it lists that holds no manifest of its upload, while that
+upload's root under another spelling of its prefix (`x//y`, `x/./y`, `./x/y` or
+`x/y/.` for `x/y`) holds an object, or S3 denies that listing: the manifest a
+release before v0.58.0 stored there may name what scuttle would delete
+([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). Remove such an
+upload with the `cargoship delete` of the release that wrote it, then scuttle
+again.
 
 A release before v0.44.0 stored some uploads in a
 [rooted root](/reference/glossary#rooted-root), outside the prefix:

@@ -96,9 +96,16 @@ upload but not necessarily contiguous.
 or a `.` or `..` segment, as `path.Join` cleans it: `x/y` for `x//y`. A direct
 upload that a release from v0.31.0 to v0.51.1 made to `s3://b/x//y` stored its
 files under `x/y/uploads/<id>/` (in its `files/` from v0.44.0), beside its
-manifest under `x//y/uploads/<id>/`. Since v0.52.0 a resume of such an upload
-can keep objects there too, and since v0.54.0 a `delete` of one that was
-interrupted deletes its files there ([#2568](https://github.com/scttfrdmn/cargoship/issues/2568)). See
+manifest under `x//y/uploads/<id>/`. From v0.52.0 to v0.57.x a resume of such
+an upload could keep objects there too, and from v0.54.0 a `delete` of one that
+was interrupted deleted its files there ([#2568](https://github.com/scttfrdmn/cargoship/issues/2568)).
+Since v0.58.0 no command but `budget reconcile` reads or acts on what is there:
+a manifest that records such a prefix is refused, as the [format
+floor](/reference/format/#format-floor-since-v0-58-0) refuses what a release
+before v0.58.0 wrote, and a destroyer that acts on an upload root under the
+canonical spelling that holds no manifest refuses while the upload's root under
+another spelling holds an object
+([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). See
 [Prefixes with doubled slashes or dot segments](/start/upgrading#v0-54-0-prefixes-with-doubled-slashes-or-dot-segments).
 
 <a id="committed"></a>**Committed** — In a cost budget's refusal, the part of a
@@ -359,7 +366,10 @@ multipart uploads are a different leftover: see
 manifest names whose key is in no [upload root](#upload-root), in any spelling
 of the prefix and at any depth under it: its key has no `uploads/<segment>/` in
 it. A direct upload before v0.31.0 stored its files so, at `<prefix>/<path>`,
-and a manifest planted under the prefix can name any object of the bucket.
+and before v0.58.0 a manifest planted under the prefix could name any object
+of the bucket. Since v0.58.0 every key a manifest may record is in an upload
+root, and a manifest that records another is refused
+([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)).
 Since v0.55.0 `delete` and `dataset prune` refuse to delete one, and
 `lifecycle tag-existing` keeps it untagged, until `--allow-outside-objects`.
 Pass it once you have checked who wrote the manifests

@@ -72,21 +72,21 @@ func (f *modeFixture) lastModified(t *testing.T, prefix, suffix string) time.Tim
 	return at
 }
 
-// TestResume_SweepsAStoppedDirectRunUnderAnInnerDoubleSlash pins #2052.
-// s3://b/x//y gives the prefix x//y, and the upload's manifests are keyed
-// under x//y/uploads/<id>/, the root a resume sweeps (#2043). The direct
-// uploader path.Join-ed the prefix, so it stored each file under
-// x/y/uploads/<id>/files/…, outside that root. A stopped direct run's file
-// that no manifest names, one the source no longer has, was never swept:
-// billed, and named nowhere. Each file is under the manifest's root now, the
-// resume sweeps the stopped run's, and every object of the upload is there.
-func TestResume_SweepsAStoppedDirectRunUnderAnInnerDoubleSlash(t *testing.T) {
+// TestResume_SweepsAStoppedDirectRunUnderAnInnerPrefix pins #2052 under a
+// prefix of two segments, x/y: the upload's manifests are keyed under
+// x/y/uploads/<id>/, the root a resume sweeps (#2043), and the direct
+// uploader stores each file under it. #2052 was of x//y, whose files the
+// direct uploader stored under x/y, outside that root; no release since
+// v0.58.0 writes under such a prefix (#3167, #3168). A stopped direct run's
+// file that no manifest names, one the source no longer has, is swept, and
+// every object of the upload is under the manifest's root.
+func TestResume_SweepsAStoppedDirectRunUnderAnInnerPrefix(t *testing.T) {
 	const files, storedFirst = 8, 3
 	f := newModeFixture(t)
 	src := t.TempDir()
 	writePrefixedFiles(t, src, "d", files, 8*1024)
 	top := fmt.Sprintf("resume-direct-inner-2052-%d", time.Now().UnixNano())
-	prefix := top + "//y"
+	prefix := top + "/y"
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
 	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
 	base := PipelineConfig{

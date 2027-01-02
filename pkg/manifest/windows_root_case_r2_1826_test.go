@@ -26,9 +26,9 @@ func TestDroppedPaths_AWindowsRootsCase(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			v1 := datasetVersion(1, "", tracked(false),
-				[]FileEntry{fileEntry(c.old+c.sep+"x", "d1x", 1), fileEntry(c.old+c.sep+"y", "d1y", 1)})
+				[]FileEntry{fileEntry(c.old+c.sep+"x", "uploads/u1/files/d1x", 1), fileEntry(c.old+c.sep+"y", "uploads/u1/files/d1y", 1)})
 			v1.SourcePath = c.old
-			v2 := datasetVersion(2, "u1", tracked(false), []FileEntry{fileEntry(c.newer+c.sep+"x", "d2x", 2)})
+			v2 := datasetVersion(2, "u1", tracked(false), []FileEntry{fileEntry(c.newer+c.sep+"x", "uploads/u2/files/d2x", 2)})
 			v2.SourcePath = c.newer
 			plan, dropped := planOf(t, []*Manifest{v1, v2}, 1)
 			assert.Empty(t, dropped, "v2 replaces x and keeps y")

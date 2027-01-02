@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strconv"
-	"strings"
 	"testing"
 
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
@@ -46,29 +44,15 @@ func (throttledList2864) ListObjectsV2(context.Context, *s3.ListObjectsV2Input, 
 // that checks only the exit code took it for done, with the object never
 // transitioned. v0.54.0's tagDataObject returned such an error, and the run
 // exited 1. It still keeps the object untagged, with or without
-// --allow-outside-objects, naming the error, and fails the run again, at
-// each place the judge reads: another key of the object (storedAt), a root
-// of the prefix's own (judgeOwnRoot), and the
-// naming upload's root under the prefix cleaned, for a direct file and for a
-// resume's copy (judgeCleanedRoot). One another upload's manifest decides is
-// still kept, and fails nothing.
+// --allow-outside-objects, naming the error, and fails the run again, where
+// the judge reads: a root of the prefix's own (judgeOwnRoot). One another
+// upload's manifest decides is still kept, and fails nothing.
 func TestTagExisting_AnObjectAReadFailedToJudgeFailsTheRun(t *testing.T) {
-	direct := func(prefix, id string, files ...string) *manifest.Manifest {
-		m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, Bucket: "b", Prefix: prefix, SourcePath: "/src"}
-		for _, k := range files {
-			m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + k[strings.LastIndex(k, "/files/")+len("/files/"):],
-				S3Key: k, Size: 1})
-		}
-		return m
-	}
-	const own, prior = "p/uploads/u1/shard-0/chunk-0.tar.zst", "p/sub/uploads/n1/shard-0/chunk-0.tar.zst"
+	const own = "p/uploads/u1/shard-0/chunk-0.tar.zst"
 	for _, tc := range []struct {
 		name, prefix string
 		ms           []*manifest.Manifest
-		// objects are those judged, dataObjectKeys's of ms when nil.
-		objects []dataObject
-		stored  []string
-		getErrs map[string]error
+		stored       []string
 		// listed is whether S3 answers each LIST; it throttles them when not.
 		listed bool
 		// kept is the key kept, and why what its reason says of the error.
@@ -77,23 +61,9 @@ func TestTagExisting_AnObjectAReadFailedToJudgeFailsTheRun(t *testing.T) {
 		// fails nothing.
 		decided bool
 	}{
-		{name: "another key of it (storedAt)", prefix: "p",
-			ms:      []*manifest.Manifest{chunkedManifest2770("p", "u1", "uploads/u1/shard-0/chunk-0.tar.zst")},
-			objects: []dataObject{{key: own, alts: []string{prior}, prior: prior, by: []string{"u1"}}},
-			stored:  []string{own, "p/uploads/u1/manifest.json.gz"}, listed: true,
-			getErrs: map[string]error{prior: slowDown2864("GetObjectTagging")}, kept: own,
-			why: "can't tell whether it is also stored at " + strconv.Quote("s3://b/"+prior) + ": "},
 		{name: "a root of the prefix's own (judgeOwnRoot)", prefix: "p",
 			ms:     []*manifest.Manifest{chunkedManifest2770("p", "u2", "uploads/u1/shard-0/chunk-0.tar.zst")},
 			stored: []string{own}, kept: own, why: "can't check whether another upload stores it: "},
-		{name: "a direct file under the prefix cleaned (judgeCleanedRoot)", prefix: "x//y",
-			ms:     []*manifest.Manifest{direct("x//y", "V", "x/y/uploads/V/files/a.txt")},
-			stored: []string{"x/y/uploads/V/files/a.txt"}, kept: "x/y/uploads/V/files/a.txt",
-			why: "can't check whether another upload stores it: "},
-		{name: "a resume's copy under the prefix cleaned (judgeCleanedRoot)", prefix: "a//b",
-			ms:     []*manifest.Manifest{direct("a//b", "u1", "uploads/u1/files/notes/x")},
-			stored: []string{"a//b/uploads/u1/files/notes/x", "a/b/uploads/u1/files/notes/x"},
-			kept:   "a/b/uploads/u1/files/notes/x", why: "can't check whether another upload stores it: "},
 		{name: "another upload's root, which holds its manifest", prefix: "p",
 			ms:     []*manifest.Manifest{chunkedManifest2770("p", "u2", "uploads/u1/shard-0/chunk-0.tar.zst")},
 			stored: []string{own, "p/uploads/u1/manifest.json.gz"}, listed: true, kept: own,
@@ -101,15 +71,12 @@ func TestTagExisting_AnObjectAReadFailedToJudgeFailsTheRun(t *testing.T) {
 	} {
 		for _, allow := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, allow %v", tc.name, allow), func(t *testing.T) {
-				f := &fakeTagging{tags: storedTags2770(tc.stored...), getErrs: tc.getErrs}
+				f := &fakeTagging{tags: storedTags2770(tc.stored...)}
 				var api objectTaggingAPI = throttledList2864{f}
 				if tc.listed {
 					api = f
 				}
-				objects := tc.objects
-				if objects == nil {
-					objects = dataObjectKeys(tc.ms, tc.prefix)
-				}
+				objects := dataObjectKeys(tc.ms, tc.prefix)
 				judged, outside := judgeTaggedOutside(context.Background(), api, "b", tc.prefix, tc.ms, nil, objects, allow)
 				assert.Empty(t, outside, "no flag tags what a read failed to judge")
 				kept := taggingKept(judged)
@@ -126,7 +93,6 @@ func TestTagExisting_AnObjectAReadFailedToJudgeFailsTheRun(t *testing.T) {
 					assert.NoError(t, err, "another upload's manifest decides it, and no flag changes what is done with it")
 					return
 				}
-				assert.NotContains(t, report.KeptCleanedCopies, tc.kept, "said among the copies kept, which fail nothing")
 				require.Error(t, err, "the run exited 0, and a job that checks its exit code took it for done")
 				assert.ErrorContains(t, err, fmt.Sprintf("the first %q", "s3://b/"+tc.kept))
 				assert.ErrorContains(t, err, tc.why)

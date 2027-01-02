@@ -289,11 +289,10 @@ func (r removal) promoted(ctx context.Context, ids []string) ([]afterManifest, [
 // a multipart upload in progress, as a resume still storing a chunk has
 // (listOrphanState, holdsNothing). A listing of those that fails leaves it
 // unjudged. What delete never removes of an upload with no manifest isn't
-// looked at: the objects under its root under the prefix as path.Join
-// cleaned it, on which delete refuses and names the removal by hand
-// (cleanedNotStoredError). Only a release before v0.52.0 stored them, and no
-// resume by this one writes there, so the advice to delete what is left
-// would never clear it.
+// looked at: the objects under its root under another spelling of the
+// prefix, on which delete refuses (#3168). Only a release before v0.58.0
+// stored them, and no resume by this one writes there, so the advice to
+// delete what is left would never clear it.
 func (r removal) leftUnjudged(ctx context.Context, id string) error {
 	st, err := listOrphanState(ctx, r.s3, r.bucket, r.prefix, id)
 	switch {

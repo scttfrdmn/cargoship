@@ -104,10 +104,12 @@ cargoship lifecycle tag-existing s3://my-bucket/backup --dry-run   # see what it
 cargoship lifecycle tag-existing s3://my-bucket/backup
 ```
 
-Since v0.55.0, a prefix that holds a direct upload from before v0.31.0 keeps
-that upload's files untagged, and the run exits `1`, until you pass
-`--allow-outside-objects`. Check who wrote the manifests first, as
-[below](#kept-untagged).
+From v0.55.0 to v0.57.x, a prefix that held a direct upload from before
+v0.31.0 kept that upload's files untagged, and the run exited `1`, until you
+passed `--allow-outside-objects`. Since v0.58.0 the format floor refuses that
+upload's manifest, as it refuses every manifest a release before v0.58.0
+wrote, and `tag-existing` tags none of its files
+([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)).
 :::
 
 `tag-existing` reads every upload's manifest under the prefix, decrypting it
@@ -117,10 +119,9 @@ an archive that has been copied or moved. It never tags a manifest, and it keeps
 any tags an object already has. An object that already carries the tag is
 judged again on every run, as the others are (below): one it can show is the
 naming upload's is counted as `already tagged`, and one it keeps is listed
-under `kept:` (`kept_objects` in `--json`), tag or not. A resume's copy that was
-judged and that no flag tags is listed under `kept copies:`
-(`kept_cleaned_copies`) instead ([below](#kept-copies)); one a read failed to
-judge stays in `kept_objects`, and fails the run. Running it again is safe. If you keep uploading without
+under `kept:` (`kept_objects` in `--json`), tag or not. Each object is judged
+and tagged at its one key, the one its manifest records. Running it again is
+safe. If you keep uploading without
 `--tag-chunks`, run it again after those uploads to tag their chunks too.
 
 ```
@@ -144,8 +145,7 @@ can't show is theirs:
 
 - An object in another upload's root, in the root of an upload whose manifest
   can't be read, or in another dataset's tree. No flag tags it.
-- An object in no upload's root, as a direct upload before v0.31.0 stored its
-  files at `<prefix>/<path>`, or in a root that holds no manifest, as an
+- An object in no upload's root, or in a root that holds no manifest, as an
   upload still storing, or a compacted version's pruned ancestors, has.
   `--allow-outside-objects` tags it, and the report lists it under `outside
   roots:`.
@@ -174,27 +174,21 @@ encrypted manifests); `--dry-run` needs no write access.
 
 <a id="kept-copies"></a>A direct upload before v0.52.0 to a prefix with an interior `//`, or a `.` or
 `..` segment, such as `s3://my-bucket/x//y`, stored its files under the prefix
-with those collapsed, `x/y/uploads/<id>/files/`. A resume by v0.52.0 stores
-each file again under `x//y/`, and keeps the stopped run's copy (see
-[Resuming](/guides/resuming)). Since v0.52.0 `tag-existing` tags those copies
-too (#2126). The report counts them on a `cleaned copies:` line, apart from
-the files: `objects`, `tagged`, `already_tagged`, `failed` and `failures` in
-`--json` count the files, as before, and `cleaned_copies`,
-`cleaned_copies_tagged`, `cleaned_copies_already_tagged`,
-`cleaned_copies_failed` and `cleaned_copy_failures` the copies. A copy it
-can't tag fails the run, as a file does. It leaves untagged a
-copy in an upload root that holds an upload's manifest, or in one below its
-upload's own, since it may be another upload's, and lists each under `kept
-copies:` (`kept_cleaned_copies`). A root it can't list is reported under
-`unlisted copies:` (`cleaned_copy_errors`), with its copies left untagged. It
-exits non-zero then, unless S3 denied the listing, as it does for a role whose
-`s3:ListBucket` has an `s3:prefix` condition on the prefix as typed: allow it
-on `x/y/` too to tag them.
+with those collapsed, `x/y/uploads/<id>/files/`, and a resume from v0.52.0 to
+v0.57.x kept the stopped run's copy there (see
+[Resuming](/guides/resuming)). v0.52.0 to v0.57.x tagged those files and
+copies there, and reported the copies on their own lines and in their own
+`--json` fields (#2126). Since v0.58.0 the format floor refuses a manifest
+that records such a prefix, or a file at any key but its one key under its
+upload's own root, so `tag-existing` tags none of those files or copies, and
+`--json` has no `stored_at`, `cleaned_copies`, `cleaned_copies_tagged`,
+`cleaned_copies_already_tagged`, `cleaned_copies_failed`,
+`cleaned_copy_failures`, `kept_cleaned_copies` or `cleaned_copy_errors`
+([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)).
 
 A lifecycle rule filters on the prefix as typed, so a template applied to
 `x//y` doesn't reach the copies under `x/y/`, tagged or not: no transition
-moves them, and `compliance-retention` doesn't expire them. `cargoship delete`
-and `cargoship dataset prune` remove them with the upload or version.
+moves them, and `compliance-retention` doesn't expire them.
 
 An interrupted upload has only a partial manifest, so `tag-existing` skips it.
 Its chunks are tagged once it has been resumed and completed: run

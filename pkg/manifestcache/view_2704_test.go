@@ -13,18 +13,6 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
-// cleanedChain2704 is a dataset under x//y, newest first: v1, a direct
-// upload before #2052, which stored its file at x/y/uploads/v1/files/a.txt,
-// the prefix as path.Join cleaned it, and v2, built on it.
-func cleanedChain2704() []*manifest.Manifest {
-	return []*manifest.Manifest{
-		{Version: "2.3", UploadID: "v2", DatasetID: "v1", VersionOrdinal: 2, PreviousManifestID: "v1", Bucket: "b",
-			Prefix: "x//y", SourcePath: "/src", Files: []manifest.FileEntry{{Path: "/src/b.txt", S3Key: "x/y/uploads/v2/files/b.txt", Size: 1}}},
-		{Version: "2.3", UploadID: "v1", DatasetID: "v1", VersionOrdinal: 1, Bucket: "b", Prefix: "x//y",
-			SourcePath: "/src", Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: "x/y/uploads/v1/files/a.txt", Size: 1}}},
-	}
-}
-
 // copiedChain2704 is a dataset at y, newest first: v1, written under x and
 // copied to y, which records x and keys its file there (#2151), and v2,
 // built on it at y.
@@ -41,21 +29,20 @@ func copiedChain2704() []*manifest.Manifest {
 
 // TestStore_AViewsKeysAreReadAsItWasSaved pins #2704. Save stored the merged
 // view of a write-only writer's dataset as its JSON, which drops what the
-// view knew of its older versions' entries: that v1's key is where a direct
-// upload before #2052 stored it under x//y cleaned, or that v1 records the
-// prefix it was copied from. Load read the view back from that alone, so
-// the writer's checks of the data the cache names resolved the key by the
-// newest version's prefix, at x//y/x/y/uploads/v1/files/a.txt, which was
-// never written: it took the file for lost, and uploaded a full version.
-// The entry keeps the view's state now, through RecordChain, and through
-// the next cycle's view merged over the one Load read back.
+// view knew of its older versions' entries: that v1 records the prefix it
+// was copied from. Load read the view back from that alone, so the writer's
+// checks of the data the cache names resolved the key by the newest
+// version's prefix, at y/x/uploads/v1/files/old.txt, which was never
+// written: it took the file for lost, and uploaded a full version. The
+// entry keeps the view's state now, through RecordChain, and through the
+// next cycle's view merged over the one Load read back. #3168: and Load
+// reads the view with its state (manifest.FromViewJSON), which checks v1's
+// key under x, the prefix v1 records, and not under y, the view's.
 func TestStore_AViewsKeysAreReadAsItWasSaved(t *testing.T) {
 	for _, tc := range []struct {
 		name, read, key, want string
 		chain                 []*manifest.Manifest
 	}{
-		{name: "a file stored under the prefix cleaned", chain: cleanedChain2704(), read: "x//y",
-			key: "x/y/uploads/v1/files/a.txt", want: "x/y/uploads/v1/files/a.txt"},
 		{name: "a version copied from another prefix", chain: copiedChain2704(), read: "y",
 			key:  manifest.UploadKey("x", "20261209-0000000000000001", "files/old.txt"),
 			want: manifest.UploadKey("y", "20261209-0000000000000001", "files/old.txt")},
@@ -106,21 +93,23 @@ func TestStore_RefusesAViewThatIsntTheEntrys(t *testing.T) {
 		{"a digest with no state", func(e *Entry) { e.View = nil }},
 		{"a state with no digest", func(e *Entry) { e.ViewSHA256 = "" }},
 		{"a state of another manifest", func(e *Entry) {
-			e.View = json.RawMessage(`{"version":2,"files":[{"index":0,"path":"/src/other.txt","s3_key":"x/y/uploads/v1/files/a.txt","cleaned_key":true}]}`)
+			e.View = json.RawMessage(`{"version":3,"files":[{"index":0,"path":"/src/other.txt","s3_key":"x/uploads/` +
+				`20261209-0000000000000001/files/old.txt","recorded_in":{"prefix":"x","bucket":"b"}}]}`)
 			e.ViewSHA256 = sha256Hex(e.View)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newTestStore(t)
 			k := testKey()
-			require.NoError(t, s.Save(k, manifest.MergeView(cleanedChain2704()), "test"))
+			chain := copiedChain2704()
+			require.NoError(t, s.Save(k, manifest.MergeView(chain), "test"))
 			path := filepath.Join(s.Dir(), k.filename())
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)
 			var e Entry
 			require.NoError(t, json.Unmarshal(data, &e))
 			require.NotEmpty(t, e.View, "the view's state is kept")
-			e.Chain = []string{"v2", "v1"}
+			e.Chain = []string{chain[0].UploadID, chain[1].UploadID}
 			tc.mutate(&e)
 			data, err = json.Marshal(e)
 			require.NoError(t, err)
@@ -131,10 +120,11 @@ func TestStore_RefusesAViewThatIsntTheEntrys(t *testing.T) {
 			assert.Nil(t, m)
 			_, _, err = s.LoadExpired(k)
 			assert.Error(t, err)
-			assert.Error(t, s.RecordChain(k, "v2", []string{"v2", "v1"}, nil), "nor is it written over as it is")
+			assert.Error(t, s.RecordChain(k, chain[0].UploadID, e.Chain, nil), "nor is it written over as it is")
 
-			next := &manifest.Manifest{Version: "2.3", UploadID: "v3", DatasetID: "v1", VersionOrdinal: 3, PreviousManifestID: "v2",
-				Bucket: "b", Prefix: "x//y", SourcePath: "/src", DeletedPaths: []string{"/src/gone.txt"}}
+			next := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "20261209-0000000000000003",
+				PreviousManifestID: chain[0].UploadID, SyncType: manifest.SyncTypeIncremental, Bucket: "b", Prefix: "y",
+				SourcePath: "/src", DeletedPaths: []string{"/src/gone.txt"}}
 			require.NoError(t, s.Save(k, next, "test"))
 			_, rec, err := s.LoadRecorded(k, 0)
 			require.NoError(t, err)
@@ -173,7 +163,7 @@ func TestStore_AnEntryWithNoViewIsReadAsBefore(t *testing.T) {
 // LoadExpired and LoadIdentity, and entry, which doesn't check its
 // manifest's format, reads it as before #2704.
 func TestStore_AnEntryANewerCargoshipWroteWithAViewIsTheirs(t *testing.T) {
-	view := manifest.MergeChain(cleanedChain2704())
+	view := manifest.MergeChain(copiedChain2704())
 	state, err := manifest.MarshalViewState(view)
 	require.NoError(t, err)
 	require.NotNil(t, state, "the view knows more than its JSON")

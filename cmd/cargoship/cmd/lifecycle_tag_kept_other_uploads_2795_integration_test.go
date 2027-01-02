@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/pkg/aws/lifecycle"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -21,6 +22,10 @@ import (
 // the sign that someone may write under the prefix only in kept_objects,
 // among those a flag tags. kept_other_uploads counts them, 0 included, as
 // the stderr warning sums them up.
+//
+// Since #3168 FromJSON refuses a version planted to name another dataset's
+// chunk (D1), as no release since v0.58.0 records its key: the run fails,
+// counting nothing of it, and still reports kept_other_uploads.
 func TestTagExisting_CountsInJSONTheObjectsThatMayBeAnotherUploads(t *testing.T) {
 	const line = "cargoship-test 2795 tag-existing kept_other_uploads ...........\n"
 	run := func(t *testing.T, e *uploadEmulator, prefix string, args ...string) (map[string]json.RawMessage, string, error) {
@@ -70,25 +75,9 @@ func TestTagExisting_CountsInJSONTheObjectsThatMayBeAnotherUploads(t *testing.T)
 
 	for _, args := range [][]string{{"--dry-run"}, nil, {"--allow-outside-objects"}} {
 		report, stderr, err := run(t, e, prefix, args...)
-		require.NoError(t, err, "%v: one no flag tags fails nothing:\n%s", args, stderr)
-		assert.Equal(t, 1, count(t, report), "%v", args)
-		assert.Contains(t, stderr, "No flag tags 1 of them", "%v", args)
+		require.Error(t, err, "%v: the planted version is refused:\n%s", args, stderr)
+		assert.ErrorContains(t, err, "the manifest is refused (#3168)", "%v", args)
+		assert.Equal(t, 0, count(t, report), "%v", args)
+		assert.Empty(t, e.tags(t, victim)[lifecycle.ChunkTagKey], "%v: %s must not be tagged", args, victim)
 	}
-
-	// And an object in no upload's root that the same version names, which
-	// --allow-outside-objects tags, isn't counted: such is a direct upload's
-	// file before v0.31.0.
-	outside := prefix + "/notes/keep.txt"
-	e.putObject(t, outside, "cargoship-test 2795: an object under the prefix no manifest names\n")
-	extra := m.Chunks[0]
-	extra.ID = len(m.Chunks) + 2795
-	extra.S3Key = "notes/keep.txt"
-	m.Chunks = append(m.Chunks, extra)
-	body, err := m.ToJSONCompressed()
-	require.NoError(t, err)
-	e.putObject(t, manifest.UploadKey(m.Prefix, m.UploadID, manifest.ManifestFileNameGZ), string(body))
-	report, stderr, err := run(t, e, prefix, "--dry-run")
-	require.Error(t, err, "the flag would tag it, so it fails the run:\n%s", stderr)
-	assert.ErrorContains(t, err, "--allow-outside-objects tags 1 of them")
-	assert.Equal(t, 1, count(t, report), "only the one no flag tags")
 }

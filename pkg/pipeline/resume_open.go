@@ -50,9 +50,6 @@ func (p *Pipeline) resumeBuilder(ctx context.Context, config *PipelineConfig) (*
 		config.S3Prefix, config.ResumeUploadID); err != nil {
 		return nil, err
 	}
-	if err := refuseOtherSpelling(ctx, config); err != nil { // #2381
-		return nil, err
-	}
 	p.names = resumeNames(config) // #2381 review: read once, for the check below, deleteReplaced and the sweep
 	partialManifest, err := loadResumePartial(ctx, config)
 	switch {

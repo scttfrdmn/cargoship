@@ -1518,8 +1518,11 @@ storing between the two listings is in one of them. The objects a release
 before v0.52.0 stored of it under the prefix with its `//` collapsed, or
 under `/PREFIX/uploads/<id>/`, aren't counted: `cargoship delete` never
 removes them, and refuses, before it deletes anything, while `/PREFIX/uploads/`
-or `/PREFIX//uploads/` holds an object, and no run of this release writes there
-([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)). That check judged every other one, so the check after the
+or `/PREFIX//uploads/` holds an object, or, for an upload whose root holds no
+manifest, while its root under another spelling of the prefix does, and no
+run of this release writes there
+([#3167](https://github.com/scttfrdmn/cargoship/issues/3167),
+[#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). That check judged every other one, so the check after the
 deletes doesn't name one of them: a manifest `--allow-unreadable` let it
 past, and a dependent `--allow-dependents` let it strand, even once its
 manifest changes, as a running interrupted upload saves its partial manifest
@@ -1534,11 +1537,12 @@ URL and why, each version or interrupted upload that:
 
 - builds on a version whose manifest they removed, however far down its
   chain;
-- reads an object they removed, at any key `dataset prune` counts it at: its
-  own, its other keys, and the copy a resume kept under the prefix as
-  `path.Join` cleaned it. A compaction reads the objects of the versions it
-  merged, and a version reads the files of the one it builds on that it
-  doesn't replace.
+- reads an object they removed, at its one key: since v0.58.0 no manifest a
+  reader reads records another key of an object, or a copy under the prefix
+  as `path.Join` cleaned it
+  ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). A compaction
+  reads the objects of the versions it merged, and a version reads the files
+  of the one it builds on that it doesn't replace.
 
 Of the others that listing finds, none that is new or changed since the check
 before the deletes, and that the check after could judge, needs what they

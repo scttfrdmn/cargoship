@@ -232,6 +232,15 @@ func TestPreFloorListed(t *testing.T) {
 		{keys: []string{"/p/uploads/v/manifest.json.gz"}, want: "/p/uploads/v/manifest.json.gz"},
 		{keys: []string{"/p//uploads/v/files/a"}, want: "/p//uploads/v/files/a"},
 		{keys: []string{"/p/notes.txt"}},
+		// #3168: under a spelling of a prefix that isn't its canonical one,
+		// where a release before v0.58.0 stored the uploads of the prefix as
+		// it was given.
+		{keys: []string{"x/uploads/u/files/a", "x//y/uploads/v/manifest.json.gz"}, want: "x//y/uploads/v/manifest.json.gz"},
+		{keys: []string{"x/./y/uploads/v/files/a"}, want: "x/./y/uploads/v/files/a"},
+		{keys: []string{"./uploads/v/manifest.json.gz"}, want: "./uploads/v/manifest.json.gz"},
+		{keys: []string{"p/../q/uploads/v/shard-0/chunk-0.tar.zst"}, want: "p/../q/uploads/v/shard-0/chunk-0.tar.zst"},
+		{keys: []string{"x/uploads/u/files/a/./uploads/b"}, want: "x/uploads/u/files/a/./uploads/b"},
+		{keys: []string{"x/y/uploads", "x/./y/notes.txt"}},
 		{},
 	} {
 		err := PreFloorListed("b", tc.keys)
@@ -348,5 +357,62 @@ func TestPreFloorCheck_EveryDenialNamesTheGrant(t *testing.T) {
 		if !strings.Contains(line, idGrant) {
 			t.Errorf("%q doesn't name the grant %q", line, idGrant)
 		}
+	}
+}
+
+// TestCheckOtherSpellings pins the look a destroyer makes before it acts on
+// an upload root that holds no manifest (#3168 D2): one LIST of one key in
+// the upload's root under each other spelling of the prefix (OtherSpellings),
+// or in the uploads/ tree under each for no ID. What it finds is the floor's
+// refusal, naming it, which a destroyer refuses on; a look S3 denies is kept,
+// which a destroyer refuses on unless it may leave it unchecked; a failed
+// one stops it; and nothing found is nothing refused.
+func TestCheckOtherSpellings(t *testing.T) {
+	const id = "20261203-a1b2c3d4e5f60718"
+	ctx := context.Background()
+	l := &preFloorLister{keys: []string{"x/y/uploads/" + id + "/files/a"}}
+	r := CheckOtherSpellings(ctx, l, "b", "x/y", id)
+	if r.Found != nil || r.Err != nil || len(r.Denied) != 0 {
+		t.Fatalf("a look with nothing under another spelling = %+v, want nothing", r)
+	}
+	want := []string{"./x/y/uploads/" + id + "/", "x/y/./uploads/" + id + "/", "x//y/uploads/" + id + "/",
+		"x/./y/uploads/" + id + "/"}
+	if !slices.Equal(l.asked, want) {
+		t.Errorf("asked %q, want %q", l.asked, want)
+	}
+	l = &preFloorLister{}
+	CheckOtherSpellings(ctx, l, "b", "", "")
+	if want := []string{"./uploads/"}; !slices.Equal(l.asked, want) {
+		t.Errorf("at the bucket root, asked %q, want %q", l.asked, want)
+	}
+
+	for _, key := range []string{"x//y/uploads/" + id + "/manifest.json.gz", "x/./y/uploads/" + id + "/files/a",
+		"./x/y/uploads/" + id + "/shard-0/chunk-0.tar.zst"} {
+		r := CheckOtherSpellings(ctx, &preFloorLister{keys: []string{key}}, "b", "x/y", id)
+		wantPreFloorRefusal(t, r.Found, key)
+		_, err := r.Judge(PreFloorDestroys, "--allow-unreadable", true)
+		wantPreFloorRefusal(t, err, key)
+	}
+	r = CheckOtherSpellings(ctx, &preFloorLister{keys: []string{"x//y/uploads/other/manifest.json.gz"}}, "b", "x/y", id)
+	if r.Found != nil {
+		t.Errorf("another upload's root under another spelling = %v, want nothing of this one", r.Found)
+	}
+
+	r = CheckOtherSpellings(ctx, &preFloorLister{deny: []string{"x//y/"}}, "b", "x/y", id)
+	if r.Found != nil || r.Err != nil || len(r.Denied) != 1 || r.Denied[0].Prefix != "x//y/uploads/"+id+"/" {
+		t.Fatalf("a denied look = %+v, want its one root denied", r)
+	}
+	if _, err := r.Judge(PreFloorDestroys, "--allow-unreadable", false); err == nil {
+		t.Error("a destroyer went on past a look S3 denied")
+	}
+	if _, err := r.Judge(PreFloorDestroys, "--allow-unreadable", true); err != nil {
+		t.Errorf("a destroyer allowed to leave it unchecked refused: %v", err)
+	}
+	r = CheckOtherSpellings(ctx, &preFloorLister{fail: []string{"x//y/"}}, "b", "x/y", id)
+	if r.Err == nil || !strings.Contains(r.Err.Error(), "connection reset") {
+		t.Errorf("a failed look = %+v, want its error", r)
+	}
+	if r := CheckOtherSpellings(ctx, nil, "b", "x/y", id); r.Found != nil || r.Err != nil || len(r.Denied) != 0 {
+		t.Errorf("a nil client looked: %+v", r)
 	}
 }

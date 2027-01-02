@@ -1336,6 +1336,53 @@ func LoadManifestFromFile(path string) (*Manifest, error) {
 // alone first. One that decodes, as every manifest this build reads does,
 // costs nothing more.
 func FromJSON(data []byte) (*Manifest, error) {
+	m, err := decodeManifest(data)
+	if err != nil {
+		return nil, err
+	}
+	// #3168: and it records no key in a form a release since v0.58.0
+	// doesn't write, which no reader reads.
+	if err := checkRecordedKeys(m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// FromViewJSON is FromJSON of data, the JSON of a merged view of a chain
+// (MergeView), as a fleet writer's manifest cache keeps one, with state, the
+// view state MarshalViewState encoded of it, set on the view
+// (unmarshalViewState). Each key is checked under the prefix the version
+// that recorded its entry records, which state keeps: an entry of a version
+// copied from another prefix (#2151) is at a key under that prefix. An error
+// of the state's is a *ViewStateError.
+func FromViewJSON(data []byte, state json.RawMessage) (*Manifest, error) {
+	m, err := decodeManifest(data)
+	if err != nil {
+		return nil, err
+	}
+	if err := unmarshalViewState(m, state); err != nil {
+		return nil, &ViewStateError{Err: err}
+	}
+	if err := checkRecordedKeys(m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// ViewStateError is FromViewJSON's error when the view state can't be set
+// on the view it decoded: it doesn't describe it, or is of another build's
+// version (unmarshalViewState). The view is read from its versions again.
+type ViewStateError struct{ Err error }
+
+func (e *ViewStateError) Error() string { return e.Err.Error() }
+
+// Unwrap returns the state's error.
+func (e *ViewStateError) Unwrap() error { return e.Err }
+
+// decodeManifest is FromJSON but for the check of the keys its entries
+// record (checkRecordedKeys), which FromViewJSON makes once it has set the
+// view's state.
+func decodeManifest(data []byte) (*Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
 		if herr := checkFormatHeader(data); herr != nil {
@@ -1352,6 +1399,11 @@ func FromJSON(data []byte) (*Manifest, error) {
 		return nil, err
 	}
 	if err := validateUnstoredFiles(m.UnstoredFiles); err != nil {
+		return nil, err
+	}
+	// #3168: and it records no prefix or upload ID in a form a release
+	// since v0.58.0 doesn't write, which no reader reads.
+	if err := checkRecordedIDs(&m); err != nil {
 		return nil, err
 	}
 	return &m, nil
@@ -1921,7 +1973,6 @@ func DownloadFromS3(ctx context.Context, s3Client *s3.Client, bucket, prefix, up
 	if err := checkUploadID(m, uploadID, "s3://"+bucket+"/"+key); err != nil {
 		return nil, err
 	}
-	markRead(ctx, s3Client, bucket, prefix, m)
 	return m, nil
 }
 
@@ -2021,7 +2072,6 @@ func DownloadFromS3WithOptions(ctx context.Context, s3Client *s3.Client, kmsClie
 		src.RelocatedFrom = m.UploadID
 		RelocateUploadID(m, uploadID)
 	}
-	markRead(ctx, s3Client, bucket, prefix, m)
 	return m, src, nil
 }
 
@@ -2144,7 +2194,6 @@ func DownloadPartialManifestFromS3(ctx context.Context, s3Client *s3.Client, buc
 	if err != nil {
 		return nil, err
 	}
-	markRead(ctx, s3Client, bucket, prefix, m)
 	return m, nil
 }
 

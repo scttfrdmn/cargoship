@@ -11,7 +11,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
-	"github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -116,155 +115,11 @@ func TestSweepNamed_KeepsWhatAnotherUploadsManifestNames(t *testing.T) {
 	})
 }
 
-// TestOtherSpellings pins the spellings of a prefix a resume looks under for
-// its upload's manifest (#2381): the prefix as path.Join cleans it, that path
-// with a "./" before it or a "/." after it, and that path with one "//" or
-// "/./" between two segments, but for the one typed (review: only the
-// cleaned one, for a prefix typed unclean; round 2: none before or after it,
-// so a prefix of one segment, and the bucket root, had none).
-func TestOtherSpellings(t *testing.T) {
-	for _, tc := range []struct {
-		prefix string
-		want   []string
-	}{
-		{"", []string{"."}},
-		{".", []string{""}},
-		{"y", []string{"./y", "y/."}},
-		{"y/.", []string{"y", "./y"}},
-		{"./y", []string{"y", "y/."}},
-		{"x/y", []string{"./x/y", "x/y/.", "x//y", "x/./y"}},
-		{"/x/y/", []string{"./x/y", "x/y/.", "x//y", "x/./y"}},
-		{"a/b/c", []string{"./a/b/c", "a/b/c/.", "a//b/c", "a/./b/c", "a/b//c", "a/b/./c"}},
-		{"x//y", []string{"x/y", "./x/y", "x/y/.", "x/./y"}},
-		{"x/./y", []string{"x/y", "./x/y", "x/y/.", "x//y"}},
-		{"x/y/.", []string{"x/y", "./x/y", "x//y", "x/./y"}},
-		{"top//y/", []string{"top/y", "./top/y", "top/y/.", "top/./y"}},
-		{"a//b//c", []string{"a/b/c", "./a/b/c", "a/b/c/.", "a//b/c", "a/./b/c", "a/b//c", "a/b/./c"}},
-		{"x/..", []string{"", "."}}, // the bucket root, which a state saved before #2107 can resume to
-		{"x/../..", nil},
-	} {
-		assert.Equal(t, tc.want, otherSpellings(tc.prefix), tc.prefix)
-	}
-}
-
-// TestRefuseOtherSpelling pins #2381's second route: a resume under one
-// spelling of a prefix, of an upload whose manifest is stored under another
-// that path.Join cleans to the same path, is refused before it stores
-// anything. The check that refuses resuming a completed upload looked only
-// under the prefix as the run spells it.
-func TestRefuseOtherSpelling(t *testing.T) {
-	cfg := func(prefix string, f *fakeSweep) *PipelineConfig {
-		return &PipelineConfig{S3Client: f, S3Bucket: "b", S3Prefix: prefix, ResumeUploadID: "u"}
-	}
-	for _, tc := range []struct {
-		name, prefix string
-		objects      []string
-		want         []string // in the error; none for no refusal
-	}{
-		{name: "complete under x//y", prefix: "x/y", objects: []string{"x//y/uploads/u/" + manifest.ManifestFileNameGZ},
-			want: []string{"refusing to resume upload u under s3://b/x/y: it is complete under s3://b/x//y, another " +
-				"spelling of this prefix that path.Join cleans to the same path (its manifest is " +
-				"s3://b/x//y/uploads/u/manifest.json.gz)", "start a new upload instead, without --resume and --upload-id"}},
-		{name: "complete under x/./y, resumed as x//y", prefix: "x//y",
-			objects: []string{"x/./y/uploads/u/" + manifest.ManifestFileNameGZ},
-			want:    []string{"refusing to resume upload u under s3://b/x//y: it is complete under s3://b/x/./y,"}},
-		{name: "complete under x/y, resumed as x//y", prefix: "x//y",
-			objects: []string{"x/y/uploads/u/" + manifest.EncryptedManifestFileNameGZ},
-			want:    []string{"refusing to resume upload u under s3://b/x//y: it is complete under s3://b/x/y,"}},
-		{name: "started under x//y", prefix: "x/y", objects: []string{"x//y/uploads/u/" + manifest.PartialManifestFileNameGZ},
-			want: []string{"refusing to resume upload u under s3://b/x/y: it was started under s3://b/x//y, another " +
-				"spelling", "(its partial manifest is s3://b/x//y/uploads/u/manifest.partial.json.gz)",
-				"resume it under s3://b/x//y, the prefix it was started with"}},
-		{name: "a final manifest before a partial one", prefix: "x/y", objects: []string{
-			"x//y/uploads/u/" + manifest.PartialManifestFileNameGZ, "x//y/uploads/u/" + manifest.ManifestFileNameGZ},
-			want: []string{"it is complete under s3://b/x//y,"}},
-		{name: "none", prefix: "x/y", objects: []string{
-			"x/y/uploads/u/" + manifest.ManifestFileNameGZ, // the prefix as typed: refuseCompletedResume's
-			"x//y/uploads/other/" + manifest.ManifestFileNameGZ, "x//y/uploads/u/files/manifest.json.gz",
-			"x//y/uploads/u/manifest.txt"}},
-		{name: "a one-segment prefix", prefix: "y", objects: []string{"y//uploads/u/" + manifest.ManifestFileNameGZ}},
-		// Review round 2: a prefix of one segment, and the bucket root, had
-		// no other spelling, and none had a "./" before it or a "/." after it.
-		{name: "complete under y/., resumed as y", prefix: "y", objects: []string{"y/./uploads/u/" + manifest.ManifestFileNameGZ},
-			want: []string{"refusing to resume upload u under s3://b/y: it is complete under s3://b/y/., another spelling"}},
-		{name: "complete under ./y, resumed as y", prefix: "y", objects: []string{"./y/uploads/u/" + manifest.ManifestFileNameGZ},
-			want: []string{"refusing to resume upload u under s3://b/y: it is complete under s3://b/./y, another spelling"}},
-		{name: "complete under top/y/., resumed as top/y", prefix: "top/y",
-			objects: []string{"top/y/./uploads/u/" + manifest.ManifestFileNameGZ},
-			want:    []string{"refusing to resume upload u under s3://b/top/y: it is complete under s3://b/top/y/., another"}},
-		{name: "complete under ., resumed at the bucket root", prefix: "",
-			objects: []string{"./uploads/u/" + manifest.ManifestFileNameGZ},
-			want:    []string{"refusing to resume upload u under s3://b/: it is complete under s3://b/., another spelling"}},
-		{name: "complete at the bucket root, resumed as x/..", prefix: "x/..",
-			objects: []string{"uploads/u/" + manifest.ManifestFileNameGZ},
-			want:    []string{"refusing to resume upload u under s3://b/x/..: it is complete under s3://b/, another spelling"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := &fakeSweep{}
-			for _, k := range tc.objects {
-				f.objects = append(f.objects, object(k, 1, time.Now()))
-			}
-			err := refuseOtherSpelling(context.Background(), cfg(tc.prefix, f))
-			if len(tc.want) == 0 {
-				require.NoError(t, err)
-				return
-			}
-			require.Error(t, err)
-			for _, w := range tc.want {
-				assert.Contains(t, err.Error(), w)
-			}
-		})
-	}
-
-	t.Run("a listing S3 denies is said, and doesn't refuse", func(t *testing.T) {
-		f := &fakeSweep{listErr: &smithy.GenericAPIError{Code: "AccessDenied", Message: "list"}}
-		var err error
-		stderr := captureStderr(t, func() { err = refuseOtherSpelling(context.Background(), cfg("x/y", f)) })
-		require.NoError(t, err)
-		// Review round 3: in one line, not one a spelling.
-		assert.Equal(t, "⚠️  Could not check whether upload u is stored under s3://b/./x/y/uploads/ or "+
-			"s3://b/x/y/./uploads/ or s3://b/x//y/uploads/ or s3://b/x/./y/uploads/, other spellings of this prefix "+
-			"(api error AccessDenied: list). If it is, resuming it here can store this run's files over its files\n",
-			stderr)
-	})
-
-	t.Run("a listing S3 denies of one spelling is said as one", func(t *testing.T) {
-		f := &fakeSweep{listErr: &smithy.GenericAPIError{Code: "AccessDenied", Message: "list"}}
-		var err error
-		stderr := captureStderr(t, func() { err = refuseOtherSpelling(context.Background(), cfg("", f)) })
-		require.NoError(t, err)
-		assert.Equal(t, "⚠️  Could not check whether upload u is stored under s3://b/./uploads/, another spelling of "+
-			"this prefix (api error AccessDenied: list). If it is, resuming it here can store this run's files over "+
-			"its files\n", stderr)
-	})
-
-	// Review: a throttle or a 5xx says nothing of the upload, so it refuses.
-	t.Run("a listing that fails otherwise refuses", func(t *testing.T) {
-		f := &fakeSweep{listErr: &smithy.GenericAPIError{Code: "SlowDown", Message: "reduce your request rate"}}
-		var err error
-		stderr := captureStderr(t, func() { err = refuseOtherSpelling(context.Background(), cfg("x/y", f)) })
-		require.Error(t, err)
-		assert.Empty(t, stderr)
-		assert.Contains(t, err.Error(), "refusing to resume upload u under s3://b/x/y: couldn't check whether it is "+
-			"stored under s3://b/./x/y/uploads/, another spelling of this prefix that path.Join cleans to the same path "+
-			"(api error SlowDown: reduce your request rate).")
-		assert.Contains(t, err.Error(), "Nothing was stored; retry")
-	})
-
-	t.Run("a ghostship cycle isn't checked", func(t *testing.T) {
-		f := &fakeSweep{objects: []types.Object{object("x//y/uploads/u/"+manifest.ManifestFileNameGZ, 1, time.Now())}}
-		c := cfg("x/y", f)
-		c.SyncCycle = resume.CycleGhostship
-		require.NoError(t, refuseOtherSpelling(context.Background(), c))
-		assert.Empty(t, f.calls)
-	})
-}
-
 // TestRefuseNamedResume pins #2381's refusal of a resume under an ID whose
 // objects another upload's manifest names, as a version `cargoship dataset
 // prune` compacted names a removed version's. Review: a resume that found a
-// partial manifest of the upload, as a prune before v0.52.0 left one, wasn't
-// checked, and a ghostship cycle's resume wasn't either. Either is only
+// partial manifest of the upload wasn't checked, and a ghostship cycle's
+// resume wasn't either. Either is only
 // warned when the manifests can't all be read: a cycle's writer may not read
 // them, and an unreadable manifest is a warning to an interrupted resume.
 func TestRefuseNamedResume(t *testing.T) {
@@ -295,8 +150,7 @@ func TestRefuseNamedResume(t *testing.T) {
 		{name: "a partial manifest", names: names(named, nil), partial: true, want: []string{"refusing to resume upload " +
 			"u: its partial manifest is stored under s3://b/p/uploads/, but upload B names 2 objects stored under its " +
 			"ID, s3://b/p/uploads/u/files/a.txt among them. Most likely it completed, and `cargoship dataset prune` " +
-			"removed its final manifest, kept what a later version reads, and left its partial manifest, as a prune " +
-			"before v0.52.0 did."}},
+			"removed its final manifest and kept what a later version reads."}},
 		// Review round 2: `cargoship resume <id>` of a cycle passed neither
 		// --resume nor --upload-id.
 		{name: "a cycle", cycle: resume.CycleGhostship, names: names(named, nil), partial: true,
@@ -389,14 +243,6 @@ func TestUnderUpload(t *testing.T) {
 	} {
 		assert.Equal(t, want, underUpload(key, "u"), key)
 	}
-}
-
-// TestResumeRoots pins the roots a resume's refusal of a pruned version's ID
-// looks in for an object another manifest names (#2381).
-func TestResumeRoots(t *testing.T) {
-	assert.Equal(t, []string{"p/uploads/u/"}, resumeRoots("p", "u"))
-	assert.Equal(t, []string{"p/uploads/u/", "p//uploads/u/"}, resumeRoots("p/", "u"))
-	assert.Equal(t, []string{"x//y/uploads/u/", "x/y/uploads/u/files/"}, resumeRoots("x//y", "u"))
 }
 
 // TestDeleteReplaced_KeepsWhatAnotherManifestMayName pins #2381 review round

@@ -4,18 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
-	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -179,28 +175,25 @@ func TestJudgeTaggedOutside(t *testing.T) {
 }
 
 // TestTagDataObject_TagsWhereItWasJudged: an object judgeTaggedOutside
-// located is tagged at the key it found it at, without reading again, and
-// one it kept isn't tagged (#2770).
+// located is tagged at its key, where it was judged, and one it kept isn't
+// tagged (#2770).
 func TestTagDataObject_TagsWhereItWasJudged(t *testing.T) {
 	f := &fakeTagging{tags: map[string]map[string]string{"p/uploads/u1/a": {}, "p/notes/x": {}}}
-	stored := manifest.NewStoredUploads(f, "b")
 	l := locateDataObject(context.Background(), f, "b", dataObject{key: "p/uploads/u1/a"})
 	require.NoError(t, l.err)
-	_, err := tagDataObject(context.Background(), f, stored, "b", dataObject{key: "p/uploads/u1/a", alts: []string{"p/notes/x"},
-		located: &l}, false)
+	_, err := tagDataObject(context.Background(), f, "b", dataObject{key: "p/uploads/u1/a", located: &l}, false)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"p/uploads/u1/a"}, f.puts, "tagged where it was judged")
 
-	// Gone from where it was judged: not looked for at another key.
+	// Gone from where it was judged: not tagged.
 	f.puts = nil
 	delete(f.tags, "p/uploads/u1/a")
-	_, err = tagDataObject(context.Background(), f, stored, "b", dataObject{key: "p/uploads/u1/a", alts: []string{"p/notes/x"},
-		located: &l}, false)
+	_, err = tagDataObject(context.Background(), f, "b", dataObject{key: "p/uploads/u1/a", located: &l}, false)
 	require.ErrorContains(t, err, "where it was judged")
-	assert.Empty(t, f.puts, "not tagged at another key")
+	assert.Empty(t, f.puts, "not tagged")
 
 	f.puts = nil
-	_, err = tagDataObject(context.Background(), f, stored, "b", dataObject{key: "p/notes/x", kept: &keptObject{Reason: "kept"}}, false)
+	_, err = tagDataObject(context.Background(), f, "b", dataObject{key: "p/notes/x", kept: &keptObject{Reason: "kept"}}, false)
 	require.EqualError(t, err, "kept")
 	assert.Empty(t, f.puts)
 	assert.Empty(t, f.tags["p/notes/x"][lifecycle.ChunkTagKey], fmt.Sprint(f.tags))
@@ -256,98 +249,10 @@ func TestTagDataObject_ReadsTheTagsAgainBeforeItWrites(t *testing.T) {
 	o.located = &l
 	f.tags["p/notes/x"]["retain"] = "legal" // added between the passes
 
-	_, err := tagDataObject(context.Background(), f, manifest.NewStoredUploads(f, "b"), "b", o, false)
+	_, err := tagDataObject(context.Background(), f, "b", o, false)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"team": "genomics", "retain": "legal", lifecycle.ChunkTagKey: lifecycle.ChunkTagValue},
 		f.tags["p/notes/x"], "the tag added between the passes is kept")
-}
-
-// TestJudgeTaggedOutside_JudgesCleanedObjectsAndCopies pins #2777 review, 1:
-// a direct file a release before #2052 stored under the prefix as path.Join
-// cleaned it, and the copy of one a resume kept there, weren't judged, so
-// only Holding guarded them. A version planted under a//b naming another
-// upload's file had its copy, a/b/uploads/<that id>/files/…, which is in no
-// root of the uploads here, tagged with no flag. They are judged as every
-// other object now; an upload's own, in its root under the prefix cleaned,
-// is tagged as before.
-func TestJudgeTaggedOutside_JudgesCleanedObjectsAndCopies(t *testing.T) {
-	direct := func(prefix, id string, files ...string) *manifest.Manifest {
-		m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, Bucket: "b", Prefix: prefix, SourcePath: "/src"}
-		for _, k := range files {
-			m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + k[strings.LastIndex(k, "/files/")+len("/files/"):],
-				S3Key: k, Size: 1})
-		}
-		return m
-	}
-	for _, tc := range []struct {
-		name, prefix string
-		m            *manifest.Manifest
-		stored       []string
-		// list is the LIST scope of the role, "" for any.
-		list string
-		// kept is the key kept, "" for none, flag whether the flag tags it,
-		// and why how its reason starts.
-		kept, why string
-		flag      bool
-	}{
-		{name: "another upload's copy", prefix: "a//b", m: direct("a//b", "u2", "uploads/u1/files/notes/x"),
-			stored: []string{"a/b/uploads/u1/files/notes/x"}, kept: "a/b/uploads/u1/files/notes/x",
-			why: "it is in s3://b/a/b/uploads/u1/, the root of an upload in another dataset's uploads/ tree"},
-		// The #2777 review, round 7, finding 1: the upload's root under the
-		// prefix cleaned was taken as its own, unjudged, so a version
-		// planted at the ID of an upload to s3://b/x/y still storing, with
-		// no manifest yet, had its files tagged with no flag.
-		{name: "the upload's own copy", prefix: "a//b", m: direct("a//b", "u1", "uploads/u1/files/notes/x"),
-			stored: []string{"a/b/uploads/u1/files/notes/x"}, kept: "a/b/uploads/u1/files/notes/x", flag: true,
-			why: "it is in s3://b/a/b/uploads/u1/, the root of upload u1 under the prefix with its // or . or .. " +
-				"collapsed, which holds no manifest"},
-		{name: "the upload's own file under the prefix cleaned", prefix: "x//y",
-			m: direct("x//y", "V", "x/y/uploads/V/files/a.txt"), stored: []string{"x/y/uploads/V/files/a.txt"},
-			kept: "x/y/uploads/V/files/a.txt", flag: true,
-			why: "it is in s3://b/x/y/uploads/V/, the root of upload V under the prefix with its // or . or .. " +
-				"collapsed, which holds no manifest"},
-		{name: "the upload's own file under the prefix cleaned, whose root holds a manifest", prefix: "x//y",
-			m:      direct("x//y", "V", "x/y/uploads/V/files/a.txt"),
-			stored: []string{"x/y/uploads/V/files/a.txt", "x/y/uploads/V/manifest.json.gz"},
-			kept:   "x/y/uploads/V/files/a.txt",
-			why:    "the object there may be another upload's (one is stored at x/y/uploads/V/)"},
-		{name: "the upload's own file under the prefix cleaned, whose root S3 denies listing", prefix: "x//y",
-			m: direct("x//y", "V", "x/y/uploads/V/files/a.txt"), stored: []string{"x/y/uploads/V/files/a.txt"},
-			list: "x//", kept: "x/y/uploads/V/files/a.txt", flag: true,
-			why: "it is in s3://b/x/y/uploads/V/, the root of upload V under the prefix with its // or . or .. " +
-				"collapsed, and S3 denied listing"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ms := []*manifest.Manifest{tc.m}
-			objects := dataObjectKeys(ms, tc.prefix)
-			var keys []string
-			for _, o := range objects {
-				keys = append(keys, o.key)
-			}
-			require.Subset(t, keys, tc.stored[:1], "the manifest names, or copies, %v", tc.stored[:1])
-			for _, allow := range []bool{false, true} {
-				f := &fakeTagging{tags: storedTags2770(tc.stored...)}
-				judged, outside := judgeTaggedOutside(context.Background(), scopedTagging{fakeTagging: f, list: tc.list}, "b",
-					tc.prefix, ms, nil, objects, allow)
-				kept := taggingKept(judged)
-				assert.Empty(t, f.puts)
-				if tc.kept == "" {
-					assert.Empty(t, kept)
-					continue
-				}
-				if allow && tc.flag {
-					assert.Empty(t, kept, "the flag tags it")
-					assert.Equal(t, []string{tc.kept}, outside, "and names it")
-					continue
-				}
-				if !assert.Contains(t, kept, tc.kept, "allow %v", allow) {
-					continue
-				}
-				assert.Equal(t, tc.flag, kept[tc.kept].AllowOutsideTags, "allow %v: %s", allow, kept[tc.kept].Reason)
-				assert.True(t, strings.HasPrefix(kept[tc.kept].Reason, tc.why), "allow %v: %s", allow, kept[tc.kept].Reason)
-			}
-		})
-	}
 }
 
 // TestJudgeTaggedOutside_JudgesByTheNamingUploadsRoots pins #2777 review, 2:
@@ -409,12 +314,9 @@ func TestJudgeTaggedOutside_JudgesByTheNamingUploadsRoots(t *testing.T) {
 // a dataset inside the prefix whose root holds no manifest, as a run still
 // storing it has none yet (#1691), was taken for one in no upload's root and
 // tagged, though the flag promises never to tag another upload's. Round 3:
-// it is kept, flag or not, whatever that dataset's other roots hold, and so
-// is one in an upload-shaped root of the prefix's own parent, as a genuine
-// chunk a balance before #1637 stored under the prefix "uploads", at
-// uploads/<id>/… (#2769), is: what is stored there can't be told apart from
-// another upload's, so it is left untransitioned, for the operator to tag by
-// hand once checked.
+// it is kept, flag or not, whatever that dataset's other roots hold: what is
+// stored there can't be told apart from another upload's, so it is left
+// untransitioned, for the operator to tag by hand once checked.
 func TestJudgeTaggedOutside_KeepsANestedDatasetsUploadWithNoManifest(t *testing.T) {
 	const nested = "p/sub/uploads/n1/shard-0/chunk-0.tar.zst"
 	ms := []*manifest.Manifest{chunkedManifest2770("p", "u1", "sub/uploads/n1/shard-0/chunk-0.tar.zst")}
@@ -426,12 +328,6 @@ func TestJudgeTaggedOutside_KeepsANestedDatasetsUploadWithNoManifest(t *testing.
 		{name: "a nested dataset's upload, another root of whose tree holds a manifest", prefix: "p", key: nested, ms: ms,
 			stored: []string{nested, "p/sub/uploads/n0/manifest.json.gz"}},
 		{name: "a nested tree no root of which holds a manifest", prefix: "p", key: nested, ms: ms, stored: []string{nested}},
-		{name: "a balance's chunk before #1637 under the prefix uploads", prefix: "uploads",
-			// At its prior key, in the upload-shaped uploads/u3/ of the
-			// bucket root, the prefix's parent (#2769).
-			key:    "uploads/u3/shard-0/chunk-rebalance-0.tar.zst",
-			ms:     []*manifest.Manifest{chunkedManifest2770("uploads", "u3", "uploads/u3/shard-0/chunk-rebalance-0.tar.zst")},
-			stored: []string{"uploads/u3/shard-0/chunk-rebalance-0.tar.zst"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := tc.key[:strings.Index(tc.key, "/shard-0/")+1]
@@ -442,10 +338,9 @@ func TestJudgeTaggedOutside_KeepsANestedDatasetsUploadWithNoManifest(t *testing.
 				assert.Empty(t, outside, "allow %v: never tagged", allow)
 				require.Len(t, judged, 1)
 				require.NotNil(t, judged[0].kept, "allow %v", allow)
-				assert.Equal(t, tc.key, judged[0].kept.at())
+				assert.Equal(t, tc.key, judged[0].kept.Key)
 				assert.True(t, strings.HasPrefix(judged[0].kept.Reason, "it is in s3://b/"+root+", the root of an "+
 					"upload in another dataset's uploads/ tree"), "allow %v: %s", allow, judged[0].kept.Reason)
-				assert.Contains(t, judged[0].kept.Reason, "a genuine chunk a balance --execute before #1637 stored")
 				assert.False(t, judged[0].kept.AllowOutsideTags)
 				assert.Empty(t, f.puts)
 			}
@@ -457,52 +352,33 @@ func TestJudgeTaggedOutside_KeepsANestedDatasetsUploadWithNoManifest(t *testing.
 // review, round 2, finding 3: with --allow-outside-objects, an object in the
 // root of an upload that holds no manifest yet, as a run still storing it
 // has saved none (#1691), was kept only in a dataset's tree inside the
-// prefix as typed. In the root of a nested dataset spelled under the prefix
-// with its // or . or .. collapsed, of a sibling dataset another key of it
-// is placed in (a prior key the recorded prefix and bucket place, #2769),
-// it was taken for one in no upload's root and tagged. Round 3: in an upload's
-// root of any tree but the prefix's own, by any spelling of its key
-// (manifest.UploadRootsOf), it is kept, flag or not, with no LIST, whatever
-// that tree's other roots hold.
+// prefix as typed. In the root of a sibling dataset it was taken for one in
+// no upload's root and tagged. Round 3: in an upload's root of any tree but
+// the prefix's own (manifest.UploadRootsOf), it is kept, flag or not, with
+// no LIST, whatever that tree's other roots hold.
 func TestJudgeTaggedOutside_JudgesEverySpellingOfAnUploadsRoot(t *testing.T) {
 	for _, tc := range []struct {
 		name, prefix string
-		// o is the object the manifest of u1 names, stored only at at.
-		o      dataObject
-		at     string
+		// key is the object's key the manifest of u1 names, where it is
+		// stored.
+		key    string
 		stored []string
 		// root is the upload root it is kept in.
 		root string
 	}{
-		{name: "a nested dataset's root, under the prefix with its // collapsed", prefix: "a//b",
-			o:      dataObject{key: "a//b/uploads/u1/shard-0/chunk-0.tar.zst", alts: []string{"a/b/sub/uploads/x/shard-0/chunk-0.tar.zst"}},
-			at:     "a/b/sub/uploads/x/shard-0/chunk-0.tar.zst",
-			stored: []string{"a//b/sub/uploads/u5/manifest.json.gz"},
-			root:   "a/b/sub/uploads/x/"},
-		{name: "a nested dataset's root", prefix: "p",
-			o:      dataObject{key: "p/uploads/u1/shard-0/chunk-0.tar.zst", alts: []string{"p/sub/uploads/x/shard-0/chunk-0.tar.zst"}},
-			at:     "p/sub/uploads/x/shard-0/chunk-0.tar.zst",
-			stored: []string{"p/sub/uploads/u5/manifest.json.gz"},
-			root:   "p/sub/uploads/x/"},
-		{name: "a sibling dataset's root, at a prior key", prefix: "p",
-			o: dataObject{key: "p/uploads/u1/shard-0/chunk-0.tar.zst", alts: []string{"q/uploads/x/shard-0/chunk-0.tar.zst"},
-				prior: "q/uploads/x/shard-0/chunk-0.tar.zst"},
-			at:     "q/uploads/x/shard-0/chunk-0.tar.zst",
-			stored: []string{"q/uploads/u5/manifest.partial.json.gz"},
-			root:   "q/uploads/x/"},
-		{name: "a root of a tree that holds no manifest", prefix: "p",
-			o: dataObject{key: "p/uploads/u1/shard-0/chunk-0.tar.zst", alts: []string{"q/uploads/x/shard-0/chunk-0.tar.zst"},
-				prior: "q/uploads/x/shard-0/chunk-0.tar.zst"},
-			at:     "q/uploads/x/shard-0/chunk-0.tar.zst",
-			stored: []string{"q/uploads/u5/notes.txt"},
-			root:   "q/uploads/x/"},
+		{name: "a nested dataset's root", prefix: "p", key: "p/sub/uploads/x/shard-0/chunk-0.tar.zst",
+			stored: []string{"p/sub/uploads/u5/manifest.json.gz"}, root: "p/sub/uploads/x/"},
+		{name: "a sibling dataset's root", prefix: "p", key: "q/uploads/x/shard-0/chunk-0.tar.zst",
+			stored: []string{"q/uploads/u5/manifest.partial.json.gz"}, root: "q/uploads/x/"},
+		{name: "a root of a tree that holds no manifest", prefix: "p", key: "q/uploads/x/shard-0/chunk-0.tar.zst",
+			stored: []string{"q/uploads/u5/notes.txt"}, root: "q/uploads/x/"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tc.o.by = []string{"u1"}
+			o := dataObject{key: tc.key, by: []string{"u1"}}
 			ms := []*manifest.Manifest{chunkedManifest2770(tc.prefix, "u1", "uploads/u1/shard-0/chunk-0.tar.zst")}
 			for _, allow := range []bool{true, false} {
-				f := &fakeTagging{tags: storedTags2770(append([]string{tc.at}, tc.stored...)...)}
-				judged, outside := judgeTaggedOutside(context.Background(), f, "b", tc.prefix, ms, nil, []dataObject{tc.o}, allow)
+				f := &fakeTagging{tags: storedTags2770(append([]string{tc.key}, tc.stored...)...)}
+				judged, outside := judgeTaggedOutside(context.Background(), f, "b", tc.prefix, ms, nil, []dataObject{o}, allow)
 				require.Len(t, judged, 1)
 				assert.Empty(t, outside, "allow %v: the flag never tags it", allow)
 				require.NotNil(t, judged[0].kept, "allow %v", allow)
@@ -579,17 +455,6 @@ func TestJudgeTaggedOutside_JudgesAnObjectThatAlreadyCarriesTheTag(t *testing.T)
 	assert.Equal(t, 1, report.Tagged)
 }
 
-// directManifest2770 is a manifest of a direct upload id under prefix naming
-// keys as its files.
-func directManifest2770(prefix, id string, keys ...string) *manifest.Manifest {
-	m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, Bucket: "b", Prefix: prefix, SourcePath: "/src"}
-	for _, k := range keys {
-		m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + k[strings.LastIndex(k, "/files/")+len("/files/"):],
-			S3Key: k, Size: 1})
-	}
-	return m
-}
-
 // TestJudgeTaggedOutside_ADeniedListMakesNoDifference pins the #2777
 // review, round 3: an object in the root of an upload of another dataset's
 // uploads/ tree was judged by LISTs of that tree, so S3's refusal of one
@@ -626,211 +491,11 @@ func TestJudgeTaggedOutside_ADeniedListMakesNoDifference(t *testing.T) {
 	assert.Contains(t, reasons[0], "billed at its storage class until it is removed, or tagged by hand once checked")
 }
 
-// TestJudgeTaggedOutside_JudgesEveryStoredKey pins the #2777 review, round
-// 3: only the first key S3 was found to store an object at was judged, so
-// one stored at its key, in the naming upload's root, was tagged though S3
-// stores it too at another key of it, in the root of an upload of a dataset
-// nested in the prefix. Every key it is stored at is judged now, the worst
-// deciding: its other keys (its prior key). Round 5, finding 2: a direct file's copy that a resume kept under
-// the prefix with its // or . or .. collapsed decided the file's verdict
-// too, though the file is tagged only at its own key and the copy is judged
-// as an object of its own (copyRoot): a file in its own root was kept for
-// its copy, and kept_objects named the copy twice. The copy is judged once,
-// as itself.
-func TestJudgeTaggedOutside_JudgesEveryStoredKey(t *testing.T) {
-	t.Run("another key in a nested dataset's root", func(t *testing.T) {
-		const key = "p/uploads/u1/shard-0/chunk-0.tar.zst"
-		const alt = "p/sub/uploads/n1/shard-0/chunk-0.tar.zst"
-		o := dataObject{key: key, alts: []string{alt}, prior: alt, by: []string{"u1"}}
-		ms := []*manifest.Manifest{chunkedManifest2770("p", "u1", "uploads/u1/shard-0/chunk-0.tar.zst")}
-		for _, allow := range []bool{false, true} {
-			f := &fakeTagging{tags: storedTags2770(key, alt, "p/uploads/u1/manifest.json.gz")}
-			judged, outside := judgeTaggedOutside(context.Background(), f, "b", "p", ms, nil, []dataObject{o}, allow)
-			assert.Empty(t, outside, "allow %v", allow)
-			require.Len(t, judged, 1)
-			require.NotNil(t, judged[0].kept, "allow %v: stored at %s too", allow, alt)
-			assert.Contains(t, judged[0].kept.Reason, "s3://b/"+alt)
-			assert.Empty(t, judged[0].kept.StoredAt, "found at its key")
-			assert.Empty(t, f.puts)
-		}
-		f := &fakeTagging{tags: storedTags2770(key, "p/uploads/u1/manifest.json.gz")}
-		judged, _ := judgeTaggedOutside(context.Background(), f, "b", "p", ms, nil, []dataObject{o}, false)
-		require.Len(t, judged, 1)
-		assert.Nil(t, judged[0].kept, "stored at its key alone, it is tagged")
-	})
-	t.Run("a direct file's copy in another dataset's root", func(t *testing.T) {
-		const file, copied = "a//b/uploads/u1/files/notes/x", "a/b/uploads/u1/files/notes/x"
-		ms := []*manifest.Manifest{directManifest2770("a//b", "u2", "uploads/u1/files/notes/x")}
-		for _, allow := range []bool{false, true} {
-			f := &fakeTagging{tags: storedTags2770(file, copied)}
-			judged, outside := judgeTaggedOutside(context.Background(), f, "b", "a//b", ms, nil, dataObjectKeys(ms, "a//b"), allow)
-			assert.Empty(t, f.puts)
-			var keptKeys []string
-			for _, o := range judged {
-				if o.kept != nil {
-					keptKeys = append(keptKeys, o.kept.Key)
-					if o.kept.Key != copied {
-						assert.NotContains(t, o.kept.Reason, copied, "allow %v: only the copy's own entry names it", allow)
-					}
-				}
-			}
-			if allow {
-				assert.Equal(t, []string{file}, outside, "the file, in its own root, which holds no manifest, is tagged")
-				assert.Equal(t, []string{copied}, keptKeys, "the copy is kept, and named once")
-				continue
-			}
-			assert.Empty(t, outside)
-			assert.ElementsMatch(t, []string{file, copied}, keptKeys, "each is kept on its own, once")
-			kept := taggingKept(judged)
-			assert.True(t, kept[file].AllowOutsideTags, "its own root decides the file: %s", kept[file].Reason)
-			assert.False(t, kept[copied].AllowOutsideTags, "no flag tags the copy: %s", kept[copied].Reason)
-		}
-	})
-	// Round 7, finding 1: the copy, in the upload's root under the prefix
-	// cleaned, which holds no manifest, is tagged only with the flag; the
-	// upload's own manifest, in its root under the prefix as typed, doesn't
-	// keep it.
-	t.Run("a direct file's copy in its upload's root there", func(t *testing.T) {
-		const file, copied = "a//b/uploads/u1/files/notes/x", "a/b/uploads/u1/files/notes/x"
-		ms := []*manifest.Manifest{directManifest2770("a//b", "u1", "uploads/u1/files/notes/x")}
-		for _, allow := range []bool{false, true} {
-			f := &fakeTagging{tags: storedTags2770(file, copied, "a//b/uploads/u1/manifest.json.gz")}
-			judged, outside := judgeTaggedOutside(context.Background(), f, "b", "a//b", ms, nil, dataObjectKeys(ms, "a//b"), allow)
-			kept := taggingKept(judged)
-			if allow {
-				assert.Equal(t, []string{copied}, outside, "the flag tags the copy")
-				assert.Empty(t, kept, "and the file is the upload's")
-				continue
-			}
-			assert.Empty(t, outside)
-			require.Len(t, kept, 1, "the file is the upload's")
-			require.Contains(t, kept, copied)
-			assert.True(t, kept[copied].AllowOutsideTags, "%s", kept[copied].Reason)
-			assert.True(t, strings.HasPrefix(kept[copied].Reason, "it is in s3://b/a/b/uploads/u1/, the root of upload u1 "+
-				"under the prefix with its // or . or .. collapsed, which holds no manifest"), kept[copied].Reason)
-		}
-	})
-}
-
-// TestJudgeTaggedOutside_KeepsAnObjectAnotherOfWhoseKeysS3Denies pins the
-// #2777 review, round 4, finding 3: a read of the tags at another key of an
-// object that S3 denied was taken as not stored there, as
-// manifest.ReadAtAlternates takes it, and the object tagged. A policy that
-// grants s3:ListBucket but denies s3:GetObjectTagging on another dataset's
-// uploads/ hid a key of it stored there. A denial keeps it now, naming the
-// key, and only NotFound means not stored. That holds, too, for its own key
-// when it was found at another (the request that found it took the denial
-// there as a miss). Round 5, finding 1: S3 denies a read of a missing key
-// too, where the caller's s3:ListBucket doesn't reach, so
-// --allow-outside-objects, with which the operator vouches for it, reads a
-// denial as not stored, and the reason names the flag.
-func TestJudgeTaggedOutside_KeepsAnObjectAnotherOfWhoseKeysS3Denies(t *testing.T) {
-	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
-	const own = "p/uploads/u1/shard-0/chunk-0.tar.zst"
-	const nested = "p/sub/uploads/n1/shard-0/chunk-0.tar.zst"
-	ms := []*manifest.Manifest{chunkedManifest2770("p", "u1", "uploads/u1/shard-0/chunk-0.tar.zst")}
-	for _, tc := range []struct {
-		name    string
-		o       dataObject
-		stored  []string
-		getErrs map[string]error
-		// kept is the key whose read S3 denied, or "" when it is tagged.
-		kept string
-	}{
-		{name: "another key denied", o: dataObject{key: own, alts: []string{nested}, prior: nested, by: []string{"u1"}},
-			stored: []string{own}, getErrs: map[string]error{nested: denied}, kept: nested},
-		{name: "another key not found", o: dataObject{key: own, alts: []string{nested}, prior: nested, by: []string{"u1"}},
-			stored: []string{own}},
-		{name: "its key denied, found at another", o: dataObject{key: nested, alts: []string{own}, by: []string{"u1"}},
-			stored: []string{own}, getErrs: map[string]error{nested: denied}, kept: nested},
-		{name: "its key not found, found at another", o: dataObject{key: nested, alts: []string{own}, by: []string{"u1"}},
-			stored: []string{own}},
-	} {
-		for _, allow := range []bool{false, true} {
-			name := fmt.Sprintf("%s, allow %v", tc.name, allow)
-			f := &fakeTagging{tags: storedTags2770(append(tc.stored, "p/uploads/u1/manifest.json.gz")...), getErrs: tc.getErrs}
-			judged, outside := judgeTaggedOutside(context.Background(), f, "b", "p", ms, nil, []dataObject{tc.o}, allow)
-			require.Len(t, judged, 1, name)
-			assert.Empty(t, f.puts, name)
-			if tc.kept == "" {
-				assert.Empty(t, outside, name)
-				assert.Nil(t, judged[0].kept, "%s: tagged", name)
-				continue
-			}
-			if allow {
-				assert.Nil(t, judged[0].kept, "%s: the flag tags it", name)
-				assert.Equal(t, []string{own}, outside, "%s: and names it", name)
-				continue
-			}
-			if !assert.NotNil(t, judged[0].kept, "%s: kept", name) {
-				continue
-			}
-			assert.True(t, judged[0].kept.AllowOutsideTags, "%s: the flag tags it", name)
-			assert.True(t, strings.HasPrefix(judged[0].kept.Reason, "can't tell whether it is also stored at "+
-				strconv.Quote("s3://b/"+tc.kept)+": S3 denied"), "%s: %s", name, judged[0].kept.Reason)
-			assert.Contains(t, judged[0].kept.Reason, "--allow-outside-objects", name)
-		}
-	}
-}
-
-// methodNotAllowed2777 is the error the SDK returns for a read of the tags
-// of a key S3 answers 405 MethodNotAllowed, with x-amz-delete-marker: true
-// when marker is, as for one whose current version is a delete marker.
-func methodNotAllowed2777(marker bool) error {
-	h := http.Header{}
-	if marker {
-		h.Set("x-amz-delete-marker", "true")
-	}
-	return &smithy.OperationError{ServiceID: "S3", OperationName: "GetObjectTagging", Err: &awshttp.ResponseError{
-		ResponseError: &smithyhttp.ResponseError{
-			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusMethodNotAllowed, Header: h}},
-			Err: &smithy.GenericAPIError{Code: "MethodNotAllowed",
-				Message: "The specified method is not allowed against this resource."},
-		}}}
-}
-
-// TestJudgeTaggedOutside_TagsAnObjectWhoseOtherKeyIsADeleteMarker pins the
-// #2777 review, round 6, finding 1: in a versioned bucket, a read of the
-// tags of a key whose current version is a delete marker is answered 405
-// MethodNotAllowed with x-amz-delete-marker: true. storedAt kept the object
-// for it, flag or not, so an object whose prior key or twin was deleted
-// since, as a balance deletes the prior key, was kept every run, and every
-// run exited 1. That answer means not stored now; any other 405 keeps it.
-func TestJudgeTaggedOutside_TagsAnObjectWhoseOtherKeyIsADeleteMarker(t *testing.T) {
-	const own = "p/uploads/u1/shard-0/chunk-0.tar.zst"
-	const prior = "p/sub/uploads/n1/shard-0/chunk-0.tar.zst"
-	ms := []*manifest.Manifest{chunkedManifest2770("p", "u1", "uploads/u1/shard-0/chunk-0.tar.zst")}
-	o := dataObject{key: own, alts: []string{prior}, prior: prior, by: []string{"u1"}}
-	for _, marker := range []bool{true, false} {
-		f := &fakeTagging{tags: storedTags2770(own, "p/uploads/u1/manifest.json.gz"),
-			getErrs: map[string]error{prior: methodNotAllowed2777(marker)}}
-		judged, outside := judgeTaggedOutside(context.Background(), f, "b", "p", ms, nil, []dataObject{o}, false)
-		assert.Empty(t, outside, "marker %v", marker)
-		require.Len(t, judged, 1)
-		if marker {
-			assert.Nil(t, judged[0].kept, "a delete marker at its prior key: tagged with no flag")
-			continue
-		}
-		require.NotNil(t, judged[0].kept, "any other 405 keeps it")
-		assert.False(t, judged[0].kept.AllowOutsideTags)
-		assert.Contains(t, judged[0].kept.Reason, "can't tell whether it is also stored at "+strconv.Quote("s3://b/"+prior))
-	}
-}
-
-// scopedTagging is a fakeTagging behind a role whose s3:GetObjectTagging
-// reaches keys under scope alone, when it is set, so S3 denies a read of the
-// tags of any other key, stored or not; and whose s3:ListBucket reaches
+// scopedTagging is a fakeTagging behind a role whose s3:ListBucket reaches
 // prefixes under list alone, when it is set.
 type scopedTagging struct {
 	*fakeTagging
-	scope, list string
-}
-
-func (s scopedTagging) GetObjectTagging(ctx context.Context, in *s3.GetObjectTaggingInput, opts ...func(*s3.Options)) (*s3.GetObjectTaggingOutput, error) {
-	if s.scope != "" && !strings.HasPrefix(aws.ToString(in.Key), s.scope) {
-		return nil, &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
-	}
-	return s.fakeTagging.GetObjectTagging(ctx, in, opts...)
+	list string
 }
 
 func (s scopedTagging) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
@@ -842,29 +507,32 @@ func (s scopedTagging) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2In
 
 // TestJudgeTaggedOutside_ListsEverySpellingOfARoot pins the #2777 review,
 // round 7, finding 2: holding returned at the first root whose LIST failed,
-// as manifest.StoredUploads.Holding does. Under a role whose s3:ListBucket
-// reaches x/y/* alone, S3 denies the LIST of the root as typed,
-// x//y/uploads/u1/, and a return there left the root under the prefix
-// cleaned, x/y/uploads/u1/, unlisted. So a chunk in u1's root under x//y,
-// which a version planted at u9 names, read as in a root S3 denied listing,
-// and --allow-outside-objects tagged it, though x/y/uploads/u1/ holds the
-// manifest of the x/y dataset's u1. Every spelling is listed: one that
-// holds a manifest keeps it, flag or not, and a denial is reported only
-// when none does.
+// as manifest.StoredUploads.Holding does, so S3 denying the LIST of one
+// spelling's root read as a denial, which --allow-outside-objects tags,
+// before the root of another spelling, which may hold another upload's
+// manifest, was listed. Under a role whose s3:ListBucket reaches /p/* alone,
+// S3 denies the LIST of p/uploads/u1/, the root as the prefix's own spells
+// it, and a return there left /p/uploads/u1/ unlisted, a spelling with a
+// leading "/" that no release since v0.58.0 writes but a bucket may hold
+// (#3167). So a chunk in u1's root, which a version planted at u9 names,
+// read as in a root S3 denied listing, and the flag tagged it, though
+// /p/uploads/u1/ holds a manifest. Every spelling is listed: one that holds
+// a manifest keeps it, flag or not, and a denial is reported only when none
+// does.
 func TestJudgeTaggedOutside_ListsEverySpellingOfARoot(t *testing.T) {
-	const chunk = "x//y/uploads/u1/shard-0/chunk-0.tar.zst"
-	ms := []*manifest.Manifest{chunkedManifest2770("x//y", "u9", "uploads/u1/shard-0/chunk-0.tar.zst")}
-	objects := dataObjectKeys(ms, "x//y")
+	const chunk = "p/uploads/u1/shard-0/chunk-0.tar.zst"
+	ms := []*manifest.Manifest{chunkedManifest2770("p", "u9", "uploads/u1/shard-0/chunk-0.tar.zst")}
+	objects := dataObjectKeys(ms, "p")
 	require.Len(t, objects, 1)
 	require.Equal(t, chunk, objects[0].key)
 	for _, held := range []bool{true, false} {
 		for _, allow := range []bool{false, true} {
-			stored := []string{chunk, "x//y/uploads/u9/manifest.json.gz"}
+			stored := []string{chunk, "p/uploads/u9/manifest.json.gz"}
 			if held {
-				stored = append(stored, "x/y/uploads/u1/manifest.json.gz")
+				stored = append(stored, "/p/uploads/u1/manifest.json.gz")
 			}
-			f := scopedTagging{fakeTagging: &fakeTagging{tags: storedTags2770(stored...)}, list: "x/y/"}
-			judged, outside := judgeTaggedOutside(context.Background(), f, "b", "x//y", ms, nil, objects, allow)
+			f := scopedTagging{fakeTagging: &fakeTagging{tags: storedTags2770(stored...)}, list: "/p/"}
+			judged, outside := judgeTaggedOutside(context.Background(), f, "b", "p", ms, nil, objects, allow)
 			assert.Empty(t, f.puts)
 			require.Len(t, judged, 1)
 			if !held {
@@ -879,9 +547,9 @@ func TestJudgeTaggedOutside_ListsEverySpellingOfARoot(t *testing.T) {
 				continue
 			}
 			assert.Empty(t, outside, "allow %v", allow)
-			require.NotNil(t, judged[0].kept, "allow %v: x/y/uploads/u1/ holds a manifest", allow)
+			require.NotNil(t, judged[0].kept, "allow %v: /p/uploads/u1/ holds a manifest", allow)
 			assert.False(t, judged[0].kept.AllowOutsideTags, "allow %v: %s", allow, judged[0].kept.Reason)
-			assert.Equal(t, "the object there may be another upload's (one is stored at x/y/uploads/u1/)",
+			assert.Equal(t, "the object there may be another upload's (one is stored at /p/uploads/u1/)",
 				judged[0].kept.Reason, "allow %v", allow)
 		}
 	}
@@ -924,56 +592,10 @@ func TestJudgeTaggedOutside_TagsWhereS3DeniesARootsListingOnlyWithTheFlag(t *tes
 	}
 }
 
-// TestJudgeTaggedOutside_JudgesACopyByEveryUploadThatNamesItsFile pins the
-// #2777 review, round 4, finding 1: the copy a resume kept of a direct file
-// under the prefix cleaned took only the first naming upload as its own
-// (dataObject.by), as dataObjectKeys skipped it once seen. So under x//y,
-// with u2 incremental over u1 and read first, u1's file's copy, in u1's
-// root under x/y, was judged by u2's roots alone, kept as in another
-// dataset's, and a clean bucket exited 1. Every upload whose file it copies
-// names it now. Round 7, finding 1: in u1's root under x/y, which holds no
-// manifest, it is tagged only with the flag.
-func TestJudgeTaggedOutside_JudgesACopyByEveryUploadThatNamesItsFile(t *testing.T) {
-	const prefix = "x//y"
-	const file, copied = "x//y/uploads/u1/files/f.txt", "x/y/uploads/u1/files/f.txt"
-	u1 := directManifest2770(prefix, "u1", "uploads/u1/files/f.txt")
-	u2 := directManifest2770(prefix, "u2", "uploads/u1/files/f.txt", "uploads/u2/files/g.txt")
-	for _, ms := range [][]*manifest.Manifest{{u2, u1}, {u1, u2}} {
-		order := ms[0].UploadID + " first"
-		objects := dataObjectKeys(ms, prefix)
-		var copyObject *dataObject
-		for i := range objects {
-			if objects[i].key == copied {
-				copyObject = &objects[i]
-			}
-		}
-		require.NotNil(t, copyObject, "%s: the copy is among the objects", order)
-		assert.ElementsMatch(t, []string{"u1", "u2"}, copyObject.by, order)
-		for _, allow := range []bool{false, true} {
-			f := &fakeTagging{tags: storedTags2770(file, copied, "x//y/uploads/u2/files/g.txt",
-				"x//y/uploads/u1/manifest.json.gz", "x//y/uploads/u2/manifest.json.gz")}
-			judged, outside := judgeTaggedOutside(context.Background(), f, "b", prefix, ms, nil, objects, allow)
-			kept := taggingKept(judged)
-			if allow {
-				assert.Equal(t, []string{copied}, outside, order)
-				assert.Empty(t, kept, "%s: nothing is kept", order)
-				continue
-			}
-			assert.Empty(t, outside, order)
-			require.Len(t, kept, 1, "%s: only the copy is kept", order)
-			require.Contains(t, kept, copied, order)
-			assert.True(t, kept[copied].AllowOutsideTags, "%s: %s", order, kept[copied].Reason)
-			assert.Contains(t, kept[copied].Reason, "the root of upload u1 under the prefix", order)
-		}
-	}
-}
-
 // TestTagExistingError_FailsOnlyWhereTheFlagWouldTag pins the #2777 review,
-// round 8: any kept object failed the run, so a genuine layout no flag tags,
-// a copy in a root under the prefix cleaned that holds a manifest or a
-// balance's prior key in a root that holds one, exited 1 every run, with
-// nothing to clear it; and so did one the operator checked and tagged by
-// hand, as the reason says to. Only a kept object --allow-outside-objects
+// round 8: any kept object failed the run, so one no flag tags exited 1
+// every run, with nothing to clear it; and so did one the operator checked
+// and tagged by hand, as the reason says to. Only a kept object --allow-outside-objects
 // tags, not already tagged, fails the run now, as prune refuses only where
 // the flag changes what it does. The rest are named, in the report and in
 // the error when it fails, which quotes the first that fails it, and says
@@ -1013,70 +635,6 @@ func TestTagExistingError_FailsOnlyWhereTheFlagWouldTag(t *testing.T) {
 			assert.ErrorContains(t, err, "may have been planted by anyone who may write under the prefix")
 			assert.ErrorContains(t, err, "No flag tags 1 of them")
 			assert.ErrorContains(t, err, "1 of them already carry the tag")
-		})
-	}
-}
-
-// TestTagExisting_ARoleScopedToThePrefixAsTypedFailsOnlyForADirectFile
-// pins the #2777 review, round 9, finding 1, and round 10, finding 2: under
-// a role whose s3:ListBucket reaches x//y/* alone, judgeCleanedRoot's LIST
-// of x/y/uploads/<id>/ is denied. Before v0.55.0 storedCopies said the
-// denied listing of a resume's copy there, left it untagged and exited 0,
-// for exactly that role, while tagDataObject failed the run for a direct
-// file a release before v0.52.0 stored there, as its Holding was denied.
-// Round 9 made both fail nothing. The copy is kept, named, and fails
-// nothing, flag or not; the direct file is kept, named, and fails the run
-// without the flag, as on main. With the flag each is tagged, as the
-// operator vouches for what S3 denied.
-func TestTagExisting_ARoleScopedToThePrefixAsTypedFailsOnlyForADirectFile(t *testing.T) {
-	const prefix = "x//y"
-	for _, tc := range []struct {
-		name   string
-		m      *manifest.Manifest
-		object string // the object in the root under the prefix cleaned
-		stored []string
-		fails  bool // whether it fails the run without the flag
-	}{
-		{name: "a direct file stored before v0.52.0", m: directManifest2770(prefix, "u1", "x/y/uploads/u1/files/a.txt"),
-			object: "x/y/uploads/u1/files/a.txt", stored: []string{"x/y/uploads/u1/files/a.txt"}, fails: true},
-		{name: "a resume's copy", m: directManifest2770(prefix, "u1", "uploads/u1/files/a.txt"),
-			object: "x/y/uploads/u1/files/a.txt",
-			stored: []string{"x//y/uploads/u1/files/a.txt", "x/y/uploads/u1/files/a.txt"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ms := []*manifest.Manifest{tc.m}
-			require.True(t, slices.ContainsFunc(dataObjectKeys(ms, prefix), func(o dataObject) bool {
-				return o.key == tc.object
-			}), "the manifest names, or copies, %s", tc.object)
-			for _, allow := range []bool{false, true} {
-				f := &fakeTagging{tags: storedTags2770(append([]string{"x//y/uploads/u1/manifest.json.gz"}, tc.stored...)...)}
-				api := scopedTagging{fakeTagging: f, list: prefix + "/"}
-				objects, outside := judgeTaggedOutside(context.Background(), api, "b", prefix, ms, nil,
-					dataObjectKeys(ms, prefix), allow)
-				report := &tagExistingReport{Bucket: "b", Prefix: prefix, OutsideObjects: outside}
-				tagExistingObjects(context.Background(), api, "b", objects, false, report)
-				err := tagExistingError(report, nil)
-				if allow {
-					assert.Contains(t, f.puts, tc.object, "the flag tags it")
-					assert.Empty(t, report.KeptObjects)
-					assert.NoError(t, err)
-					continue
-				}
-				assert.NotContains(t, f.puts, tc.object)
-				require.Len(t, report.KeptObjects, 1, "it is named")
-				k := report.KeptObjects[0]
-				assert.Equal(t, tc.object, k.Key)
-				assert.True(t, k.AllowOutsideTags, "%s", k.Reason)
-				assert.Contains(t, k.Reason, "S3 denied listing")
-				if !tc.fails {
-					assert.NoError(t, err, "and fails nothing")
-					assert.Contains(t, k.Reason, "fails nothing")
-					continue
-				}
-				require.Error(t, err, "and fails the run, as on main")
-				assert.Contains(t, err.Error(), tc.object)
-				assert.NotContains(t, k.Reason, "fails nothing")
-			}
 		})
 	}
 }

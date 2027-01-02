@@ -121,17 +121,6 @@ func TestManifestStorageGuard_CompactionKey(t *testing.T) {
 			chain: []chainVersion{{id: "v2", manifest: dated(k1, 2*time.Minute)},
 				{id: "v1", manifest: dated(k1, time.Minute), data: data(ka)}},
 			want: ka, object: chunkOf("v1")},
-		// The #2638 review, round 7, 2: objects at the prefix root (#591)
-		// are counted by the version that names them. They shared one count,
-		// so v1's were never HEADed past v2's three, and the compaction was
-		// stored as its manifest is, under neither of v1's keys.
-		{name: "refused, for two keys at the prefix root past another version's three",
-			chain: []chainVersion{{id: "v3", manifest: at(k1), claim: k1.KMSKeyID},
-				{id: "v2", manifest: at(k1), claim: k1.KMSKeyID, foreign: []string{"p/r1.bin", "p/r2.bin", "p/r3.bin"},
-					extra: map[string]storedObject{"p/r1.bin": at(sses3), "p/r2.bin": at(sses3), "p/r3.bin": at(sses3)}},
-				{id: "v1", manifest: at(k1), claim: k1.KMSKeyID, foreign: []string{"p/r4.bin", "p/r5.bin"},
-					extra: map[string]storedObject{"p/r4.bin": at(k1), "p/r5.bin": at(k2)}}},
-			keys: true, names: "s3://b/p/r5.bin, of upload v1, under " + k2.KMSKeyID},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

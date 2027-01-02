@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // TestTerminalSafe_ADirectPrintCantActOnTheTerminal pins #2815's second
@@ -22,8 +24,9 @@ func TestTerminalSafe_ADirectPrintCantActOnTheTerminal(t *testing.T) {
 	e := newUploadEmulator(t)
 	prefix := fmt.Sprintf("direct2815-%d", time.Now().UnixNano())
 	v1, _ := e.datasetOf2662(t, prefix)
-	rel := "notes/x\x1b[2J\u009b2J\u202eabc\x7f\r.txt"
-	e.plantKey2662(t, prefix, v1, prefix+"/"+rel)
+	// #3168: a direct file's key, in the one form a manifest records it in.
+	rel := manifest.UploadKey(prefix, v1.UploadID, "files/notes/x\x1b[2J\u009b2J\u202eabc\x7f\r.txt")
+	e.plantKey2662(t, prefix, v1, rel)
 	args := []string{"list", "s3://" + e.bucket + "/" + prefix + "/uploads/" + v1.UploadID,
 		"--verbose", "--region", testRegion}
 
@@ -34,7 +37,7 @@ func TestTerminalSafe_ADirectPrintCantActOnTheTerminal(t *testing.T) {
 		assert.NotContains(t, stdout, b, "a terminal's stdout")
 		assert.NotContains(t, stderr, b, "stderr")
 	}
-	assert.Contains(t, stdout, `S3 Key: notes/x\x1b[2J\u009b2J\u202eabc\u007f\r.txt`, "list names the key, escaped")
+	assert.Contains(t, stdout, `/files/notes/x\x1b[2J\u009b2J\u202eabc\u007f\r.txt`, "list names the key, escaped")
 
 	stdout, stderr, err = runAsMain(t, printsPiped, args...)
 	require.NoError(t, err, "stderr:\n%s", stderr)

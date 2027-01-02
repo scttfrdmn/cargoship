@@ -23,26 +23,22 @@ const (
 type place2735 string
 
 // placeKeyCases2735 are each form of key a manifest names, under the prefix
-// each is read under, and where it lies (#2735): the data key, a chunk's
-// prior key, a copy under the prefix cleaned, and another upload's objects.
+// each is read under, and where it lies (#2735): the upload's own keys, and
+// another upload's objects.
 var placeKeyCases2735 = []struct {
 	name, prefix, key string
 	want              place2735
 	id, root, inName  string // for "root" and "manifest"
 	// keyOnly is set for a key no entry of a manifest under prefix names:
-	// a manifest's keys are under its prefix, and another upload's under
-	// the prefix cleaned is read under the prefix as typed (#2088 review,
-	// H1).
+	// a manifest's keys are under its prefix.
 	keyOnly bool
 }{
 	{name: "its data key", prefix: "p", key: "p/uploads/" + own2735 + "/files/a.txt", want: "own"},
 	{name: "its chunk", prefix: "p", key: "p/uploads/" + own2735 + "/shard-0/chunk-0.tar.zst", want: "own"},
 	{name: "its manifest", prefix: "p", key: "p/uploads/" + own2735 + "/" + manifest.ManifestFileNameGZ, want: "own"},
-	{name: "its copy under the prefix cleaned", prefix: "x//y", key: "x/y/uploads/" + own2735 + "/files/f0.txt",
-		want: "own"},
 	{name: "another upload's data", prefix: "p", key: "p/uploads/" + other2735 + "/files/a.txt", want: "root",
 		id: other2735, root: "p/uploads/" + other2735 + "/", inName: "files/a.txt"},
-	{name: "a chunk's prior key in another upload's root", prefix: "p",
+	{name: "another upload's balanced chunk", prefix: "p",
 		key: "p/uploads/" + other2735 + "/shard-0/chunk-rebalance-0.tar.zst", want: "root",
 		id: other2735, root: "p/uploads/" + other2735 + "/", inName: "shard-0/chunk-rebalance-0.tar.zst"},
 	{name: "another upload's manifest", prefix: "p", key: "p/uploads/" + other2735 + "/" + manifest.ManifestFileNameGZ,
@@ -55,10 +51,8 @@ var placeKeyCases2735 = []struct {
 		id: other2735, root: "p/uploads/" + other2735 + "/", inName: manifest.PartialManifestFileNameGZ},
 	{name: "another upload's data at the bucket root", prefix: "", key: "uploads/" + other2735 + "/files/a.txt",
 		want: "root", id: other2735, root: "uploads/" + other2735 + "/", inName: "files/a.txt"},
-	{name: "a chunk's prior key outside the uploads/ trees", prefix: "p",
+	{name: "a chunk-shaped key outside the uploads/ trees", prefix: "p",
 		key: "p/" + other2735 + "/shard-0/chunk-rebalance-0.tar.zst", want: "none"},
-	{name: "another upload's key under the prefix cleaned", prefix: "x//y",
-		key: "x/y/uploads/" + other2735 + "/files/f0.txt", want: "none", keyOnly: true},
 	{name: "the uploads/ tree, at no upload", prefix: "p", key: "p/uploads/keep.txt", want: "none"},
 	{name: "a nested dataset's upload root", prefix: "p", key: "p/q/uploads/" + other2735 + "/files/a.txt",
 		want: "none"},
@@ -69,18 +63,6 @@ var placeKeyCases2735 = []struct {
 		keyOnly: true},
 }
 
-// ownRoots2735 are the roots of upload own2735 under prefix: its
-// uploads/<id>/, and under a prefix with // in it, its root
-// under the prefix cleaned, where a direct upload before v0.52.0 stored its
-// files.
-func ownRoots2735(prefix string) []string {
-	roots := uploadRoots(prefix, own2735)
-	if c := manifest.CleanedPrefix(prefix); c != "" {
-		roots = append(roots, manifest.UploadsPrefix(c)+own2735+"/")
-	}
-	return roots
-}
-
 // TestPlaceKey pins the one rule dataset prune and delete place a data
 // object by (#2735): under the roots of the uploads the command removes; in
 // the root of another upload in the prefix's uploads/ trees, with its ID,
@@ -88,7 +70,7 @@ func ownRoots2735(prefix string) []string {
 func TestPlaceKey(t *testing.T) {
 	for _, c := range placeKeyCases2735 {
 		t.Run(c.name, func(t *testing.T) {
-			got := placeKey(ownRoots2735(c.prefix), []string{manifest.UploadsPrefix(c.prefix)}, c.key)
+			got := placeKey(uploadRoots(c.prefix, own2735), []string{manifest.UploadsPrefix(c.prefix)}, c.key)
 			switch c.want {
 			case "own":
 				assert.Equal(t, keyPlace{own: true}, got)
@@ -151,8 +133,7 @@ func TestContainment_PruneAndDeletePlaceAlike(t *testing.T) {
 				require.GreaterOrEqual(t, i, 0, "prune: outside the roots it removes")
 				assert.Empty(t, outside[i].root, "prune: in no root of the prefix's uploads/ trees")
 				assert.False(t, outside[i].manifestObject)
-				assert.True(t, in(cont.outside) || slices.Contains(cont.kept, c.key),
-					"delete: outside, or kept as an upload's own object under the prefix cleaned")
+				assert.True(t, in(cont.outside), "delete: outside")
 			}
 		})
 	}

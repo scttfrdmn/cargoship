@@ -1,12 +1,9 @@
 package cmd
 
 import (
-	"bytes"
 	"testing"
 
-	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // esc2779 clears the screen when a terminal is sent it.
@@ -20,27 +17,22 @@ func assertTerminalSafe2779(t *testing.T, s string) {
 	assert.Contains(t, s, `\x1b[2J`, "%q", s)
 }
 
-// TestScuttleCleaned_SendsTheTerminalNoEscape pins #2779's comment: a
-// scuttle that leaves an upload's root under the prefix cleaned printed
-// the upload ID, the root and the listing's error as they are, in its
-// refusal when the listing failed (refuseUnlistedCleaned) and in its
-// warning of what it leaves (printKeptCleaned), so an upload ID of V and
-// ESC [2J cleared the terminal. Each is written as Go escapes it now, and
-// no command is printed for a root that holds an escape.
-func TestScuttleCleaned_SendsTheTerminalNoEscape(t *testing.T) {
-	const id = "V" + esc2779
-	root := "x/y/uploads/" + id + "/"
-	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied to " + root}
-	unlisted := keptCleaned{upload: uploadAt{prefix: "x//y", id: id}, root: root, err: denied}
-	listed := keptCleaned{upload: uploadAt{prefix: "x//y" + esc2779, id: id}, root: root,
-		objects: map[string]listedObject{root + "files/a.txt": {size: 1}}}
-
-	err := refuseUnlistedCleaned("b", "x//y", []keptCleaned{unlisted})
-	require.Error(t, err)
-	assertTerminalSafe2779(t, err.Error())
-
-	var w bytes.Buffer
-	printKeptCleaned(&w, "b", []keptCleaned{unlisted, listed}, true)
-	assertTerminalSafe2779(t, w.String())
-	assert.NotContains(t, w.String(), "cargoship scuttle --bucket", "no command is printed for a root that holds an escape")
+// TestTerminalSafe_SendsTheTerminalNoEscape pins #2779's comment: a refusal
+// or a warning that names a key or an upload ID that anyone who may store
+// objects under the prefix wrote printed it as it is, so an upload ID of V
+// and ESC [2J cleared the terminal. terminalSafe writes each character that
+// doesn't print as Go escapes it, and each byte no character starts with as
+// %q writes it; what prints, spaces and non-ASCII letters included, is left
+// as it is. (#3168 removed the scuttle's look under the prefix cleaned,
+// whose refusal and warning this pinned; the rule is terminalSafe's.)
+func TestTerminalSafe_SendsTheTerminalNoEscape(t *testing.T) {
+	assertTerminalSafe2779(t, terminalSafe("upload V"+esc2779+" at s3://b/x/uploads/V"+esc2779+"/"))
+	for _, tc := range []struct{ in, want string }{
+		{"line\nbreak\ttab\x00", `line\nbreak\ttab\x00`},
+		{"bad \xff byte", `bad \xff byte`},
+		{`already \n escaped`, `already \n escaped`},
+		{"naïve 日本 ok", "naïve 日本 ok"},
+	} {
+		assert.Equal(t, tc.want, terminalSafe(tc.in), "%q", tc.in)
+	}
 }

@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -27,10 +29,8 @@ func TestOpenKeys_NamesEveryMultipartUploadListed(t *testing.T) {
 	st, err := listOpenUploads(context.Background(), x, "bucket", "p", "u")
 	require.NoError(t, err)
 	require.Empty(t, st.stale, "each received a part a minute ago")
-	assert.ElementsMatch(t, []string{own, inner}, openKeys(&st, nil), "both running ones are named, not only the newest")
+	assert.ElementsMatch(t, []string{own, inner}, openKeys(&st), "both running ones are named, not only the newest")
 
-	var both openUploads
-	both.add(st)
-	both.add(openUploads{keys: []string{stale}})
-	assert.ElementsMatch(t, []string{own, inner, stale}, openKeys(&both, nil), "what add merges is named too")
+	st.stale = append(st.stale, types.MultipartUpload{Key: aws.String(stale)})
+	assert.ElementsMatch(t, []string{own, inner, stale}, openKeys(&st), "a stale one is named too")
 }

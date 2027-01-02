@@ -986,7 +986,6 @@ func downloadedLine(m *manifest.Manifest, n int64) string {
 func chunkRestorer(c s3pkg.GlacierS3Client, days int32, se *manifest.SelectiveExtractor,
 	guard *manifest.ManifestStorageGuard) *s3pkg.GlacierRestorer {
 	gr := s3pkg.NewGlacierRestorer(c, days)
-	gr.AltKeys = se.AlternateObjectKeys
 	// #1391: the retrieval estimate, and the --max-restore-cost cap, are net
 	// of the config file's contract pricing.
 	gr.Contract = userContract()
@@ -1267,9 +1266,7 @@ func (r dryRunRefusal) addTo(out map[string]any) {
 // restoreTargets is what a restore's pre-flight asks of its extractor, a
 // *manifest.SelectiveExtractor: the targets the restore fails before it
 // fetches anything for them, the chunk keys the rest need, and whether it
-// refuses the whole restore (#2128), or a file of it can't be read where it
-// is until a listing runs (CompactedRootErr, #2689 review, 2). #3185: and
-// it probes the destination of a restore that isn't a dry run first
+// refuses the whole restore (#2128). #3185: and it probes the destination of a restore that isn't a dry run first
 // (ProbeDestination), so the pre-flight selects the files the restore
 // writes by the answers the restore selects them by. Round 2: the chunks it
 // retrieves are chosen by no probe's answer (RetrievedTargets).
@@ -1281,7 +1278,6 @@ type restoreTargets interface {
 	WrittenTargets(targets []string, destDir string) []string
 	ChunkKeysForPaths(paths []string) []string
 	RestoreRefusal(ctx context.Context, targets []string, destDir string) error
-	CompactedRootErr(targets []string) error
 }
 
 // restoreRun is a restore as its pre-flight checks it: its targets, as se
@@ -1382,18 +1378,15 @@ func printRefusedChunks(w io.Writer, refused []s3pkg.RefusedObject, dryRun bool)
 }
 
 // keysPast is the chunk keys targets need, through se, but for those only
-// refused targets need, and only skipped ones, the targets --skip-existing
-// keeps (#2234). #3185 round 3: `restore jobs download` takes it of
-// RetrievedTargets (downloadReads), the key set the restore retrieved, for
-// the files its own probe's answers keep, and those it refuses unread.
-func keysPast(se restoreTargets, targets []string, refused []manifest.RefusedTarget, skipped []string) []string {
-	if len(refused) == 0 && len(skipped) == 0 {
+// skipped ones, the targets --skip-existing keeps, need (#2234). #3185
+// round 3: `restore jobs download` takes it of RetrievedTargets
+// (downloadReads), the key set the restore retrieved, for the files its own
+// probe's answers keep.
+func keysPast(se restoreTargets, targets, skipped []string) []string {
+	if len(skipped) == 0 {
 		return se.ChunkKeysForPaths(targets)
 	}
-	gone := make(map[string]bool, len(refused)+len(skipped))
-	for _, r := range refused {
-		gone[r.Target] = true
-	}
+	gone := make(map[string]bool, len(skipped))
 	for _, t := range skipped {
 		gone[t] = true
 	}
@@ -1493,11 +1486,6 @@ func printRefused(w io.Writer, refused []manifest.RefusedTarget, dryRun bool) {
 // priced and counted against the cap, and read, then refused.
 func glacierPreflight(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, bucket string, run restoreRun,
 	tier s3pkg.RestoreTier, maxCost float64) (*preflight, error) {
-	// #2689 review, 2: before it HEADs a file it can't tell is the dataset's,
-	// with why, and the permission that lets it tell.
-	if err := run.se.CompactedRootErr(run.targets); err != nil {
-		return nil, fmt.Errorf("restore failed: %w (nothing was read, and no retrieval was requested)", err)
-	}
 	// #3185 round 2: what the restore refuses and keeps, as the restore
 	// decides it, by the answers of its probes; what it retrieves, counts and
 	// prices, by no answer, so that a write in any process, whatever its

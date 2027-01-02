@@ -102,7 +102,7 @@ func TestRefuseUnstoredKeptObjects(t *testing.T) {
 	t.Run("a root listed already", func(t *testing.T) {
 		f := bucketOf(v1.Bucket, stored)
 		keys := []string{"archives/uploads/" + chunk}
-		_, listed, err := existingObjects(ctx, f, v1.Bucket, prefix, keys, nil)
+		_, listed, err := existingObjects(ctx, f, v1.Bucket, prefix, keys)
 		require.NoError(t, err)
 		root := v1.Bucket + "/archives/uploads/" + v1.UploadID + "/" // the fake records bucket/prefix
 		require.Equal(t, []string{root}, f.listed)

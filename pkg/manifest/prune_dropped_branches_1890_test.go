@@ -17,15 +17,15 @@ import (
 // u2First says which fork was written first.
 func diamondDataset(u2First bool) []*Manifest {
 	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	v1 := datasetVersion(1, "", tracked(false), []FileEntry{fileEntry("a", "d1a", 1), fileEntry("b", "d1b", 1)})
+	v1 := datasetVersion(1, "", tracked(false), []FileEntry{fileEntry("a", "uploads/u1/files/d1a", 1), fileEntry("b", "uploads/u1/files/d1b", 1)})
 	v2 := datasetVersion(2, "u1", tracked(true), nil, "b")
-	v3 := datasetVersion(2, "u1", tracked(false), []FileEntry{fileEntry("a", "d3a", 3)})
+	v3 := datasetVersion(2, "u1", tracked(false), []FileEntry{fileEntry("a", "uploads/u3/files/d3a", 3)})
 	v3.UploadID = "u3"
 	v2.CreatedAt, v3.CreatedAt = t0.Add(time.Hour), t0.Add(2*time.Hour)
 	if !u2First {
 		v2.CreatedAt, v3.CreatedAt = v3.CreatedAt, v2.CreatedAt
 	}
-	v4 := datasetVersion(3, "", tracked(false), []FileEntry{fileEntry("a", "d4a", 4)})
+	v4 := datasetVersion(3, "", tracked(false), []FileEntry{fileEntry("a", "uploads/u4/files/d4a", 4)})
 	v4.UploadID = "u4"
 	return []*Manifest{v1, v2, v3, v4}
 }
@@ -51,14 +51,14 @@ func TestUnrecordedDrops_EveryBranchBelowTheCopyMustRecordTheDelete(t *testing.T
 // excused; v1's b is still read on u2's fork, which records no delete of
 // it. The newest pruned copy isn't the only one judged.
 func TestUnrecordedDrops_EachPrunedCopyIsJudged(t *testing.T) {
-	v1 := datasetVersion(1, "", tracked(false), []FileEntry{fileEntry("a", "d1a", 1), fileEntry("b", "d1b", 1)})
-	v2 := datasetVersion(2, "u1", tracked(false), []FileEntry{fileEntry("a", "d2a", 2)})
-	v3 := datasetVersion(2, "u1", tracked(false), []FileEntry{fileEntry("b", "d3b", 3)})
+	v1 := datasetVersion(1, "", tracked(false), []FileEntry{fileEntry("a", "uploads/u1/files/d1a", 1), fileEntry("b", "uploads/u1/files/d1b", 1)})
+	v2 := datasetVersion(2, "u1", tracked(false), []FileEntry{fileEntry("a", "uploads/u2/files/d2a", 2)})
+	v3 := datasetVersion(2, "u1", tracked(false), []FileEntry{fileEntry("b", "uploads/u3/files/d3b", 3)})
 	v3.UploadID = "u3"
 	v2.CreatedAt, v3.CreatedAt = time.Unix(1, 0), time.Unix(2, 0)
 	v4 := datasetVersion(3, "u3", tracked(true), nil, "b")
 	v4.UploadID = "u4"
-	v5 := datasetVersion(4, "u4", tracked(false), []FileEntry{fileEntry("c", "d5c", 5)})
+	v5 := datasetVersion(4, "u4", tracked(false), []FileEntry{fileEntry("c", "uploads/u5/files/d5c", 5)})
 	v5.UploadID = "u5"
 	plan, dropped := planOf(t, []*Manifest{v1, v2, v3, v4, v5}, 1)
 	require.Equal(t, []string{"b"}, dropped)
@@ -98,7 +98,7 @@ func TestUnrecordedDrops_AFullVersionContinuesTheLineItReplaced(t *testing.T) {
 			v2 := datasetVersion(2, "", c.td, ab(2))
 			v2.ReplacesManifestID = c.replaces
 			v3 := datasetVersion(3, "u2", tracked(true), nil, "b")
-			v4 := datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("c", "d4c", 4)})
+			v4 := datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("c", "uploads/u4/files/d4c", 4)})
 			plan, dropped := planOf(t, []*Manifest{v1, v2, v3, v4}, 1)
 			require.Equal(t, []string{"b"}, dropped)
 			assert.Equal(t, c.want, plan.UnrecordedDrops(dropped), "v1's b and v2's, under v3's tombstone")
@@ -107,13 +107,13 @@ func TestUnrecordedDrops_AFullVersionContinuesTheLineItReplaced(t *testing.T) {
 	t.Run("a missing link", func(t *testing.T) {
 		v1 := datasetVersion(1, "", tracked(false), ab(1))
 		v3 := datasetVersion(3, "u2", tracked(true), nil, "b") // u2 was deleted
-		v4 := datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("c", "d4c", 4)})
+		v4 := datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("c", "uploads/u4/files/d4c", 4)})
 		plan := &PrunePlan{Keep: []*Manifest{v4}, Prune: []*Manifest{v3, v1}}
 		assert.Equal(t, []string{"b"}, plan.UnrecordedDrops([]string{"b"}), "v1's b: v3 continues nothing")
 	})
 	t.Run("a full version that leaves the file out", func(t *testing.T) {
 		v1 := datasetVersion(1, "", tracked(false), ab(1))
-		v2 := datasetVersion(2, "", tracked(false), []FileEntry{fileEntry("a", "d2a", 2)})
+		v2 := datasetVersion(2, "", tracked(false), []FileEntry{fileEntry("a", "uploads/u2/files/d2a", 2)})
 		plan, dropped := planOf(t, []*Manifest{v1, v2}, 1)
 		require.Equal(t, []string{"b"}, dropped)
 		assert.Equal(t, []string{"b"}, plan.UnrecordedDrops(dropped), "no version records b deleted")
@@ -125,11 +125,11 @@ func TestUnrecordedDrops_AFullVersionContinuesTheLineItReplaced(t *testing.T) {
 // to judge a copy along, so a copy under them isn't excused, though a
 // tombstone that counts is among them.
 func TestUnrecordedDrops_ACycleOfParentsExcusesNothing(t *testing.T) {
-	v1 := datasetVersion(1, "", tracked(false), []FileEntry{fileEntry("b", "d1b", 1)})
+	v1 := datasetVersion(1, "", tracked(false), []FileEntry{fileEntry("b", "uploads/u1/files/d1b", 1)})
 	v2 := datasetVersion(2, "u3", tracked(true), nil, "b")
 	v3 := datasetVersion(3, "u2", tracked(true), nil, "b")
 	v1.PreviousManifestID = "u3"
-	v4 := datasetVersion(4, "", tracked(false), []FileEntry{fileEntry("c", "d4c", 4)})
+	v4 := datasetVersion(4, "", tracked(false), []FileEntry{fileEntry("c", "uploads/u4/files/d4c", 4)})
 	plan := &PrunePlan{Keep: []*Manifest{v4}, Prune: []*Manifest{v3, v2, v1}}
 	assert.Equal(t, []string{"b"}, plan.UnrecordedDrops([]string{"b"}))
 }

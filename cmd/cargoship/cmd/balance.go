@@ -204,33 +204,7 @@ func runBalance(cmd *cobra.Command, args []string) error {
 
 	_, _ = fmt.Fprintf(progress, "✓ Manifest loaded: %d files across %d shards\n\n", m.TotalFiles, m.ShardCount)
 
-	// The review of #2665, round 4: whether dataset prune compacted the
-	// version, which only the backup it keeps beside it says
-	// (manifest.NoteCompactionBackup).
-	bak, err := manifest.NoteCompactionBackup(ctx, s3Client, m, bucket, prefix)
-	// The review of #2665, round 5: a HEAD that fails but as a missing
-	// object's leaves that unknown. S3 answers a HEAD of a missing key with
-	// 403 to a caller without s3:ListBucket, so a read-only role that had
-	// the analysis in v0.54.0 got a refusal. The analysis, which writes
-	// nothing, warns and goes on as before; a dry run says its --execute
-	// would be refused, and exits 1; --execute refuses.
-	var unknown *manifest.CompactionBackupUnknownError
-	switch {
-	case errors.As(err, &unknown):
-		if balanceExecute {
-			return fmt.Errorf("refusing to balance %s, so nothing was changed: %w", uploadID, err)
-		}
-		if !balanceDryRun {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠ %v. The analysis takes every entry of the manifest for its "+
-				"upload's own, as v0.54.0 did, and --execute would be refused\n\n", err)
-		}
-	case err != nil:
-		return fmt.Errorf("refusing to balance %s, so nothing was changed: %w", uploadID, err)
-	}
 	switch n, _ := manifest.UnattributedEntries(m); {
-	case bak != "":
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "🔗 dataset prune compacted %s (its backup is s3://%s/%s), so its manifest may "+
-			"list other uploads' entries\n\n", uploadID, bucket, termsafe.Line(bak))
 	case m.Compaction != nil && n > 0:
 		// Round 6, finding 1: since v0.55.0 a compaction records itself,
 		// which says so as the backup does, where it changes whose an
@@ -340,11 +314,8 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		// returned before it, unsaid. --execute returns each as it finds it,
 		// so it has none to say.
 		var moved, encrypted, foreign error
-		// Round 6, nit: with the backup unknown, a plan takes every entry
-		// for the upload's own, which may be wrong, so none is shown.
-		backup := errOrNil(unknown) // round 5: --execute refuses it
 		said := func() bool {
-			return sayRefused(relocated, foreign, backup, untrusted, unstorable, moved, encrypted)
+			return sayRefused(relocated, foreign, untrusted, unstorable, moved, encrypted)
 		}
 		// #3010: and no chunk the manifest names as the upload's own may be
 		// another's, at its key or any other key a balance may read it at:
@@ -356,16 +327,8 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		// a check it couldn't make (the review of #2665, round 5), and so
 		// does a listing that fails. A copy is refused as one
 		// (refuseRelocatedRebalance), which says why.
-		//
-		// The #3010 review, round 3, 3: the key it asks about for a chunk is
-		// the one the balance reads it at: its own, when S3 lists it there,
-		// and otherwise each other key it may read it at. A chunk S3 then
-		// gives at a key it didn't ask about is asked about there, before
-		// anything is written (reads.readElsewhere).
-		var reads *chunkReadCheck
 		if relocated == nil {
-			reads = newChunkReadCheck(s3Client, bucket, prefix, m, src)
-			foreign = reads.refuse(ctx)
+			foreign = refuseBalanceForeign(ctx, s3Client, bucket, prefix, m, src)
 			if balanceExecute && foreign != nil {
 				return foreign
 			}
@@ -373,23 +336,17 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		// The #2641 review, round 5, B3: a dry run that finds --execute
 		// would refuse to move files out of a KMS key says so with the
 		// rest, exit 1.
-		if backup == nil {
-			if err := runRebalancing(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun,
-				storedAs, reads, store...); err != nil {
-				var would *balanceWouldRefuse
-				if !errors.As(err, &would) {
-					said()
-					return err
-				}
-				moved, encrypted = would.err, would.encrypted
+		if err := runRebalancing(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun,
+			storedAs, store...); err != nil {
+			var would *balanceWouldRefuse
+			if !errors.As(err, &would) {
+				said()
+				return err
 			}
+			moved, encrypted = would.err, would.encrypted
 		}
 		if !said() {
 			return nil
-		}
-		if backup != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "No plan is shown: whose each entry is can't be told until that "+
-				"HEAD succeeds\n")
 		}
 		return ErrSilent
 	}
@@ -1047,15 +1004,6 @@ func kmsStorage(alg types.ServerSideEncryption, key string) string {
 	return name + " under " + key
 }
 
-// errOrNil is e as an error, nil for a nil e: a typed nil pointer in an
-// error is no nil error.
-func errOrNil(e *manifest.CompactionBackupUnknownError) error {
-	if e == nil {
-		return nil
-	}
-	return e
-}
-
 // balanceNothing says that version m, which holds no files, has no shards
 // and records no chunks, has nothing to balance (#2630), exit 0: in the table, or, for the
 // analysis, as a balanced --format json report with no shards. A dry run or
@@ -1239,17 +1187,10 @@ func copiedUpload(m *manifest.Manifest, bucket, prefix string) string {
 // write of the manifest is stored: as it was read, by a run a trust flag let
 // it through (balanceStoredAs); none otherwise. storedAs is that, for such a
 // run, which the new chunks must be stored alike with (refuseSplitStorage);
-// nil for a run no trust flag let the manifest through. reads is the check
-// of the keys the balance reads its chunks at that ran before it planned,
-// which asks about any other key S3 gives a chunk at before anything is
-// written (chunkReadCheck.readElsewhere, the #3010 review, round 3, 3); nil
-// makes one, which asks about each such key.
+// nil for a run no trust flag let the manifest through.
 func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifest, src manifest.ManifestSource,
 	s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string, dryRun bool,
-	storedAs *manifest.StoredSSE, reads *chunkReadCheck, store ...manifest.WriteOption) (retErr error) {
-	if reads == nil {
-		reads = newChunkReadCheck(s3Client, bucket, prefix, m, src)
-	}
+	storedAs *manifest.StoredSSE, store ...manifest.WriteOption) (retErr error) {
 	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format, a...) }
 	// #1994: SIGINT or SIGTERM stops an execution as it stops an upload
@@ -1290,7 +1231,7 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 
 	// Configure rebalancing. #1531: the new chunks get the class of the chunks
 	// they come from, which RebalanceShards finds; they were all STANDARD.
-	var confirmErr, elsewhereErr error
+	var confirmErr error
 	keys := newKeyResolver(describerOf(kmsClient)) // the #2641 review, round 6, 2
 	config := &pipeline.RebalanceConfig{
 		ImbalanceThreshold: balanceThreshold,
@@ -1330,13 +1271,6 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 			})
 			return confirmErr
 		},
-		// #3010 review, round 3, 3: a chunk S3 gives at another key than
-		// the one checked before the plan is checked there, before anything
-		// is written.
-		ReadElsewhere: func(ctx context.Context, key, found string) error {
-			elsewhereErr = reads.readElsewhere(ctx, key, found)
-			return elsewhereErr
-		},
 	}
 
 	// Perform rebalancing
@@ -1348,8 +1282,6 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		// #2038 review, Low 2: only when the signal stopped it. A rebalance
 		// that failed on its own as one arrived reports its own failure.
 		return interruptedBalance(caught(), uploadID, result, err)
-	case elsewhereErr != nil:
-		return elsewhereErr // refused before anything was written
 	case confirmErr != nil, errors.As(err, &refused):
 		return err // refused or declined before anything was written
 	default:
@@ -1516,7 +1448,7 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		// of 2" for one chunk. Count, and delete, the objects that exist, as
 		// delete (#1310) and prune (#1454) do.
 		vacated := result.ObsoleteChunkKeys
-		if present, _, perr := existingObjects(ctx, s3Client, bucket, prefix, vacated, nil); perr != nil {
+		if present, _, perr := existingObjects(ctx, s3Client, bucket, prefix, vacated); perr != nil {
 			_, _ = fmt.Fprintf(errOut, "Warning: couldn't list which of the vacated chunks' keys hold an object, so each "+
 				"key is deleted and counted: %v\n", perr)
 		} else {
@@ -1537,10 +1469,6 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 			}
 		}
 	}
-	// #1691: a vacated chunk read at its prior key, where another upload is
-	// stored, stays there; say so, as delete and prune do.
-	printKeptPriors(out, result.KeptPriorKeys)
-
 	if interrupted.Err() != nil && caught() == nil {
 		p("⚠️  Interrupted once the updated manifest was stored, so this run finished what followed first\n")
 	}
@@ -1760,8 +1688,7 @@ func (l rebalanceLeft) kept(ctx context.Context, s3Client *s3.Client, kmsClient 
 // another upload names, such as a version a prune compacted
 // (vacatedChunksToDelete), each key no object is at, and each outside the
 // upload's own roots, l.own, or in, or beside, an upload root nested in them
-// (keepVacated). A chunk read at its key before #1637 where another upload
-// may store one is never among them (pipeline.RebalanceResult.KeptPriorKeys).
+// (keepVacated).
 // Round 2 counted every chunk the run vacated, so one another version names
 // was said to be named by none, and billed. When it can't tell, as a listing
 // fails or a manifest can't be read, vacatedErr says why.
@@ -1776,7 +1703,7 @@ func (l *rebalanceLeft) settleVacated(ctx context.Context, s3Client *s3.Client, 
 		l.vacatedErr = errors.New(warning)
 		return
 	}
-	present, _, err := existingObjects(ctx, s3Client, bucket, prefix, deletable, nil)
+	present, _, err := existingObjects(ctx, s3Client, bucket, prefix, deletable)
 	if err != nil {
 		l.vacatedErr = fmt.Errorf("couldn't list which of their keys hold an object: %w", err)
 		return

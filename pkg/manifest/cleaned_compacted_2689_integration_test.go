@@ -18,6 +18,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/internal/floor"
 )
 
 // cleanedCompactedFixture is the v0.51.1 fixture of a direct dataset synced
@@ -150,10 +152,10 @@ func plantedFileAtTypedPrefix(t *testing.T, c *s3.Client, bucket, prefix, id, ro
 // The dataset at x/y, the prefix as path.Join cleans x//y, pruned its root
 // d1 and compacted dc, whose manifest names d1's file, and d1's root holds no
 // manifest any more. A manifest planted under x//y claims a compaction of a
-// dataset whose root is d1, with d1's file recorded at its key. The cleaned
-// prefix holds the manifest of an upload of that dataset, so the key is read
-// as every other key of the planted manifest is, under x//y, where nothing
-// is stored: it can't be restored, verified or deleted through it.
+// dataset whose root is d1, with d1's file recorded at its key. It records a
+// prefix that isn't its canonical spelling, a form no release since v0.58.0
+// writes, so it is refused as the floor refuses (#3168), before any key of
+// it is read: it can't restore, verify or delete d1's file.
 func TestCompactedVersion_APlantedManifestCantReadAnotherDatasetsPrunedFiles(t *testing.T) {
 	bucket, c := newPrefixKeysBucket(t)
 	ctx := context.Background()
@@ -162,14 +164,15 @@ func TestCompactedVersion_APlantedManifestCantReadAnotherDatasetsPrunedFiles(t *
 	victim := cleaned + "/uploads/" + d1 + "/files/data.bin"
 	putTestObject(t, c, bucket, victim, []byte("owned"))
 	plantedAtTypedPrefix(t, c, bucket, cleaned, dc, d1, victim) // the dataset's own compacted version
+	own, err := DownloadFromS3(ctx, c, bucket, cleaned, dc)
+	require.NoError(t, err, "the dataset's own compacted version is read")
+	assert.Equal(t, victim, NewObjectKeys(own, cleaned).Key(fileNamed(t, own, "data.bin").S3Key))
 
 	planted := "20261208-00000000000000a7"
 	plantedAtTypedPrefix(t, c, bucket, typed, planted, d1, victim)
 	m, err := DownloadFromS3(ctx, c, bucket, typed, planted)
-	require.NoError(t, err)
-	k := NewObjectKeys(m, typed)
-	got := k.Key(fileNamed(t, m, "data.bin").S3Key)
-	assert.NotEqual(t, victim, got, "the planted manifest reads the file of the dataset at %s", cleaned)
-	assert.False(t, k.InCleanedPrefix(got), "and delete, prune and lifecycle may act on it")
-	assert.False(t, headsAt(t, c, bucket, got), "nothing is stored at %s", got)
+	assert.Nil(t, m)
+	require.Error(t, err)
+	assert.True(t, floor.Refused(err), "%v", err)
+	assert.Contains(t, err.Error(), `prefix "x//y" is not its canonical spelling "x/y"`)
 }

@@ -36,8 +36,7 @@ func unattributedKeys(m *Manifest, id string) {
 // (#2659). Own is true only of an entry whose key names the manifest's own
 // upload; the validator still checks one it can't tell as the manifest's.
 func TestEntryOwners_OwnIsOnlyAnEntryItsKeyNamesTheUploadOf(t *testing.T) {
-	// A version dataset prune compacted: of one no merge wrote, every entry
-	// is its own (TestEntryOwners_AManifestNoMergeWroteOwnsItsEntries).
+	// A version dataset prune compacted.
 	m := compactedAs(chunkedVersion("v2", "v1", 2, "/s/a"))
 	owners := NewEntryOwners(m)
 	for _, tc := range []struct {
@@ -88,4 +87,18 @@ func TestRecomputeShardStats_CountsNoEntryWhoseUploadItCantTell(t *testing.T) {
 		assert.Equal(t, 1, s.ChunkCount, "shard %d's chunks", s.ID)
 		assert.Equal(t, []string{key}, s.ChunkKeys, "shard %d's chunk keys", s.ID)
 	}
+}
+
+// compactedAs makes m what dataset prune's compaction stores of a version
+// (asCompaction): a full version that builds on nothing, of a dataset, at
+// the ordinal of the version it compacted.
+func compactedAs(m *Manifest) *Manifest {
+	m.PreviousManifestID, m.SyncType = "", SyncTypeFull
+	if m.DatasetID == "" {
+		m.DatasetID = "d"
+	}
+	if m.VersionOrdinal < 2 {
+		m.VersionOrdinal = 2
+	}
+	return m
 }

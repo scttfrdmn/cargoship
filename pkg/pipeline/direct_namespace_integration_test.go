@@ -125,12 +125,14 @@ func TestDirectUpload_ManifestNamedSourceFilesRoundTrip(t *testing.T) {
 	assert.Equal(t, uploadID, m.UploadID)
 }
 
-// TestDirectUpload_OldLayoutStillRestores proves #1020's layout change is
-// read-compatible: a direct upload written before it (objects at
-// <prefix>/uploads/<id>/<relpath>) restores, because readers resolve each
-// file's recorded S3Key rather than rebuilding it. The old layout is made by
-// moving a current upload's objects to the old keys and recording those keys.
-func TestDirectUpload_OldLayoutStillRestores(t *testing.T) {
+// TestDirectUpload_OldLayoutIsRefused pins the reset of #1020's old layout
+// (#3168): a direct upload written before it (objects at
+// <prefix>/uploads/<id>/<relpath>) restored, as readers resolved each file's
+// recorded S3Key. No release since v0.58.0 records such a key, so a manifest
+// that does is refused as it is read, naming the key, and its objects are
+// left as they are. The old layout is made by moving a current upload's
+// objects to the old keys and recording those keys.
+func TestDirectUpload_OldLayoutIsRefused(t *testing.T) {
 	client, bucket, region := directNamespaceClient(t)
 	src, prefix, uploadID := uploadDirectFixture(t, client, bucket, region, "direct-old")
 	ctx := context.Background()
@@ -168,15 +170,14 @@ func TestDirectUpload_OldLayoutStillRestores(t *testing.T) {
 	require.Len(t, m.Files, 1)
 	require.NoError(t, m.UploadToS3(ctx, client, true))
 
-	old, err := manifest.DownloadFromS3(ctx, client, bucket, prefix, uploadID)
-	require.NoError(t, err)
-	require.Equal(t, base+"sub/data.txt", old.Files[0].S3Key)
-	out := t.TempDir()
-	stats, err := manifest.NewSelectiveExtractor(old, client, 0).BatchRestore(ctx, []string{old.Files[0].Path}, out)
-	require.NoError(t, err)
-	require.Zero(t, stats.Failed)
-	got, err := os.ReadFile(indexFilesByBase(t, out)["data.txt"])
-	require.NoError(t, err)
-	assert.Equal(t, directNamespaceFixture["sub/data.txt"], string(got))
+	oldKey := m.Files[0].S3Key
+	require.Equal(t, base+"sub/data.txt", oldKey)
+	_, err = manifest.DownloadFromS3(ctx, client, bucket, prefix, uploadID)
+	require.Error(t, err, "a manifest recording the old layout is refused")
+	assert.ErrorContains(t, err, "files[0].s3_key "+fmt.Sprintf("%q", oldKey)+" is not a chunk key")
+	assert.ErrorContains(t, err, "(#3168)")
+	out, err := client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(oldKey)})
+	require.NoError(t, err, "the old layout's object is left")
+	_ = out.Body.Close()
 	_ = src
 }

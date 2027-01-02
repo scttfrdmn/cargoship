@@ -133,136 +133,59 @@ The chunk key is:
 ::: info The manifest records each key
 You never need to reconstruct a key by formatting rules: every `FileEntry`,
 `ChunkEntry`, and `ShardEntry` in the [manifest](/reference/format/manifest)
-carries its `s3_key` (and shards carry `chunk_keys`). A recorded key is normally
-**relative to the manifest's `prefix`** (`uploads/{upload-id}/shard-0/chunk-0.tar.zst`):
-join it to the prefix to get the object key. A key of that shape is always
-relative, even when the prefix is `uploads` and the key starts with it, or the
-bucket is named `uploads`: under `s3://b/uploads` the chunk is at
-`uploads/uploads/{upload-id}/shard-0/chunk-0.tar.zst`. Readers should also accept
-a key that already starts with the prefix (a direct upload records each file's
-full key), a `bucket/`-qualified key, or a URL, which some older upload paths
-stored. `manifest.ResolveObjectKey` implements these rules. A direct upload
-before v0.31.0 (format 2.1 and before) recorded each file's full key, which is
-never joined with the prefix, even one with the shape of a relative chunk key;
-`manifest.NewObjectKeys` resolves each key by the entry and the writer that
-recorded it. A few earlier writers stored an object at another key (the table
-below), which the manifest identifies: a chunk `balance --execute` made, and a
-chunk an uploader before v0.16.0 recorded at the root of a bucket named
-`uploads`. When such an object is not at its key (a 404, or the 403 S3 returns
-for a missing key to a caller without `s3:ListBucket`), readers try its other
-keys (`ObjectKeys.Alternates`), and `delete`, `dataset prune`, `balance` and
-`lifecycle tag-existing` find it there too. They remove or tag an object at an
-earlier release's key only when the object is at none of its other keys and no
-upload's manifest is stored in the upload folder that key is in. The same
-upload copied to the bucket root stores its objects at exactly those keys. A
-folder counts from its first manifest object (a partial manifest included),
-so don't run those commands on an upload while its copy is still being
-written to the bucket root, before the copy's first manifest is stored. A
-manifest object is one directly in the folder with a manifest's name:
-`manifest.json.gz` or `manifest.json`, their `manifest.encrypted.…` forms,
-`manifest.partial.json.gz`, `manifest.partial.encrypted.json.gz`, a
+carries its `s3_key` (and shards carry `chunk_keys`). Since v0.58.0 a recorded
+key takes one of two forms, which every reader checks when it reads the
+manifest ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)):
+
+- a chunk key, `uploads/{upload-id}/shard-{n}/chunk-{m}.tar.zst` (or `.tar`),
+  **relative to the manifest's `prefix`**, or that key already under the
+  prefix. Join a relative one to the prefix to get the object key. A key of
+  that shape is always relative, even when the prefix is `uploads` and the key
+  starts with it, or the bucket is named `uploads`: under `s3://b/uploads` the
+  chunk is at `uploads/uploads/{upload-id}/shard-0/chunk-0.tar.zst`;
+- a direct file's full key, `{prefix}/uploads/{upload-id}/files/{path}`, which
+  is never joined with the prefix again.
+
+Each `{upload-id}` is an upload ID, and the manifest's `prefix` is its
+canonical spelling: no leading or trailing `/`, and no empty, `.` or `..`
+segment. A manifest that records any other form is refused, as the [format
+floor](/reference/format/#format-floor-since-v0-58-0) refuses what a release
+before v0.58.0 wrote: a `bucket/`-qualified key or a URL, which some older
+upload paths stored; a key with a leading `/`; a direct file's key at
+`{prefix}/{path}`, as a direct upload before v0.31.0 (format 2.1 and before)
+recorded it, or under the prefix as `path.Join` cleaned it, as a direct upload
+before v0.52.0 to a prefix with an interior `//`, or a `.` or `..` segment,
+stored it (#2052). Each command treats such a manifest as one it can't
+read: a read of it by its URL refuses it; `dataset versions` and `diff`, and
+`restore --dataset-id --version N`, warn of it and go on; `dataset list`, a
+restore of a dataset's latest version, `dataset prune` and `sync` refuse
+while it is listed. So each object has one key: readers, `delete`, `dataset
+prune`, `balance` and `lifecycle tag-existing` look for it there alone. Before
+v0.58.0 they also tried the other keys some earlier writers stored an object
+at (the table below), and read a version a `dataset prune` before v0.52.0
+compacted under such a prefix at the keys of the files it merged there
+(#1637, #2689, #2738). `manifest.ResolveObjectKey` implements these rules.
+
+A manifest object is one directly in an upload folder with a manifest's
+name: `manifest.json.gz` or `manifest.json`, their `manifest.encrypted.…`
+forms, `manifest.partial.json.gz`, `manifest.partial.encrypted.json.gz`, a
 compaction's `manifest.json.gz.pre-compact.bak`, or any other `manifest.…`
 name with a `json` part, which a later release may give one. Since v0.54.0 a
 file of your own there named `manifest.…` with no `json` part, such as
 `manifest.txt` or `manifest.yaml`, doesn't count, but one with a manifest
 object's name, such as `manifest.json`, still does
-([#2169](https://github.com/scttfrdmn/cargoship/issues/2169)). A
-direct upload before v0.52.0 to a prefix with an interior `//`, or a `.` or
-`..` segment, stored its files under the prefix cleaned
-(`x/y/uploads/{upload-id}/files/…` for `s3://b/x//y`, or
-`x/y/uploads/{upload-id}/…` from v0.31.0 to v0.43.x), apart from its manifest
-(#2052). A version that a `dataset prune` before v0.52.0 compacted under such a
-prefix names the files of the versions it merged there too, each under its own
-version's upload ID: its dataset's first version, and every version between
-that one and itself, as a prune that keeps only the newest of several syncs
-merges. Since v0.55.0 such a file is read there when its entry records the
-SHA-256 of its bytes, and every reader checks what it reads there against it,
-whatever checksum algorithm a later version records, with `--no-verify` too: restore, browse, download, `restore jobs download`,
-shell's `get`, `cat` and `head`, and `verify --deep`. Restore keeps
-the file in a temporary file until it is checked, so one that doesn't match
-leaves nothing at the destination. `verify` without `--deep` reads no data, as
-for any upload: it says how many such files the version holds
-([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)). No listing can
-tell whether a dataset stored at the cleaned prefix owns such a file, since one
-synced to `x/./y` or `x///y` keeps its manifests under that spelling, and an
-upload that hasn't saved its first manifest has none. The SHA-256 binds the file
-to the dataset only against someone who can read neither the file nor a manifest
-that records its SHA-256, which no ETag gives. Someone who can read either can
-record it in a manifest they write under `x//y`, and then only the location
-binds the file, as it binds every file whose entry records no SHA-256
-([#2738](https://github.com/scttfrdmn/cargoship/issues/2738), and the limits
-below). A merged file whose entry records no SHA-256 is read under the prefix as
-typed, where nothing was stored.
-As a first filter, such a file is not read there when an object named like an
-upload's manifest is stored in an upload root under the cleaned prefix: a
-dataset stored there may own it. Restore, browse,
-`verify --deep`, download, `restore jobs download` and shell's `get` and `cat`
-refuse it before they read anything, naming that object; restore the
-version's other files by path. The object may instead be a file that a direct
-upload from v0.31.0 to v0.43.x stored at the top of its source, such as
-`x/y/uploads/{upload-id}/manifest.json`, since such an upload kept its files
-beside its manifests, with no `files/` directory. Its name can't tell the two
-apart, so the merged file is refused all the same; the refusal says the object
-may be such a file, and names the version's file stored there when the version
-names one ([#2696](https://github.com/scttfrdmn/cargoship/issues/2696)). A copy of the dataset to the cleaned prefix
-(`x//y` copied to `x/y`), read there, reads such a file where the copy stores
-it, checked against its SHA-256, and lists nothing for it. When the listing that decides this fails, as it does for a role whose `s3:ListBucket`
-covers only `x//y`, such a file is read under the prefix as typed, and
-restore, browse, `verify --deep`, download, `restore jobs download` and shell's
-`get` and `cat` refuse it before they read anything, naming the listing and the
-permission it needs (`s3:ListBucket` for `x/y/uploads/`). `restore jobs download` fails such a
-file alone, for either reason, naming it, downloads the job's other files,
-exits `1`, and keeps the job ready, so a retrieval already paid for isn't
-lost. `verify` without `--deep` reads none of
-them, so it checks the manifest as usual and prints that reason as a warning.
+([#2169](https://github.com/scttfrdmn/cargoship/issues/2169)).
 
-A version's own files, which a direct upload before v0.52.0 stored in its own
-root under the cleaned prefix (`x/y/uploads/{its upload-id}/files/…`, or
-`x/y/uploads/{its upload-id}/…` for one from v0.31.0 to v0.43.x), are read
-there by its upload ID alone, whether or not their entries record a SHA-256,
-since v0.52.0 (#2052). Nothing checks that the root is that version's: a
-manifest planted under `x//y` that claims the ID of a direct upload stored at
-`x/y` reads that upload's files under `x/y/uploads/{upload-id}/` as its own:
-restore, download, shell and `verify --deep` read them as the planted version's
-files ([#2738](https://github.com/scttfrdmn/cargoship/issues/2738)). A planted
-manifest that records format 2.2, as a direct upload from v0.31.0 to v0.43.x
-did, can also name that upload's manifest and chunks in that root, keyed as that
-release keyed a file stored directly in the root, and they are read as its files
-too. What is read is checked against the checksum the planted entry records,
-where it records one and verification is on; one that records none is read
-unchecked ([#2798](https://github.com/scttfrdmn/cargoship/issues/2798)).
-`delete`, `dataset prune` and `lifecycle tag-existing` don't remove or tag
-them while that upload's manifest is in its root
-([#2088](https://github.com/scttfrdmn/cargoship/issues/2088) H1).
-
-What no reader can tell apart: a manifest planted under `x//y` that claims an
-upload's ID, as above; and a manifest written by someone who can read a
-compacted version's manifest, which can record the SHA-256 of the files it
-merged. To close both, allow-list writes: grant `s3:PutObject` under the
-dataset's prefix only on its canonical spelling, `x/y/*`, and only to those who
-may read `x/y`. Then whoever can write such a manifest can already read those
-files. Denying the other spellings can't name them all, since those that clean
-to `x/y` have no end (`x//y`, `x///y`, `x/./y`, `x/../x/y`, `./x/y`, …). For
-deny patterns that cover their shapes, and what those don't cover, see
-[Security model](/project/security#prefixes-that-path-join-cleans).
-
-Delete, prune and lifecycle never remove or tag a merged file read under the
-cleaned prefix,
-and say so: a manifest written under `x//y` can name those files too. Those commands
-treat such a file as one at an earlier release's key,
-and never remove or tag one there whose key has the shape of an upload's chunk
-(`shard-{n}/…`) or manifest (`manifest.…`): it may be the object of an upload
-stored at the cleaned prefix that hasn't stored its first manifest yet. A
-resume by v0.52.0 stores each such file again under the prefix as typed, and
-keeps the stopped run's copy, which no manifest names. `delete`, `dataset
-prune` and `lifecycle tag-existing` find it at the file's path under the
-cleaned prefix, and treat it the same way. A file and its copy may be one
-object, so they go or stay together: `delete` refuses an upload another
-upload's manifest depends on, and with `--allow-dependents` removes each copy
-with its file; `dataset prune` keeps the copy of a file another upload names
-or a kept version reads (#2126). The
-scheme here is for understanding and for tools that scan a bucket without a
-manifest.
+A release before v0.58.0 wrote an upload under whichever spelling of its
+prefix it was given, and S3 keys the spellings apart. So a command that
+would delete the objects of an upload root under the canonical spelling
+that holds no manifest looks first in that upload's root under the prefix's
+other spellings (`x//y`, `x/./y`, `./x/y` and `x/y/.` for `x/y`), where such
+a release may have stored the manifest that names them, and refuses what it
+finds there: `delete`, `scuttle` and `ghostship scuttle --purge-data` (see
+[Layouts no release reads since
+v0.58.0](#layouts-no-release-reads-since-v0-58-0)). The scheme here is for
+understanding and for tools that scan a bucket without a manifest.
 :::
 
 ### Writer segment
@@ -302,10 +225,10 @@ know them:
 | an upload or `sync` to `s3://b//p` before v0.44.0 | The release kept the slash after the bucket, so it recorded the prefix `/p` and stored everything under `/p/uploads/{upload-id}/`: the manifest, the chunks at `/p/` + the relative key each records, and each direct file at the full key it records, `/p/uploads/{upload-id}/{path}`. For a prefix with a `//` or a `.` or `..` segment, such as `/x//y`, that key is under the prefix as `path.Join` collapsed it, keeping the leading slash: `/x/y/uploads/{upload-id}/{path}`, apart from the manifest at `/x//y/uploads/{upload-id}/` ([#2143](https://github.com/scttfrdmn/cargoship/issues/2143)). v0.52.0 to v0.57.x read it there, and from v0.54.0 `delete` removed it whole ([#2132](https://github.com/scttfrdmn/cargoship/issues/2132), [#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). Since v0.58.0 no command reads it, and one that meets it [refuses it](#layouts-no-release-reads-since-v0-58-0) ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)). |
 | `create upload --prefix /p`, v0.44.0 – v0.44.1, and a resume, v0.44.0 – v0.51.x, of an upload whose state recorded `/p` | The manifest is at `p/uploads/{upload-id}/` and records the prefix `/p`. The chunks are at `/p/` + the relative key each records, apart from any a `create upload --resume` stored, at `p/` + that key, and each direct file is at the full key it records: for a prefix such as `/x//y`, `/x/y/uploads/{upload-id}/files/{path}`, where `path.Join` put it, with nothing under `/x//y/uploads/{upload-id}/`. v0.44.0 – v0.51.x reported it complete but couldn't restore it. v0.52.0 to v0.57.x read it, and from v0.54.0 `delete` removed it whole ([#2132](https://github.com/scttfrdmn/cargoship/issues/2132), [#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). Since v0.58.0 no command reads it; the format floor refuses its manifest, and a command that meets its chunks under `/p/uploads/` [refuses them](#layouts-no-release-reads-since-v0-58-0) ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)). |
 | `sync` to `s3://b//p/` before v0.44.0, typed with the trailing slash | `upload` trimmed that slash, and `sync` didn't, so it recorded the prefix `/p/` and stored everything under `/p//uploads/{upload-id}/`: the manifest, and the chunks at `/p/` + `/` + the relative key each records. v0.54.0 to v0.57.x read it there, and `delete` removed it whole ([#2545](https://github.com/scttfrdmn/cargoship/issues/2545)). Since v0.58.0 no command reads it, and one that meets it [refuses it](#layouts-no-release-reads-since-v0-58-0) ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)). |
-| `balance --execute`, v0.42.0 – v0.51.x, under the prefix `uploads` or in a bucket named `uploads` | Each `chunk-rebalance-{m}` it wrote is where those releases resolved its key: at the recorded key itself under the prefix `uploads` (`uploads/{upload-id}/shard-{n}/…`), and without the `uploads/` segment in a bucket named `uploads` (`{prefix}/{upload-id}/shard-{n}/…`). Readers look there when the chunk is not at its key ([#1637](https://github.com/scttfrdmn/cargoship/issues/1637)). |
-| a direct upload before v0.31.0 (format 2.1 and before) | Each file at the full key it records, `{prefix}/{path}`, never joined with the prefix again. Under the prefix `uploads`, the key of a path such as `d/shard-0/chunk-7.bin` has the shape of a relative chunk key; readers resolve it by the manifest's format version, so it names the recorded key ([#1637](https://github.com/scttfrdmn/cargoship/issues/1637)). |
-| an upload before v0.16.0 at the root of a bucket named `uploads` | Chunk keys recorded as the `Location` S3 returned. AWS returns a URL, which every release reads alike; a server that returned `uploads/{key}`, the bucket and key without a scheme, left a key that resolves to itself, so readers look at `{key}` too. The format version can't tell these releases from v0.16.0 – v0.24.x, so this holds for any chunk of format 2.0 and before at the root of such a bucket ([#1637](https://github.com/scttfrdmn/cargoship/issues/1637)). |
-| a direct upload before v0.52.0 to a prefix that cleans to the bucket root (`x/..`) | Each file at the bucket root's `uploads/{upload-id}/files/{path}`, the key `path.Join` gave it, apart from its manifest under `x/../uploads/{upload-id}/`. Nothing tells such a key from a bucket-root upload's, so readers look for the file under the prefix as typed, and don't find it. `cargoship resume` stores each such file of an interrupted upload again, there ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)). The bucket-root copies may be the only copy of those files: see [Resuming](/guides/resuming#copies-at-the-bucket-root-from-before-v0-52-0) before removing them. |
+| `balance --execute`, v0.42.0 – v0.51.x, under the prefix `uploads` or in a bucket named `uploads` | Each `chunk-rebalance-{m}` it wrote is where those releases resolved its key: at the recorded key itself under the prefix `uploads` (`uploads/{upload-id}/shard-{n}/…`), and without the `uploads/` segment in a bucket named `uploads` (`{prefix}/{upload-id}/shard-{n}/…`). Readers before v0.58.0 looked there when the chunk was not at its key ([#1637](https://github.com/scttfrdmn/cargoship/issues/1637)); since v0.58.0 nothing looks there ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). |
+| a direct upload before v0.31.0 (format 2.1 and before) | Each file at the full key it records, `{prefix}/{path}`, never joined with the prefix again. Under the prefix `uploads`, the key of a path such as `d/shard-0/chunk-7.bin` has the shape of a relative chunk key; readers before v0.58.0 resolved it by the manifest's format version, so it named the recorded key ([#1637](https://github.com/scttfrdmn/cargoship/issues/1637)). Since v0.58.0 a manifest that records such a key is refused ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). |
+| an upload before v0.16.0 at the root of a bucket named `uploads` | Chunk keys recorded as the `Location` S3 returned. AWS returns a URL, which every release before v0.58.0 read alike; a server that returned `uploads/{key}`, the bucket and key without a scheme, left a key that resolves to itself, so those readers looked at `{key}` too. Since v0.58.0 a manifest that records a URL or a bucket-qualified key is refused ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). The format version can't tell these releases from v0.16.0 – v0.24.x, so this holds for any chunk of format 2.0 and before at the root of such a bucket ([#1637](https://github.com/scttfrdmn/cargoship/issues/1637)). |
+| a direct upload before v0.52.0 to a prefix that cleans to the bucket root (`x/..`) | Each file at the bucket root's `uploads/{upload-id}/files/{path}`, the key `path.Join` gave it, apart from its manifest under `x/../uploads/{upload-id}/`. Nothing tells such a key from a bucket-root upload's, so readers before v0.58.0 looked for the file under the prefix as typed, and didn't find it, and `cargoship resume` stored each such file of an interrupted upload again, there ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)). Since v0.58.0 a manifest that records such a prefix is refused, and a resume of such an upload too ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167), [#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). The bucket-root copies may be the only copy of those files: see [Resuming](/guides/resuming#copies-at-the-bucket-root-from-before-v0-52-0) before removing them. |
 | before v0.24.3 | Chunk IDs could repeat across shards ([#494](https://github.com/scttfrdmn/cargoship/issues/494)), so identify a chunk by its `s3_key`, never by `id` alone. |
 
 #### Layouts no release reads since v0.58.0
@@ -332,6 +255,28 @@ signed binary and upload it again, then remove it with that release's
 A policy that limits `s3:ListBucket` to `p/*` denies the look in
 `/p/uploads/` and `/p//uploads/`: grant `s3:ListBucket` on those prefixes
 too, or the destructive commands refuse.
+
+A release before v0.58.0 also wrote an upload under whichever other spelling
+of its prefix it was given (`x//y`, `x/./y`, …), and one before v0.52.0 stored
+a direct upload's files under the prefix as `path.Join` cleaned it, apart
+from its manifest. No release since writes or reads those. A destroyer that
+acts on an upload root under the canonical spelling that holds no manifest
+looks there first, with a `LIST` of one key in that upload's root under each
+other spelling of the prefix: the prefix with `./` before it or `/.` after
+it, or with one `//` or `/./` between two of its segments (`x//y`, `x/./y`,
+`./x/y` and `x/y/.` for `x/y`). A deeper spelling, such as `x///y` or
+`x/././y`, isn't looked under. That is `delete` of
+an upload whose root holds no manifest, or nothing; `scuttle`, once for each
+upload root it lists that holds none; and `ghostship scuttle --purge-data`,
+once, in the `uploads/` tree under each other spelling of the writer's data
+prefix. An object there refuses it, exit 1, before anything is changed,
+naming the object, with the same way on; a listing S3 denies refuses it
+too, naming the grant, and `delete --allow-unreadable` leaves it unchecked
+and says so. A `delete` of an upload stored only under another spelling is
+refused so, rather than reported as not stored. `scuttle` also refuses a
+key it lists whose part before an `uploads/` segment isn't its canonical
+spelling, such as `x//y/uploads/…`
+([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)).
 
 ### Direct-upload layout
 
@@ -366,8 +311,12 @@ A direct manifest lists the `direct` [format feature](/reference/format/#format-
 in `format_features` and `required_features` (format 2.3). An older one is direct
 when it records files and no chunks.
 
-Uploads written by earlier releases keep the keys they were written with, and
-readers resolve each file's recorded `s3_key`, so they restore unchanged:
+Uploads written by earlier releases keep the keys they were written with.
+Since v0.58.0 only the first form below is read: a manifest that records
+another is refused
+([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)), as the format
+floor refuses every manifest a release before v0.58.0 wrote, so restore such
+an upload with the release that wrote it:
 
 | Written by | Direct-object key |
 |------------|-------------------|

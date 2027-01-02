@@ -28,9 +28,9 @@ func TestDroppedPaths_ComparesFilesUnderEachRoot(t *testing.T) {
 		{"one root", "/abs/src", "/abs/src/", "/abs/src", "/abs/src/", []string{"/abs/src/c"}},
 		{"no root recorded", "", "src/", "", "/abs/src/", []string{"src/a", "src/c"}},
 	} {
-		v1 := datasetVersion(1, "", no, []FileEntry{fileEntry(c.older+"a", "d1a", 1), fileEntry(c.older+"c", "d1c", 1)})
+		v1 := datasetVersion(1, "", no, []FileEntry{fileEntry(c.older+"a", "uploads/u1/files/d1a", 1), fileEntry(c.older+"c", "uploads/u1/files/d1c", 1)})
 		v1.SourcePath = c.oldRoot
-		v2 := datasetVersion(2, "", no, []FileEntry{fileEntry(c.newer+"a", "d2a", 2)}) // a full version, without c
+		v2 := datasetVersion(2, "", no, []FileEntry{fileEntry(c.newer+"a", "uploads/u2/files/d2a", 2)}) // a full version, without c
 		v2.SourcePath = c.newRoot
 		plan, dropped := planOf(t, []*Manifest{v1, v2}, 1)
 		assert.Equal(t, c.want, dropped, "%s: only c leaves the backup", c.name)

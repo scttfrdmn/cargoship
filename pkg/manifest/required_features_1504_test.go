@@ -133,25 +133,25 @@ func TestToJSON_ListsTheFeaturesAReaderNeeds(t *testing.T) {
 		wantFormat   []string
 		wantRequired []string
 	}{
-		{"direct", &Manifest{Files: []FileEntry{file}}, []string{"direct", floorF}, []string{"direct", floorF}},
-		{"chunked, one frame each", &Manifest{Files: []FileEntry{file}, Chunks: []ChunkEntry{chunk}, TotalChunks: 1},
+		{"direct", &Manifest{UploadID: "x", Files: []FileEntry{file}}, []string{"direct", floorF}, []string{"direct", floorF}},
+		{"chunked, one frame each", &Manifest{UploadID: "x", Files: []FileEntry{file}, Chunks: []ChunkEntry{chunk}, TotalChunks: 1},
 			[]string{floorF}, []string{floorF}},
-		{"framed", &Manifest{Files: []FileEntry{file}, Chunks: []ChunkEntry{framed}, TotalChunks: 1,
+		{"framed", &Manifest{UploadID: "x", Files: []FileEntry{file}, Chunks: []ChunkEntry{framed}, TotalChunks: 1,
 			FormatFeatures: []string{FormatFeatureVersioning, FormatFeatureFrames}},
 			[]string{"versioning", "frames", floorF}, []string{"frames", floorF}},
-		{"framed chunks without the marker", &Manifest{Files: []FileEntry{file}, Chunks: []ChunkEntry{framed}, TotalChunks: 1},
+		{"framed chunks without the marker", &Manifest{UploadID: "x", Files: []FileEntry{file}, Chunks: []ChunkEntry{framed}, TotalChunks: 1},
 			[]string{"frames", floorF}, []string{"frames", floorF}},
-		{"encrypted manifest", &Manifest{Files: []FileEntry{file}, Chunks: []ChunkEntry{chunk}, TotalChunks: 1,
+		{"encrypted manifest", &Manifest{UploadID: "x", Files: []FileEntry{file}, Chunks: []ChunkEntry{chunk}, TotalChunks: 1,
 			Encryption: &EncryptionMetadata{Enabled: true, DataKMSKeyID: "k", ManifestEncrypted: true}},
 			[]string{"encrypted-manifest", floorF}, []string{"encrypted-manifest", floorF}},
-		{"data encryption only", &Manifest{Files: []FileEntry{file}, Chunks: []ChunkEntry{chunk}, TotalChunks: 1,
+		{"data encryption only", &Manifest{UploadID: "x", Files: []FileEntry{file}, Chunks: []ChunkEntry{chunk}, TotalChunks: 1,
 			Encryption: &EncryptionMetadata{Enabled: true, DataKMSKeyID: "k"}}, []string{floorF}, []string{floorF}},
-		{"direct, versioned, a writer, encrypted", &Manifest{Files: []FileEntry{file},
+		{"direct, versioned, a writer, encrypted", &Manifest{UploadID: "x", Files: []FileEntry{file},
 			FormatFeatures: []string{FormatFeatureVersioning, FormatFeatureWriters},
 			Encryption:     &EncryptionMetadata{ManifestEncrypted: true}},
 			[]string{"versioning", "writers", "direct", "encrypted-manifest", floorF},
 			[]string{"direct", "encrypted-manifest", floorF}},
-		{"empty", &Manifest{}, []string{floorF}, []string{floorF}},
+		{"empty", &Manifest{UploadID: "x"}, []string{floorF}, []string{floorF}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

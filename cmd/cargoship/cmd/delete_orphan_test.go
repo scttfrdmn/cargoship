@@ -87,8 +87,7 @@ func TestIncompleteDeleteError(t *testing.T) {
 // an upload's multipart uploads name its own uploads/<id>/ for one under it,
 // and the remedy for a refused abort names s3:AbortMultipartUpload on that
 // root, as the action is granted per object key. One under a root delete
-// doesn't list is under none (TestMpuPlaces_NamesTheCleanedRoot has the
-// root under the prefix cleaned).
+// doesn't list is under none.
 func TestMPUPlaces(t *testing.T) {
 	p := mpuPlaces{bucket: "b", prefix: "x", uploadID: "u1"}
 	for _, tc := range []struct {

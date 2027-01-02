@@ -17,8 +17,6 @@ func TestResolveObjectKeyAt(t *testing.T) {
 		{"same prefix is ResolveObjectKey", "orig", "orig", "uploads/u/c.tar.zst", "orig/uploads/u/c.tar.zst"},
 		{"relative key moves", "orig", "copy", "uploads/u/c.tar.zst", "copy/uploads/u/c.tar.zst"},
 		{"prefix-scoped key moves, not doubled", "orig", "copy", "orig/uploads/u/c.tar.zst", "copy/uploads/u/c.tar.zst"},
-		{"full URL key moves", "orig", "a/b", "http://host/bkt/orig/uploads/u/c.tar.zst", "a/b/uploads/u/c.tar.zst"},
-		{"bucket-qualified key moves", "orig", "copy", "bkt/orig/uploads/u/c.tar.zst", "copy/uploads/u/c.tar.zst"},
 		{"to the bucket root", "orig", "", "orig/uploads/u/c.tar.zst", "uploads/u/c.tar.zst"},
 		{"from the bucket root", "", "copy", "uploads/u/c.tar.zst", "copy/uploads/u/c.tar.zst"},
 		{"slashes ignored", "orig/", "/copy/", "uploads/u/c.tar.zst", "copy/uploads/u/c.tar.zst"},

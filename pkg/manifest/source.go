@@ -523,16 +523,12 @@ type ManifestKeyError struct {
 	// the bucket can store it again under another key, dated then; so
 	// OverWritten is when S3 stored that version's manifest, which its
 	// upload stored after its data, and which bounds the date of each data
-	// object it, or an older version, stored. OverDataInherited says OverData
-	// is at the prefix root, not under that version's own root, so it or an
-	// older version stored it (releases up to v0.30.0 stored a direct
-	// upload's objects there, #591): it names one under its root if it can.
+	// object it, or an older version, stored.
 	Writer, Over           string
 	Keyless, Recorded      bool
 	Alias                  string
 	OverLocation, OverData string
 	OverWritten            time.Time
-	OverDataInherited      bool
 	More                   int
 	// Compacted is, when the data refused was stored before v0.44.0, the
 	// plaintext version whose data it is, if its manifest was stored since,
@@ -1072,12 +1068,6 @@ func (e *ManifestKeyError) aliasWay() string {
 	if b, k := splitS3URL(e.OverData); k != "" {
 		object = fmt.Sprintf("--bucket %s --key %s --region REGION, for REGION the bucket's, on one of upload %s's own "+
 			"data objects,", shellarg.Quote(b), shellarg.Quote(k), e.Over)
-		if e.OverDataInherited {
-			object = fmt.Sprintf("--bucket %s --key %s --region REGION, for REGION the bucket's, on an object at the "+
-				"dataset's prefix root that upload %s names, which it or an older version stored (releases up to v0.30.0 "+
-				"stored a direct upload's objects there),", shellarg.Quote(b), shellarg.Quote(k), e.Over)
-			storer = "an upload of this dataset that passed the alias"
-		}
 	}
 	bound := fmt.Sprintf("the LastModified of upload %s's manifest, %s", e.Over, e.OverLocation)
 	if !e.OverWritten.IsZero() {
@@ -1282,18 +1272,6 @@ type ReadChain struct {
 	// root, resolved, to the versions that name it: a compacted version names
 	// its former ancestors' objects.
 	foreign map[string][]string
-	// alts maps each data object the chain names that may be at its
-	// PriorObjectKey, resolved, to the other keys a read looks
-	// for it at (ObjectKeys.Alternates), and resolved maps each such prior
-	// key back to it (#1665). An object a read finds at one is the same
-	// object.
-	alts     map[string][]string
-	resolved map[string]string
-	// rootless maps each data object the chain names under no upload's root,
-	// resolved, to the newest version that names it (ownerOf, #2300 review
-	// 2): releases up to v0.30.0 stored a direct upload's objects at the
-	// prefix root (#591).
-	rootless map[string]string
 }
 
 // readVersion is one version of a ReadChain.
@@ -1301,10 +1279,10 @@ type readVersion struct {
 	id  string
 	src ManifestSource
 	// own is the first ownSamples data objects it names under its own root
-	// (uploads/<id>/), resolved, or at the prefix root, where releases up to
-	// v0.30.0 stored a direct upload's (#591): for the upload read, each one
-	// there, and for an older version, each one no newer version names
-	// (#2300 review 3). When it names none, it is the first ownSamples it
+	// (uploads/<id>/), resolved. #3168: no release since v0.58.0 reads a
+	// manifest that records one at the prefix root, where releases up to
+	// v0.30.0 stored a direct upload's (#591, FromJSON), so none is taken
+	// for a version's own. When it names none, it is the first ownSamples it
 	// names under the roots of uploads the chain has no version of, as a
 	// compacted version names its pruned ancestors' (#2495), and pruned is
 	// true; empty when it names none of those either. The two are never
@@ -1335,8 +1313,7 @@ const ownSamples = 3
 // read looks for it. Each data object is where a read finds it
 // (NewObjectKeys): at its key, or one of its alternates (#1665).
 func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSource) *ReadChain {
-	rc := &ReadChain{prefix: NormalizePrefix(prefix), index: map[string]int{}, foreign: map[string][]string{},
-		alts: map[string][]string{}, resolved: map[string]string{}, rootless: map[string]string{}}
+	rc := &ReadChain{prefix: NormalizePrefix(prefix), index: map[string]int{}, foreign: map[string][]string{}}
 	named := map[string]bool{}
 	// #2507 review, I2: the oldest version of each upload the chain has, by
 	// index. A version names no data of a version written after it, so the
@@ -1367,30 +1344,10 @@ func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSour
 				continue
 			}
 			seen[key] = true
-			// #2689 review round 10, 1: a merged file whose read is refused
-			// (CompactedRootErr) is read by no one, so it shows nothing of
-			// how the version's data is stored: plain verify HEADed it under
-			// the prefix as typed, where nothing was stored, and failed the
-			// version, "data object missing".
-			if at.CompactedRootErr(key) != nil {
-				continue
-			}
 			named[key] = true
-			if prior, ok := at.PriorObjectKey(key); ok {
-				rc.alts[key] = at.Alternates(key)
-				if _, taken := rc.resolved[prior]; !taken {
-					rc.resolved[prior] = key
-				}
-			}
-			// An object under no upload's root is the upload read's, as
-			// versionOf has it, and the data of the newest version that
-			// names it (rootless).
 			id, under := uploadOf(rc.prefix, key)
-			if _, taken := rc.rootless[key]; !under && !taken {
-				rc.rootless[key] = m.UploadID
-			}
 			switch {
-			case under && id == m.UploadID, !under && i == 0:
+			case under && id == m.UploadID:
 				if len(v.own) < ownSamples {
 					v.own = append(v.own, key)
 				}
@@ -1398,14 +1355,6 @@ func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSour
 				rc.foreign[key] = append(rc.foreign[key], m.UploadID)
 				if v.foreign == "" {
 					v.foreign = key
-				}
-				// #2300 review 3: an older version's object at the prefix
-				// root is its own data too, which a version over it is
-				// judged by (sealedWalk), as by data under its root: a
-				// version planted from metadata over a v0.30.0 direct
-				// upload was judged by nothing.
-				if !under && rc.rootless[key] == m.UploadID && len(v.own) < ownSamples {
-					v.own = append(v.own, key)
 				}
 				if j, held := lowest[id]; under && (!held || j < i) && len(pruned) < ownSamples {
 					pruned = append(pruned, key)
@@ -1423,13 +1372,6 @@ func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSour
 		}
 		rc.index[v.id] = len(rc.versions)
 		rc.versions = append(rc.versions, v)
-	}
-	// A prior key that is also the key of an object the chain names is that
-	// object's.
-	for prior := range rc.resolved {
-		if named[prior] {
-			delete(rc.resolved, prior)
-		}
 	}
 	return rc
 }
@@ -3172,16 +3114,13 @@ func (g *ManifestStorageGuard) keyOver(sm *storedManifest, over string) (verdict
 		// Review 5: and where S3 dates what the alias named. Review 6:
 		// by the date of sm, and, nit 4, an object under its own root
 		// where it names one, not one at the prefix root an older version
-		// may have stored.
-		data, inherited := "", false
+		// may have stored. #3168: a version's own are under its root.
+		data := ""
 		if j, ok := g.chain.index[sm.uploadID]; ok {
-			for n, key := range g.chain.versions[j].own {
+			for _, key := range g.chain.versions[j].own {
 				if id, under := uploadOf(g.chain.prefix, key); under && id == sm.uploadID {
-					data, inherited = key, false
+					data = key
 					break
-				}
-				if n == 0 {
-					data, inherited = key, true
 				}
 			}
 		}
@@ -3190,8 +3129,7 @@ func (g *ManifestStorageGuard) keyOver(sm *storedManifest, over string) (verdict
 		}
 		sm.keyed.changed = true
 		sm.keyed.verdict = g.refuseKey(&ManifestKeyError{UploadID: over, Location: location, Key: p.src.KeyID,
-			Over: sm.uploadID, Alias: claim, OverLocation: sm.location, OverData: data, OverWritten: sm.written,
-			OverDataInherited: inherited})
+			Over: sm.uploadID, Alias: claim, OverLocation: sm.location, OverData: data, OverWritten: sm.written})
 		return sm.keyed.verdict, true
 	case recorded:
 		want = claim
@@ -3336,7 +3274,7 @@ func (g *ManifestStorageGuard) checkObject(ctx context.Context, key string, enc 
 	// own data under the key its manifest is stored under shows only that its
 	// writer could use some KMS key, as the AWS managed aws/s3 key lets anyone
 	// who may write to the bucket.
-	_, under := uploadOf(g.prefix, g.resolvedOf(key))
+	_, under := uploadOf(g.prefix, key)
 	sealed := under && sm != nil && sm.found && sm.encrypted
 	if sm != nil {
 		judged[sm] = true
@@ -3932,21 +3870,16 @@ func (g *ManifestStorageGuard) keySampled(i int) bool {
 	return slices.ContainsFunc(g.chain.versions, func(r readVersion) bool { return r.src.Encrypted })
 }
 
-// prefixRootDataUntil is when CargoShip stopped storing data at the prefix
-// root, where releases up to v0.30.0 stored a direct upload's objects, each
-// over any object another upload stored at that key before (#591): the
-// release of v0.31.0.
-var prefixRootDataUntil = time.Date(2026, 9, 15, 2, 0, 0, 0, time.UTC)
-
 // storedOver reports whether chain version i's data object key, stored as
 // enc on date stored, was stored over since the version's manifest was
 // written (#2397): S3 dates it after the manifest. Genuine data is stored
 // before its manifest; a compacted version's rewritten manifest is newer
 // still. Only a plaintext version's data is judged so: an encrypted version's
-// data outside KMS is refused as it is (sealedVerdict). Nor is an object at
-// the prefix root stored before v0.31.0, when an upload of another chain
-// could store one over it. When the manifest's date isn't known, the object
-// isn't taken to be stored over.
+// data outside KMS is refused as it is (sealedVerdict). When the manifest's
+// date isn't known, the object isn't taken to be stored over. #3168: an
+// object at the prefix root stored before v0.31.0, which an upload of
+// another chain could store over (#591), was excused; no release since
+// v0.58.0 reads a manifest that names one (FromJSON).
 //
 // #2562: one under a KMS key is judged so too, when the version's manifest
 // records no key, unless that manifest is stored under the object's key. That
@@ -3977,9 +3910,6 @@ func (g *ManifestStorageGuard) storedOverAs(ctx context.Context, i int, key stri
 	enc ObjectEncryption, claimed bool) (bool, error) {
 	sm := g.manifestOf(ctx, g.chain.versions[i].id)
 	if sm.encrypted {
-		return false, nil
-	}
-	if _, under := uploadOf(g.prefix, g.resolvedOf(key)); !under && stored.Before(prefixRootDataUntil) {
 		return false, nil
 	}
 	if enc.KMS() && claimed {
@@ -4100,13 +4030,9 @@ type headResult struct {
 	err error
 }
 
-// headData HEADs data object key and, when it isn't there or S3 refuses the
-// HEAD, the object at each of the other keys a read looks for it at, in turn
-// (alternatesOf: #1105, #1637). at is the key the object was found at. The
-// error names the key; when the object is at none of them, it is the first
-// HEAD of an alternate that failed otherwise, else a refusal when any HEAD was
-// refused, and NotFound when the object is at none of the keys. It HEADs each
-// key once a guard, and answers again from what it found (#2396 item 2).
+// headData HEADs data object key. at is the key the object was found at, key
+// itself, "" on an error, which names the key. It HEADs each key once a
+// guard, and answers again from what it found (#2396 item 2).
 func (g *ManifestStorageGuard) headData(ctx context.Context, key string) (at string, out *s3.HeadObjectOutput, err error) {
 	if r, ok := g.heads[key]; ok {
 		return r.at, r.out, r.err
@@ -4118,69 +4044,13 @@ func (g *ManifestStorageGuard) headData(ctx context.Context, key string) (at str
 	return at, out, err
 }
 
-// headDataOnce is headData's HEADs of key and its alternates.
+// headDataOnce is headData's HEAD of key.
 func (g *ManifestStorageGuard) headDataOnce(ctx context.Context, key string) (at string, out *s3.HeadObjectOutput, err error) {
-	head := func(k string) (*s3.HeadObjectOutput, error) {
-		out, err := g.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(g.bucket), Key: aws.String(k)})
-		if err != nil {
-			return nil, fmt.Errorf("HEAD s3://%s/%s: %w", g.bucket, k, err)
-		}
-		return out, nil
+	out, err = g.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(g.bucket), Key: aws.String(key)})
+	if err != nil {
+		return "", nil, fmt.Errorf("HEAD s3://%s/%s: %w", g.bucket, key, err)
 	}
-	if out, err = head(key); err == nil {
-		return key, out, nil
-	}
-	if !isNotFound(err) && !isAccessDenied(err) {
-		return "", nil, err
-	}
-	var denied, failed error
-	if isAccessDenied(err) {
-		denied = err
-	}
-	for _, alt := range g.alternatesOf(key) {
-		aout, aerr := head(alt)
-		switch {
-		case aerr == nil:
-			return alt, aout, nil
-		case isNotFound(aerr):
-		case isAccessDenied(aerr):
-			if denied == nil {
-				denied = aerr
-			}
-		case failed == nil:
-			failed = aerr
-		}
-	}
-	switch {
-	case failed != nil:
-		return "", nil, failed
-	case denied != nil:
-		return "", nil, denied
-	}
-	return "", nil, err
-}
-
-// alternatesOf returns the other keys data object key may be stored at, in
-// the order a read tries them (ObjectKeys.Alternates): for an object the
-// chain names, the key the resolution before #1637 named for it (#1665).
-func (g *ManifestStorageGuard) alternatesOf(key string) []string {
-	if g.chain != nil {
-		return g.chain.alts[key]
-	}
-	return nil
-}
-
-// resolvedOf returns the key of the data object the chain names whose
-// PriorObjectKey is key, where a read may find it (#1665), and key when it is
-// no such key: the object at a prior key is that object, and in that
-// object's version's root, which the prior key may not be.
-func (g *ManifestStorageGuard) resolvedOf(key string) string {
-	if g.chain != nil {
-		if r, ok := g.chain.resolved[key]; ok {
-			return r
-		}
-	}
-	return key
+	return key, out, nil
 }
 
 // namersOf returns the versions that name data object key under another
@@ -4190,7 +4060,7 @@ func (g *ManifestStorageGuard) namersOf(key string) []string {
 	if g.chain == nil {
 		return []string{g.uploadID}
 	}
-	return g.chain.foreign[g.resolvedOf(key)]
+	return g.chain.foreign[key]
 }
 
 // verdict returns sm's refusal for data object key stored as enc, on date
@@ -5075,7 +4945,7 @@ func (g *ManifestStorageGuard) prunedSample(k int, key string) bool {
 	if !v.pruned {
 		return false
 	}
-	id, under := uploadOf(g.chain.prefix, g.resolvedOf(key))
+	id, under := uploadOf(g.chain.prefix, key)
 	return under && id != v.id
 }
 
@@ -5192,14 +5062,11 @@ func (g *ManifestStorageGuard) sealedLinkVerdict(ctx context.Context, i int) err
 // was stored before v0.44.0 is a note (refuseSealedData), unless sm names it
 // under another version's root (#2300 review 2): no genuine encrypted version
 // does, as prune, which alone writes one that names other versions' objects,
-// refuses a dataset with an encrypted manifest. The object's version is
-// ownerOf's: an older version's object at the prefix root is its. But one at
-// the prefix root that sm names is dated by sm (#2300 review 3): before #591
-// each version of a chain that uploaded a file again stored it over that
-// object. One whose key the read didn't learn was refused as the chain was
-// judged, before any of its data was read (sealedLinkVerdict), and returns
-// that refusal; one located but not read decides nothing read, and returns
-// nil.
+// refuses a dataset with an encrypted manifest. The object's version is the
+// upload whose root holds it (versionOf). One whose key the read didn't
+// learn was refused as the chain was judged, before any of its data was
+// read (sealedLinkVerdict), and returns that refusal; one located but not
+// read decides nothing read, and returns nil.
 func (g *ManifestStorageGuard) sealedVerdict(ctx context.Context, sm *storedManifest, key string, enc ObjectEncryption,
 	stored time.Time) error {
 	if sm.src.KeyID == "" {
@@ -5216,16 +5083,9 @@ func (g *ManifestStorageGuard) sealedVerdict(ctx context.Context, sm *storedMani
 	if sm.sealed != nil && sm.sealed.verdict != nil {
 		return sm.sealed.verdict
 	}
-	owner, named := g.ownerOf(key), false
+	owner, named := g.versionOf(key), false
 	if owner != sm.uploadID && slices.Contains(g.namersOf(key), sm.uploadID) {
-		if _, under := uploadOf(g.prefix, g.resolvedOf(key)); under {
-			named = true
-		} else {
-			// #2300 review 3: before #591 a direct upload stored a file
-			// it uploaded again over the object at PREFIX/relpath, so
-			// any version that names one there may have written it.
-			owner = sm.uploadID
-		}
+		_, named = uploadOf(g.prefix, key)
 	}
 	// #2559 review, R2: data left to be judged as it is read (deferredOf)
 	// that isn't this version's own is judged as the walk judges each key
@@ -5267,7 +5127,7 @@ func (g *ManifestStorageGuard) sealedVerdict(ctx context.Context, sm *storedMani
 }
 
 // sealedRead is what sealedVerdict's verdict on a data object turns on: how
-// it is stored, the version whose data it is (ownerOf), whether it was stored
+// it is stored, the version whose data it is (versionOf), whether it was stored
 // before v0.44.0, as refuseSealedData judges it, whether the manifest judged
 // names it as another version's, and whether it is data left to be judged as
 // it is read that isn't the version's own (sealedParentOf).
@@ -5448,41 +5308,20 @@ func (g *ManifestStorageGuard) storedBefore(ctx context.Context, sm *storedManif
 	return sm.err == nil && g.before(sm.written)
 }
 
-// ownerOf returns the version whose data object key is (#2300 review 2): the
-// upload whose root holds it, or for one under no upload's root, the newest
-// version of the chain that names it, as releases up to v0.30.0 stored a
-// direct upload's objects at the prefix root (#591); the upload read when
-// none does. versionOf is the same, but takes every object under no upload's
-// root to be the upload read's.
-func (g *ManifestStorageGuard) ownerOf(key string) string {
-	if g.chain != nil {
-		if id, ok := g.chain.rootless[g.resolvedOf(key)]; ok {
-			return id
-		}
-	}
-	return g.versionOf(key)
-}
-
 // deciderOf returns the manifest of the version that decides how data object
 // key is judged, as check judges it: the version whose root holds it, else
-// the upload read (versionOf). But an encrypted upload read is judged by the
-// data it names, so an object an older version names at the prefix root is
-// that version's (ownerOf, #2300 review 2): a sync with --encrypt-manifest
-// over an upload a release up to v0.30.0 wrote was refused for that
-// upload's data.
+// the upload read (versionOf). #3168: an object an older version named at
+// the prefix root, as a release up to v0.30.0 stored a direct upload's
+// (#591), was that version's (#2300 review 2); no release since v0.58.0
+// reads a manifest that names one (FromJSON).
 func (g *ManifestStorageGuard) deciderOf(ctx context.Context, key string) *storedManifest {
-	sm := g.manifestOf(ctx, g.versionOf(key))
-	if id := g.ownerOf(key); sm.encrypted && id != sm.uploadID {
-		return g.manifestOf(ctx, id)
-	}
-	return sm
+	return g.manifestOf(ctx, g.versionOf(key))
 }
 
 // versionOf returns the upload data object key is stored under, or the upload
-// read when it is under none. An object at the PriorObjectKey of one the
-// chain names is stored under that one's upload (resolvedOf).
+// read when it is under none.
 func (g *ManifestStorageGuard) versionOf(key string) string {
-	if id, ok := uploadOf(g.prefix, g.resolvedOf(key)); ok {
+	if id, ok := uploadOf(g.prefix, key); ok {
 		return id
 	}
 	return g.uploadID
@@ -5542,7 +5381,6 @@ func DownloadPlaintextWithOptions(ctx context.Context, s3Client *s3.Client, buck
 	if opts.ETag {
 		src.ETag = etag
 	}
-	markRead(ctx, s3Client, bucket, prefix, m)
 	return m, src, nil
 }
 

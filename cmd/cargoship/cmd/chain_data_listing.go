@@ -67,7 +67,7 @@ func chainObjectsStored(ctx context.Context, client s3ListObjectsAPI, bucket, pr
 		}
 	}
 	if len(rest) > 0 {
-		got, _, err := existingObjects(ctx, client, bucket, prefix, rest, nil)
+		got, _, err := existingObjects(ctx, client, bucket, prefix, rest)
 		if err != nil {
 			return nil, err
 		}

@@ -328,8 +328,8 @@ func removedUnshownWhy(err error) string {
 }
 
 // deletedPart returns m as naming only the data objects of it that prune
-// deletes, those at a key in gone at their key or one a read finds them at
-// (the #2657 review, round 1, finding 3): data a version prune keeps names,
+// deletes, those at a key in gone (the #2657 review, round 1, finding 3):
+// data a version prune keeps names,
 // as one an earlier prune compacted and stopped before its deletes names
 // its pruned ancestors', is kept, and refuses nothing. m is unchanged. Its
 // chunks' and files' keys are all the guard samples of a version's data
@@ -339,10 +339,7 @@ func removedUnshownWhy(err error) string {
 // finding 3).
 func deletedPart(m *manifest.Manifest, prefix string, gone map[string]bool) *manifest.Manifest {
 	at := manifest.NewObjectKeys(m, prefix)
-	deleted := func(k string) bool {
-		key := at.Key(k)
-		return gone[key] || slices.ContainsFunc(at.Alternates(key), func(a string) bool { return gone[a] })
-	}
+	deleted := func(k string) bool { return gone[at.Key(k)] }
 	c := *m
 	c.Chunks = slices.DeleteFunc(slices.Clone(m.Chunks), func(e manifest.ChunkEntry) bool {
 		return e.S3Key != "" && !deleted(e.S3Key)

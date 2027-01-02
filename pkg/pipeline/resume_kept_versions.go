@@ -3,7 +3,6 @@ package pipeline
 import (
 	"context"
 	"fmt"
-	"path"
 	"slices"
 	"sort"
 	"strings"
@@ -57,20 +56,19 @@ func datasetNames(client *s3.Client, kmsClient encryption.KMSClient, bucket, pre
 
 // underUpload reports whether key is under a root upload id's objects can be
 // stored at: one that ends in uploads/<id>/, at the bucket root or after a
-// slash, under any spelling of the prefix (resumeRoots, sweepRoots). Only
-// such a key is looked up in what datasetNames returns (#2381 review: it kept
-// every key the dataset names).
+// slash, whatever the prefix before it: wider than the upload's own root
+// (sweepRoots), which errs on the side of keeping. Only such a key is looked
+// up in what datasetNames returns (#2381 review: it kept every key the
+// dataset names).
 func underUpload(key, id string) bool {
 	seg := "uploads/" + id + "/"
 	return strings.HasPrefix(key, seg) || strings.Contains(key, "/"+seg)
 }
 
-// readDatasetNames is datasetNames' read. An object is named at every key
-// a read of the manifest may find it at, its key and its Alternates, and
-// with the copy a resume kept of a direct file under the prefix as path.Join
-// cleaned it (manifest.CleanedCopyKey), as `cargoship delete` counts it
-// (#1432, keysNotNamedBy); of those, only the keys under skip's roots are
-// kept (underUpload). A manifest that can't be read is an error, as it is
+// readDatasetNames is datasetNames' read. An object is named at its key
+// (manifest.OwnObjectKeys), as `cargoship delete` counts it (#1432,
+// keysNotNamedBy); of those, only the keys under skip's roots are kept
+// (underUpload). A manifest that can't be read is an error, as it is
 // for delete: what it names is unknown. One stored under another upload's
 // ID, a copy or a move, is too (#1426). Each is read in the form its listing
 // found it in (#2381 review): an upload that lists no encrypted manifest is
@@ -83,19 +81,9 @@ func readDatasetNames(ctx context.Context, client *s3.Client, kmsClient encrypti
 	}
 	named := map[string][]string{}
 	add := func(m *manifest.Manifest, id string) {
-		at := manifest.NewObjectKeys(m, prefix)
-		name := func(k string) {
+		for _, k := range manifest.OwnObjectKeys(m, prefix) {
 			if underUpload(k, skip) && !slices.Contains(named[k], id) {
 				named[k] = append(named[k], id)
-			}
-		}
-		for _, k := range manifest.OwnObjectKeys(m, prefix) {
-			name(k)
-			for _, alt := range at.Alternates(k) {
-				name(alt)
-			}
-			if c, _, ok := manifest.CleanedCopyKey(prefix, k); ok {
-				name(c)
 			}
 		}
 	}
@@ -234,22 +222,6 @@ func resumeNames(config *PipelineConfig) otherNames {
 	return datasetNames(client, readKMS(config), config.S3Bucket, config.S3Prefix, config.ResumeUploadID)
 }
 
-// resumeRoots returns the roots a run of upload id under prefix stores its
-// objects in: its root under the prefix normalized, under the prefix as
-// typed when that differs (sweepRoots), and its files/ root under the prefix
-// as path.Join cleaned it, where a direct upload before #2052 stored its
-// files, when there is one (manifest.CleanedFilesRoot).
-func resumeRoots(prefix, id string) []string {
-	roots := []string{manifest.UploadKey(prefix, id, "")}
-	if stored := objectKeyFor(prefix, "uploads/"+id+"/"); stored != roots[0] {
-		roots = append(roots, stored)
-	}
-	if c := manifest.CleanedFilesRoot(prefix, id); c != "" {
-		roots = append(roots, c)
-	}
-	return roots
-}
-
 // refuseNamedResume refuses a resume of upload config.ResumeUploadID when
 // another upload's manifest under the prefix, which names says, names an
 // object stored under that ID (#2381). Such an upload completed, and
@@ -260,9 +232,10 @@ func resumeRoots(prefix, id string) []string {
 // restored. partial is whether the resume found a partial manifest of the
 // upload: with none, it runs as a new upload under the ID, as by `create
 // upload --resume --upload-id` on a host without its state; with one, it
-// resumes it, as when a prune before v0.52.0 left the upload's partial
-// manifest (#2004), or a cycle's resume left its partial beside its final
-// (#2381 review: only a resume with none was checked). When the manifests
+// resumes it, as when a cycle's resume left its partial beside its final
+// (#2381 review: only a resume with none was checked). A partial manifest a
+// prune before v0.52.0 left (#2004) is below the format floor, so it is
+// refused as it is read (#3168). When the manifests
 // can't all be read, whether one of them names such an object is unknown. A
 // resume with no partial manifest of an upload stored little or nothing, so
 // it is refused then too. One with a partial manifest is only warned, as a
@@ -283,8 +256,8 @@ func refuseNamedResume(ctx context.Context, config *PipelineConfig, names otherN
 	most := "Most likely it completed, and `cargoship dataset prune` removed its manifest and kept what a later version reads"
 	if partial {
 		stored = fmt.Sprintf("its partial manifest is stored under s3://%s/%s", b, manifest.UploadsPrefix(prefix))
-		most = "Most likely it completed, and `cargoship dataset prune` removed its final manifest, kept what a later " +
-			"version reads, and left its partial manifest, as a prune before v0.52.0 did"
+		most = "Most likely it completed, and `cargoship dataset prune` removed its final manifest and kept what a " +
+			"later version reads"
 	}
 	named, err := names(ctx)
 	if err != nil {
@@ -314,10 +287,10 @@ func refuseNamedResume(ctx context.Context, config *PipelineConfig, names otherN
 			"object, and remove those its own manifest doesn't name. Nothing was stored; %s%s", id, stored, err, fix,
 			namedRemedy(config))
 	}
-	roots := resumeRoots(prefix, id)
+	root := manifest.UploadKey(prefix, id, "")
 	var keys, by []string
 	for k, ids := range named {
-		if slices.ContainsFunc(roots, func(r string) bool { return strings.HasPrefix(k, r) }) {
+		if strings.HasPrefix(k, root) {
 			keys = append(keys, k)
 			for _, u := range ids {
 				if !slices.Contains(by, u) {
@@ -355,144 +328,9 @@ func namedRemedy(config *PipelineConfig) string {
 		"this upload with " + clean
 }
 
-// otherSpellings returns the spellings of prefix, other than as it is typed,
-// that path.Join cleans to the same path (#2381): the prefix as it cleans
-// it, x/y for x//y (manifest.CleanedPrefix); that path with a "./" before it
-// or a "/." after it, ./x/y and x/y/.; and that path with one "//" or "/./"
-// between two of its segments, x//y and x/./y, but for the one typed. A
-// prefix that cleans to the bucket root, as x/.. does, has the root's two:
-// "" and ".". #2381 review: for a prefix typed unclean, only the cleaned one
-// was returned, so an upload under x/./y was resumed under x//y, and its
-// files were swept. Review round 2: none had a "./" before it or a "/."
-// after it, so a prefix of one segment, and the bucket root, had none at
-// all: an upload under top/y/. resumed under top/y had its files deleted
-// and overwritten, and its manifest no longer read. A direct upload before
-// #2052 to such a spelling stored its files under the prefix cleaned, apart
-// from its manifests, and a store that maps keys onto a filesystem holds the
-// objects of the two spellings as one. A spelling with more than one such
-// segment, or a ".." one, isn't among them.
-func otherSpellings(prefix string) []string {
-	p := manifest.NormalizePrefix(prefix)
-	c := path.Clean(p) // "." for the bucket root, "" (#2107)
-	var all []string
-	switch {
-	case c == "..", strings.HasPrefix(c, "../"):
-		return nil // above the bucket root, where nothing is stored
-	case c == ".":
-		all = []string{"", "."}
-	default:
-		all = []string{c, "./" + c, c + "/."} // c is manifest.CleanedPrefix
-		segs := strings.Split(c, "/")
-		for i := 1; i < len(segs); i++ {
-			head, tail := strings.Join(segs[:i], "/"), strings.Join(segs[i:], "/")
-			all = append(all, head+"//"+tail, head+"/./"+tail)
-		}
-	}
-	var out []string
-	for _, sp := range all {
-		if sp != p {
-			out = append(out, sp)
-		}
-	}
-	return out
-}
-
-// refuseOtherSpelling refuses to resume upload id under prefix when a
-// manifest of it, final or partial, is stored under another spelling of the
-// prefix (otherSpellings, #2381). The check of a completed upload
-// (refuseCompletedResume) looked only under the prefix as this run spells
-// it, so a completed upload's ID, resumed with --upload-id under another
-// spelling on a host without its state, ran as a new upload under that ID:
-// it stored its files where the upload's are, and its sweep deleted those its
-// own manifest doesn't name. A listing S3 denies is said, and doesn't stop
-// the resume: a policy that scopes s3:ListBucket to the prefix refuses it.
-// Those are said in one line, with the first denial. #2381 review: any other
-// failure, a throttle or a 5xx, says nothing of the
-// upload, so it refuses the resume. A ghostship cycle's prefix is its signed
-// config's, never retyped, so it isn't checked.
-func refuseOtherSpelling(ctx context.Context, config *PipelineConfig) error {
-	client, ok := config.S3Client.(s3.ListObjectsV2APIClient)
-	if !ok || client == nil || config.SyncCycle == resume.CycleGhostship {
-		return nil
-	}
-	id, b, typed := config.ResumeUploadID, config.S3Bucket, manifest.NormalizePrefix(config.S3Prefix)
-	// #2381 review round 3: the spellings S3 denied are said in one line, as
-	// a policy that scopes s3:ListBucket to the prefix denies them all, and
-	// a line each said it two to six times on every resume.
-	var denied []string
-	var deniedErr error
-	defer func() {
-		if len(denied) == 0 {
-			return
-		}
-		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Could not check whether upload %s is stored under %s, %s of this prefix (%v). If "+
-			"it is, resuming it here can store this run's files over its files\n", id, strings.Join(denied, " or "),
-			plural(len(denied), "another spelling", "other spellings"), deniedErr)
-	}()
-	for _, sp := range otherSpellings(config.S3Prefix) {
-		key, final, err := manifestUnder(ctx, client, b, sp, id)
-		switch {
-		case err != nil && manifest.IsAccessDenied(err):
-			denied = append(denied, "s3://"+b+"/"+manifest.UploadsPrefix(sp))
-			if deniedErr == nil {
-				deniedErr = err
-			}
-			continue
-		case err != nil:
-			return fmt.Errorf("refusing to resume upload %s under s3://%s/%s: couldn't check whether it is stored under "+
-				"s3://%s/%s, another spelling of this prefix that path.Join cleans to the same path (%w). If it is, a run "+
-				"under its ID here stores its files where that upload's are, and then removes those its own manifest "+
-				"doesn't name. Nothing was stored; retry", id, b, typed, b, manifest.UploadsPrefix(sp), err)
-		case key == "":
-			continue
-		case final:
-			return fmt.Errorf("refusing to resume upload %s under s3://%s/%s: it is complete under s3://%s/%s, "+
-				"another spelling of this prefix that path.Join cleans to the same path (its manifest is s3://%s/%s). "+
-				"A run under its ID here stores its files where that upload's are, and then removes those its own "+
-				"manifest doesn't name. Nothing was stored; %s", id, b, typed, b, sp, b, key, namedRemedy(config))
-		default:
-			return fmt.Errorf("refusing to resume upload %s under s3://%s/%s: it was started under s3://%s/%s, "+
-				"another spelling of this prefix that path.Join cleans to the same path (its partial manifest is "+
-				"s3://%s/%s). A run under its ID here stores its files where that upload's are, and then removes "+
-				"those its own manifest doesn't name. Nothing was stored; resume it under s3://%s/%s, the prefix it "+
-				"was started with", id, b, typed, b, sp, b, key, b, sp)
-		}
-	}
-	return nil
-}
-
-// manifestUnder returns the key of a manifest of upload id under prefix,
-// final or partial, and whether it is a final one; "" when there is none. A
-// final manifest is returned before a partial one.
-func manifestUnder(ctx context.Context, client s3.ListObjectsV2APIClient, bucket, prefix, id string) (string, bool, error) {
-	partial := ""
-	root := manifest.UploadsPrefix(prefix) + id + "/"
-	pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
-		Prefix: aws.String(root + "manifest.")})
-	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
-		if err != nil {
-			return "", false, err
-		}
-		for _, o := range page.Contents {
-			key := aws.ToString(o.Key)
-			name, under := strings.CutPrefix(key, root)
-			switch {
-			case !under:
-			case isFinalManifest(name):
-				return key, true, nil
-			case isPartialManifest(name) && partial == "":
-				partial = key
-			}
-		}
-	}
-	return partial, false, nil
-}
-
 // namesOnce is names, read at most once, its answer, or its error, given to
-// each call (#2359 review round 5): the sweep asks it of what it would delete
-// and of the copies keptLegacy says, and a read that failed isn't made
-// again there. nil for a nil names.
+// each call (#2359 review round 5): the sweep asks it of what it would
+// delete, and a read that failed isn't made again there. nil for a nil names.
 func namesOnce(names otherNames) otherNames {
 	if names == nil {
 		return nil

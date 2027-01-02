@@ -2,10 +2,12 @@ package pipeline
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -89,4 +91,23 @@ func TestSweepUploads_AbortsOneBesideAFileNamedLikeAManifest(t *testing.T) {
 			assert.NotContains(t, stderr, aws.ToString(f.uploads[0].Key), "nothing to say of either")
 		})
 	}
+}
+
+// rootLister answers ListObjectsV2 from keys, or with err.
+type rootLister struct {
+	keys []string
+	err  error
+}
+
+func (l rootLister) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	if l.err != nil {
+		return nil, l.err
+	}
+	out := &s3.ListObjectsV2Output{}
+	for _, k := range l.keys {
+		if strings.HasPrefix(k, aws.ToString(in.Prefix)) {
+			out.Contents = append(out.Contents, types.Object{Key: aws.String(k)})
+		}
+	}
+	return out, nil
 }

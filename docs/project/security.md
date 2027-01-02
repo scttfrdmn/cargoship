@@ -902,6 +902,14 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   written, but no multipart upload that hasn't completed, which
   `aws s3api list-multipart-uploads` lists. Wait if anything is recent.
   `--allow-nested-uploads` prunes as v0.55.0 did.
+
+  Since v0.58.0 prune judges and deletes each object at its one key alone
+  ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)): a manifest
+  that records a prefix that isn't canonical, or a key in another form (a
+  copy or file under the prefix with its `//` collapsed, a chunk at its key
+  before #1637, a direct file at `<prefix>/<path>` from before v0.31.0), is
+  refused as the format floor refuses what a release before v0.58.0 wrote,
+  so what this item says of those keys no longer arises.
 - **A plaintext version over an encrypted one.** Since
   [#2232](https://github.com/scttfrdmn/cargoship/issues/2232) a plaintext
   version that builds on a version whose manifest is encrypted is judged against
@@ -1077,6 +1085,16 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
     object is billed at its storage class until it is removed, or tagged by
     hand once checked.
 
+  Since v0.58.0 tag-existing judges and tags each object at its one key
+  alone, reads no other key of it, lists no root under the prefix with its
+  `//`, `.` or `..` collapsed, and reports no `kept_cleaned_copies`
+  ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)): a manifest
+  that records a prefix that isn't canonical, or a key in another form, is
+  refused as the format floor refuses what a release before v0.58.0 wrote.
+  What the items above say of a key other than the one a manifest names, of
+  the prefix collapsed and a resume's copies there, of a chunk before #1637
+  and of a direct file from before v0.31.0 no longer arises.
+
   An object that already carries the tag is judged as any other, every run:
   one skipped unjudged was tagged once its tag was removed, or it was
   overwritten, before the tagging pass. So the objects only the flag tags
@@ -1175,19 +1193,20 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   which the refusal shows escaped, on one line, with no command (#3079). The
   refusal names the first ten of those, and gives no command that removes
   them. A multipart
-  upload elsewhere counts as an object at its key does. The key
-  balance reads a chunk at is its own when S3 lists it there, and otherwise
-  its key before #1637, where it may read it, so what another key's root holds refuses no chunk S3 holds at
-  its own. `--execute` checks again, before it writes anything, any other key
-  S3 then gives a chunk at, as when the chunk is gone from its key by then,
-  listing afresh the roots that tell. It
+  upload elsewhere counts as an object at its key does. Before v0.58.0 the
+  key balance read a chunk at was its own when S3 listed it there, and
+  otherwise its key before #1637, where it might read it, and `--execute`
+  checked again, before it wrote anything, any other key S3 then gave a chunk
+  at. Since v0.58.0 balance reads each chunk at its one key alone
+  ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). It
   lists those roots to tell. Its dry run says `--execute` would refuse, and
   exits `1`. A listing that fails refuses too, naming the prefixes
   `s3:ListBucket` must cover. The refusal names each chunk and the root it is
   in, and says how to tell whether the manifest is genuine, and what each root
   holds. No flag gets past it: no upload needs a balance. And just before it
   deletes the chunks it vacated, it keeps any outside the upload's own roots,
-  as one it read at its key before #1637 is, where another upload or a
+  as one v0.57.x read at its key before #1637 was (since v0.58.0 balance
+  reads each chunk at its one key alone, #3168), where another upload or a
   dataset's compacted version may store an object (#2781), and any in, or
   beside, an upload root nested in them that holds what CargoShip writes in an
   upload's root, as `delete` and `dataset prune` do, and all of them when it
@@ -1275,7 +1294,9 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   - a dataset outside KMS, whose manifests record no key, copied to another
     bucket (`aws s3 sync` copies a version's manifest before its data);
   - objects at the prefix root from before v0.31.0, since an upload of another
-    chain could store one over another then.
+    chain could store one over another then. Since v0.58.0 a manifest that
+    records such a key is refused, so the guard reads none
+    ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)).
 - **Junk under a KMS key**
   ([#2562](https://github.com/scttfrdmn/cargoship/issues/2562)). An object
   under a KMS key that S3 dates after its version's plaintext manifest counts
@@ -1613,9 +1634,12 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   manifest planted with `s3:PutObject` alone could name any object of the
   bucket, and the operator's `delete` removed it. A direct upload before v0.31.0
   stored each file at `PREFIX/<path>`, outside every upload's root. Once you
-  have checked that its manifest is genuine, `--allow-outside-objects` deletes
-  those files with it. Each key of an object is judged where it is, not only
-  its first: a chunk's earlier key, where a `balance --execute` from v0.42.0
+  had checked that its manifest was genuine, `--allow-outside-objects` deleted
+  those files with it; since v0.58.0 a manifest that records such a key, or a
+  chunk's earlier key, is refused, and `delete` judges each object at its one
+  key ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). Before
+  v0.58.0 each key of an object was judged where it is, not only its first: a
+  chunk's earlier key, where a `balance --execute` from v0.42.0
   until [#1637](https://github.com/scttfrdmn/cargoship/issues/1637) stored it
   under the prefix `uploads` or in a bucket named `uploads`, follows from the
   prefix and bucket the manifest records. A planted one places it at any
@@ -1645,7 +1669,11 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   prune before v0.52.0 merged into the version, which that upload stored
   under the prefix with its `//` or `.` or `..` collapsed, refuses nothing:
   no delete takes one, whatever the flags, and it is listed as **Kept**
-  ([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)).
+  ([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)). Since
+  v0.58.0 a manifest that names such a file, or a key at its pre-#1637 or
+  pre-v0.31.0 form, is refused as the format floor refuses what a release
+  before v0.58.0 wrote, so `delete` reads each object at its one key alone
+  ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)).
 
 To make a manifest's contents tamper-evident, use `--encrypt-manifest`. A change
 to the stored envelope then fails to open, and a manifest sealed under another key
@@ -1693,42 +1721,39 @@ A direct upload before v0.52.0 to a prefix with an interior `//`, or a `.` or `.
 segment, such as `s3://b/x//y`, stored its manifests under `x//y` and its files
 under the prefix as `path.Join` cleaned it, `x/y/uploads/{upload-id}/…`, where the
 uploads stored at `x/y` keep theirs ([archive layout](/reference/format/archive-layout)).
-Since v0.52.0 a version reads its own files there by its upload ID, and since
-v0.55.0 a compacted version reads there the files a prune before v0.52.0 merged
-into it, by the SHA-256 each records. Neither binds a file to the version against
-someone who may write under `x//y`:
+From v0.52.0 to v0.57.x a version read its own files there by its upload ID,
+and from v0.55.0 a compacted version read there the files a prune before
+v0.52.0 merged into it, by the SHA-256 each records. Neither bound a file to
+the version against someone who may write under `x//y`: a manifest planted
+there that claimed the ID of a direct upload stored at `x/y` read that
+upload's files under `x/y/uploads/{upload-id}/` as its own
+([#2689](https://github.com/scttfrdmn/cargoship/issues/2689),
+[#2738](https://github.com/scttfrdmn/cargoship/issues/2738),
+[#2798](https://github.com/scttfrdmn/cargoship/issues/2798)).
 
-- **What is checked.** A merged file isn't read there when any upload's manifest
-  is stored at `x/y`, nor when the listing that decides it fails
-  ([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)). Nothing checks a
-  version's own files there
-  ([#2738](https://github.com/scttfrdmn/cargoship/issues/2738)).
-- **What no reader can tell.** Someone who may write under `x//y/uploads/{upload-id}/`
-  can store a manifest there that claims `{upload-id}`, the ID of a direct upload
-  stored at `x/y`, and read that upload's files under `x/y/uploads/{upload-id}/` as
-  its own. A manifest that records format 2.2, as a direct upload from v0.31.0 to
-  v0.43.x did, can also name that upload's manifest and chunks in that root, keyed
-  as that release keyed a file stored directly in the root, and read them as its
-  files. What is read is checked against the checksum the planted entry records,
-  where it records one and verification is on; one that records none is read
-  unchecked. The format is the manifest's own claim, so nothing in the key tells
-  such a manifest from a genuine one of that release
-  ([#2798](https://github.com/scttfrdmn/cargoship/issues/2798)).
-  `delete`, `dataset prune` and `lifecycle tag-existing` keep them while that
-  upload's manifest is in its root
-  ([#2088](https://github.com/scttfrdmn/cargoship/issues/2088) H1), so the
-  planted manifest reads them but can't remove them. Someone who can read a
-  file, or a manifest that records its SHA-256, can record that SHA-256 in a
-  manifest of their own, so the checksum binds a merged file only against someone
-  who can read neither. A file's location binds it then, as it binds every file
-  whose entry records no SHA-256.
+Since v0.58.0 no reader reads there
+([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)): a manifest that
+records a prefix that isn't canonical, or a file at any key but its one key
+under its own upload's root, is refused as the [format
+floor](/reference/format/#format-floor-since-v0-58-0) refuses what a release
+before v0.58.0 wrote. What someone who may write under another spelling of
+`x/y` can still do is make a destroyer refuse: `delete` of an upload at `x/y`
+whose root holds no manifest, `scuttle`, and `ghostship scuttle
+--purge-data` refuse while that upload's root under `x//y`, `x/./y`, `./x/y`
+or `x/y/.` holds an object
+([Layouts no release reads since v0.58.0](/reference/format/archive-layout#layouts-no-release-reads-since-v0-58-0)).
+That errs to keeping data, never to deleting it. To keep it to those who
+may write the dataset:
+
 - **What to grant: an allow-list.** Grant `s3:PutObject` under the dataset's prefix
   only on its canonical spelling, `x/y/*`, and only to those who may read `x/y`, with
   no broader `s3:PutObject` grant in the bucket. The spellings that `path.Join`
   cleans to `x/y` have no end (`x//y`, `x///y`, `x/./y`, `x/../x/y`, `./x/y`, and
   each with a leading slash, as a release before v0.44.0 recorded `s3://b//x//y`), so
-  no list of them to deny is complete. With the allow-list, whoever can write a
-  manifest under any spelling of `x/y` may already read `x/y`.
+  no list of them to deny is complete. With the allow-list, whoever can write
+  under any spelling of `x/y` may already read `x/y`. Before v0.58.0 that
+  kept a planted manifest from reading what its planter couldn't; since, it
+  keeps anyone else from making a destroyer refuse.
 - **Where a deny is used instead,** as on top of a broader grant, deny `s3:PutObject`
   in the bucket policy on patterns that cover the shapes, not the spellings: `x//*`
   and `x/*//*` (an empty segment), `*/./*` and `*/../*` (a `.` or `..` segment),

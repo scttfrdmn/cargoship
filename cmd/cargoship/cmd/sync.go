@@ -2348,35 +2348,21 @@ func (p *syncParent) manifestReplacedSince(r manifestcache.Rewrite, named map[st
 
 // checkData returns a *parentDataLostError when m, the dataset as of the
 // parent as the sync read it, names data objects under the parent's own
-// uploads/<id>/ that the snapshot holds at none of the keys a read of m finds
-// them at (#1638), and nil otherwise. A delete removes an upload's data
+// uploads/<id>/ that the snapshot doesn't hold (#1638), and nil otherwise. A delete removes an upload's data
 // objects before its manifest, so one interrupted between them leaves a
 // manifest whose files are gone, and a sync that built on it recorded them
 // as stored and never uploaded them again. The objects m names under its
 // ancestors' roots aren't checked: a delete of one of those is refused while a
 // version depends on it (#592, #1022).
 func (p *syncParent) checkData(m *manifest.Manifest) error {
-	own := p.owns
-	at := manifest.NewObjectKeys(m, p.prefix)
 	var named int
 	var lost []string
 	for _, k := range manifest.OwnObjectKeys(m, p.prefix) {
-		if !own(k) {
+		if !p.owns(k) {
 			continue
 		}
 		named++
-		if _, ok := p.objects[k]; ok {
-			continue
-		}
-		// An alternate outside the parent's roots isn't in the listing, so
-		// an object that may be there isn't counted lost.
-		found, listed := false, true
-		for _, alt := range at.Alternates(k) {
-			_, ok := p.objects[alt]
-			found = found || ok
-			listed = listed && own(alt)
-		}
-		if !found && listed {
+		if _, ok := p.objects[k]; !ok {
 			lost = append(lost, k)
 		}
 	}
@@ -2505,16 +2491,12 @@ func (p *syncParent) unnamedData(m *manifest.Manifest) []string {
 	return unnamed
 }
 
-// namedObjects returns the data objects m, a manifest of a version under
-// prefix, names, at each of the keys a read of m finds them at.
+// namedObjects returns the keys of the data objects m, a manifest of a
+// version under prefix, names.
 func namedObjects(m *manifest.Manifest, prefix string) map[string]bool {
-	at := manifest.NewObjectKeys(m, prefix)
 	named := make(map[string]bool)
 	for _, k := range manifest.OwnObjectKeys(m, prefix) {
 		named[k] = true
-		for _, alt := range at.Alternates(k) {
-			named[alt] = true
-		}
 	}
 	return named
 }

@@ -15,15 +15,15 @@ import (
 // without b. No version tracks deletes but u3.
 func forkedDataset(u3First bool) []*Manifest {
 	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	v1 := datasetVersion(1, "", tracked(false), []FileEntry{fileEntry("a", "d1a", 1), fileEntry("b", "d1b", 1)})
-	v2 := datasetVersion(2, "u1", tracked(false), []FileEntry{fileEntry("b", "d2b", 2)})
+	v1 := datasetVersion(1, "", tracked(false), []FileEntry{fileEntry("a", "uploads/u1/files/d1a", 1), fileEntry("b", "uploads/u1/files/d1b", 1)})
+	v2 := datasetVersion(2, "u1", tracked(false), []FileEntry{fileEntry("b", "uploads/u2/files/d2b", 2)})
 	v3 := datasetVersion(2, "u1", tracked(true), nil, "b")
 	v3.UploadID = "u3"
 	v2.CreatedAt, v3.CreatedAt = t0.Add(2*time.Hour), t0.Add(time.Hour)
 	if !u3First {
 		v2.CreatedAt, v3.CreatedAt = v3.CreatedAt, v2.CreatedAt
 	}
-	v4 := datasetVersion(3, "", tracked(false), []FileEntry{fileEntry("a", "d4a", 4)})
+	v4 := datasetVersion(3, "", tracked(false), []FileEntry{fileEntry("a", "uploads/u4/files/d4a", 4)})
 	v4.UploadID = "u4"
 	return []*Manifest{v1, v2, v3, v4}
 }
@@ -57,10 +57,10 @@ func TestUnrecordedDrops_ATombstoneAlongTheCopysChain(t *testing.T) {
 		{name: "recorded before v0.52.0", td: nil},
 		{name: "untracked", td: tracked(false), wants: []string{"b"}},
 	} {
-		v1 := datasetVersion(1, "", tracked(false), []FileEntry{fileEntry("a", "d1a", 1), fileEntry("b", "d1b", 1)})
-		v2 := datasetVersion(2, "u1", tracked(false), []FileEntry{fileEntry("b", "d2b", 2)})
+		v1 := datasetVersion(1, "", tracked(false), []FileEntry{fileEntry("a", "uploads/u1/files/d1a", 1), fileEntry("b", "uploads/u1/files/d1b", 1)})
+		v2 := datasetVersion(2, "u1", tracked(false), []FileEntry{fileEntry("b", "uploads/u2/files/d2b", 2)})
 		v3 := datasetVersion(3, "u2", tc.td, nil, "b")
-		v4 := datasetVersion(4, "", tracked(false), []FileEntry{fileEntry("a", "d4a", 4)})
+		v4 := datasetVersion(4, "", tracked(false), []FileEntry{fileEntry("a", "uploads/u4/files/d4a", 4)})
 		plan, dropped := planOf(t, []*Manifest{v1, v2, v3, v4}, 1)
 		require.Equal(t, []string{"b"}, dropped, tc.name)
 		assert.Equal(t, tc.wants, plan.UnrecordedDrops(dropped), "u1's and u2's b, under u3's tombstone: %s", tc.name)
@@ -74,9 +74,9 @@ func TestUnrecordedDrops_ATombstoneAlongTheCopysChain(t *testing.T) {
 func TestUnrecordedDrops_PathSpellings(t *testing.T) {
 	native := filepath.FromSlash("d/a")
 	for _, c := range []struct{ stored, tomb string }{{"d/a", native}, {native, "d/a"}} {
-		v1 := datasetVersion(1, "", tracked(false), []FileEntry{fileEntry(c.stored, "d1a", 1), fileEntry("b", "d1b", 1)})
+		v1 := datasetVersion(1, "", tracked(false), []FileEntry{fileEntry(c.stored, "uploads/u1/files/d1a", 1), fileEntry("b", "uploads/u1/files/d1b", 1)})
 		v2 := datasetVersion(2, "u1", tracked(true), nil, c.tomb)
-		v3 := datasetVersion(3, "", tracked(false), []FileEntry{fileEntry("b", "d3b", 3)})
+		v3 := datasetVersion(3, "", tracked(false), []FileEntry{fileEntry("b", "uploads/u3/files/d3b", 3)})
 		plan, dropped := planOf(t, []*Manifest{v1, v2, v3}, 1)
 		require.Equal(t, []string{c.stored}, dropped)
 		assert.Empty(t, plan.UnrecordedDrops(dropped), "%q stored, %q recorded deleted", c.stored, c.tomb)

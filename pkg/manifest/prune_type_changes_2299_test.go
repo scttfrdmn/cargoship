@@ -27,9 +27,9 @@ func TestTypeChanges(t *testing.T) {
 		{
 			name: "a directory became a file, under the root",
 			vs: []*Manifest{
-				under("/src", datasetVersion(1, "", off, []FileEntry{fileEntry("/src/a", "d1a", 1), fileEntry("/src/d/x", "d1x", 1)})),
-				under("/src", datasetVersion(2, "u1", off, []FileEntry{fileEntry("/src/d", "d2d", 2)})),
-				under("/src", datasetVersion(3, "u2", off, []FileEntry{fileEntry("/src/e", "d3e", 3)})),
+				under("/src", datasetVersion(1, "", off, []FileEntry{fileEntry("/src/a", "uploads/u1/files/d1a", 1), fileEntry("/src/d/x", "uploads/u1/files/d1x", 1)})),
+				under("/src", datasetVersion(2, "u1", off, []FileEntry{fileEntry("/src/d", "uploads/u2/files/d2d", 2)})),
+				under("/src", datasetVersion(3, "u2", off, []FileEntry{fileEntry("/src/e", "uploads/u3/files/d3e", 3)})),
 			},
 			dropped: []string{"/src/d/x"},
 			want:    []TypeChange{{Path: "/src/d/x", At: "d/x", File: "d", Under: true}},
@@ -41,9 +41,9 @@ func TestTypeChanges(t *testing.T) {
 		{
 			name: "a chain of two source roots",
 			vs: []*Manifest{
-				under("/a", datasetVersion(1, "", off, []FileEntry{fileEntry("/a/a", "d1a", 1), fileEntry("/a/d/x", "d1x", 1)})),
-				under("/b", datasetVersion(2, "", off, []FileEntry{fileEntry("/b/a", "d2a", 2), fileEntry("/b/d", "d2d", 2)})),
-				under("/b", datasetVersion(3, "u2", off, []FileEntry{fileEntry("/b/e", "d3e", 3)})),
+				under("/a", datasetVersion(1, "", off, []FileEntry{fileEntry("/a/a", "uploads/u1/files/d1a", 1), fileEntry("/a/d/x", "uploads/u1/files/d1x", 1)})),
+				under("/b", datasetVersion(2, "", off, []FileEntry{fileEntry("/b/a", "uploads/u2/files/d2a", 2), fileEntry("/b/d", "uploads/u2/files/d2d", 2)})),
+				under("/b", datasetVersion(3, "u2", off, []FileEntry{fileEntry("/b/e", "uploads/u3/files/d3e", 3)})),
 			},
 			dropped: []string{"/a/d/x"},
 		},
@@ -52,19 +52,19 @@ func TestTypeChanges(t *testing.T) {
 		{
 			name: "a path at two places, one of them no type change",
 			vs: []*Manifest{
-				datasetVersion(1, "", off, []FileEntry{fileEntry("/src/d/x", "d1x", 1)}), // no root: its place is the path
-				under("/src", datasetVersion(2, "u1", off, []FileEntry{fileEntry("/src/a", "d2a", 2), fileEntry("/src/d/x", "d2x", 2)})),
-				under("/src", datasetVersion(3, "u2", off, []FileEntry{fileEntry("/src/d", "d3d", 3)})),
-				under("/src", datasetVersion(4, "u3", off, []FileEntry{fileEntry("/src/e", "d4e", 4)})),
+				datasetVersion(1, "", off, []FileEntry{fileEntry("/src/d/x", "uploads/u1/files/d1x", 1)}), // no root: its place is the path
+				under("/src", datasetVersion(2, "u1", off, []FileEntry{fileEntry("/src/a", "uploads/u2/files/d2a", 2), fileEntry("/src/d/x", "uploads/u2/files/d2x", 2)})),
+				under("/src", datasetVersion(3, "u2", off, []FileEntry{fileEntry("/src/d", "uploads/u3/files/d3d", 3)})),
+				under("/src", datasetVersion(4, "u3", off, []FileEntry{fileEntry("/src/e", "uploads/u4/files/d4e", 4)})),
 			},
 			dropped: []string{"/src/d/x"},
 		},
 		{
 			name: "a file became a directory: the least kept file under it",
 			vs: []*Manifest{
-				datasetVersion(1, "", off, []FileEntry{fileEntry("a", "d1a", 1), fileEntry("data", "d1d", 1)}),
-				datasetVersion(2, "u1", off, []FileEntry{fileEntry("data/y", "d2y", 2), fileEntry("data/x/z", "d2z", 2)}),
-				datasetVersion(3, "u2", off, []FileEntry{fileEntry("e", "d3e", 3)}),
+				datasetVersion(1, "", off, []FileEntry{fileEntry("a", "uploads/u1/files/d1a", 1), fileEntry("data", "uploads/u1/files/d1d", 1)}),
+				datasetVersion(2, "u1", off, []FileEntry{fileEntry("data/y", "uploads/u2/files/d2y", 2), fileEntry("data/x/z", "uploads/u2/files/d2z", 2)}),
+				datasetVersion(3, "u2", off, []FileEntry{fileEntry("e", "uploads/u3/files/d3e", 3)}),
 			},
 			dropped: []string{"data"},
 			want:    []TypeChange{{Path: "data", At: "data", File: "data/x/z"}},
@@ -72,9 +72,9 @@ func TestTypeChanges(t *testing.T) {
 		{
 			name: "only the type change of two drops",
 			vs: []*Manifest{
-				datasetVersion(1, "", off, []FileEntry{fileEntry("a", "d1a", 1), fileEntry("b", "d1b", 1), fileEntry("d/e/x", "d1x", 1)}),
-				datasetVersion(2, "", off, []FileEntry{fileEntry("a", "d2a", 2), fileEntry("d", "d2d", 2)}),
-				datasetVersion(3, "u2", off, []FileEntry{fileEntry("e", "d3e", 3)}),
+				datasetVersion(1, "", off, []FileEntry{fileEntry("a", "uploads/u1/files/d1a", 1), fileEntry("b", "uploads/u1/files/d1b", 1), fileEntry("d/e/x", "uploads/u1/files/d1x", 1)}),
+				datasetVersion(2, "", off, []FileEntry{fileEntry("a", "uploads/u2/files/d2a", 2), fileEntry("d", "uploads/u2/files/d2d", 2)}),
+				datasetVersion(3, "u2", off, []FileEntry{fileEntry("e", "uploads/u3/files/d3e", 3)}),
 			},
 			dropped: []string{"b", "d/e/x"},
 			want:    []TypeChange{{Path: "d/e/x", At: "d/e/x", File: "d", Under: true}},
@@ -82,9 +82,9 @@ func TestTypeChanges(t *testing.T) {
 		{
 			name: "a file a full version left out beside a kept one",
 			vs: []*Manifest{
-				datasetVersion(1, "", off, []FileEntry{fileEntry("d/x", "d1x", 1)}),
-				datasetVersion(2, "", off, []FileEntry{fileEntry("d/y", "d2y", 2)}),
-				datasetVersion(3, "u2", off, []FileEntry{fileEntry("e", "d3e", 3)}),
+				datasetVersion(1, "", off, []FileEntry{fileEntry("d/x", "uploads/u1/files/d1x", 1)}),
+				datasetVersion(2, "", off, []FileEntry{fileEntry("d/y", "uploads/u2/files/d2y", 2)}),
+				datasetVersion(3, "u2", off, []FileEntry{fileEntry("e", "uploads/u3/files/d3e", 3)}),
 			},
 			dropped: []string{"d/x"},
 		},

@@ -35,7 +35,7 @@ import (
 // whether it would store the files or pack them into chunks: the pipeline
 // isn't made, as `cargoship resume` refuses the state before it makes one,
 // and the copies and the state are left as they were, the state for `resume
-// clean` to remove. The copies' sweep and refusal go with #3168.
+// clean` to remove. The copies' sweep and refusal went in v0.58.0 (#3168).
 func TestResume_RefusesAStateADirectRunBefore1020Saved(t *testing.T) {
 	for _, mode := range []string{resume.TransferModeDirect, resume.TransferModeChunked} {
 		t.Run(mode, func(t *testing.T) {

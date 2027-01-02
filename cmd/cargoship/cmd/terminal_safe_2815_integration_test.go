@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // unsafe2815 is what a key planted for #2815 holds that can act on a
@@ -32,7 +34,10 @@ func TestTerminalSafe_APlantedKeyCantActOnTheTerminal(t *testing.T) {
 	e := newUploadEmulator(t)
 	prefix := fmt.Sprintf("term2815-%d", time.Now().UnixNano())
 	v1, v2 := e.datasetOf2662(t, prefix)
-	key := prefix + "/notes/x\x1b[2J\u009b2J\u202eabc\x7f\r.txt"
+	// #3168: the key is another upload's file, in the one form a manifest
+	// records a direct file's key in.
+	other := e.otherUpload2662(t, prefix)
+	key := manifest.UploadKey(prefix, other.UploadID, "files/notes/x\x1b[2J\u009b2J\u202eabc\x7f\r.txt")
 	e.putObject(t, key, "cargoship-test 2815: an object a planted version names\n")
 	e.plantKey2662(t, prefix, v1, key)
 	const escaped = `x\x1b[2J\u009b2J\u202eabc\u007f\r.txt`

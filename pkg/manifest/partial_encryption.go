@@ -146,7 +146,6 @@ func DownloadPartialManifestFromS3WithDecryption(ctx context.Context, s3Client *
 		if err != nil {
 			return nil, err
 		}
-		markRead(ctx, s3Client, bucket, prefix, m)
 		return m, nil
 	}
 	if !isNotFound(err) {
@@ -192,7 +191,6 @@ func DownloadPartialManifestSealedUnder(ctx context.Context, s3Client *s3.Client
 		if err := judgePartialKey(ctx, kmsClient, uploadID, "s3://"+bucket+"/"+key, sealed, keyID); err != nil {
 			return nil, err
 		}
-		markRead(ctx, s3Client, bucket, prefix, m)
 		return m, nil
 	case !isNotFound(err):
 		return nil, fmt.Errorf("download encrypted partial manifest: %w", err)
@@ -220,7 +218,6 @@ func DownloadPartialManifestSealedUnder(ctx context.Context, s3Client *s3.Client
 	if err != nil {
 		return nil, err
 	}
-	markRead(ctx, s3Client, bucket, prefix, m)
 	return m, nil
 }
 

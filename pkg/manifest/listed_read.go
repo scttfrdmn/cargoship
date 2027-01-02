@@ -344,7 +344,8 @@ func wholeEnvelope(e *encryption.EncryptedManifest) bool {
 // pre-floor fact is given of it (ListedPreFloor): #3166 review round 15.
 func parseListedJSON(data []byte) (*Manifest, error) {
 	m, err := FromJSON(data)
-	if !errors.Is(err, floor.ErrBelow) {
+	var form *recordedFormError // #3168: it records the floor, and a form no release since it records
+	if !errors.Is(err, floor.ErrBelow) || errors.As(err, &form) {
 		return m, err
 	}
 	var whole Manifest

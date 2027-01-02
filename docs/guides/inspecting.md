@@ -247,7 +247,9 @@ the version, and what to pass once you know it is genuine:
   but with `--allow-nested-uploads` (below), never deletes another upload's
   objects: it lists them as `Not deleted`
   ([#2662](https://github.com/scttfrdmn/cargoship/issues/2662)). A direct
-  upload before v0.31.0 stored its files that way. Pass the flag once you have
+  upload before v0.31.0 stored its files that way; since v0.58.0 a manifest
+  that records such a key is refused
+  ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). Pass the flag once you have
   checked who wrote the manifests of the versions it removes, by CloudTrail data
   events against your own record of the uploads
   ([recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)).

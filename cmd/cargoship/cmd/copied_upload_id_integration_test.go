@@ -14,8 +14,6 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // copiedUploadID is the ID the tests copy an upload to (#1426).
@@ -172,36 +170,4 @@ func TestCopiedUpload_AllowRelocatedReadsTheCopysOwnObjects(t *testing.T) {
 	assert.ElementsMatch(t, keysA, e.keys(t, "p/uploads/"+a.UploadID), "the original's objects must be untouched")
 	out, err = runOut(t, NewVerifyCmd(), urlA, "--deep", "--region", testRegion)
 	require.NoError(t, err, out)
-}
-
-// TestDeleteGuard_ExcludesTheRequestedUpload pins the guard half of #1426:
-// the guard excluded the manifest's recorded upload ID, not the one being
-// deleted, so for a copy it never saw that the original names the objects the
-// delete removes. A copy of an upload whose objects are not under its
-// uploads/<id>/ (a legacy direct upload, which re-rooting leaves alone) is
-// refused even with --allow-relocated: the original still reads them.
-func TestDeleteGuard_ExcludesTheRequestedUpload(t *testing.T) {
-	e := newUploadEmulator(t)
-	ctx := context.Background()
-	const idA = "20261203-a0a0a0a0"
-	a := &manifest.Manifest{
-		Version: manifest.ManifestVersion, UploadID: idA, Bucket: e.bucket, Prefix: "p",
-		TotalFiles: 1, TotalBytes: 5,
-		Files: []manifest.FileEntry{{Path: "data.bin", Size: 5, S3Key: "p/data.bin"}},
-	}
-	require.NoError(t, a.UploadToS3(ctx, e.s3, true))
-	_, err := e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String("p/data.bin"), Body: strings.NewReader("hello")})
-	require.NoError(t, err)
-	urlB := e.copyUploadAs(t, "p", idA, copiedUploadID)
-
-	// #2653: an object outside every upload's root refuses the delete
-	// first; --allow-outside-objects takes it only past the guard.
-	out, err := runOut(t, NewDeleteCmd(), urlB, "--yes", "--allow-relocated", "--region", testRegion)
-	require.Error(t, err, "the copy's delete removed the original's object:\n%s", out)
-	assert.Contains(t, err.Error(), "- s3://"+e.bucket+"/p/data.bin")
-	assert.Contains(t, e.keys(t, "p"), "p/data.bin")
-	out, err = runOut(t, NewDeleteCmd(), urlB, "--yes", "--allow-relocated", "--allow-outside-objects", "--region", testRegion)
-	require.Error(t, err, "the copy's delete removed the original's object:\n%s", out)
-	assert.Contains(t, err.Error(), idA, "the original must be named as the upload that still needs the object")
-	assert.Contains(t, e.keys(t, "p"), "p/data.bin")
 }

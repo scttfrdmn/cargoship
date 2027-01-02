@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,9 +31,9 @@ func direct2662(t *testing.T, prefix, id string, keys ...string) *manifest.Manif
 // delete: in a pruned version's own root, or in the root of another version
 // the prune removes, it is the prune's; anywhere else it is outside, with the
 // upload whose root it is in, or none, or as another upload's manifest
-// object. Those a kept version names aren't the prune's to delete. #2732
-// review, finding 1: with every other key the prune deletes it at, its copy
-// under the prefix cleaned, and no twin of a key outside every upload's root.
+// object. Those a kept version names aren't the prune's to delete, and each
+// is deleted at its one key (#3168), at no twin of a key outside every
+// upload's root.
 // #3167: a key with an empty segment before uploads/, as a release before
 // #1012 stored, is in no root of the prefix's trees, its own ID's included
 // (judgePrunedOutside keeps it as one in an upload root, uploadRootIn).
@@ -53,32 +52,22 @@ func TestPrunedOutside(t *testing.T) {
 	}{
 		{name: "its own root", prefix: "p", key: "p/uploads/" + v1 + "/files/a.txt"},
 		{name: "its own ID after an empty segment", prefix: "p", key: "p//uploads/" + v1 + "/files/a.txt",
-			want: []prunedObject{{key: "p//uploads/" + v1 + "/files/a.txt", by: []string{v1},
-				keys: []string{"p//uploads/" + v1 + "/files/a.txt"}}}},
+			want: []prunedObject{{key: "p//uploads/" + v1 + "/files/a.txt", by: []string{v1}}}},
 		{name: "the root of another version it prunes", prefix: "p", key: "p/uploads/" + v0 + "/files/a.txt"},
 		{name: "another upload's root", prefix: "p", key: "p/uploads/" + x + "/files/a.txt",
-			want: []prunedObject{{key: "p/uploads/" + x + "/files/a.txt", by: []string{v1}, root: x,
-				keys: []string{"p/uploads/" + x + "/files/a.txt"}}}},
+			want: []prunedObject{{key: "p/uploads/" + x + "/files/a.txt", by: []string{v1}, root: x}}},
 		{name: "another upload's ID after an empty segment", prefix: "p", key: "p//uploads/" + x + "/files/a.txt",
-			want: []prunedObject{{key: "p//uploads/" + x + "/files/a.txt", by: []string{v1},
-				keys: []string{"p//uploads/" + x + "/files/a.txt"}}}},
+			want: []prunedObject{{key: "p//uploads/" + x + "/files/a.txt", by: []string{v1}}}},
 		{name: "another upload's manifest", prefix: "p", key: "p/uploads/" + x + "/manifest.json.gz",
-			want: []prunedObject{{key: "p/uploads/" + x + "/manifest.json.gz", by: []string{v1}, manifestObject: true,
-				keys: []string{"p/uploads/" + x + "/manifest.json.gz"}}}},
+			want: []prunedObject{{key: "p/uploads/" + x + "/manifest.json.gz", by: []string{v1}, manifestObject: true}}},
 		{name: "another version's manifest it prunes", prefix: "p", key: "p/uploads/" + v0 + "/manifest.json.gz"},
 		{name: "in no upload's root, with no twin", prefix: "p", key: "p/notes/keep.txt",
-			want: []prunedObject{{key: "p/notes/keep.txt", by: []string{v1}, keys: []string{"p/notes/keep.txt"}}}},
+			want: []prunedObject{{key: "p/notes/keep.txt", by: []string{v1}}}},
 		{name: "in the uploads/ tree with no ID", prefix: "p", key: "p/uploads/keep.txt",
-			want: []prunedObject{{key: "p/uploads/keep.txt", by: []string{v1}, keys: []string{"p/uploads/keep.txt"}}}},
+			want: []prunedObject{{key: "p/uploads/keep.txt", by: []string{v1}}}},
 		{name: "one a kept version names", prefix: "p", key: "p/notes/keep.txt", kept: true},
 		{name: "another upload's root at the bucket root", prefix: "", key: "uploads/" + x + "/files/a.txt",
-			want: []prunedObject{{key: "uploads/" + x + "/files/a.txt", by: []string{v1}, root: x,
-				keys: []string{"uploads/" + x + "/files/a.txt"}}}},
-		{name: "its own root under the prefix cleaned", prefix: "x//y", key: "x/y/uploads/" + v1 + "/files/f0.txt"},
-		{name: "another upload's root, with its copy under the prefix cleaned", prefix: "x//y",
-			key: "x//y/uploads/" + x + "/files/f0.txt",
-			want: []prunedObject{{key: "x//y/uploads/" + x + "/files/f0.txt", by: []string{v1}, root: x,
-				keys: []string{"x//y/uploads/" + x + "/files/f0.txt", "x/y/uploads/" + x + "/files/f0.txt"}}}},
+			want: []prunedObject{{key: "uploads/" + x + "/files/a.txt", by: []string{v1}, root: x}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -95,9 +84,7 @@ func TestPrunedOutside(t *testing.T) {
 			assert.Equal(t, tt.want, prunedOutside(tt.prefix, plan))
 			deleted := pruneDeletionKeys(tt.prefix, plan)
 			for _, o := range tt.want {
-				for _, k := range o.keys {
-					assert.Contains(t, deleted, k, "the prune deletes it at each of its keys")
-				}
+				assert.Contains(t, deleted, o.key, "the prune deletes it at its key")
 			}
 			if !tt.kept {
 				assert.NotContains(t, deleted, "p//notes/keep.txt", "and at no twin of a key in no upload's root")
@@ -110,7 +97,7 @@ func TestPrunedOutside(t *testing.T) {
 func TestPrunedOutsideRefusal(t *testing.T) {
 	err := prunedOutsideRefusal("b", "p", "ds", "nothing was changed", []prunedObject{
 		{key: "p/notes/keep.txt", by: []string{"v1"}, stored: []string{"p/notes/keep.txt"}},
-		{key: "p/d/a", by: []string{"v1", "v2"}, stored: []string{"p/d/a", "p//d/a"}},
+		{key: "p/d/a", by: []string{"v1", "v2"}, stored: []string{"p/d/a"}},
 	})
 	require.Error(t, err)
 	for _, s := range []string{
@@ -120,16 +107,14 @@ func TestPrunedOutsideRefusal(t *testing.T) {
 		"--allow-outside-objects deletes those in no upload's root",
 		"Prune deletes no other upload's",
 		"refuses no prune over one",
-		"before v0.31.0",
 		"s3://b/p/notes/keep.txt, named by version v1: in no upload's root",
 		"s3://b/p/d/a, named by version v1, v2: in no upload's root",
-		"it would delete 3 data object(s)",
+		"it would delete 2 data object(s)",
 		"at any depth under the prefix",
-		// #2732 review, finding 1.
-		"s3://b/p//d/a, another key of s3://b/p/d/a, which version v1, v2 names: in no upload's root",
 	} {
 		assert.ErrorContains(t, err, s)
 	}
+	assert.NotContains(t, err.Error(), "before v0.31.0", "no release stores a direct file outside its root (#3168)")
 	var many []prunedObject
 	for i := range 12 {
 		k := fmt.Sprintf("p/k%02d", i)
@@ -143,31 +128,27 @@ func TestPrunedOutsideRefusal(t *testing.T) {
 
 // TestPrunedOutsideJudgment pins what --allow-outside-objects does with the
 // objects outside the pruned versions' roots: it leaves another upload's in
-// place, at each key a prune deletes such an object at, and names what it
-// takes and what it leaves.
+// place, and names what it takes and what it leaves.
 func TestPrunedOutsideJudgment(t *testing.T) {
 	j := prunedOutsideJudgment{
-		taken: []prunedObject{{key: "p/notes/keep.txt", by: []string{"v1"}, keys: []string{"p/notes/keep.txt"},
-			stored: []string{"p/notes/keep.txt"}}},
+		taken: []prunedObject{{key: "p/notes/keep.txt", by: []string{"v1"}, stored: []string{"p/notes/keep.txt"}}},
 		kept: []prunedObject{{key: "p/uploads/x/a", by: []string{"v1"}, root: "x", live: true,
-			keys: []string{"p/uploads/x/a", "q/uploads/x/a"}, stored: []string{"p/uploads/x/a", "q/uploads/x/a"}}},
+			stored: []string{"p/uploads/x/a"}}},
 	}
-	keys := []string{"p/uploads/v1/files/a", "p/notes/keep.txt", "p/uploads/x/a", "q/uploads/x/a"}
-	assert.Equal(t, []string{"p/uploads/v1/files/a", "p/notes/keep.txt"}, j.leave("p", keys),
-		"another upload's object is left, at its other key too")
-	assert.Equal(t, keys, prunedOutsideJudgment{taken: j.taken}.leave("p", keys), "what it takes is deleted")
+	keys := []string{"p/uploads/v1/files/a", "p/notes/keep.txt", "p/uploads/x/a"}
+	assert.Equal(t, []string{"p/uploads/v1/files/a", "p/notes/keep.txt"}, j.leave(keys), "another upload's object is left")
+	assert.Equal(t, keys, prunedOutsideJudgment{taken: j.taken}.leave(keys), "what it takes is deleted")
 
 	var b strings.Builder
 	j.print(&b, "b", "")
 	assert.Contains(t, b.String(), "Outside: 1 object(s)")
 	assert.Contains(t, b.String(), "s3://b/p/notes/keep.txt (named by version v1)")
-	assert.Contains(t, b.String(), "Not deleted: 2 object(s)")
+	assert.Contains(t, b.String(), "Not deleted: 1 object(s)")
 	assert.Contains(t, b.String(), "s3://b/p/uploads/x/a (named by version v1)")
-	assert.Contains(t, b.String(), "s3://b/q/uploads/x/a (another key of s3://b/p/uploads/x/a, which version v1 names)")
 	b.Reset()
 	j.print(&b, "b", " (since)")
 	assert.NotContains(t, b.String(), "Outside:", "what it takes is said once, at the plan")
-	assert.Contains(t, b.String(), "Not deleted (since): 2 object(s)")
+	assert.Contains(t, b.String(), "Not deleted (since): 1 object(s)")
 
 	assert.True(t, prunedObject{manifestObject: true}.another(), "another upload's manifest is that upload's")
 	assert.False(t, prunedObject{root: "x"}.another(), "an object in a root with no manifest is a pruned ancestor's")
@@ -196,107 +177,23 @@ func TestUploadRootIn(t *testing.T) {
 	}
 }
 
-// TestKeptElsewhere pins what keptElsewhere keeps of an object in a pruned
-// root that holds no manifest (the #2769 review, rounds 4, 6 and 7).
-func TestKeptElsewhere(t *testing.T) {
-	const (
-		own   = "q/uploads/uploads/A/shard-0/chunk-rebalance-0.tar.zst"
-		twin  = "q/uploads//uploads/A/shard-0/chunk-rebalance-0.tar.zst"
-		prior = "q/uploads/A/shard-0/chunk-rebalance-0.tar.zst"
-		other = "q/uploads/B/shard-0/chunk-rebalance-0.tar.zst"
-		rootA = "q/uploads/A/"
-		rootB = "q/uploads/B/"
-	)
-	o := prunedObject{key: own, by: []string{"P"}, keys: []string{own, twin, prior, other}, root: "A"}
-	// elsewhere: prior and other are in another upload root, own and twin
-	// in o's.
-	elsewhere := func(k, root string) string {
-		return map[string]string{prior: rootA, other: rootB}[k]
-	}
-	tests := []struct {
-		name   string
-		at     []string
-		priors map[string][]string
-		stored map[string]bool
-		want   []prunedObject
-	}{
-		{
-			name:   "a prior key alone, kept at that key",
-			at:     []string{own, twin, prior},
-			priors: map[string][]string{prior: {own, twin}},
-			stored: map[string]bool{prior: true},
-			want: []prunedObject{{key: prior, by: []string{"P"}, keys: []string{prior}, stored: []string{prior},
-				priorOf: own, others: []string{own, twin}, inRoot: rootA}},
-		},
-		{
-			name:   "a prior key the chunk's own key holds, left to deletablePriors",
-			at:     []string{own, twin, prior},
-			priors: map[string][]string{prior: {own, twin}},
-			stored: map[string]bool{own: true, prior: true},
-		},
-		{
-			name:   "nothing stored in another root",
-			at:     []string{own, twin, prior},
-			priors: map[string][]string{prior: {own, twin}},
-			stored: map[string]bool{own: true},
-		},
-		{
-			// Round 7, finding 1: kept at every key, so each key S3 stores
-			// it at is named, its own too.
-			name:   "another key in another root, kept at every key",
-			at:     []string{own, twin, other},
-			stored: map[string]bool{own: true, twin: true, other: true},
-			want: []prunedObject{{key: own, by: []string{"P"}, keys: []string{own, twin, prior, other}, root: "A",
-				stored: []string{own, twin, other}, inRoot: rootB}},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := keptElsewhere(o, tt.at, tt.priors, elsewhere,
-				func(k string) (bool, error) { return tt.stored[k], nil },
-				func(keys []string) (bool, error) {
-					return slices.ContainsFunc(keys, func(k string) bool { return tt.stored[k] }), nil
-				})
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-	t.Run("a HEAD that fails", func(t *testing.T) {
-		_, err := keptElsewhere(o, []string{prior}, nil, elsewhere,
-			func(string) (bool, error) { return false, fmt.Errorf("HEAD: 403") }, nil)
-		assert.ErrorContains(t, err, "403")
-	})
-}
-
-// TestStoredLinesNameEachKeysRoot pins the #2769 review, round 7, finding 2:
-// each line of an object kept in an upload root that holds no manifest
-// said the object's one root (prunedObject.inRoot) for every key S3 stores
-// it at, so a key in no root, or in another, was told it was the data of a
-// dataset at the first one's base. Each key's line now names the root that
-// key is in, and a key in none is said kept with the object.
+// TestStoredLinesNameEachKeysRoot pins the #2769 review, round 7, finding 2,
+// and round 8, finding 1: the line of an object kept in an upload root
+// outside the prefix's own trees (prunedObject.inRoot) names that root, and
+// the dataset whose root it may be, and gives no command that deletes what
+// may be another dataset's, nor says its root holds no manifest.
 func TestStoredLinesNameEachKeysRoot(t *testing.T) {
 	const (
-		none  = "q/notes/a.txt"
 		inB   = "q/web/uploads/logo/a.txt"
-		inC   = "q/img/uploads/icon/a.txt"
 		rootB = "q/web/uploads/logo/"
-		rootC = "q/img/uploads/icon/"
 	)
-	o := prunedObject{key: none, by: []string{"P"}, keys: []string{none, inB, inC}, stored: []string{none, inB, inC},
-		inRoot: rootB}
+	o := prunedObject{key: inB, by: []string{"P"}, stored: []string{inB}, inRoot: rootB}
 	lines := storedLines("b", []prunedObject{o})
-	require.Len(t, lines, 3)
-	assert.NotContains(t, lines[0], ": in s3://b/", "a key in no root names none")
-	assert.Contains(t, lines[0], ": in no upload's root, kept with the object")
-	assert.Contains(t, lines[1], "in s3://b/"+rootB+", an upload root of the dataset at s3://b/q/web/")
-	assert.Contains(t, lines[2], "in s3://b/"+rootC+", an upload root of the dataset at s3://b/q/img/")
-	// The #2769 review, round 8, finding 1: no line gives a command that
-	// deletes what may be another dataset's, nor says its root holds no
-	// manifest, which only the object's own key's root was asked.
-	for i, l := range lines {
-		assert.NotContains(t, l, "aws s3 rm", "line %d", i)
-		assert.NotContains(t, l, "holds no manifest", "line %d", i)
-		assert.Contains(t, l, "check who wrote the versions that name it before you remove it", "line %d", i)
-	}
-	assert.NotContains(t, lines[2], rootB, "not the first key's root")
+	require.Len(t, lines, 1)
+	l := lines[0]
+	assert.Contains(t, l, "s3://b/"+inB+" (named by version P)")
+	assert.Contains(t, l, "in s3://b/"+rootB+", an upload root of the dataset at s3://b/q/web/")
+	assert.NotContains(t, l, "aws s3 rm")
+	assert.NotContains(t, l, "holds no manifest")
+	assert.Contains(t, l, "check who wrote the versions that name it before you remove it")
 }

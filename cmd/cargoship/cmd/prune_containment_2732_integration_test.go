@@ -28,7 +28,9 @@ import (
 // leaves one at another spelling of it in place and says nothing of it. An
 // upload's manifest at p//uploads/, where a release before v0.58.0 stored
 // it, is an upload the floor refuses: prune refuses, as it refuses beside
-// any upload stored in a removed layout, with nothing changed.
+// any upload stored in a removed layout, with nothing changed. A plant that
+// names a key in no upload's root records a form no release since v0.58.0
+// writes (#3168), and is refused as it is read, with nothing changed.
 func TestPrune_JudgesEveryKeyItDeletesAnObjectAt(t *testing.T) {
 	tests := []struct {
 		name string
@@ -39,6 +41,9 @@ func TestPrune_JudgesEveryKeyItDeletesAnObjectAt(t *testing.T) {
 		// refused is set when what the plant stores is an upload the floor
 		// refuses, so prune refuses the run.
 		refused bool
+		// recorded is set when the plant records a key of no form a
+		// release since v0.58.0 writes, so prune refuses the run.
+		recorded bool
 	}{
 		{name: "another upload's manifest under the prefix with an empty segment", refused: true,
 			plant: func(t *testing.T, e *uploadEmulator, prefix string, other *manifest.Manifest) (string, string) {
@@ -48,7 +53,7 @@ func TestPrune_JudgesEveryKeyItDeletesAnObjectAt(t *testing.T) {
 				e.deleteKeys(t, named)
 				return named, at
 			}},
-		{name: "a key with an empty segment in no upload's root",
+		{name: "a key with an empty segment in no upload's root", recorded: true,
 			plant: func(t *testing.T, e *uploadEmulator, prefix string, _ *manifest.Manifest) (string, string) {
 				named := prefix + "/notes/keep.txt"
 				at := prefix + "//notes/keep.txt"
@@ -74,6 +79,15 @@ func TestPrune_JudgesEveryKeyItDeletesAnObjectAt(t *testing.T) {
 				assert.Equal(t, before, e.keys(t, prefix), "nothing written or deleted")
 				return
 			}
+			if tt.recorded {
+				before := e.keys(t, prefix)
+				out, err := e.prune2614(t, prefix, v2.DatasetID)
+				t.Log(out)
+				require.Error(t, err, out)
+				assert.ErrorContains(t, err, "the manifest is refused (#3168)")
+				assert.Equal(t, before, e.keys(t, prefix), "nothing written or deleted")
+				return
+			}
 			out, err := e.prune2614(t, prefix, v2.DatasetID)
 			t.Log(out)
 			require.NoError(t, err, out)
@@ -96,7 +110,10 @@ func TestPrune_JudgesEveryKeyItDeletesAnObjectAt(t *testing.T) {
 // prefix's upload, were "in no upload's root", and the flag deleted them,
 // exit 0. The flag now leaves an object in place in the root of any upload
 // whose manifest is stored there, at any depth: a key resolves under the
-// prefix, so that is every upload a manifest here can name.
+// prefix, so that is every upload a manifest here can name. #3168: a
+// manifest names a key of its prefix's uploads/ tree alone now, so a plant
+// naming one of another prefix's upload is refused as it is read, the flag
+// or not, and nothing is deleted.
 func TestPrune_TheFlagTakesNothingOfAnotherUploadUnderThePrefix(t *testing.T) {
 	tests := []struct {
 		name string
@@ -136,7 +153,6 @@ func TestPrune_TheFlagTakesNothingOfAnotherUploadUnderThePrefix(t *testing.T) {
 			target := tt.target(t, e, named)
 			body := e.objectBody(t, target)
 			e.plantKey2662(t, prefix, v1, target)
-			url := "s3://" + e.bucket + "/" + target
 
 			for _, dry := range []bool{true, false} {
 				args := []string{"--allow-outside-objects"}
@@ -145,14 +161,12 @@ func TestPrune_TheFlagTakesNothingOfAnotherUploadUnderThePrefix(t *testing.T) {
 				}
 				out, err := e.prune2614(t, prefix, v2.DatasetID, args...)
 				t.Log(out)
-				require.NoError(t, err, out)
-				assert.Contains(t, out, "Not deleted: 1 object(s)", "dry run %v", dry)
-				assert.Contains(t, out, url)
+				require.Error(t, err, out)
+				assert.ErrorContains(t, err, "the manifest is refused (#3168)", "dry run %v", dry)
 				assert.Equal(t, body, e.objectBody(t, target), "dry run %v: the flag deleted %s", dry, target)
 			}
-			assert.False(t, slices.ContainsFunc(e.versions2662(t, prefix), func(m *manifest.Manifest) bool {
-				return m.UploadID == v1.UploadID
-			}), "v1 is pruned")
+			assert.True(t, e.stored2126(t, manifest.UploadKey(prefix, v1.UploadID, manifest.ManifestFileNameGZ)),
+				"v1 is not pruned")
 		})
 	}
 }

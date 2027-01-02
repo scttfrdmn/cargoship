@@ -112,6 +112,7 @@ func TestDirectUploaderStage_BasicUpload(t *testing.T) {
 	config := &DirectUploaderConfig{
 		S3Client:   mockClient,
 		Bucket:     "test-bucket",
+		UploadID:   "u",
 		Prefix:     "test-prefix",
 		Workers:    4,
 		MaxRetries: 3,
@@ -212,6 +213,7 @@ func TestDirectUploaderStage_MultipleFiles(t *testing.T) {
 	config := &DirectUploaderConfig{
 		S3Client:   mockClient,
 		Bucket:     "test-bucket",
+		UploadID:   "u",
 		Workers:    4,
 		MaxRetries: 3,
 	}
@@ -294,6 +296,7 @@ func TestDirectUploaderStage_RetryLogic(t *testing.T) {
 	config := &DirectUploaderConfig{
 		S3Client:   mockClient,
 		Bucket:     "test-bucket",
+		UploadID:   "u",
 		Workers:    1,
 		MaxRetries: 3,
 		RetryDelay: 10 * time.Millisecond,
@@ -360,7 +363,8 @@ func TestDirectUploaderStage_Configuration(t *testing.T) {
 
 	// Test nil S3 client
 	config := &DirectUploaderConfig{
-		Bucket: "test-bucket",
+		Bucket:   "test-bucket",
+		UploadID: "u",
 	}
 	_, err = NewDirectUploaderStage(config, nil, nil)
 	if err == nil {
@@ -377,10 +381,21 @@ func TestDirectUploaderStage_Configuration(t *testing.T) {
 		t.Error("Expected error for empty bucket")
 	}
 
+	// #3168: no upload ID, no root to key a file under (buildS3Key).
+	config = &DirectUploaderConfig{
+		S3Client: mockClient,
+		Bucket:   "test-bucket",
+	}
+	_, err = NewDirectUploaderStage(config, nil, nil)
+	if err == nil || err.Error() != "upload ID cannot be empty" {
+		t.Errorf("Expected the refusal of an empty upload ID, got %v", err)
+	}
+
 	// Test defaults
 	config = &DirectUploaderConfig{
 		S3Client: mockClient,
 		Bucket:   "test-bucket",
+		UploadID: "u",
 	}
 
 	// Create worker pool with adaptive disabled to avoid goroutine leak
@@ -437,6 +452,7 @@ func TestDirectUploaderStage_AdaptiveWorkerPool(t *testing.T) {
 	config := &DirectUploaderConfig{
 		S3Client:   mockClient,
 		Bucket:     "test-bucket",
+		UploadID:   "u",
 		WorkerPool: pool,
 	}
 
@@ -477,6 +493,7 @@ func TestDirectUploaderStage_BuildS3Key(t *testing.T) {
 	config := &DirectUploaderConfig{
 		S3Client:   mockClient,
 		Bucket:     "test-bucket",
+		UploadID:   "u",
 		WorkerPool: NewAdaptiveWorkerPool(ctx, poolConfig),
 	}
 
@@ -492,7 +509,7 @@ func TestDirectUploaderStage_BuildS3Key(t *testing.T) {
 	}()
 
 	key := uploader.buildS3Key("/path/to/file.txt")
-	expected := "file.txt"
+	expected := "uploads/u/files/file.txt"
 	if key != expected {
 		t.Errorf("Expected key %s, got %s", expected, key)
 	}
@@ -509,7 +526,7 @@ func TestDirectUploaderStage_BuildS3Key(t *testing.T) {
 	}()
 
 	key = uploader2.buildS3Key("/path/to/file.txt")
-	expected = "my-prefix/file.txt"
+	expected = "my-prefix/uploads/u/files/file.txt"
 	if key != expected {
 		t.Errorf("Expected key %s, got %s", expected, key)
 	}
@@ -538,6 +555,7 @@ func BenchmarkDirectUploaderStage_SingleFile(b *testing.B) {
 		config := &DirectUploaderConfig{
 			S3Client:   mockClient,
 			Bucket:     "test-bucket",
+			UploadID:   "u",
 			Workers:    256,
 			MaxRetries: 1,
 		}
@@ -592,6 +610,7 @@ func BenchmarkDirectUploaderStage_MultipleFiles(b *testing.B) {
 		config := &DirectUploaderConfig{
 			S3Client:   mockClient,
 			Bucket:     "test-bucket",
+			UploadID:   "u",
 			Workers:    256,
 			MaxRetries: 1,
 		}
@@ -622,6 +641,7 @@ func TestDirectUploaderStage_BuildS3Key_PreservesRelativePath(t *testing.T) {
 		S3Client:   &mockS3Client{},
 		Bucket:     "b",
 		Prefix:     "p",
+		UploadID:   "u",
 		SourcePath: "/src/root",
 		WorkerPool: NewAdaptiveWorkerPool(ctx, poolConfig),
 	}
@@ -633,19 +653,19 @@ func TestDirectUploaderStage_BuildS3Key_PreservesRelativePath(t *testing.T) {
 
 	a := up.buildS3Key("/src/root/dirA/README.md")
 	b := up.buildS3Key("/src/root/dirB/README.md")
-	if a != "p/dirA/README.md" {
-		t.Errorf("dirA key = %q, want p/dirA/README.md", a)
+	if a != "p/uploads/u/files/dirA/README.md" {
+		t.Errorf("dirA key = %q, want p/uploads/u/files/dirA/README.md", a)
 	}
-	if b != "p/dirB/README.md" {
-		t.Errorf("dirB key = %q, want p/dirB/README.md", b)
+	if b != "p/uploads/u/files/dirB/README.md" {
+		t.Errorf("dirB key = %q, want p/uploads/u/files/dirB/README.md", b)
 	}
 	if a == b {
 		t.Fatalf("same-basename files collided on one key %q", a)
 	}
 
 	// A file outside the source root falls back to the basename.
-	if out := up.buildS3Key("/elsewhere/x.txt"); out != "p/x.txt" {
-		t.Errorf("fallback key = %q, want p/x.txt", out)
+	if out := up.buildS3Key("/elsewhere/x.txt"); out != "p/uploads/u/files/x.txt" {
+		t.Errorf("fallback key = %q, want p/uploads/u/files/x.txt", out)
 	}
 }
 
@@ -766,7 +786,7 @@ func TestDirectUploaderStage_RecordsChecksum(t *testing.T) {
 		input := make(chan *Job, 1)
 		output := make(chan *Job, 1)
 		config := &DirectUploaderConfig{
-			S3Client: &mockS3Client{}, Bucket: "b", SourcePath: tmpDir,
+			S3Client: &mockS3Client{}, Bucket: "b", UploadID: "u", SourcePath: tmpDir,
 			FileChecksums: fileChecksums, ManifestBuilder: builder,
 			Workers: 2, MaxRetries: 2, RetryDelay: time.Millisecond,
 			WorkerPool: NewAdaptiveWorkerPool(ctx, &AdaptiveWorkerPoolConfig{

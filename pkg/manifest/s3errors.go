@@ -78,9 +78,8 @@ func asArchivedRead(err error) error {
 
 // archivedReads is a restore's S3 client: c, with each GetObject of an
 // archived object that isn't restored answered with an archivedReadError.
-// It wraps each key's answer, not getStoredObject's, so an archived object at
-// an alternate key still reads as one there, and a denial at the key still
-// comes first (ReadAtAlternates).
+// It wraps each GetObject's answer, not getStoredObject's, so an archived
+// object reads as one at the one key it is read at.
 type archivedReads struct{ c S3Downloader }
 
 // GetObject implements S3Downloader.
@@ -94,8 +93,8 @@ func (r archivedReads) GetObject(ctx context.Context, in *s3.GetObjectInput, opt
 //
 // S3 answers other requests 403 too: a GetObject of an archived object that
 // has not been restored is 403 InvalidObjectState, and that is no refusal
-// (review round 2 of #1691; counted as one, ReadAtAlternates passed an
-// archived alternate over). So an error with an S3 error code is a denial only
+// (review round 2 of #1691: counted as one, a read at the alternate keys
+// #3168 removed passed an archived object over). So an error with an S3 error code is a denial only
 // for AccessDenied or Forbidden, the code the SDK gives a HEAD's bodyless 403,
 // and the 403 status alone counts only for an error that carries no code.
 func isAccessDenied(err error) bool {
