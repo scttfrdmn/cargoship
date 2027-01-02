@@ -11,15 +11,12 @@ import (
 // TestPricingExample_EveryKeyIsRead keeps examples/cargoship-pricing.yaml,
 // the CLI-ready contract-pricing example (#1416), in the shape the CLI reads:
 // it parses, sets the keys it shows, and sets no key that nothing reads. Copied
-// into ~/.cargoship.yaml, a key it set that the CLI ignores would be named on
-// every run, and teach a setting that does nothing.
+// into ~/.cargoship.yaml, a key it set that the CLI ignores would be refused
+// (#3171), as it taught a setting that does nothing.
 func TestPricingExample_EveryKeyIsRead(t *testing.T) {
 	s, err := ReadFileSettings(filepath.Join("..", "..", "examples", "cargoship-pricing.yaml"))
 	if err != nil {
-		t.Fatalf("the example must parse: %v", err)
-	}
-	if len(s.Unread) != 0 || len(s.CostControl) != 0 {
-		t.Errorf("the example sets keys the CLI doesn't read: %v %v", s.Unread, s.CostControl)
+		t.Fatalf("the example must parse, and set only keys the CLI reads: %v", err)
 	}
 	if s.BudgetStore != "s3://my-lab-bucket/cargoship-budgets" {
 		t.Errorf("BudgetStore = %q", s.BudgetStore)

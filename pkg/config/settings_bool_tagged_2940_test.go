@@ -70,7 +70,9 @@ func TestCheckConfigFile_ReadsATaggedBooleanInEverySpelling(t *testing.T) {
 	}
 
 	t.Run("through an alias", func(t *testing.T) {
-		p := writeSettingsFile(t, "flag: &on !!bool on\nsecurity:\n  require_encryption: *on\nmagika:\n  enabled: *on\n")
+		// #3171 review: the anchor is on a read key, as an anchor under a
+		// name nothing reads (flag: &on) is refused.
+		p := writeSettingsFile(t, "security:\n  require_encryption: &on !!bool on\nmagika:\n  enabled: *on\n")
 		if err := CheckConfigFile(p); err != nil {
 			t.Fatalf("CheckConfigFile refused an alias of !!bool on: %v", err)
 		}

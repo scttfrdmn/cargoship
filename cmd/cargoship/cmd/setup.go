@@ -59,7 +59,9 @@ setup refuses to write. Nor does it write a new ~/.cargoship.yaml in place of a
 ./.cargoship.yaml the search skips: it exits 1, naming the file and why; name
 the file to write with --output. If the file exists, its current values are
 the defaults, setup asks before changing it (or needs --force), only the
-settings it asks about are updated, and the previous file is kept as .bak.
+settings it asks about are updated, and the previous file is kept as .bak. An
+existing file that sets a key CargoShip doesn't read is refused, exit 2, as
+every command refuses it, and left as it is: remove or rename the key first.
 
 Examples:
   # Run interactive setup

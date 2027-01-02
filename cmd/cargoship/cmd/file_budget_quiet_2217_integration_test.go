@@ -23,27 +23,31 @@ import (
 // item 3: a budget in the config file refuses each budget-checked command,
 // exit 2 (#1694), but upload printed its whole configuration and shard
 // analysis first, sync its scan and delta, and resume the upload's state,
-// as if each were about to write. Each now refuses before it prints
-// anything: the refusal, the error the command returns, is all it says.
+// as if each were about to write. Each refuses before it prints anything:
+// the refusal, the error the command returns, is all it says. Since #3171
+// the refusal is every command's, a dry run's too, at the start of the run.
 func TestBudgetCheckedCommands_RefuseConfigBudgetsBeforeAnyOutput(t *testing.T) {
 	path := unparseableConfigHome(t, "cost_control:\n  max_monthly_budget: 500\n")
 	e := newUploadEmulator(t)
 	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test file budgets 2217\n", "b/c.txt": "cargoship-test 2217\n"})
 	legacy := fmt.Sprintf("legacy/file-budget-2217-%d.tar.gz", time.Now().UnixNano())
 	putLegacyArchive(t, e, legacy, migrateSource("file-budget-2217"))
+	dest := func(prefix string) string { return "s3://" + e.bucket + "/" + prefix }
 
 	for _, tc := range []struct {
-		name   string
-		action string
-		run    func(t *testing.T, prefix string) (string, error)
+		name string
+		args func(t *testing.T, prefix string) []string
 	}{
-		{"upload", "upload", func(t *testing.T, prefix string) (string, error) {
-			return allOutput(t, NewUploadCmd(), src, "s3://"+e.bucket+"/"+prefix, "--region", testRegion)
+		{"upload", func(_ *testing.T, prefix string) []string {
+			return []string{"upload", src, dest(prefix), "--region", testRegion}
 		}},
-		{"sync", "sync", func(t *testing.T, prefix string) (string, error) {
-			return allOutput(t, NewSyncCmd(), src, "s3://"+e.bucket+"/"+prefix, "--region", testRegion)
+		{"sync", func(_ *testing.T, prefix string) []string {
+			return []string{"sync", src, dest(prefix), "--region", testRegion}
 		}},
-		{"resume", "resume", func(t *testing.T, prefix string) (string, error) {
+		{"sync --dry-run", func(_ *testing.T, prefix string) []string {
+			return []string{"sync", src, dest(prefix), "--region", testRegion, "--dry-run"}
+		}},
+		{"resume", func(t *testing.T, prefix string) []string {
 			id := fmt.Sprintf("20261213-%016x", time.Now().UnixNano())
 			abs, err := filepath.Abs(src)
 			require.NoError(t, err)
@@ -54,47 +58,39 @@ func TestBudgetCheckedCommands_RefuseConfigBudgetsBeforeAnyOutput(t *testing.T) 
 				Settings: &resume.UploadSettings{FileChecksums: true, TransferMode: resume.TransferModeDirect},
 			}))
 			t.Cleanup(func() { _ = resume.DeleteState(id) })
-			root := &cobra.Command{Use: "cargoship"}
-			root.AddCommand(NewResumeCmd())
-			return allOutput(t, root, "resume", id)
+			return []string{"resume", id}
 		}},
-		{"create upload", "upload", func(t *testing.T, prefix string) (string, error) {
-			return allOutput(t, NewCreatePipelineCmd(), src, "--prefix", prefix, "--bucket", e.bucket, "--region", testRegion,
-				"--progress-format", "text", "--workers", "2")
+		{"create upload", func(_ *testing.T, prefix string) []string {
+			return []string{"create", "upload", src, "--prefix", prefix, "--bucket", e.bucket, "--region", testRegion,
+				"--progress-format", "text", "--workers", "2"}
 		}},
-		{"migrate", "migrate", func(t *testing.T, prefix string) (string, error) {
-			return allOutput(t, NewMigrateCmd(), "s3://"+e.bucket+"/"+legacy, "s3://"+e.bucket+"/"+prefix,
-				"--region", testRegion, "--temp-dir", t.TempDir(), "--shard-count", "2")
+		{"migrate", func(t *testing.T, prefix string) []string {
+			return []string{"migrate", dest(legacy), dest(prefix), "--region", testRegion, "--temp-dir", t.TempDir(),
+				"--shard-count", "2"}
 		}},
-		{"ghostship run", "run", func(t *testing.T, prefix string) (string, error) {
-			return allOutput(t, NewGhostshipCmd(), "run", src, "s3://"+e.bucket+"/"+prefix,
-				"--writer-id", "file-budget-2217", "--once", "--region", testRegion)
+		{"ghostship run", func(_ *testing.T, prefix string) []string {
+			return []string{"ghostship", "run", src, dest(prefix), "--writer-id", "file-budget-2217", "--once",
+				"--region", testRegion}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prefix := fmt.Sprintf("file-budget-2217-%d", time.Now().UnixNano())
-			out, err := tc.run(t, prefix)
+			var buf bytes.Buffer
+			out, err := allOutput(t, NewRootCmd(&buf), tc.args(t, prefix)...)
+			out += buf.String()
 			require.Error(t, err, "%s must refuse while the config file sets a budget it doesn't read", tc.name)
 			assert.True(t, errors.Is(err, ErrUsage), "a usage error, exit 2: %v", err)
-			assert.Contains(t, err.Error(), "refusing to "+tc.action)
+			assert.Contains(t, err.Error(), "cost_control.max_monthly_budget (line 2)")
 			said := strings.TrimSpace(withoutConfigNotice(out, path))
 			assert.Empty(t, said, "the refusal is all %s says: it printed\n%s", tc.name, said)
 			assert.Empty(t, e.keys(t, prefix), "nothing may be written")
 		})
 	}
-
-	// A dry run writes nothing, so it was never gated, and still isn't
-	// refused: what it prints is what it is for.
-	prefix := fmt.Sprintf("file-budget-2217-dry-%d", time.Now().UnixNano())
-	out, err := allOutput(t, NewSyncCmd(), src, "s3://"+e.bucket+"/"+prefix, "--region", testRegion, "--dry-run")
-	require.NoError(t, err, out)
-	assert.Contains(t, out, "Dry run")
-	assert.Empty(t, e.keys(t, prefix))
 }
 
 // withoutConfigNotice is out without the lines every command's start prints
-// of the config file at path (initConfig): that it is used, and the warnings
-// of the keys in it that nothing reads, cost_control's among them.
+// of the config file at path (initConfig): that it is used, and any warning
+// of it.
 func withoutConfigNotice(out, path string) string {
 	var kept []string
 	for _, line := range strings.Split(out, "\n") {

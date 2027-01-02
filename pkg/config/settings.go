@@ -3,12 +3,9 @@ package config
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"reflect"
-	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -22,8 +19,8 @@ import (
 )
 
 // readKeys are the config-file keys CargoShip reads (#989). A section name
-// covers every key under it. Every other key a file sets is reported by
-// FileSettings.Unread, because setting it has no effect.
+// covers every key under it. Every other key a file sets is refused
+// (unreadKeyError, #3171), because setting it has no effect.
 var readKeys = []string{
 	floor.Key,                       // the format floor (#3166): a file without it is refused (checkFloor)
 	"aws.region",                    // the region, after --region (cmd/region.go)
@@ -73,10 +70,10 @@ const sseEncryptionKey = "storage.sse_encryption"
 // not the config file (#1061). Its budget_store_location is read (#1330).
 const costControlSection = "cost_control"
 
-// FileSettings are the settings a config file sets that CargoShip reads, and
-// the keys it sets that nothing reads (#989). A string left "" was not set in
-// the file; defaults are not filled in, so a caller can tell "not set" from a
-// value.
+// FileSettings are the settings a config file sets that CargoShip reads
+// (#989). A file that sets any other key is refused (#3171). A string left
+// "" was not set in the file; defaults are not filled in, so a caller can
+// tell "not set" from a value.
 type FileSettings struct {
 	// Path is the file read; "" when there is no config file.
 	Path string
@@ -109,146 +106,6 @@ type FileSettings struct {
 	RequireEncryption bool
 	// SSEDisabled is true when the file sets storage.sse_encryption: false.
 	SSEDisabled bool
-
-	// Unread lists the keys the file sets that CargoShip doesn't read, as
-	// dotted paths, sorted. cost_control keys are in CostControl instead.
-	Unread []string
-	// CostControl lists the cost_control keys the file sets that aren't read:
-	// all but budget_store_location, require_live_pricing,
-	// upload_history_location and the contract pricing. Budgets are kept in the budget store (`cargoship budget set`),
-	// not read from here.
-	CostControl []string
-	// MergedIn names, by section.child, the keys of a section that the
-	// section doesn't know and another section does, each with a note that
-	// it is ignored here and how to quiet that (#3048 review rounds 2 to 5):
-	// one written in the section's own mapping that another section merges
-	// or aliases (security: &s {region: …} with aws: *s), and one brought in
-	// only through a merge or an alias (a defaults block merged into
-	// security that sets region), but for a key the other safeguard section
-	// reads, or storage's KMS key or sse_encryption under security, that the
-	// section it is for doesn't set to a value: that one is refused (review
-	// round 6), under any section (#3072). #3063: and an old-docs budget key
-	// cost_control gets only through a merge or an alias that another section
-	// knows too (enabled), which the writers don't refuse as a budget. Each is
-	// in Unread or CostControl too.
-	MergedIn map[string]string
-
-	// OldDefaultStorageClasses is set when the file's
-	// security.allowed_storage_classes is oldSetupStorageClasses, in any
-	// order, each once: the list cargoship setup wrote into every file it
-	// saved before v0.42.0 (#909), and config --show before v0.41.1 (#891).
-	// It is CargoShip's default, not a policy the user chose (#2318 review).
-	// The key is in Unread all the same: nothing reads it.
-	OldDefaultStorageClasses bool
-
-	// InertPolicyKeys lists the SecurityPolicyKeys the file sets to a value
-	// that restricts nothing (inertPolicy): no value, an empty one, an empty
-	// list or mapping, or a max_file_size of 0, sorted (#2318 review). Each
-	// is in Unread too.
-	InertPolicyKeys []string
-}
-
-// securityPolicyKeys are the security keys that read as policy but that
-// nothing enforces (#2318). security.require_encryption, which is enforced,
-// isn't among them.
-var securityPolicyKeys = []string{
-	"security.allowed_regions",
-	allowedStorageClassesKey,
-	"security.blocked_extensions",
-	maxFileSizeKey,
-}
-
-// maxFileSizeKey is the policy key whose value is a size.
-const maxFileSizeKey = "security.max_file_size"
-
-// SecurityPolicyKeys returns the security keys that read as policy but that
-// nothing enforces (#2318), sorted.
-func SecurityPolicyKeys() []string { return slices.Sorted(slices.Values(securityPolicyKeys)) }
-
-// securityPolicyKey reports whether key is one of securityPolicyKeys or a key
-// under one.
-func securityPolicyKey(key string) bool {
-	return slices.ContainsFunc(securityPolicyKeys, func(p string) bool {
-		return key == p || strings.HasPrefix(key, p+".")
-	})
-}
-
-// inertPolicy reports whether n, the value of the security policy key key
-// with its aliases resolved, restricts nothing (#2318 review): no value, an
-// empty one, an empty list, a mapping with no keys once its "<<" merges are
-// read ({}, or {<<: *e} where e is {}), or for max_file_size, a size of 0. A
-// list with any item in it, a size other than 0, or any other value would
-// read as a restriction.
-func inertPolicy(key string, n *yaml.Node) bool {
-	switch {
-	case isNull(n):
-		return true
-	case n.Kind == yaml.SequenceNode:
-		return len(n.Content) == 0
-	case n.Kind == yaml.MappingNode:
-		entries, err := yamlkeys.Entries(n)
-		return err == nil && len(entries) == 0
-	case n.Kind == yaml.ScalarNode:
-		v := strings.TrimSpace(n.Value)
-		return v == "" || (key == maxFileSizeKey && zeroSize(v))
-	}
-	return false
-}
-
-// zeroNumber is a number written as 0: one or more zeros, with a sign or a
-// decimal point or neither (0, -0, 0.0, .0).
-var zeroNumber = regexp.MustCompile(`^[+-]?(0+\.?0*|\.0+)$`)
-
-// sizeUnits are the units, lower-cased, a size of 0 may be written with.
-var sizeUnits = []string{"", "b", "byte", "bytes", "k", "kb", "kib", "m", "mb", "mib", "g", "gb", "gib",
-	"t", "tb", "tib", "p", "pb", "pib"}
-
-// zeroSize reports whether v is a size of 0, with or without a unit: 0,
-// 0B, 0 GB, 0.0MB. The number is 0 as written (#2318 review round 3): a
-// number that only rounds to 0, such as 1e-400, isn't one, and nor is a 0
-// followed by anything but a unit (0x).
-func zeroSize(v string) bool {
-	num, unit := v, ""
-	if i := strings.IndexFunc(v, func(r rune) bool { return !strings.ContainsRune("+-.0123456789", r) }); i >= 0 {
-		num, unit = v[:i], strings.TrimSpace(v[i:])
-	}
-	return zeroNumber.MatchString(num) && slices.Contains(sizeUnits, strings.ToLower(unit))
-}
-
-// allowedStorageClassesKey is the security key an older setup wrote with
-// oldSetupStorageClasses.
-const allowedStorageClassesKey = "security.allowed_storage_classes"
-
-// oldSetupStorageClasses is the security.allowed_storage_classes list,
-// sorted, that DefaultConfig has held since v0.3.1 and that cargoship setup
-// before v0.42.0 and config --show before v0.41.1 wrote into the config
-// file. Nothing enforces it.
-var oldSetupStorageClasses = []string{"DEEP_ARCHIVE", "GLACIER", "INTELLIGENT_TIERING", "ONEZONE_IA", "STANDARD", "STANDARD_IA"}
-
-// OldSetupListsClass reports whether class, in any case and with '-' for
-// '_', is one of the six storage classes of the list an older setup wrote
-// (OldDefaultStorageClasses). GLACIER_IR, which came after it, isn't (#2318
-// review round 3).
-func OldSetupListsClass(class string) bool {
-	return slices.Contains(oldSetupStorageClasses, string(awsconfig.NormalizeStorageClass(class)))
-}
-
-// isOldDefaultStorageClasses reports whether n, a key's value with its
-// aliases resolved, is a list of oldSetupStorageClasses in any order, each
-// once.
-func isOldDefaultStorageClasses(n *yaml.Node) bool {
-	if n == nil || n.Kind != yaml.SequenceNode || len(n.Content) != len(oldSetupStorageClasses) {
-		return false
-	}
-	got := make([]string, 0, len(n.Content))
-	for _, c := range n.Content {
-		if c = yamlkeys.Deref(c); c == nil || c.Kind != yaml.ScalarNode {
-			return false
-		}
-		got = append(got, c.Value)
-	}
-	slices.Sort(got)
-	return slices.Equal(got, oldSetupStorageClasses)
 }
 
 // LoadFileSettings reads the config file ResolveConfigFile finds (or
@@ -437,9 +294,9 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 	// #1644: a read section set to a value or a list (security: true), or
 	// a list or a mapping where a read key takes one value, read as unset.
 	// Each is refused, like a file that can't be parsed.
-	for _, key := range slices.Sorted(maps.Keys(leaves)) {
-		if n := leaves[key]; readSection(key) && !isNull(n) && n.Kind != yaml.MappingNode {
-			return s, fmt.Errorf("%s: %s must be a mapping of its keys, not %s (%s)", path, key, nodeKind(n), lv.where(key, n))
+	for _, a := range lv.all {
+		if isSectionPath(a.path) && !isNull(a.val) && a.val.Kind != yaml.MappingNode {
+			return s, fmt.Errorf("%s: %s must be a mapping of its keys, not %s (%s)", path, a.name(), nodeKind(a.val), a.at(a.val))
 		}
 	}
 	for _, sk := range []struct {
@@ -526,205 +383,27 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 	if err != nil {
 		return s, fmt.Errorf("%s: %w", path, err)
 	}
-	s.Pricing = pricing.cfg
+	s.Pricing = pricing
 
-	// #1644: an anchor's key that a read key uses through an alias is the
-	// value that key reads, so it isn't reported as having no effect. A key
-	// reached through an alias that nothing reads still is. #2318 review
-	// round 3: a security policy key isn't one. Its value is a policy all the
-	// same, which nothing enforces, so a read key aliasing its anchor
-	// (allowed_storage_classes: &c GLACIER, then default_storage_class: *c)
-	// hid it from both the refusal and the warning.
-	used := map[*yaml.Node]bool{}
-	for key, n := range leaves {
-		if isReadKey(key) || pricing.read[key] {
-			used[n] = true
+	// #3171: every other key the file sets is refused, in any section or
+	// none, written there, merged in or aliased, whatever its value. They
+	// were refused by tiers (a misspelled safeguard key, #3048; a budget by
+	// the budget-checked commands, #1694; a policy by the writers, #2318),
+	// and the rest only named on each run's stderr. #3171 review: each key is
+	// checked where it is written and wherever an alias or merge brings it,
+	// path segment by path segment (isReadPath), whatever anchor it carries.
+	// A key outside the sections whose anchor a read key used was let
+	// through as a template, so securty: {require_encryption: &t true} beside
+	// storage: {sse_encryption: *t} set no KMS requirement without a word.
+	var unread []leafAt
+	for _, a := range lv.all {
+		if !isReadPath(a.path) {
+			unread = append(unread, a)
 		}
 	}
-	// #3048 review rounds 2 to 5: a key of a section that the section
-	// doesn't know. Written in the section's own mapping, it is another
-	// section's, and warned of as ignored here, when another section has
-	// that mapping, merging or aliasing it, and knows the key; under
-	// cost_control or security it is refused otherwise, as a misspelling or
-	// as another section's key in the wrong place. Brought in only through a
-	// merge or an alias, it is refused under those two when no section knows
-	// it (a misspelling), or when it is a key the other one reads (or
-	// storage's KMS key or sse_encryption, under security) and that section
-	// doesn't set it to a value, so the safeguard isn't in effect where it
-	// seems to be (safeguardHome, isSet); it is warned of as another
-	// section's otherwise, a budget or a policy the other knows but doesn't
-	// read among them (review round 6). A defaults block merged into
-	// security that also sets region is warned of, as v0.56.0 ran it.
-	//
-	// #3072: a safeguard key brought into any other section is refused the
-	// same way when its own section doesn't set it, and one written in place
-	// in aws or another section that isn't a safeguard section is too; with
-	// its own section setting it, it is warned of, as before.
-	//
-	// #3063: storage is a safeguard section too (safeguardSections), so a key
-	// it doesn't know is refused there as under cost_control and security.
-	//
-	// #3063: an old-docs budget key (legacyCostControlKeys) that cost_control
-	// gets only through a merge or an alias, from a block whose key another
-	// section knows too (enabled, magika's and metrics'), is that block's: it
-	// is warned of as ignored here, and the writers don't refuse it as a
-	// budget.
-	known := sectionKeys()
-	sections := slices.Sorted(maps.Keys(known))
-	shared := sharedMappings(lv, sections)
-	checked := map[string]bool{} // each section.child once, however many leaves it has
-	var typos []string
-	misplaced := map[string]string{}
-	for key := range leaves {
-		sc := sectionChild(key, sections)
-		if sc == "" || checked[sc] {
-			continue
-		}
-		checked[sc] = true
-		section, child, _ := strings.Cut(sc, ".")
-		knowers := knownElsewhere(known, sections, section, child)
-		where := lv.whereKey(sc)
-		note := func(text string) {
-			if s.MergedIn == nil {
-				s.MergedIn = map[string]string{}
-			}
-			s.MergedIn[sc] = text
-		}
-		inPlace := lv.via[section] == 0 && shared.writesOwn(section, child)
-		if slices.Contains(known[section], child) {
-			// #3077 review round 2: only from a block a section that knows
-			// the key takes it from too; one only cost_control takes is the
-			// old docs' key, there in an anchor.
-			if sharers := shared.sharers(section, lv.keys[sc], knowers); section == costControlSection &&
-				slices.Contains(legacyCostControlKeys, child) && !inPlace && len(sharers) > 0 {
-				takes := "takes"
-				if len(sharers) > 1 {
-					takes = "take"
-				}
-				note(fmt.Sprintf("%s (%s) is ignored here: it is a key of %s, which %s it from the same block, "+
-					"and no release read %s's. Merge into %s only its own keys to quiet this",
-					sc, where, joinAnd(sharers), takes, section, section))
-			}
-			continue
-		}
-		if sc == oldStorageClassKey { // #3077 review round 2
-			if msg := lv.storageClassRename(sc, where); msg != "" {
-				misplaced[sc] = msg
-			}
-			continue
-		}
-		guarded := slices.ContainsFunc(safeguardSections, func(g safeguardSection) bool { return g.name == section })
-		home := safeguardHome(child, knowers)
-		fix := " from the anchor"
-		if inPlace {
-			fix = ""
-		}
-		// #3077 review round 5, one rule for a safeguard key in another
-		// section, wherever it is written: it is refused only when the value
-		// it would set, read as home's reader reads it, differs from the one
-		// home reads, its own when set, else the default (strayDiffers).
-		// Otherwise it is warned of, as v0.56.0 ran it. Rounds 2 to 4 judged
-		// it by pieces: whether home set the key, or could reach the
-		// stray's block, or the stray was null.
-		//
-		// Round 6: a boolean written quoted is judged by its spelling
-		// (quotedBool), and the advice says to write it unquoted.
-		refusal, homeSet, differs := "", false, false
-		quoted, setUnder := "", "set it under" // quoted: `"true", quoted, `
-		if _, ok := lv.quotedBool(sc, child); ok {
-			form, how := stringForm(lv.nodes[sc])
-			quoted, setUnder = fmt.Sprintf("%q, %s, ", lv.nodes[sc].Value, form), "write it "+how+" under"
-		}
-		if home != "" {
-			differs, homeSet = lv.strayDiffers(sc, home, child)
-			switch {
-			case differs && homeSet:
-				refusal = lv.strayConflict(sc, where, home, child, fix)
-			case differs:
-				refusal = fmt.Sprintf("%s (%s) is %sa key of %s, not %s, and %s doesn't set it, so it isn't in effect: "+
-					"%s %s, or remove it%s", sc, where, quoted, home, section, home, setUnder, home, fix)
-			}
-		}
-		switch {
-		case inPlace:
-			if owner := shared.owner(section, child, known); owner != "" && refusal != "" {
-				misplaced[sc] = refusal
-			} else if owner != "" {
-				note(fmt.Sprintf("%s (%s) is ignored here: it is a key of %s, which shares %s's mapping. "+
-					"Give each section a mapping of its own keys to quiet this", sc, where, owner, section))
-			} else if guarded && len(knowers) == 0 {
-				typos = append(typos, sc) // whatever its value (#3063)
-			} else if guarded && home != "" && refusal != "" && homeSet {
-				misplaced[sc] = refusal
-			} else if guarded && home != "" && refusal != "" && quoted != "" {
-				misplaced[sc] = fmt.Sprintf("%s (%s) is %sa key of %s, not %s: %s %s, or remove it",
-					sc, where, quoted, home, section, setUnder, home)
-			} else if guarded && (home != "" && refusal != "" || home == "" && lv.isSet(sc)) {
-				misplaced[sc] = fmt.Sprintf("%s (%s) is a key of %s, not %s: %s, or remove it",
-					sc, where, joinAnd(knowers), section, moveUnder(knowers))
-			} else if !guarded && refusal != "" {
-				misplaced[sc] = refusal
-			}
-		case len(knowers) == 0:
-			if guarded {
-				typos = append(typos, sc)
-			}
-		case refusal != "":
-			misplaced[sc] = refusal
-		default:
-			note(fmt.Sprintf("%s (%s) is ignored here: it is a key of %s. Merge into %s only its own keys to quiet this",
-				sc, where, joinAnd(knowers), section))
-		}
-		// Round 6: at the value read, a quoted boolean is warned of, and
-		// said to be one its section would refuse.
-		if home != "" && quoted != "" && !differs {
-			note(fmt.Sprintf("%s (%s) is ignored here: it is a key of %s, and %sis a string, which %s.%s would refuse: "+
-				"%s %s, or remove it", sc, where, home, quoted, home, child, setUnder, home))
-		}
+	if len(unread) > 0 {
+		return s, fmt.Errorf("%s: %w", path, unreadKeyError(unread))
 	}
-	for key := range leaves {
-		// #3048 review: the keys above are refused whatever aliases their
-		// value; the anchor exemption below took a misspelled key whose value
-		// a read key aliases (require_encrypton: &t true, then
-		// sse_encryption: *t) for an anchor, so it was neither refused nor
-		// warned of.
-		switch {
-		// The exemption is for an anchor outside the sections (common:),
-		// there for a read key to alias. A key of a section is that
-		// section's, read or not, whatever aliases its value.
-		case sectionChild(key, sections) == "" && lv.via[key] == 0 && used[leaves[key]] && !isReadKey(key) &&
-			!pricing.read[key] && !securityPolicyKey(key):
-		case key == pricingSection || strings.HasPrefix(key, pricingSection+"."):
-			if !pricing.read[key] {
-				s.CostControl = append(s.CostControl, key)
-			}
-		case isReadKey(key):
-		case key == costControlSection || strings.HasPrefix(key, costControlSection+"."):
-			s.CostControl = append(s.CostControl, key)
-		default:
-			s.Unread = append(s.Unread, key)
-		}
-	}
-	if len(typos) > 0 || len(misplaced) > 0 {
-		var refusals []string
-		if len(typos) > 0 {
-			slices.Sort(typos)
-			refusals = append(refusals, unknownSafeguardKeyError(lv, typos).Error())
-		}
-		for _, sc := range slices.Sorted(maps.Keys(misplaced)) {
-			refusals = append(refusals, misplaced[sc])
-		}
-		return s, fmt.Errorf("%s: %w", path, errors.New(strings.Join(refusals, ". ")))
-	}
-	s.OldDefaultStorageClasses = isOldDefaultStorageClasses(leaves[allowedStorageClassesKey])
-	for _, key := range securityPolicyKeys {
-		if n, ok := leaves[key]; ok && inertPolicy(key, n) {
-			s.InertPolicyKeys = append(s.InertPolicyKeys, key)
-		}
-	}
-	sort.Strings(s.InertPolicyKeys)
-	sort.Strings(s.Unread)
-	sort.Strings(s.CostControl)
 	return s, nil
 }
 
@@ -866,9 +545,43 @@ type leaves struct {
 	// reached through, the nearest the top, or 0. The value's own line is the
 	// anchor's.
 	via map[string]int
-	// keys are the key nodes of the leaves and the maps: where each key is
-	// written, for a refusal of the key itself (#3048).
-	keys map[string]*yaml.Node
+	// all is every leaf the walk reached, by its path, sorted by name. A
+	// leaf whose dotted path another's joins to, as a key "b.c" beside b:
+	// {c}, is in all, though nodes holds only one of them: the keys read
+	// are checked on all, path segment by path segment (#3171 review).
+	all []leafAt
+}
+
+// leafAt is a leaf key the walk reached: its path, key by key as the file
+// spells each (its case folded, foldKeyCase), its key and value nodes, and
+// the line of the alias or merge key it is reached through, or 0.
+type leafAt struct {
+	path     []string
+	key, val *yaml.Node
+	via      int
+}
+
+// name is the leaf's path for a message, its keys joined by dots. A key
+// whose name holds a dot, or is empty, is quoted, as the file writes it:
+// security."require_encryption.enabled".
+func (a leafAt) name() string {
+	keys := make([]string, len(a.path))
+	for i, k := range a.path {
+		keys[i] = k
+		if k == "" || strings.Contains(k, ".") {
+			keys[i] = strconv.Quote(k)
+		}
+	}
+	return strings.Join(keys, ".")
+}
+
+// at names the line of n, the leaf's key or value node, for a refusal, and
+// the alias's or merge key's when the leaf is reached through one.
+func (a leafAt) at(n *yaml.Node) string {
+	if a.via != 0 && a.via != n.Line {
+		return fmt.Sprintf("line %d, through the alias at line %d", n.Line, a.via)
+	}
+	return fmt.Sprintf("line %d", n.Line)
 }
 
 // where names the line of key's value n for a refusal: the anchor's line
@@ -883,8 +596,7 @@ func (l leaves) where(key string, n *yaml.Node) string {
 // leafKeys returns the leaf keys of mapping m (#1644), read with r.
 func leafKeys(r *yamlkeys.Reader, m *yaml.Node) (leaves, error) {
 	f := flattener{
-		leaves: leaves{nodes: map[string]*yaml.Node{}, maps: map[string]*yaml.Node{}, via: map[string]int{},
-			keys: map[string]*yaml.Node{}},
+		leaves: leaves{nodes: map[string]*yaml.Node{}, maps: map[string]*yaml.Node{}, via: map[string]int{}},
 		inside: map[*yaml.Node]bool{},
 		r:      r,
 	}
@@ -892,9 +604,10 @@ func leafKeys(r *yamlkeys.Reader, m *yaml.Node) (leaves, error) {
 	if err != nil {
 		return leaves{}, fmt.Errorf("%s: %w", keyOrTop(""), err)
 	}
-	if err := f.flatten("", m, entries, 0, 0); err != nil {
+	if err := f.flatten("", nil, m, entries, 0, 0); err != nil {
 		return leaves{}, err
 	}
+	slices.SortStableFunc(f.all, func(a, b leafAt) int { return strings.Compare(a.name(), b.name()) })
 	return f.leaves, nil
 }
 
@@ -906,7 +619,7 @@ type flattener struct {
 }
 
 // flatten records the leaf keys of mapping m, whose entries are entries,
-// under prefix, as a YAML decoder reads them: an alias is the node it names,
+// under prefix, whose keys are path, as a YAML decoder reads them: an alias is the node it names,
 // and a "<<" merge key's mappings are merged in (#1644). They were taken for
 // leaves, so a read key reached through either was dropped. A sequence, a
 // scalar or an empty mapping is a leaf, its value dereferenced. via is the
@@ -917,7 +630,7 @@ type flattener struct {
 // *a, c: *a}` walked 2^64 paths, and every command hung reading the file. So
 // is a file that takes more than maxExpandedKeys keys and merge items to read
 // (f.r's budget).
-func (f *flattener) flatten(prefix string, m *yaml.Node, entries []yamlkeys.Entry, via, depth int) error {
+func (f *flattener) flatten(prefix string, path []string, m *yaml.Node, entries []yamlkeys.Entry, via, depth int) error {
 	f.inside[m] = true
 	defer delete(f.inside, m)
 	for _, e := range entries {
@@ -925,6 +638,7 @@ func (f *flattener) flatten(prefix string, m *yaml.Node, entries []yamlkeys.Entr
 		if prefix != "" {
 			key = prefix + "." + key
 		}
+		keys := append(path[:len(path):len(path)], e.Key.Value) // its own copy
 		val := yamlkeys.Deref(e.Value)
 		if val == nil {
 			return fmt.Errorf("%s: aliases nested deeper than %d", key, yamlkeys.MaxDepth)
@@ -937,7 +651,6 @@ func (f *flattener) flatten(prefix string, m *yaml.Node, entries []yamlkeys.Entr
 		case e.Value.Kind == yaml.AliasNode:
 			at = e.Value.Line
 		}
-		f.keys[key] = e.Key
 		if val.Kind == yaml.MappingNode && depth < yamlkeys.MaxDepth {
 			if f.inside[val] {
 				return fmt.Errorf("%s: the alias at line %d names a mapping it's inside (a recursive alias)", key, e.Value.Line)
@@ -948,13 +661,14 @@ func (f *flattener) flatten(prefix string, m *yaml.Node, entries []yamlkeys.Entr
 			}
 			if len(sub) > 0 {
 				f.maps[key], f.via[key] = val, at
-				if err := f.flatten(key, val, sub, at, depth+1); err != nil {
+				if err := f.flatten(key, keys, val, sub, at, depth+1); err != nil {
 					return err
 				}
 				continue
 			}
 		}
 		f.nodes[key], f.via[key] = val, at
+		f.all = append(f.all, leafAt{path: keys, key: e.Key, val: val, via: at})
 	}
 	return nil
 }
@@ -995,24 +709,35 @@ func nodeKind(n *yaml.Node) string {
 	return "a value"
 }
 
-// readSection reports whether key is a section that holds read keys (aws,
-// storage, cost_control.pricing), not a read key itself.
-func readSection(key string) bool {
+// mappingReadKeys are the read keys whose value holds keys of its own, which
+// readPricing reads and checks key by key: a mapping, or a list of them (a
+// discount's). A key under one is read when readPricing lets it through.
+var mappingReadKeys = []string{discountsKey, priceOverridesKey, egressWaiverKey}
+
+// isReadPath reports whether path, a key's path key by key, is read: a read
+// key, a section on the way to one (an empty aws:), or a key under one of
+// mappingReadKeys. Each key matches a read key's only whole (#3171 review):
+// a key whose name holds a dot, as security's "require_encryption.enabled",
+// is one key, which nothing reads, and a top-level
+// "security.require_encryption" is not security's require_encryption. Key
+// case was folded as the file was read (foldKeyCase), as viper folds it, so
+// Magika.Enabled is magika.enabled here (#1651, #1614).
+func isReadPath(path []string) bool {
 	for _, r := range readKeys {
-		if strings.HasPrefix(r, key+".") {
+		keys := strings.Split(r, ".")
+		n := min(len(keys), len(path))
+		if slices.Equal(keys[:n], path[:n]) && (len(path) <= len(keys) || slices.Contains(mappingReadKeys, r)) {
 			return true
 		}
 	}
 	return false
 }
 
-// isReadKey reports whether key is read: a read key, a key under a read
-// section, or an empty section that holds read keys (a bare "aws:").
-func isReadKey(key string) bool {
-	// Key case was folded as the file was read (foldKeyCase), as viper folds
-	// it, so Magika.Enabled is magika.enabled here (#1651, #1614).
+// isSectionPath reports whether path is a section that holds read keys
+// (aws, storage, cost_control.pricing), not a read key itself.
+func isSectionPath(path []string) bool {
 	for _, r := range readKeys {
-		if key == r || strings.HasPrefix(key, r+".") || strings.HasPrefix(r, key+".") {
+		if keys := strings.Split(r, "."); len(path) < len(keys) && slices.Equal(keys[:len(path)], path) {
 			return true
 		}
 	}

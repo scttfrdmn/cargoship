@@ -51,21 +51,20 @@ func TestCostHistory_ReadsUploadHistoryLocation(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "20261203-cargoshiptest", "the configured history wasn't read:\n%s", out)
 
-	s, err := config.LoadFileSettings("")
-	require.NoError(t, err)
-	assert.NotContains(t, s.CostControl, "cost_control.upload_history_location", "the key is read, so it isn't listed as unread")
+	_, err = config.LoadFileSettings("")
+	require.NoError(t, err, "the key is read, so it isn't refused as unread")
 }
 
 // TestConfigFile_MagikaKeys pins #1464: a typo under magika: got no unread-key
 // warning, because the whole section counted as read; and a value that
-// wouldn't unmarshal turned detection off with no word.
+// wouldn't unmarshal turned detection off with no word. Since #3171 the typo
+// is refused.
 func TestConfigFile_MagikaKeys(t *testing.T) {
-	t.Run("a typo is unread", func(t *testing.T) {
+	t.Run("a typo is refused", func(t *testing.T) {
 		configHome(t, "magika:\n  enabeld: true\n  batch_size: 50\n")
-		s, err := config.LoadFileSettings("")
-		require.NoError(t, err)
-		assert.Contains(t, s.Unread, "magika.enabeld")
-		assert.NotContains(t, s.Unread, "magika.batch_size")
+		_, err := config.LoadFileSettings("")
+		require.ErrorContains(t, err, "magika.enabeld (line")
+		assert.NotContains(t, err.Error(), "magika.batch_size")
 	})
 	for _, tt := range []struct{ name, yaml, want string }{
 		{"a batch_size that isn't a number", "magika:\n  enabled: true\n  batch_size: lots\n", "batch_size"},
@@ -89,17 +88,23 @@ var warnLine = regexp.MustCompile(`(?m)^  ⚠️  `)
 // "Region: Not set" for a file that sets one; --validate showed "✅ Default
 // Bucket" for a key the same output lists as not read; and "⚠️ Chunk Size: Not
 // set" was printed without being counted, so the summary said "Warnings: 0".
+// Since #3171 a file that sets default_bucket or chunk_size, which no
+// command reads, is refused, exit 2, with nothing ticked.
 func TestConfigValidate_ReadsTheFileAndCountsWarnings(t *testing.T) {
 	configHome(t, "aws:\n  region: eu-west-2\nstorage:\n  default_bucket: my-bucket\nupload:\n  chunk_size: \"\"\n")
 	out, err := runRootAll(t, "config", "--validate")
+	require.Error(t, err, out)
+	assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+	assert.Contains(t, err.Error(), "storage.default_bucket (line 4) and upload.chunk_size (line 6) are not keys CargoShip reads")
+	assert.NotContains(t, out, "✅", "a refused file has nothing ticked:\n%s", out)
+
+	configHome(t, "aws:\n  region: eu-west-2\n")
+	out, err = runRootAll(t, "config", "--validate")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Region: eu-west-2")
-	assert.NotContains(t, out, "✅ Default Bucket", "storage.default_bucket is read by no command")
 	checks, _, _ := strings.Cut(out, "Validation Summary:")
-	// #1630: and each listed unread key (storage.default_bucket and
-	// upload.chunk_size here), which this used to leave out.
-	n := len(warnLine.FindAllString(checks, -1)) + len(unreadKeyLine.FindAllString(checks, -1))
-	assert.Contains(t, out, "Warnings: "+strconv.Itoa(n), "each ⚠️ check line and each unread key is a counted warning:\n%s", out)
+	n := len(warnLine.FindAllString(checks, -1))
+	assert.Contains(t, out, "Warnings: "+strconv.Itoa(n), "each ⚠️ check line is a counted warning:\n%s", out)
 
 	// --validate-detailed reads the file too. Its AWS checks fail on the
 	// test's fake endpoint, which is fine: the region is what's checked.

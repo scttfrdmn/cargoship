@@ -1,9 +1,6 @@
 package cmd
 
 import (
-	"context"
-	"errors"
-	"io"
 	"slices"
 	"testing"
 
@@ -11,19 +8,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestLoadBudgetGate_RefusesAnEnabledFromABudgetBlock_3077 pins #3077's
-// second review, 1: the old docs' budget switch in an anchor that only
-// cost_control merges is the old docs' key, not magika's or metrics', so the
-// budget-checked commands refuse it as #1694 refuses a budget. It was
-// warned of as another section's, and the commands ran.
-func TestLoadBudgetGate_RefusesAnEnabledFromABudgetBlock_3077(t *testing.T) {
-	path := unparseableConfigHome(t, "budget: &b\n  enabled: false\ncost_control:\n  <<: *b\n")
-	mgr, err := loadBudgetGate(context.Background(), io.Discard, "upload")
-	require.Error(t, err, "an enabled only cost_control takes is the old docs' key, so the gate must refuse")
-	assert.Nil(t, mgr)
-	assert.True(t, errors.Is(err, ErrUsage), "a usage error, exit 2: %v", err)
-	for _, want := range []string{"refusing to upload", path, "cost_control.enabled", "cargoship budget set"} {
-		assert.Contains(t, err.Error(), want)
+// TestAnEnabledFromABudgetBlock_StopsEveryCommand_3077 pins #3077's second
+// review, 1: the old docs' budget switch in an anchor that only cost_control
+// merges was warned of as another section's, and the commands ran. It was
+// refused by the budget gate, and since #3171 by every command, exit 2,
+// named with the alias that brought it. #3171 review: and the block, a key
+// nothing reads where it is written, is named too.
+func TestAnEnabledFromABudgetBlock_StopsEveryCommand_3077(t *testing.T) {
+	for _, args := range budgetRefusalArgs {
+		t.Run(args[0], func(t *testing.T) {
+			path := unparseableConfigHome(t, "budget: &b\n  enabled: false\ncost_control:\n  <<: *b\n")
+			args := withSource(t, args)
+			out, err := runRootAll(t, args...)
+			require.Error(t, err, "%v ran:\n%s", args, out)
+			assert.Equal(t, ExitUsage, ExitCode(err), "a usage error, exit 2: %v", err)
+			for _, want := range []string{path, "cost_control.enabled (line 2, through the alias at line 4)",
+				"budget.enabled (line 2)", "cargoship budget set"} {
+				assert.Contains(t, err.Error(), want)
+			}
+		})
 	}
 }
 
@@ -31,15 +34,15 @@ func TestLoadBudgetGate_RefusesAnEnabledFromABudgetBlock_3077(t *testing.T) {
 // second review, 2 and 3: the old user guide's storage.storage_class, and a
 // require_encryption in aws that differs from the one security sets, stop
 // every command, exit 2. Each was warned of, and the upload stored in
-// STANDARD, or without the encryption requirement the user wrote.
+// STANDARD, or without the encryption requirement the user wrote. Since
+// #3171 each is refused as every unread key is, with its line.
 func TestStorageClassAndAStraySafeguard_StopEveryCommand_3077(t *testing.T) {
 	for _, tc := range []struct{ name, text, want string }{
 		{"storage_class", "aws:\n  region: us-east-1\nstorage:\n  storage_class: deep-archive\n",
-			"storage.storage_class (line 4) is not a key CargoShip reads, so the writers store in STANDARD, " +
-				"not deep-archive: rename it default_storage_class: DEEP_ARCHIVE"},
+			"storage.storage_class (line 4) is not a key CargoShip reads"},
 		{"a stray require_encryption", "security:\n  require_encryption: false\naws:\n  region: us-east-1\n" +
 			"  require_encryption: true\n",
-			"aws.require_encryption (line 5) is true, but security.require_encryption (line 2), the one read, is false"},
+			"aws.require_encryption (line 5) is not a key CargoShip reads"},
 	} {
 		for _, args := range [][]string{
 			{"config", "--validate"},

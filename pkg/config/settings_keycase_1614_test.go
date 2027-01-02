@@ -30,8 +30,7 @@ func viperString(t *testing.T, path, key string) string {
 // matched keys exact-case, read no class, and only warned that the key had
 // no effect. ReadFileSettings now folds case as viper does.
 func TestReadFileSettings_KeyCaseIsFoldedAsViperFoldsIt(t *testing.T) {
-	// #3063: the unread key is under AWS; storage refuses a key it doesn't know.
-	p := writeSettingsFile(t, "Storage:\n  Default_Storage_Class: glacierr\nAWS:\n  Region: us-west-2\n  Bogus: 1\n"+
+	p := writeSettingsFile(t, "Storage:\n  Default_Storage_Class: glacierr\nAWS:\n  Region: us-west-2\n"+
 		"Security:\n  Require_Encryption: true\nCost_Control:\n  Pricing:\n    Discounts:\n      - Name: EDP\n        Percent: 10\n")
 	if got := viperString(t, p, "storage.default_storage_class"); got != "glacierr" {
 		t.Fatalf("viper reads storage.default_storage_class as %q; the test assumes it folds case", got)
@@ -52,9 +51,9 @@ func TestReadFileSettings_KeyCaseIsFoldedAsViperFoldsIt(t *testing.T) {
 	if len(s.Pricing.Discounts) != 1 || s.Pricing.Discounts[0].Percent != 10 {
 		t.Errorf("Discounts = %+v, want the one 10%% discount", s.Pricing.Discounts)
 	}
-	if strings.Join(s.Unread, ",") != "aws.bogus" {
-		t.Errorf("Unread = %q, want only aws.bogus", s.Unread)
-	}
+	// #3171: a key nothing reads is refused, named in lower case.
+	_, err = readSettingsFromText(t, "AWS:\n  Region: us-west-2\n  Bogus: 1\n")
+	assertRefusedKeys(t, err, "aws.bogus")
 
 	// A key's scalar that an alias uses as a value keeps its case there, and
 	// a name a user picks (a storage class, a tag) keeps its case in a
@@ -82,13 +81,8 @@ func TestReadFileSettings_KeyCaseIsFoldedAsViperFoldsIt(t *testing.T) {
 	if region == nil || region.Value != "us-west-2" || kms == nil || kms.Value != "Region" {
 		t.Errorf("got aws.region %v, storage.kms_key_id %v, want us-west-2 and Region", region, kms)
 	}
-	s, err = readSettingsFromText(t, "storage:\n  object_tagging:\n    Project: genome\n")
-	if err != nil {
-		t.Fatalf("ReadFileSettings: %v", err)
-	}
-	if strings.Join(s.Unread, ",") != "storage.object_tagging.Project" {
-		t.Errorf("Unread = %q, want storage.object_tagging.Project", s.Unread)
-	}
+	_, err = readSettingsFromText(t, "storage:\n  object_tagging:\n    Project: genome\n")
+	assertRefusedKeys(t, err, "storage.object_tagging.Project")
 	_, err = readSettingsFromText(t, "cost_control:\n  pricing:\n    price_overrides:\n      Glacier: {Get_Per_1000: cheap}\n")
 	if want := `price_overrides.Glacier.get_per_1000 must be a price in USD, not "cheap"`; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("error %v, want one containing %q", err, want)

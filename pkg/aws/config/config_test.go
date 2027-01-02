@@ -391,13 +391,14 @@ func TestGetEmulatorEndpoint(t *testing.T) {
 			want:           "http://custom:4566",
 		},
 		{
-			name:           "LOCALSTACK_ENDPOINT set (backward compat)",
+			// #3171: no longer read; the CLI refuses a run that sets it alone.
+			name:           "LOCALSTACK_ENDPOINT set alone is not read",
 			awsEndpointURL: "",
 			legacyEndpoint: "http://localhost:9000",
-			want:           "http://localhost:9000",
+			want:           "http://localhost:4566",
 		},
 		{
-			name:           "Both set - AWS_ENDPOINT_URL takes precedence",
+			name:           "Both set - AWS_ENDPOINT_URL is the endpoint",
 			awsEndpointURL: "http://127.0.0.1:8000",
 			legacyEndpoint: "http://127.0.0.1:4566",
 			want:           "http://127.0.0.1:8000",
@@ -1272,13 +1273,5 @@ func TestBudgetPeriod_String(t *testing.T) {
 				t.Errorf("String() = %v, want %v", got, tt.want)
 			}
 		})
-	}
-}
-
-func TestIsLocalStackConfig(t *testing.T) {
-	// IsLocalStackConfig is a deprecated alias for IsEmulatorConfig — keep test for backward compat.
-	t.Setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:4566")
-	if !IsLocalStackConfig() {
-		t.Error("IsLocalStackConfig() = false, want true")
 	}
 }

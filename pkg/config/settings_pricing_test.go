@@ -12,16 +12,14 @@ import (
 func usd(v float64) *float64 { return &v }
 
 // TestReadFileSettings_ContractPricing pins #1391: cost_control.pricing's
-// discounts and price_overrides are read, classes and components normalised,
-// and the section's known keys that nothing reads are reported as unread. A
-// key inside a discount or an override that nothing reads is refused (#3022,
-// TestReadFileSettings_UnknownPricingKeyRefused_3022).
+// discounts and price_overrides are read, and classes and components
+// normalised. A key inside a discount or an override that nothing reads is
+// refused (#3022, TestReadFileSettings_UnknownPricingKeyRefused_3022), and,
+// since #3171, so are the section's own keys that nothing reads.
 func TestReadFileSettings_ContractPricing(t *testing.T) {
 	s, err := readSettingsFromText(t, `cost_control:
   budget_store_location: s3://b/budgets
   pricing:
-    currency: USD
-    global_discount: 0.1
     discounts:
       - name: EDP
         percent: 12.5
@@ -53,23 +51,16 @@ func TestReadFileSettings_ContractPricing(t *testing.T) {
 	if !reflect.DeepEqual(s.Pricing, want) {
 		t.Errorf("Pricing = %+v\nwant      %+v", s.Pricing, want)
 	}
-	wantUnread := []string{
-		"cost_control.pricing.currency",
-		"cost_control.pricing.global_discount",
-	}
-	if !reflect.DeepEqual(s.CostControl, wantUnread) {
-		t.Errorf("CostControl = %v\nwant          %v", s.CostControl, wantUnread)
-	}
-	if len(s.Unread) != 0 {
-		t.Errorf("Unread = %v", s.Unread)
-	}
-	if got := LegacyPricingKeys(s.CostControl); !reflect.DeepEqual(got, []string{"cost_control.pricing.global_discount"}) {
-		t.Errorf("LegacyPricingKeys = %v", got)
+	for _, key := range []string{"currency: USD", "global_discount: 0.1"} {
+		_, err = readSettingsFromText(t, "cost_control:\n  pricing:\n    "+key+"\n"+
+			"    discounts:\n      - name: EDP\n        percent: 12.5\n")
+		k, _, _ := strings.Cut(key, ":")
+		assertRefusedKeys(t, err, "cost_control.pricing."+k)
 	}
 }
 
 // TestReadFileSettings_NoContractPricing: a file without cost_control.pricing,
-// or with an empty one, sets no contract pricing and reports nothing unread.
+// or with an empty one, sets no contract pricing and refuses nothing.
 func TestReadFileSettings_NoContractPricing(t *testing.T) {
 	for _, text := range []string{
 		"aws:\n  region: us-east-1\n",
@@ -82,7 +73,7 @@ func TestReadFileSettings_NoContractPricing(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%q: %v", text, err)
 		}
-		if s.Pricing.HasContract() || len(s.CostControl) != 0 || len(s.Unread) != 0 {
+		if s.Pricing.HasContract() {
 			t.Errorf("%q: got %+v", text, s)
 		}
 	}
@@ -148,17 +139,19 @@ func TestReadKeys_ListContractPricing(t *testing.T) {
 }
 
 // TestReadFileSettings_ContractPricingAliases: a discount written through a
-// YAML anchor reads as the anchored one.
+// YAML anchor reads as the anchored one. #3171 review: the anchor is on a
+// discount, as one under a name nothing reads (edp: &edp) is refused.
 func TestReadFileSettings_ContractPricingAliases(t *testing.T) {
-	s, err := readSettingsFromText(t, `edp: &edp {name: EDP, percent: 10}
-cost_control:
+	s, err := readSettingsFromText(t, `cost_control:
   pricing:
-    discounts: [*edp]
+    discounts: [&edp {name: EDP, percent: 10}, {<<: *edp, name: PPA}]
 `)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []awsconfig.Discount{{Name: "EDP", Percent: 10}}; !reflect.DeepEqual(s.Pricing.Discounts, want) {
+	if want := []awsconfig.Discount{{Name: "EDP", Percent: 10}, {Name: "PPA", Percent: 10}}; !reflect.DeepEqual(s.Pricing.Discounts, want) {
 		t.Errorf("Discounts = %+v", s.Pricing.Discounts)
 	}
+	assertFileRefusesKeys(t, "edp: &edp {name: EDP, percent: 10}\ncost_control:\n  pricing:\n    discounts: [*edp]\n",
+		"edp.name", "edp.percent")
 }

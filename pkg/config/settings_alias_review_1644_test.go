@@ -3,7 +3,6 @@ package config
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -91,7 +90,7 @@ func TestReadFileSettings_RecursiveAndExcessiveAliases(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, err := readSettingsWithin(t, tc.text, 5*time.Second)
 			if err == nil {
-				t.Fatalf("accepted, with %d unread keys (first %q)", len(s.Unread), firstOf(s.Unread))
+				t.Fatalf("accepted: %+v", s)
 			}
 			if !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("error %q doesn't say %q", err, tc.want)
@@ -104,45 +103,28 @@ func TestReadFileSettings_RecursiveAndExcessiveAliases(t *testing.T) {
 	}
 
 	// Merges that fan out add no keys: each copy merges the same one. They're
-	// read once, not width^levels times.
-	s, err := readSettingsWithin(t, mergeFanOut(10, 7)+"aws:\n  <<: *m7\n  region: eu-north-1\n", 5*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s.Region != "eu-north-1" || !slices.Contains(s.Unread, "aws.v") {
-		t.Errorf("Region %q, Unread %v", s.Region, s.Unread)
+	// read once, not width^levels times, so the file is refused in time for
+	// the key nothing reads, not for its size (#3171).
+	_, err := readSettingsWithin(t, mergeFanOut(10, 7)+"aws:\n  <<: *m7\n  region: eu-north-1\n", 5*time.Second)
+	assertRefusedKeys(t, err, "aws.v")
+	if err != nil && strings.Contains(err.Error(), "expands to more than") {
+		t.Errorf("a merge fan-out is refused for its size: %v", err)
 	}
 }
 
-func firstOf(keys []string) string {
-	if len(keys) == 0 {
-		return ""
-	}
-	return keys[0]
-}
-
-// TestReadFileSettings_AnchorUsedByAReadKeyIsNotUnread pins review round 2 of
-// #1644: with the issue's own repro, `security: *sec` read
+// TestReadFileSettings_AnchorUsedByAReadKeyIsRefused pinned review round 2
+// of #1644: with the issue's own repro, `security: *sec` read
 // require_encryption: true and enforced it, while the run warned that the
-// anchor's own copy, x-common.require_encryption, "has no effect". An anchor's
-// key that a read key uses through an alias isn't reported; one nothing reads
-// still is.
-func TestReadFileSettings_AnchorUsedByAReadKeyIsNotUnread(t *testing.T) {
-	s, err := readSettingsFromText(t, "x-common: &sec\n  require_encryption: true\n  allowed_regions: [eu-north-1]\nsecurity: *sec\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !s.RequireEncryption {
-		t.Fatal("require_encryption wasn't read through the alias")
-	}
-	if slices.Contains(s.Unread, "x-common.require_encryption") {
-		t.Errorf("Unread = %v: the anchor's require_encryption is the one security reads", s.Unread)
-	}
-	for _, want := range []string{"security.allowed_regions", "x-common.allowed_regions"} {
-		if !slices.Contains(s.Unread, want) {
-			t.Errorf("Unread = %v, want it to name %s", s.Unread, want)
-		}
-	}
+// anchor's own copy, x-common.require_encryption, "has no effect". The
+// anchor was a template, and not refused. #3171 review: every key, at every
+// position, must be one CargoShip reads, so the anchor's key is refused
+// where it is written, as is a key the alias brings into security that
+// security doesn't read.
+func TestReadFileSettings_AnchorUsedByAReadKeyIsRefused(t *testing.T) {
+	_, err := readSettingsFromText(t, "x-common: &sec\n  require_encryption: true\nsecurity: *sec\n")
+	assertRefusedKeys(t, err, "x-common.require_encryption")
+	_, err = readSettingsFromText(t, "x-common: &sec\n  require_encryption: true\n  allowed_regions: [eu-north-1]\nsecurity: *sec\n")
+	assertRefusedKeys(t, err, "security.allowed_regions", "x-common.require_encryption", "x-common.allowed_regions")
 }
 
 // TestReadFileSettings_RefusalNamesTheUse pins review round 2 of #1644: a read

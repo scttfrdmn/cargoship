@@ -58,22 +58,37 @@ func TestConfigFile_RefusedWithoutTheFormatFloor(t *testing.T) {
 			func(path string) string { return "failed to read config file " + path + ": " + refusal(path) }},
 		{"ReadConfigFile", func(_ *testing.T, path string) error { _, err := ReadConfigFile(path); return err }, refusal},
 	}
+	// unread is whether the writer writes keys CargoShip doesn't read, so
+	// the file it writes is refused for them (#3171), not for the floor.
 	writers := []struct {
-		name  string
-		write func(t *testing.T, path string) error
+		name   string
+		write  func(t *testing.T, path string) error
+		unread bool
 	}{
-		{"WriteConfigKeys", func(_ *testing.T, path string) error { _, err := WriteConfigKeys(path, keys, ""); return err }},
+		{"WriteConfigKeys", func(_ *testing.T, path string) error { _, err := WriteConfigKeys(path, keys, ""); return err }, false},
 		{"WriteKeys, setup's", func(t *testing.T, path string) error {
 			_, cf, err := LoadWriteTarget(path)
 			require.NoError(t, err)
 			require.NotNil(t, cf)
 			_, err = cf.WriteKeys(keys, "")
 			return err
-		}},
+		}, false},
 		{"WriteConfigSections", func(_ *testing.T, path string) error {
 			_, err := WriteConfigSections(path, &Config{AWS: AWSConfig{Region: "ap-south-1"}}, []string{"aws"})
 			return err
-		}},
+		}, true},
+	}
+	// readsBack checks the file w wrote reads, or, when w writes keys
+	// CargoShip doesn't read, is refused for them and not for the floor.
+	readsBack := func(t *testing.T, w string, unread bool, path string) {
+		t.Helper()
+		_, err := ReadFileSettings(path)
+		if !unread {
+			assert.NoError(t, err, w)
+			return
+		}
+		assert.NotErrorIs(t, err, floor.ErrBelow, w)
+		assert.ErrorContains(t, err, "aws.max_retries", w)
 	}
 	// file writes text as the config file at the path a run reads, and
 	// returns that path.
@@ -140,8 +155,7 @@ func TestConfigFile_RefusedWithoutTheFormatFloor(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(t, strings.HasPrefix(string(got), "# mine\n"), "the comments are kept: %q", got)
 			assert.Equal(t, FloorLine, firstSetting(string(got)), "the floor is the first key: %q", got)
-			_, err = ReadFileSettings(path)
-			assert.NoError(t, err)
+			readsBack(t, w.name, w.unread, path)
 		})
 		t.Run(w.name+" keeps the floor of this release's file, once", func(t *testing.T) {
 			path := file(t, "aws:\n  region: eu-west-1\n"+FloorLine+"\n")
@@ -149,8 +163,7 @@ func TestConfigFile_RefusedWithoutTheFormatFloor(t *testing.T) {
 			got, err := os.ReadFile(path) // #nosec G304 -- the test's own file
 			require.NoError(t, err)
 			assert.Equal(t, 1, strings.Count(string(got), floor.Key), "%q", got)
-			_, err = ReadFileSettings(path)
-			assert.NoError(t, err)
+			readsBack(t, w.name, w.unread, path)
 		})
 	}
 
@@ -166,17 +179,15 @@ func TestConfigFile_RefusedWithoutTheFormatFloor(t *testing.T) {
 		assert.Equal(t, FloorLine, firstSetting(string(got)), "the floor is the first key: %q", got)
 		s, err := ReadFileSettings(path)
 		require.NoError(t, err)
-		assert.Equal(t, "work", s.Profile)
-		assert.Empty(t, s.Unread, "the floor is a key the commands read")
+		assert.Equal(t, "work", s.Profile, "the floor is a key the commands read, so the file isn't refused")
 		require.NoError(t, CheckConfigFile(path))
 		require.NoError(t, NewManager().LoadConfig(path))
 	})
 
 	t.Run("the example config is this release's", func(t *testing.T) {
 		path := file(t, GenerateExampleConfig())
-		s, err := ReadFileSettings(path)
+		_, err := ReadFileSettings(path)
 		require.NoError(t, err)
-		assert.Empty(t, s.Unread)
 		require.NoError(t, CheckConfigFile(path))
 	})
 	assert.True(t, errors.Is(floor.Refusal("x"), floor.ErrBelow))

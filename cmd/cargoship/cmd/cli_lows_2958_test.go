@@ -26,7 +26,7 @@ func TestCostExhaustion_2958AnExplicitSpentOfZero(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			def := budgetStoreHome(t, "")
-			pricingOff(t)
+			writeNoSettingsConfig(t)
 			writeSpendDays(t, def, "p2958", 10)
 
 			out, err := runCost(t, append([]string{"exhaustion", "p2958", "--budget", "100", "--region", "us-east-1"},
@@ -103,13 +103,18 @@ func TestShardStrategy_2958InAnyCase(t *testing.T) {
 }
 
 // TestConfigValidate_2958ShardStrategyInAnyCase pins #2958, 4, for
-// cargohold.shard_strategy: config --validate called HASH invalid.
+// cargohold.shard_strategy: config --validate called HASH invalid. No
+// command reads the key, so since #3171 config --validate refuses it, exit
+// 2, as a key nothing reads, in any case, and judges no value of it.
 func TestConfigValidate_2958ShardStrategyInAnyCase(t *testing.T) {
 	isolatedHome(t)
-	path := filepath.Join(t.TempDir(), "cfg.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(floored("cargohold:\n  shard_strategy: HASH\n")), 0o600))
-	out, err := runRootAll(t, "config", "--validate", "--file", path)
-	require.NoError(t, err, out)
-	assert.NotContains(t, out, "Invalid shard strategy")
-	assert.Contains(t, out, "Shard Strategy: hash")
+	for _, value := range []string{"HASH", "hash"} {
+		path := filepath.Join(t.TempDir(), "cfg.yaml")
+		require.NoError(t, os.WriteFile(path, []byte(floored("cargohold:\n  shard_strategy: "+value+"\n")), 0o600))
+		out, err := runRootAll(t, "config", "--validate", "--file", path)
+		require.Error(t, err, out)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+		assert.Contains(t, err.Error(), "cargohold.shard_strategy (line 2) is not a key CargoShip reads")
+		assert.NotContains(t, err.Error()+out, "Invalid shard strategy")
+	}
 }
