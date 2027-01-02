@@ -442,6 +442,11 @@ class CargoShipFileSystem(AbstractFileSystem):
             "supported.  Create a new upload that omits the file you want to remove."
         )
 
+    # A patched DVC that uses this class directly as the odb fs calls
+    # odb.fs.remove(paths) in `dvc gc -c` (dvc_data/hashfile/gc.py), so it
+    # gets rm's refusal rather than an AttributeError.
+    remove = rm
+
     def copy(self, path1: str, path2: str, **kwargs: Any) -> None:
         """Not supported — copying within a CargoShip remote is not implemented."""
         raise NotImplementedError(

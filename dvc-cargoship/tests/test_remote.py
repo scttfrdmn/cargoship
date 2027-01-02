@@ -348,12 +348,18 @@ class TestNotSupported:
 
 
 class TestNoDVC2Interface:
-    @pytest.mark.parametrize("name", ["list_cache_paths", "remove"])
-    def test_dvc2_only_method_is_gone(self, name):
-        # DVC 3 lists a remote with ls/find and removes with rm, through its
-        # own FileSystem wrapper; nothing calls these.
+    def test_list_cache_paths_is_gone(self):
+        # DVC 3 lists a remote with ls/find; nothing calls it.
         with pytest.raises(AttributeError):
-            getattr(_make_fs(), name)
+            _make_fs().list_cache_paths()
+
+    def test_remove_refuses_as_rm_does(self):
+        # A patched DVC that uses this class directly as the odb fs calls
+        # odb.fs.remove(paths) in `dvc gc -c` (dvc_data/hashfile/gc.py).
+        # It must get the immutability refusal, not an AttributeError.
+        assert CargoShipFileSystem.remove is CargoShipFileSystem.rm
+        with pytest.raises(NotImplementedError, match="CargoShip archives are immutable"):
+            _make_fs().remove(["ab/cdef", "12/3456"])
 
     @pytest.mark.parametrize("name", ["upload", "download"])
     def test_fsspec_alias_is_not_overridden(self, name):
