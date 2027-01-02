@@ -7,11 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
@@ -93,7 +96,7 @@ func TestRetireCycleStates_KeepsAStateItCantRead(t *testing.T) {
 			require.NoError(t, err)
 
 			retired, errs := retireCycleStates(context.Background(), cycleRun{p: p, completed: true}, states, u,
-				time.Now(), resume.DeleteState)
+				time.Now(), func(id string) error { return resume.DeleteStateNoting(id, resume.NotesTo(io.Discard)) })
 			assert.Empty(t, retired, "the state isn't retired")
 			require.Len(t, errs, 1, "the retire says it kept it: %v", errs)
 			assert.ErrorContains(t, errs[0], "retire the resume state of failed cycle "+id+": kept the resume state of "+
@@ -128,9 +131,11 @@ func TestRetireCycleStates_RemovesAStateBesideADamagedSnapshot(t *testing.T) {
 			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: time.Now(),
 				SourceDir: p.sourcePath, Bucket: p.bucket, Prefix: p.prefix, Settings: &resume.UploadSettings{
 					Cycle: resume.CycleGhostship, WriterID: p.writerID, TrackDeletes: new(false)}}))
-			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 			snap := damagedSnapshot3170(t, id, d.do)
 			ageStates1924(t, id) // saved more than retireQuietPeriod ago
+			_, readErr := resume.LoadParentSnapshot(id)
+			require.Error(t, readErr)
 
 			states, _, err := listFailedCycleStates()
 			require.NoError(t, err)
@@ -139,16 +144,26 @@ func TestRetireCycleStates_RemovesAStateBesideADamagedSnapshot(t *testing.T) {
 			require.NoError(t, err)
 
 			var log bytes.Buffer
-			retireFailedCycles(context.Background(), slog.New(slog.NewTextHandler(&log, nil)),
+			retireFailedCycles(context.Background(), slog.New(slog.NewJSONHandler(&log, nil)),
 				[]cycleRun{{p: p, completed: true}}, states, u)
-			assert.NotContains(t, log.String(), "err=", "the state is retired")
+			assert.NotContains(t, log.String(), `"err"`, "the state is retired")
 			assert.False(t, resume.StateExists(id), "the state is removed:\n%s", log.String())
 			assert.NoFileExists(t, snap, "with the snapshot beside it")
 			assert.Empty(t, states.of(p), "and no longer held")
-			line := logLine1854(log.String(), "failed cycle state")
-			assert.Contains(t, line, "level=WARN")
-			assert.Contains(t, line, "removed the parent snapshot of upload "+id+", "+snap+", which was "+d.class,
-				"the note, in the agent's log")
+			// #3170 review, round 7: the note as the cycle's heartbeat says it
+			// (noteText), with no "⚠️  ", exactly.
+			var notes []string
+			for line := range strings.Lines(log.String()) {
+				var rec map[string]any
+				require.NoError(t, json.Unmarshal([]byte(line), &rec), line)
+				if rec["msg"] == "failed cycle state" {
+					assert.Equal(t, "WARN", rec["level"])
+					notes = append(notes, fmt.Sprint(rec["note"]))
+				}
+			}
+			assert.Equal(t, []string{"removed the parent snapshot of upload " + id + ", " + snap + ", which was " +
+				d.class + ": " + floor.Fact(readErr) + ", with the resume state of upload " + id +
+				" it was saved beside, which is removed"}, notes, "the note, in the agent's log:\n%s", log.String())
 		})
 	}
 }

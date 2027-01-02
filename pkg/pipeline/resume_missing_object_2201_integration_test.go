@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -36,7 +37,7 @@ func TestResume_DirectResendsAFileThatIsGone(t *testing.T) {
 	writePrefixedFiles(t, src, "d", files, 8*1024)
 	prefix := fmt.Sprintf("resume-direct-gone-2201-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 	base := PipelineConfig{
 		ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
 		S3Bucket: f.bucket, S3Prefix: prefix, S3Region: f.region,

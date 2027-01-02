@@ -27,7 +27,7 @@ func TestResumeParentRefusal(t *testing.T) {
 	state := &resume.UploadState{UploadID: "20261205-child", Bucket: "b", Prefix: "p", SourceDir: t.TempDir()}
 	require.NoError(t, resume.SaveState(state))
 	require.NoError(t, resume.SaveParentSnapshot(state.UploadID, &resume.ParentSnapshot{UploadID: "20261205-parent"}))
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(state.UploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(state.UploadID, io.Discard) })
 
 	other := errors.New("list s3://b/p/uploads/20261205-parent/: throttled")
 	assert.Equal(t, other, resumeParentRefusal(state, other))
@@ -104,7 +104,7 @@ func TestCleanCompletedStates_RemovesOrphanedSnapshots(t *testing.T) {
 	snap := &resume.ParentSnapshot{UploadID: "20261205-parent", Objects: map[string]string{"k": "e"}}
 	for _, id := range []string{orphan, recent} {
 		require.NoError(t, resume.SaveParentSnapshot(id, snap))
-		t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+		t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 	}
 	dir, err := resume.GetStateDir()
 	require.NoError(t, err)

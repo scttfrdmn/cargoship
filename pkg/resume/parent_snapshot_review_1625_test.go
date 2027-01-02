@@ -32,11 +32,11 @@ func TestDeleteState_ASnapshotThatCantBeRemoved(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(path, "x"), 0o700))
 	t.Cleanup(func() { _ = os.RemoveAll(path) })
 
-	err = DeleteState(id)
+	err = DeleteStateNoting(id, NotesTo(io.Discard))
 	require.ErrorIs(t, err, keep.ErrKept, "a snapshot it can't read keeps the state with it")
 	assert.True(t, StateExists(id))
 
-	assert.NoError(t, RemoveStateAsAsked(id), "the state is removed; the snapshot left behind is a warning")
+	assert.NoError(t, RemoveStateAsAsked(id, io.Discard), "the state is removed; the snapshot left behind is a warning")
 	assert.False(t, StateExists(id))
 }
 
@@ -55,7 +55,7 @@ func TestCleanupOldStates_RemovesOrphanedSnapshots(t *testing.T) {
 	const orphan, recent, owned = "20261205-orphan-old", "20261205-orphan-new", "20261205-owned"
 	for _, id := range []string{orphan, recent, owned} {
 		require.NoError(t, SaveParentSnapshot(id, snap))
-		t.Cleanup(func() { _ = RemoveStateAsAsked(id) })
+		t.Cleanup(func() { _ = RemoveStateAsAsked(id, io.Discard) })
 	}
 	require.NoError(t, SaveState(&UploadState{UploadID: owned, SourceDir: "/src", Bucket: "b", StartTime: time.Now(),
 		Settings: &UploadSettings{}}))

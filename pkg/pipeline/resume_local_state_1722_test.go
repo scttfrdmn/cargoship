@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,7 +20,7 @@ import (
 // prompt's <1% rule would read less progress than the upload has.
 func TestSaveLocalState_NeverCountsLess(t *testing.T) {
 	id := fmt.Sprintf("u-1722-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 	st := &resume.UploadState{UploadID: id, StartTime: time.Now(), Settings: &resume.UploadSettings{},
 		TotalFiles: 240, TotalBytes: 240 << 20, CompletedFiles: 100, CompletedBytes: 100 << 20}
 	p := &Pipeline{config: &PipelineConfig{}, uploadState: st,
@@ -50,7 +51,7 @@ func TestLocalUploadState(t *testing.T) {
 	saveState := func(t *testing.T, bucket string) string {
 		t.Helper()
 		id := fmt.Sprintf("u-1722-%d", time.Now().UnixNano())
-		t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+		t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 		require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: start, SourceDir: src,
 			Bucket: bucket, Prefix: "p", CompletedFiles: 7, Settings: &resume.UploadSettings{TagChunks: true}}))
 		return id
@@ -111,7 +112,7 @@ func TestLocalUploadState(t *testing.T) {
 	})
 	t.Run("a continued state's own project", func(t *testing.T) {
 		id := fmt.Sprintf("u-1722-%d", time.Now().UnixNano())
-		t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+		t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 		require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: start, SourceDir: src,
 			Bucket: "b", Prefix: "p", Settings: &resume.UploadSettings{ProjectID: "p1", Tags: map[string]string{"env": "y"}}}))
 		cfg := config(id, true)
@@ -170,7 +171,7 @@ func TestRecordTransferMode_RecordsTheMode(t *testing.T) {
 // run's for the files it has.
 func TestSaveLocalState_KeepsTheContinuedStatesAccessRecords(t *testing.T) {
 	id := fmt.Sprintf("u-1729-f1-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 	st := &resume.UploadState{UploadID: id, StartTime: time.Now(), Settings: &resume.UploadSettings{
 		Tier: &resume.TierSettings{HotDays: 30, AccessRecords: map[string]string{"a": "a-recorded", "b": "b-recorded"}}}}
 	p := &Pipeline{config: &PipelineConfig{}, uploadState: st, progress: &ProgressTracker{},

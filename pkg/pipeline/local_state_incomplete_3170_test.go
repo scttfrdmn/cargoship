@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -24,7 +25,7 @@ import (
 // written over it.
 func TestNewPipeline_RefusesToResumeOverAnIncompleteState(t *testing.T) {
 	id := fmt.Sprintf("incomplete-3170-%x", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 	require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: time.Now(), SourceDir: "/data",
 		Bucket: "b", Prefix: "p"}))
 	dir, err := resume.GetStateDir()

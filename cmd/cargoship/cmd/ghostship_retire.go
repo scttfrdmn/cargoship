@@ -550,7 +550,7 @@ func unrecordKept(unfinished *unfinishedUploads, up unfinishedUpload, added bool
 }
 
 // notRetired is the errors of the state of a failed cycle, up's, that the
-// retire couldn't remove, err. #3170 review, round 3: one DeleteState kept
+// retire couldn't remove, err. #3170 review, round 3: one the removal kept
 // (keep.ErrKept), as the parent snapshot beside it keeps it, drops its
 // upload from unfinished too, when the retire recorded it (added), as for a
 // state kept before the removal.
@@ -631,20 +631,25 @@ func appendUnchecked(errs []error, id string, err error) []error {
 // and adds their uploads to unfinished, for the heartbeat (#1907). #3170
 // review, round 4, finding 4: and logs the note of a parent snapshot a
 // retire removed with its state (resume.DeleteStateNoting), this release's
-// own older form or a damaged one, which went to stderr unlogged.
+// own older form or a damaged one, which went to stderr unlogged. Round 7:
+// as the cycle's heartbeat says it (noteText), and a snapshot it couldn't
+// remove as a warning, under a field of its own.
 func retireFailedCycles(ctx context.Context, logger *slog.Logger, runs []cycleRun, states *failedCycleStates,
 	unfinished *unfinishedUploads) {
 	for _, r := range runs {
-		var notes strings.Builder
+		var notes, warnings strings.Builder
 		retired, errs := retireCycleStates(ctx, r, states, unfinished, time.Now(), func(id string) error {
-			return resume.DeleteStateNoting(id, &notes)
+			return resume.DeleteStateNoting(id, resume.Notes{Replaced: &notes, Warnings: &warnings})
 		})
 		srcLog := logger.With("source", r.p.sourcePath, "dest", fmt.Sprintf("s3://%s/%s", r.p.bucket, r.p.prefix))
 		for _, err := range errs {
 			srcLog.Warn("failed cycle state", "err", err)
 		}
 		for line := range strings.Lines(notes.String()) {
-			srcLog.Warn("failed cycle state", "note", strings.TrimSpace(line))
+			srcLog.Warn("failed cycle state", "note", noteText(line))
+		}
+		for line := range strings.Lines(warnings.String()) {
+			srcLog.Warn("failed cycle state", "warning", strings.TrimPrefix(noteText(line), "Warning: "))
 		}
 		if len(retired) == 0 {
 			continue

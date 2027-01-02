@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -90,7 +91,7 @@ func (e *uploadEmulator) signalledMigrate(t *testing.T, key, prefix, tempDir str
 	var id string
 	require.Eventually(t, func() bool { id = stateUnder(e.bucket, prefix); return hold.heldRequests() > 0 && id != "" },
 		60*time.Second, 20*time.Millisecond, "the upload must store its first chunk, and save its state, with a second chunk to hold")
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 
 	require.NoError(t, syscall.Kill(syscall.Getpid(), sig))
 	var r signalledRun

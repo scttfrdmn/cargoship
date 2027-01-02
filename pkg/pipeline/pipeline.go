@@ -2663,18 +2663,24 @@ func (p *Pipeline) deleteLocalState() {
 	}
 
 	// #3170 review, round 6: what the removal says, in the cycle's notes for a
-	// cycle's run (StateNotes).
-	notes := p.config.StateNotes
-	if notes == nil {
-		notes = termsafe.Stderr()
+	// cycle's run (StateNotes). Round 7: by kind, and its own warnings are
+	// of the warning kind, in the CLI's warning form (#1936).
+	say := p.config.StateNotes
+	if say.Replaced == nil {
+		say.Replaced = termsafe.Stderr()
 	}
-	if err := resume.DeleteStateNoting(uploadID, notes); err != nil {
+	if say.Warnings == nil {
+		say.Warnings = termsafe.Stderr()
+	}
+	if err := resume.DeleteStateNoting(uploadID, say); err != nil {
 		// Log but don't fail - state cleanup is not critical. #1438: mark it
 		// completed, so nothing offers to resume it and `resume clean
 		// --completed` removes it.
-		_, _ = fmt.Fprintf(notes, "Warning: Failed to delete local state for %s: %v\n", uploadID, err)
+		_, _ = fmt.Fprintf(say.Warnings, "⚠️  Warning: the local resume state of upload %s couldn't be removed: %s\n",
+			uploadID, termsafe.Line(err.Error()))
 		if merr := resume.MarkCompleted(uploadID); merr != nil {
-			_, _ = fmt.Fprintf(notes, "Warning: Failed to mark local state for %s completed: %v\n", uploadID, merr)
+			_, _ = fmt.Fprintf(say.Warnings, "⚠️  Warning: the local resume state of upload %s couldn't be marked "+
+				"completed either: %s\n", uploadID, termsafe.Line(merr.Error()))
 		}
 	}
 }

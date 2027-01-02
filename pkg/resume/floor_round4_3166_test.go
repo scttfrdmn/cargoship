@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -124,13 +125,13 @@ func TestDeleteState_KeepsTheStateWithASnapshotAReadRefuses(t *testing.T) {
 			statePath, snapPath := saved4(t, dir, id)
 			state, snap := read4(t, statePath), asMark4(t, snapPath, mark)
 
-			err := DeleteState(id)
+			err := DeleteStateNoting(id, NotesTo(io.Discard))
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "kept the parent snapshot of upload "+id+", "+snapPath+", as it is, not removed")
 			assert.Equal(t, state, read4(t, statePath), "the state is kept with it")
 			assert.Equal(t, snap, read4(t, snapPath))
 
-			err = RemoveStateAsAsked(id)
+			err = RemoveStateAsAsked(id, io.Discard)
 			if mark == "" {
 				require.NoError(t, err)
 				assert.NoFileExists(t, statePath)

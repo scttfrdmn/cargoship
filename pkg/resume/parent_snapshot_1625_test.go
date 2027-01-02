@@ -1,6 +1,7 @@
 package resume
 
 import (
+	"io"
 	"os"
 	"runtime"
 	"testing"
@@ -27,7 +28,7 @@ func TestParentSnapshot(t *testing.T) {
 	assert.Nil(t, got, "none saved")
 
 	require.NoError(t, SaveParentSnapshot(id, snap))
-	t.Cleanup(func() { _ = RemoveStateAsAsked(id) })
+	t.Cleanup(func() { _ = RemoveStateAsAsked(id, io.Discard) })
 	got, err = LoadParentSnapshot(id)
 	require.NoError(t, err)
 	assert.Equal(t, snap, got)
@@ -54,7 +55,7 @@ func TestParentSnapshot(t *testing.T) {
 	}
 	assert.Equal(t, 1, seen, "the snapshot isn't a state")
 
-	require.NoError(t, DeleteState(id))
+	require.NoError(t, DeleteStateNoting(id, NotesTo(io.Discard)))
 	got, err = LoadParentSnapshot(id)
 	require.NoError(t, err)
 	assert.Nil(t, got, "removed with the state")

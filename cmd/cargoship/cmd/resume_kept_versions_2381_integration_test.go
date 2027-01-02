@@ -116,7 +116,7 @@ func (e *uploadEmulator) prunedPair2381(t *testing.T, prefix string, args ...str
 // It returns the keys under prefix before, and the command's error.
 func (e *uploadEmulator) resumeAsHostWithoutState2381(t *testing.T, prefix string, d pruned2381) ([]string, error) {
 	t.Helper()
-	require.NoError(t, resume.DeleteState(d.a))
+	require.NoError(t, resume.DeleteStateNoting(d.a, resume.NotesTo(io.Discard)))
 	require.NoError(t, os.Remove(filepath.Join(d.src, "b.txt")))
 	touchFile(t, d.src, "a.txt", "cargoship-test 2381 a, changed\n", time.Now().Add(20*time.Minute))
 	sweepEndpointDenying(t, "2026-01-01T00:00:00.000Z", func(*http.Request) bool { return false })
@@ -199,7 +199,7 @@ func TestResume_AnEncryptedManifestUnderThePrefixIsReadWithKMS(t *testing.T) {
 	t.Run("create upload --resume of a new ID", func(t *testing.T) {
 		src := writeSourceTree(t, files2381)
 		id := fmt.Sprintf("20261214-%016x", time.Now().UnixNano())
-		t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+		t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
 		require.NoError(t, err, out)
 		for _, u := range unread {
@@ -323,7 +323,7 @@ func TestCreateUploadResume_AnotherSpellingOfThePrefixLeavesTheCompletedUpload(t
 	require.NoError(t, err)
 	require.Equal(t, files2381, restoredTree(t, e, stored, z))
 
-	require.NoError(t, resume.DeleteState(z))
+	require.NoError(t, resume.DeleteStateNoting(z, resume.NotesTo(io.Discard)))
 	require.NoError(t, os.Remove(filepath.Join(src, "b.txt")))
 	touchFile(t, src, "a.txt", "cargoship-test 2381 a, changed\n", time.Now().Add(20*time.Minute))
 	sweepEndpointDenying(t, "2026-01-01T00:00:00.000Z", func(*http.Request) bool { return false })

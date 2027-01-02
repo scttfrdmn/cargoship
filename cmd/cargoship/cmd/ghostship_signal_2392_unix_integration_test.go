@@ -5,6 +5,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -65,7 +66,7 @@ func TestGhostshipRunOnce_ExitsAsAnInterruption_2392(t *testing.T) {
 			var id string
 			require.Eventually(t, func() bool { id = stateUnder(e.bucket, stored); return hold.heldRequests() > 0 && id != "" },
 				60*time.Second, 20*time.Millisecond, "the cycle must store its first chunk, and save its state, with a second chunk to hold")
-			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 			require.NoError(t, syscall.Kill(syscall.Getpid(), tc.sig))
 			var err error
 			select {
@@ -112,7 +113,7 @@ func TestGhostshipRunDaemon_ASignalStopsItWithExit0_2392(t *testing.T) {
 	var id string
 	require.Eventually(t, func() bool { id = stateUnder(e.bucket, stored); return hold.heldRequests() > 0 && id != "" },
 		60*time.Second, 20*time.Millisecond, "the cycle must store its first chunk, and save its state, with a second chunk to hold")
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 	require.NoError(t, syscall.Kill(syscall.Getpid(), syscall.SIGTERM))
 	var err error
 	select {

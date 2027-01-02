@@ -3,6 +3,7 @@ package resume
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -45,7 +46,7 @@ func BenchmarkSaveState_AMillionFiles(b *testing.B) {
 	if err := SaveState(state); err != nil {
 		b.Fatal(err)
 	}
-	b.Cleanup(func() { _ = RemoveStateAsAsked(id) })
+	b.Cleanup(func() { _ = RemoveStateAsAsked(id, io.Discard) })
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
@@ -62,7 +63,7 @@ func BenchmarkLoadState_AMillionFiles(b *testing.B) {
 	if err := SaveState(millionFileState3170(id)); err != nil {
 		b.Fatal(err)
 	}
-	b.Cleanup(func() { _ = RemoveStateAsAsked(id) })
+	b.Cleanup(func() { _ = RemoveStateAsAsked(id, io.Discard) })
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
@@ -104,7 +105,7 @@ func TestSaveState_ReadsAnyFileButItsOwnLastWrite(t *testing.T) {
 			state := &UploadState{UploadID: id, StartTime: time.Now(), SourceDir: "/data", Bucket: "b", Prefix: "p",
 				Settings: &UploadSettings{FileChecksums: true}}
 			require.NoError(t, SaveState(state))
-			t.Cleanup(func() { _ = RemoveStateAsAsked(id) })
+			t.Cleanup(func() { _ = RemoveStateAsAsked(id, io.Discard) })
 			dir, err := GetStateDir()
 			require.NoError(t, err)
 			path := filepath.Join(dir, id+StateFileExtension)

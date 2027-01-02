@@ -116,7 +116,7 @@ func periodicSavePipeline(t *testing.T, f *modeFixture, rt http.RoundTripper, fi
 	writePrefixedFiles(t, src, "r", files, 4*1024)
 	prefix := fmt.Sprintf("periodic-save-1779r2-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 	p, err := NewPipeline(&PipelineConfig{
 		ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
 		S3Bucket: f.bucket, S3Prefix: prefix, S3Region: f.region,

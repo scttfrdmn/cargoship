@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -33,7 +34,7 @@ func saveState3159(t *testing.T, id string, done bool, started time.Time) {
 		s.CompletedFiles, s.Completed = 1, true
 	}
 	require.NoError(t, resume.SaveState(s))
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 }
 
 // cleanForms3159 are the forms of `resume clean`, each with the state it

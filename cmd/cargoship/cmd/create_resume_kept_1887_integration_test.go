@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"testing"
 	"time"
 
@@ -216,7 +217,7 @@ func TestCreateUploadResume_KeepsTheShardCount(t *testing.T) {
 			e.interruptedUploadWith(t, src, prefix, id, func(*pipeline.PipelineConfig) {})
 			args := []string{src, "--prefix", prefix, "--resume", "--shards", "4"}
 			if !withState {
-				require.NoError(t, resume.DeleteState(id))
+				require.NoError(t, resume.DeleteStateNoting(id, resume.NotesTo(io.Discard)))
 				args = append(args, "--upload-id", id)
 			}
 			before := e.keys(t, prefix)

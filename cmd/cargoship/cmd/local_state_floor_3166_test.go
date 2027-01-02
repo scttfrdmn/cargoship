@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -67,7 +68,7 @@ func saveV057State(t *testing.T, id string) string {
 	t.Helper()
 	require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Bucket: "b", Prefix: "p",
 		StartTime: time.Now(), Settings: &resume.UploadSettings{}}))
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 	dir, err := resume.GetStateDir()
 	require.NoError(t, err)
 	path := filepath.Join(dir, id+resume.StateFileExtension)
@@ -126,7 +127,7 @@ func TestResume_ListAndCleanRefuseAV057StateAfterTheRest(t *testing.T) {
 			path := saveV057State(t, old)
 			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: ours, Bucket: "b", Prefix: "p",
 				StartTime: time.Now(), Completed: true, Settings: &resume.UploadSettings{}}))
-			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(ours) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(ours, io.Discard) })
 			before, err := os.ReadFile(path) // #nosec G304 -- the test's own file
 			require.NoError(t, err)
 

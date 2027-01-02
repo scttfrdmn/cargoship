@@ -1693,13 +1693,17 @@ func logFailedCycle(srcLog *slog.Logger, res *syncRunResult) {
 // the heartbeat carries it (recordEveryCycle): its look in the trees where
 // a release before v0.58.0 stored uploads that S3 denied (#3167 review),
 // and each record of the manifest cache the cycle replaced (#3170 review,
-// round 4).
+// round 4), and, round 7, what its removals of a local resume state
+// couldn't remove, under a label of its own.
 func logEveryCycle(srcLog *slog.Logger, res *syncRunResult) {
 	if res.PreFloorWarning != "" {
 		srcLog.Warn("pre-floor look", "warning", res.PreFloorWarning)
 	}
 	if res.CacheReplaced != "" {
 		srcLog.Warn("manifest cache", "replaced", res.CacheReplaced)
+	}
+	if res.StateWarning != "" { // #3170 review, round 7: a state's, not a cache's
+		srcLog.Warn("local resume state", "warning", res.StateWarning)
 	}
 }
 
@@ -1732,10 +1736,13 @@ func recordCycleFailure(ss *fleet.SourceStatus, res *syncRunResult, err error) {
 // denied are kept as such, for fleet status --json. It stands until the
 // writer's policy grants the listing. And each record of the manifest
 // cache the cycle replaced (CacheReplaced, #3170 review, round 4), said in
-// the heartbeat of the cycle that replaced it, a failed one's too.
+// the heartbeat of the cycle that replaced it, a failed one's too, and,
+// round 7, what its removals of a local resume state couldn't remove
+// (StateWarning).
 func recordEveryCycle(ss *fleet.SourceStatus, res *syncRunResult) {
 	ss.PreFloorUnchecked = res.PreFloorUnchecked
-	ss.Warning = joinWarnings(joinWarnings(ss.Warning, res.PreFloorWarning), res.CacheReplaced)
+	ss.Warning = joinWarnings(joinWarnings(joinWarnings(ss.Warning, res.PreFloorWarning), res.CacheReplaced),
+		res.StateWarning)
 }
 
 // recordRepin records in ss, a source's heartbeat entry, after its cycle's

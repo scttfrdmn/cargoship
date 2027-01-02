@@ -35,7 +35,7 @@ func (e *uploadEmulator) partialOnlyUpload(t *testing.T, src, prefix string, set
 	t.Helper()
 	id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
 	e.interruptedUploadWith(t, src, prefix, id, set)
-	require.NoError(t, resume.DeleteState(id))
+	require.NoError(t, resume.DeleteStateNoting(id, resume.NotesTo(io.Discard)))
 	require.False(t, resume.StateExists(id))
 	return id
 }
@@ -439,7 +439,7 @@ func TestResumes_KeepTheProject(t *testing.T) {
 			require.NoError(t, err)
 			for _, s := range states {
 				if s.Bucket == e.bucket && s.Prefix == prefix {
-					t.Cleanup(func() { _ = resume.RemoveStateAsAsked(s.UploadID) })
+					t.Cleanup(func() { _ = resume.RemoveStateAsAsked(s.UploadID, io.Discard) })
 					return s.UploadID
 				}
 			}

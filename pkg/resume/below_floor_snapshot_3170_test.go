@@ -1,6 +1,7 @@
 package resume
 
 import (
+	"io"
 	"strings"
 	"testing"
 
@@ -21,7 +22,7 @@ import (
 // its way on once, and notes nothing.
 func TestReplaceParentSnapshot_KeepsASnapshotBelowTheFloor(t *testing.T) {
 	id, _, snapPath := keptState(t)
-	t.Cleanup(func() { _ = RemoveStateAsAsked(id) })
+	t.Cleanup(func() { _ = RemoveStateAsAsked(id, io.Discard) })
 	asV057(t, snapPath)
 	before := snapshotOf(t, snapPath)
 	_, rerr := LoadParentSnapshot(id)

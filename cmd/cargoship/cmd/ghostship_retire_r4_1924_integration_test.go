@@ -5,6 +5,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"path/filepath"
 	"sync"
@@ -51,7 +52,7 @@ func TestRetireCycleStates_KeepsAStateSavedWhileItIsRetired(t *testing.T) {
 		Prefix: p.prefix, Settings: &resume.UploadSettings{Cycle: resume.CycleGhostship, WriterID: p.writerID,
 			TrackDeletes: new(false)}}
 	require.NoError(t, resume.SaveState(state))
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 	ageStates1924(t, id) // saved more than retireQuietPeriod ago
 	storeChunk1924(t, e, p, id)
 
@@ -72,7 +73,7 @@ func TestRetireCycleStates_KeepsAStateSavedWhileItIsRetired(t *testing.T) {
 	require.NoError(t, err)
 
 	retired, errs := retireCycleStates(context.Background(), cycleRun{p: p, completed: true}, states, u, time.Now(),
-		resume.DeleteState)
+		func(id string) error { return resume.DeleteStateNoting(id, resume.NotesTo(io.Discard)) })
 	require.Empty(t, errs)
 	assert.Empty(t, retired, "the state saved since isn't retired")
 	assert.True(t, resume.StateExists(id), "it is kept under the resume")

@@ -3,6 +3,7 @@ package resume
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -107,7 +108,7 @@ func TestStateWrites_KeepAStateAReadRefuses(t *testing.T) {
 				return SaveState(&UploadState{UploadID: id, StartTime: time.Now(), SourceDir: "/data", Bucket: "b",
 					Prefix: "p", Settings: &UploadSettings{}})
 			},
-			"DeleteState": DeleteState,
+			"DeleteStateNoting": func(id string) error { return DeleteStateNoting(id, NotesTo(io.Discard)) },
 			"RemoveStates": func(id string) error {
 				_, err := RemoveStates([]string{id}, time.Hour, &discard{})
 				return err
@@ -115,7 +116,7 @@ func TestStateWrites_KeepAStateAReadRefuses(t *testing.T) {
 		} {
 			t.Run(d.name+", "+name, func(t *testing.T) {
 				id, statePath, snapPath := keptState(t)
-				t.Cleanup(func() { _ = os.Chmod(statePath, 0o600); _ = RemoveStateAsAsked(id) })
+				t.Cleanup(func() { _ = os.Chmod(statePath, 0o600); _ = RemoveStateAsAsked(id, io.Discard) })
 				snap := snapshotOf(t, snapPath)
 				d.do(t, statePath)
 				before := snapshotOf(t, statePath)
@@ -157,7 +158,7 @@ func TestSnapshotWrites_KeepASnapshotAReadRefuses(t *testing.T) {
 		} {
 			t.Run(d.name+", "+name, func(t *testing.T) {
 				id, statePath, snapPath := keptState(t)
-				t.Cleanup(func() { _ = os.Chmod(snapPath, 0o600); _ = os.Remove(snapPath); _ = RemoveStateAsAsked(id) })
+				t.Cleanup(func() { _ = os.Chmod(snapPath, 0o600); _ = os.Remove(snapPath); _ = RemoveStateAsAsked(id, io.Discard) })
 				d.do(t, snapPath)
 				before := snapshotOf(t, snapPath)
 

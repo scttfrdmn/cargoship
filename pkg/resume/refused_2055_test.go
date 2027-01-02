@@ -2,6 +2,7 @@ package resume
 
 import (
 	"errors"
+	"io"
 	"testing"
 	"time"
 )
@@ -23,7 +24,7 @@ func TestMarkRefused(t *testing.T) {
 					TrackDeletes: new(true)}}); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = RemoveStateAsAsked(id) })
+			t.Cleanup(func() { _ = RemoveStateAsAsked(id, io.Discard) })
 			if err := MarkRefused(id, "parent-2055", tc.what, tc.checkErr); err != nil {
 				t.Fatalf("MarkRefused: %v", err)
 			}

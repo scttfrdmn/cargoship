@@ -5,6 +5,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -57,7 +58,7 @@ func TestResume_SaysTheStateAndS3DisagreeOnAStrayEncryptedPartial(t *testing.T) 
 			writeRandomFiles(t, src, "f-", 200, 30*1024)
 			prefix := fmt.Sprintf("resume-stray-sealed-2403-%d", time.Now().UnixNano())
 			uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 			flaky := s3.NewFromConfig(cfg, pathStyle, func(o *s3.Options) {
 				o.HTTPClient = &http.Client{Transport: &failOneChunk{next: http.DefaultTransport}}
 			})

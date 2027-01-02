@@ -3381,7 +3381,7 @@ func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, 
 	nothingLeft(record) // #2880 review
 	// #1625: nothing is left to resume, so the local resume state goes too. A
 	// resumed run keeps it on failure, and it named an upload that was gone.
-	if err := resume.DeleteState(uploadID); err != nil {
+	if err := resume.DeleteStateNoting(uploadID, resume.NotesTo(termsafe.Stderr())); err != nil {
 		return fmt.Errorf("%w. The objects this upload stored were deleted, but not its local resume state: %w", refused, err)
 	}
 	return fmt.Errorf("%w. The objects this upload stored were deleted%s", refused, unansweredLeft(hold, bucket, prefix,
@@ -4888,7 +4888,7 @@ func nothingToResume(bucket, prefix, uploadID, prevUploadID string, gone int) er
 	del := fmt.Sprintf("Delete what it stored with `cargoship delete %s` once %d minutes have passed since its partial "+
 		"manifest was saved (%d since it stored anything, if it saved none): delete refuses an upload that may still "+
 		"be running", shellArg(root), int(interruptedQuietPeriod/time.Minute), int(orphanQuietPeriod/time.Minute))
-	if err := resume.DeleteState(uploadID); err != nil {
+	if err := resume.DeleteStateNoting(uploadID, resume.NotesTo(termsafe.Stderr())); err != nil {
 		return fmt.Errorf("%s, and its resume state couldn't be removed: %w. %s", what, err, del)
 	}
 	return fmt.Errorf("%s, and its resume state was removed, so the next run uploads afresh. %s", what, del)

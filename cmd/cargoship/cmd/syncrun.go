@@ -220,6 +220,12 @@ type syncRunResult struct {
 	// at WARN, whether the cycle failed or not: a failed cycle has a result
 	// for it (noteCacheReplaced). Empty otherwise.
 	CacheReplaced string
+	// StateWarning is what the cycle's removals of a local resume state
+	// couldn't remove, as the parent snapshot beside a state removed, or a
+	// state the run's completion couldn't remove or mark completed (#3170
+	// review, round 7): its heartbeat carries it, and the agent logs it at
+	// warn as a local resume state's, not as a cache's. Empty otherwise.
+	StateWarning string
 	// PendingWarning is, for a cycle that failed, the warning of a version
 	// the last one couldn't confirm it stored, which this one didn't build
 	// on (#1952 review G2). The agent logs it at WARN and puts it in the
@@ -1249,22 +1255,28 @@ func cycleRoot(p syncRunParams) (*sourcefs.Root, func(), error) {
 //
 // Round 6: and what the cycle's removals of a local resume state said
 // beside the removal (p.stateNotes), as a parent snapshot removed with the
-// state.
+// state. Round 7: by kind, the notes of the records replaced in
+// CacheReplaced, and the warnings of what couldn't be removed in
+// StateWarning, each said under its own label.
 func noteCacheReplaced(p *syncRunParams, res **syncRunResult) {
 	var notes []string
 	if p.manifestCache != nil {
 		notes = p.manifestCache.TakeReplaced(cacheKeyFor(*p))
 	}
-	if s := p.stateNotes.take(); s != "" {
-		notes = append(notes, s)
+	replaced, warnings := p.stateNotes.take()
+	if replaced != "" {
+		notes = append(notes, replaced)
 	}
-	if len(notes) == 0 {
+	if len(notes) == 0 && warnings == "" {
 		return
 	}
 	if *res == nil {
 		*res = &syncRunResult{}
 	}
-	(*res).CacheReplaced = joinWarnings((*res).CacheReplaced, strings.Join(notes, "; "))
+	if len(notes) > 0 {
+		(*res).CacheReplaced = joinWarnings((*res).CacheReplaced, strings.Join(notes, "; "))
+	}
+	(*res).StateWarning = joinWarnings((*res).StateWarning, warnings)
 }
 
 // startCycleNotes makes p's stateNotes, the sink of the cycle's removals of
@@ -1276,46 +1288,65 @@ func startCycleNotes(p *syncRunParams, res **syncRunResult) func() {
 	return func() { noteCacheReplaced(p, res) }
 }
 
-// cycleNotes is an io.Writer of a cycle's warning lines, which take gives
-// as a heartbeat carries them (noteLines). It is safe for concurrent use.
-// A nil one is of params no runOneSync made, a test's: sink is stderr for
-// it, and it keeps nothing.
+// cycleNotes are what a cycle's removals of a local resume state said
+// beside the removal, by kind (resume.Notes, #3170 review, round 7):
+// replaced, the note of a cache record a removal removed with the state as
+// a sound replacement, as a parent snapshot that was damaged, and warnings,
+// what one couldn't remove. It is safe for concurrent use. A nil one is of
+// params no runOneSync made, the sync command's, a dry run's and a test's:
+// notes is stderr for it, where the CLI says its warnings, and take gives
+// nothing.
 type cycleNotes struct {
+	replaced, warnings noteLinesBuffer
+}
+
+// noteLinesBuffer is an io.Writer of warning lines, which take gives as a
+// heartbeat carries them (noteLines). It is safe for concurrent use.
+type noteLinesBuffer struct {
 	mu    sync.Mutex
 	lines strings.Builder
 }
 
-// Write adds p, warning lines, to n.
-func (n *cycleNotes) Write(p []byte) (int, error) {
-	if n == nil {
-		return len(p), nil
-	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.lines.Write(p)
+// Write adds p, warning lines, to b.
+func (b *noteLinesBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.lines.Write(p)
 }
 
-// sink is n, the io.Writer a removal of a local resume state says its
-// warning and its note on (resume.DeleteStateNoting,
+// take returns the lines written to b since the last take, each as
+// noteText makes it with what, the prefix of its kind, trimmed, joined as
+// joinWarnings joins them, and forgets them.
+func (b *noteLinesBuffer) take(what string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	lines := b.lines.String()
+	b.lines.Reset()
+	var out string
+	for l := range strings.Lines(lines) {
+		out = joinWarnings(out, strings.TrimPrefix(noteText(l), what))
+	}
+	return out
+}
+
+// notes is n, where a removal of a local resume state says what it did
+// beside the removal, by kind (resume.DeleteStateNoting,
 // pipeline.PipelineConfig.StateNotes), or stderr for a nil n.
-func (n *cycleNotes) sink() io.Writer {
+func (n *cycleNotes) notes() resume.Notes {
 	if n == nil {
-		return termsafe.Stderr()
+		return resume.NotesTo(termsafe.Stderr())
 	}
-	return n
+	return resume.Notes{Replaced: &n.replaced, Warnings: &n.warnings}
 }
 
-// take returns the lines written to n since the last take, as noteLines
-// joins them, and forgets them.
-func (n *cycleNotes) take() string {
+// take returns what n holds since the last take, by kind: the notes of
+// the records replaced, and the warnings, without their "Warning: ", each
+// as a heartbeat carries them, and forgets them.
+func (n *cycleNotes) take() (replaced, warnings string) {
 	if n == nil {
-		return ""
+		return "", ""
 	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	lines := n.lines.String()
-	n.lines.Reset()
-	return noteLines(strings.TrimSpace(lines))
+	return n.replaced.take(""), n.warnings.take("Warning: ")
 }
 
 // clearRewrites clears the record of the versions k's writer found

@@ -3,6 +3,7 @@ package resume
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -41,7 +42,7 @@ func TestSaveState_IsPrivate(t *testing.T) {
 	if err := SaveState(state); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = RemoveStateAsAsked(state.UploadID) })
+	t.Cleanup(func() { _ = RemoveStateAsAsked(state.UploadID, io.Discard) })
 
 	info, err := os.Stat(dir)
 	if err != nil {
@@ -76,7 +77,7 @@ func TestSaveState_TightensAnOlderStateFile(t *testing.T) {
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	require.NoError(t, os.Chmod(dir, 0o755)) //nolint:gosec // the old mode, under test
 	id := "20261215-perms1440-files"
-	t.Cleanup(func() { _ = RemoveStateAsAsked(id) })
+	t.Cleanup(func() { _ = RemoveStateAsAsked(id, io.Discard) })
 
 	state, err := statePath(dir, id)
 	require.NoError(t, err)
@@ -134,7 +135,7 @@ func TestSaveState_SavesWhatItCantMakePrivate(t *testing.T) {
 	dir, err := GetStateDir()
 	require.NoError(t, err)
 	id := "20261215-perms1440-nochmod"
-	t.Cleanup(func() { _ = RemoveStateAsAsked(id) })
+	t.Cleanup(func() { _ = RemoveStateAsAsked(id, io.Discard) })
 
 	state := &UploadState{UploadID: id, StartTime: time.Now(), Bucket: "b", KMSKeyID: "alias/cargoship-test",
 		Settings: &UploadSettings{}}

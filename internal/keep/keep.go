@@ -257,10 +257,10 @@ func (r Record) Remove(rm func(path string) error) error {
 // RemoveSound is Remove of r's record once what holds it in its place is
 // stored, as the full version a store confirmed stored in place of the
 // versions a cycle found rewritten (rule C), or once the record it is kept
-// for, its owner, is removed, as DeleteState removes the parent snapshot
-// beside the resume state it removes (#3170 review, round 4, finding 4;
-// CheckSound). Of a record of KindCache it
-// removes one Read finds this release's own older form or Damaged too, and
+// for, its owner, is removed, as resume.DeleteStateNoting removes the
+// parent snapshot beside the resume state it removes (#3170 review, round
+// 4, finding 4; CheckSound). Of a record of KindCache it removes one Read
+// finds this release's own older form or Damaged too, and
 // returns replaced, the note of that; it keeps one Newer or Unreadable, and
 // one a release before v0.58.0 wrote (floor.ErrBelow, heals). Of one of
 // KindState it is Remove.

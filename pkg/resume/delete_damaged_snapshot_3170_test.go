@@ -2,6 +2,7 @@ package resume
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"testing"
 	"time"
@@ -32,7 +33,7 @@ func TestDeleteState_RemovesADamagedSnapshotWithItsState(t *testing.T) {
 	removes := map[string]string{"incomplete": "this release's own older form", "not JSON": "damaged"}
 	for _, d := range snapDamages {
 		for name, op := range map[string]func(id string) (string, error){
-			"DeleteState": func(id string) (string, error) { return "", DeleteState(id) },
+			"DeleteState": func(id string) (string, error) { return "", DeleteStateNoting(id, NotesTo(io.Discard)) },
 			"RemoveStates": func(id string) (string, error) {
 				var warn bytes.Buffer
 				_, err := RemoveStates([]string{id}, time.Hour, &warn)
@@ -41,7 +42,7 @@ func TestDeleteState_RemovesADamagedSnapshotWithItsState(t *testing.T) {
 		} {
 			t.Run(d.name+", "+name, func(t *testing.T) {
 				id, statePath, snapPath := keptState(t)
-				t.Cleanup(func() { _ = os.Chmod(snapPath, 0o600); _ = os.Remove(snapPath); _ = RemoveStateAsAsked(id) })
+				t.Cleanup(func() { _ = os.Chmod(snapPath, 0o600); _ = os.Remove(snapPath); _ = RemoveStateAsAsked(id, io.Discard) })
 				state := snapshotOf(t, statePath)
 				d.do(t, snapPath)
 				snap := snapshotOf(t, snapPath)

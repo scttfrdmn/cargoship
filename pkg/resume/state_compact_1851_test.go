@@ -2,6 +2,7 @@ package resume
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ func TestSaveState_IsCompact(t *testing.T) {
 	if err := SaveState(state); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = RemoveStateAsAsked(state.UploadID) })
+	t.Cleanup(func() { _ = RemoveStateAsAsked(state.UploadID, io.Discard) })
 	dir, err := GetStateDir()
 	if err != nil {
 		t.Fatal(err)

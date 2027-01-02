@@ -1,13 +1,14 @@
 package resume
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
 // TestStatePath_RefusesEscapingIDs pins #921: the upload ID (from user input or a
-// state file's JSON) was joined into a path unchecked, so DeleteState("../x")
+// state file's JSON) was joined into a path unchecked, so DeleteStateNoting("../x", NotesTo(io.Discard))
 // removed a file outside the state directory.
 func TestStatePath_RefusesEscapingIDs(t *testing.T) {
 	home := t.TempDir()
@@ -22,8 +23,8 @@ func TestStatePath_RefusesEscapingIDs(t *testing.T) {
 	}
 
 	for _, id := range []string{"../precious", "..", ".", "a/b", `a\b`, "x..y", ""} {
-		if err := DeleteState(id); err == nil {
-			t.Errorf("DeleteState(%q) must be refused", id)
+		if err := DeleteStateNoting(id, NotesTo(io.Discard)); err == nil {
+			t.Errorf("DeleteStateNoting(%q, NotesTo(io.Discard)) must be refused", id)
 		}
 		if _, err := LoadState(id); err == nil {
 			t.Errorf("LoadState(%q) must be refused", id)

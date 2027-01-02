@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -193,7 +194,7 @@ func TestResume_StoredBytesCountTheChunksItSkipped(t *testing.T) {
 	writeHexFiles(t, src, 200, 40<<10)
 	prefix := fmt.Sprintf("resume-stored-1702-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 	base := PipelineConfig{
 		ScannerWorkers: 2, ArchiverWorkers: 2, UploaderWorkers: 2,
 		S3Bucket: f.bucket, S3Prefix: prefix, S3Region: f.region,
