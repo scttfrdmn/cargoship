@@ -95,7 +95,7 @@ that ends with a backslash is written with two, "C:\my dir\\".`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// #1651, and the #1767 review: checked with or without a URL, so
 			// a bad value isn't taken without a word by the generic REPL.
-			if err := checkCacheGB(cmd, cacheGB); err != nil {
+			if err := checkCacheGB(cacheGB); err != nil {
 				return err
 			}
 			if len(args) == 1 {

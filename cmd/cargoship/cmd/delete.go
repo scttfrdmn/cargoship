@@ -40,7 +40,6 @@ func NewDeleteCmd() *cobra.Command {
 		uploadID string
 		region   string
 		yes      bool
-		force    bool // deprecated alias for yes (#1026)
 		dryRun   bool
 
 		allowDependents bool
@@ -73,11 +72,6 @@ func NewDeleteCmd() *cobra.Command {
 			// #994: the URL form upload prints, or the flags.
 			if err := resolveUploadTarget(args, &bucket, &prefix, &uploadID); err != nil {
 				return err
-			}
-			// #1026: --force used to skip the prompt AND every guard. It now
-			// means --yes only; overriding a guard takes its own flag.
-			if force {
-				yes = true
 			}
 			overrides := guardOverrides{dependents: allowDependents, unreadable: allowUnreadable}
 
@@ -1132,7 +1126,6 @@ func NewDeleteCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&uploadID, "upload-id", "u", "", "Upload ID to delete (or provide S3 URL as argument)")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip the confirmation prompt (for automation); overrides none of the safety checks")
-	cmd.Flags().BoolVar(&force, "force", false, "Deprecated alias for --yes")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be deleted without actually deleting")
 	cmd.Flags().BoolVar(&allowDependents, "allow-dependents", false,
 		"Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable, "+
@@ -1162,11 +1155,6 @@ func NewDeleteCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&acceptUnresolved, "accept-unresolved", false,
 		"Delete though the version holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), "+
 			"accepting them as they are. It doesn't accept MISBALANCED or UNRESOLVED files; balance --repair does")
-
-	if err := cmd.Flags().MarkDeprecated("force", "use --yes. --force now only skips the confirmation prompt; "+
-		"--allow-dependents and --allow-unreadable override the safety checks it used to skip"); err != nil {
-		panic(fmt.Sprintf("failed to deprecate the force flag: %v", err))
-	}
 
 	return cmd
 }

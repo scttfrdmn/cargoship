@@ -54,7 +54,7 @@ func TestDelete_ListFailureNeverFailsOpen(t *testing.T) {
 	require.NoError(t, err)
 	listDenyingEndpoint(t)
 
-	for _, flags := range [][]string{{"--force"}, {"--yes", "--allow-dependents", "--allow-unreadable"}} {
+	for _, flags := range [][]string{{"--yes"}, {"--yes", "--allow-dependents", "--allow-unreadable"}} { // #3171: --force, --yes's alias, is gone
 		c := NewDeleteCmd()
 		c.SetArgs(append([]string{"--bucket", e.bucket, "--prefix", "ds", "--upload-id", m.UploadID, "--region", testRegion}, flags...))
 		c.SilenceUsage, c.SilenceErrors = true, true

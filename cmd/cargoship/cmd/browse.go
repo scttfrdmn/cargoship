@@ -28,7 +28,6 @@ func newBrowseCmd(selectFiles browseSelector) *cobra.Command {
 	var existing existingFileFlags // #915
 	var (
 		region         string
-		cacheGB        int64
 		tier           string
 		wait           bool
 		maxRestoreCost float64
@@ -107,9 +106,6 @@ Examples:
 				return fmt.Errorf("%w: --tier: %w", ErrUsage, err)
 			}
 			if err := checkGlacierFlags(cmd, restoreDays, maxRestoreCost); err != nil { // #1651
-				return err
-			}
-			if err := checkCacheGB(cmd, cacheGB); err != nil {
 				return err
 			}
 			asOf, err := parseVersionFlags(datasetID, version, asOfStr) // #1463
@@ -291,8 +287,6 @@ Examples:
 	}
 
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
-	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, cacheGBUsage)
-	deprecateCacheGB(cmd)
 	existing.add(cmd)
 	cmd.Flags().StringVar(&tier, "tier", "", "Glacier retrieval tier: expedited (not for DEEP_ARCHIVE), standard (default), bulk")
 	cmd.Flags().BoolVar(&wait, "wait", false, "Block until Glacier restoration completes before downloading")

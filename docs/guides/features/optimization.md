@@ -165,9 +165,10 @@ incremental's mode outright. Either mixes the dataset's modes, which
 
 The `--transporter` flag selects the upload engine: `basic` (the default),
 `optimized`, or `none` (the SDK transfer manager, without a transporter).
-`staging` and `adaptive` are deprecated aliases of `basic`: they always uploaded
-through the basic transporter, so they now say so and run it. `--disable-staging`
-has no effect and says so. On a memory-constrained machine, cap memory instead:
+`staging` and `adaptive` always uploaded through the basic transporter, were
+deprecated aliases of `basic`, and since v0.58.0 are refused as an invalid
+`--transporter` (exit 2). `--disable-staging`, which had no effect, is gone too. On
+a memory-constrained machine, cap memory instead:
 
 ```bash
 # Cap total memory (slower, avoids OOM on tight hosts)

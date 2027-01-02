@@ -11,7 +11,6 @@ import (
 	"os"
 	"runtime/debug"
 	"runtime/pprof"
-	"strings"
 	"sync"
 	"time"
 
@@ -42,10 +41,8 @@ var (
 	trace   bool
 
 	// Profiling data
-	// cpuProfile is --cpu-profile, and profileAlias the root's --profile,
-	// which it replaces (#2722): either turns on CPU profiling.
+	// cpuProfile is --cpu-profile, which turns on CPU profiling (#2722).
 	cpuProfile     bool
-	profileAlias   bool
 	runtimeProfile bool
 	// cpufile is the --cpu-profile CPU profile's file while it is written, and
 	// cpufileMu guards it: stopCPUProfile runs after every command's
@@ -55,12 +52,8 @@ var (
 	logger    *slog.Logger
 )
 
-// profileDeprecation is what the root's deprecated --profile says, after
-// "Flag --profile has been deprecated, ", on stderr (#2722).
-const profileDeprecation = "use --cpu-profile; for an AWS profile, set AWS_PROFILE or use the command's own --profile"
-
 // awsProfileNote ends the help of each command's AWS --profile, which isn't
-// the root's deprecated --profile, CPU profiling (#2722).
+// CPU profiling (#2722). The root's --profile was, before v0.58.0 (#3171).
 const awsProfileNote = " (not CPU profiling, which is --cpu-profile)"
 
 // NewRootCmd represents the base command when called without any subcommands
@@ -122,9 +115,6 @@ func NewRootCmdWithVersion(lo io.Writer, versionInfo string) *cobra.Command {
 			makeGradientText(lipgloss.NewStyle(), "cargoship"),
 		)),
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			if err := refuseProfileAliasWord(cmd, os.Args[1:]); err != nil { // #3023
-				return err
-			}
 			if err := refuseUnreadableConfig(cmd); err != nil {
 				return err
 			}
@@ -146,11 +136,6 @@ func NewRootCmdWithVersion(lo io.Writer, versionInfo string) *cobra.Command {
 	cmd.PersistentFlags().BoolVarP(&Verbose, "verbose", "v", false, "Enable verbose output")
 	cmd.PersistentFlags().BoolVarP(&trace, "trace", "t", false, "Enable trace messages in output")
 	cmd.PersistentFlags().BoolVar(&cpuProfile, "cpu-profile", false, "Write a CPU profile of the run to a file in the temp directory, whose path is logged. Not --profile, which names the AWS profile on the commands that have one")
-	// #2722: the root's --profile was CPU profiling, and nine commands have
-	// an AWS --profile of their own, which shadows it there. It stays for one
-	// release, hidden, as --cpu-profile, and says to use that instead.
-	cmd.PersistentFlags().BoolVar(&profileAlias, "profile", false, "Deprecated: use --cpu-profile")
-	_ = cmd.PersistentFlags().MarkDeprecated("profile", profileDeprecation)
 	cmd.PersistentFlags().BoolVar(&runtimeProfile, "pprof", false, "Enable runtime profiling HTTP endpoint at localhost:6060")
 	cmd.PersistentFlags().String("pprof-addr", "localhost:6060", "Address for runtime profiling HTTP endpoint")
 	cmd.PersistentFlags().Bool("allow-public-observability", false, "Permit the pprof/Prometheus endpoints to bind a non-loopback (public) interface; they are unauthenticated, so this exposes them to the network")
@@ -434,52 +419,6 @@ func refuseUnreadableConfig(cmd *cobra.Command) error {
 	return nil
 }
 
-// refuseProfileAliasWord refuses, as a usage error, a word after the root's
-// deprecated --profile on cmd, a command with no AWS --profile of its own
-// (#3023). There --profile is --cpu-profile (#2722), a switch, so the word
-// became one of cmd's arguments: `download s3://B/P --profile prod`
-// downloaded into ./prod with the default credentials, and `create upload
-// SRC ... --profile prod` uploaded ./prod as a second source. The word after
-// it may still be the command it is given before (`--profile upload SRC
-// DST`), a flag, or nothing.
-//
-// line is the command line cobra parsed: os.Args[1:], as nothing in the CLI
-// calls SetArgs (TestProfileAlias_LineIsMains_3023). The parse itself can't
-// tell `--profile info X` from `info --profile X`: the command's name is
-// taken out of what its flags are parsed from.
-func refuseProfileAliasWord(cmd *cobra.Command, line []string) error {
-	f := cmd.Flags().Lookup("profile")
-	if f == nil || !f.Changed || f.Value.Type() != "bool" { // not given, or the command's AWS --profile
-		return nil
-	}
-	var path []*cobra.Command // the commands the line names, the root's first child first
-	for c := cmd; c.HasParent(); c = c.Parent() {
-		path = append([]*cobra.Command{c}, path...)
-	}
-	names := func(c *cobra.Command, w string) bool { return w == c.Name() || c.HasAlias(w) }
-	next := 0 // the first command of path the line hasn't named yet
-	for i, w := range line {
-		switch {
-		case w == "--":
-			return nil
-		case next < len(path) && names(path[next], w):
-			next++
-			continue
-		case w != "--profile" || i+1 == len(line):
-			continue
-		}
-		word := line[i+1]
-		if strings.HasPrefix(word, "-") || (next < len(path) && names(path[next], word)) {
-			continue
-		}
-		return fmt.Errorf("%w: %q after --profile: %s has no AWS --profile, so --profile is the deprecated --cpu-profile, "+
-			"a switch, and %q would be one of its arguments. If %q is an AWS profile, run the command with "+
-			"AWS_PROFILE=%s (or set aws.profile in the config file); for CPU profiling, use --cpu-profile",
-			ErrUsage, word, cmd.CommandPath(), word, word, word)
-	}
-	return nil
-}
-
 // refuseLocalstackEndpoint refuses, as a usage error, a run with
 // LOCALSTACK_ENDPOINT set and AWS_ENDPOINT_URL unset (#3171). CargoShip took
 // LOCALSTACK_ENDPOINT for the endpoint then, for backward compatibility, and
@@ -572,7 +511,7 @@ func globalPersistentPreRun(cmd *cobra.Command, _ []string) error {
 		debug.SetMemoryLimit(memLimitInt64)
 		slog.Info("overriding memory handling with limit", "mem-limit", memLimit, "mem-limit-bytes", memLimitInt64)
 	}
-	if cpuProfile || profileAlias {
+	if cpuProfile {
 		slog.Info("enabling cpu profiling")
 		f, err := os.CreateTemp("", "cpuprofile")
 		if err != nil {

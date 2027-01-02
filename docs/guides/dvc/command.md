@@ -135,8 +135,8 @@ is a usage error (exit 2), and a `--generate-dvc-files` or `--dvc-auto` step
 that fails makes the upload exit 1. The upload is kept, and the error names it
 ("upload ID is stored ..., but --generate-dvc-files failed: ..."). Before, the
 step only warned, and the upload exited 0. The `--cache-dir` and
-`--dvc-cache-dir` flags those two commands used to list are deprecated: they
-never had an effect.
+`--dvc-cache-dir` flags those two commands used to list never had an effect, and
+are gone since v0.58.0: passing one is an unknown flag (exit 2).
 
 Since v0.52.0, a Windows writer's version is laid out as `restore` lays it out,
 on any OS. Each `\` in its paths is read as a separator, and an absolute path's
