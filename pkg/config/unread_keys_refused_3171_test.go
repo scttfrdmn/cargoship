@@ -46,6 +46,13 @@ func TestParseFileSettings_RefusesEveryKeyItDoesntRead_3171(t *testing.T) {
 			"security.region", "line 2, through the alias at line 6"},
 		{"a key a shared mapping writes for another section",
 			"security: &s\n  require_encryption: true\n  region: us-east-1\naws: *s\n", "security.region", "line 3"},
+		// The template rule lets the keys an anchor writes through only
+		// where they are used: a template that only a key nothing reads
+		// uses, an old section's, say, is refused there.
+		{"a template only a key nothing reads uses", "upload: &u\n  max_concurrency: 4\nfoo: *u\n",
+			"foo.max_concurrency", "line 2, through the alias at line 3"},
+		{"a templated value only a key nothing reads uses", "upload:\n  max_concurrency: &u 4\nfoo: *u\n",
+			"foo", "line 3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := writeSettingsFile(t, tc.text)

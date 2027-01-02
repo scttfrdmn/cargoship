@@ -3,6 +3,7 @@ package config
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -587,8 +588,28 @@ func isEmulatorEndpoint() bool {
 		strings.Contains(endpointURL, "127.0.0.1:")
 }
 
-// LoadAWSConfig loads AWS configuration with CargoShip defaults
+// ErrLocalstackEndpoint is CheckEndpointEnv's refusal, as errors.Is finds it.
+var ErrLocalstackEndpoint = errors.New("LOCALSTACK_ENDPOINT is set without AWS_ENDPOINT_URL")
+
+// CheckEndpointEnv refuses LOCALSTACK_ENDPOINT set without AWS_ENDPOINT_URL
+// (#3171). LoadAWSConfig took it for the endpoint then, and no longer reads
+// it: ignored, every request would go to AWS rather than to the endpoint it
+// names. The loaders check it before they load anything, so a run that sets
+// it makes no request.
+func CheckEndpointEnv() error {
+	if os.Getenv("LOCALSTACK_ENDPOINT") == "" || os.Getenv("AWS_ENDPOINT_URL") != "" {
+		return nil
+	}
+	return fmt.Errorf("%w, and CargoShip no longer reads it (#3171), so every request would go to AWS rather than "+
+		"to that endpoint: set AWS_ENDPOINT_URL to it instead, or unset LOCALSTACK_ENDPOINT", ErrLocalstackEndpoint)
+}
+
+// LoadAWSConfig loads AWS configuration with CargoShip defaults. It refuses
+// LOCALSTACK_ENDPOINT set alone (CheckEndpointEnv).
 func LoadAWSConfig(ctx context.Context, profile, region string) (aws.Config, error) {
+	if err := CheckEndpointEnv(); err != nil {
+		return aws.Config{}, err
+	}
 	var opts []func(*awsconfig.LoadOptions) error
 
 	if profile != "" {
@@ -621,7 +642,7 @@ func LoadAWSConfig(ctx context.Context, profile, region string) (aws.Config, err
 
 // getEmulatorEndpoint returns the local AWS emulator endpoint URL:
 // AWS_ENDPOINT_URL. #3171: LOCALSTACK_ENDPOINT, which it fell back to, is no
-// longer read; the CLI refuses a run that sets it alone.
+// longer read; set alone, it is refused (CheckEndpointEnv).
 func getEmulatorEndpoint() string {
 	endpointURL := os.Getenv("AWS_ENDPOINT_URL")
 	if endpointURL == "" {

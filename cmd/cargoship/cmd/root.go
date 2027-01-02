@@ -27,6 +27,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/config"
 	contextpkg "github.com/scttfrdmn/cargoship/pkg/context"
 	"github.com/scttfrdmn/cargoship/pkg/observability/bindguard"
@@ -479,17 +480,16 @@ func refuseProfileAliasWord(cmd *cobra.Command, line []string) error {
 	return nil
 }
 
-// refuseLocalstackEndpoint refuses a run with LOCALSTACK_ENDPOINT set and
-// AWS_ENDPOINT_URL unset (#3171). CargoShip took LOCALSTACK_ENDPOINT for the
-// endpoint then, for backward compatibility, and no longer reads it: ignored,
-// it would send every request to AWS rather than to the emulator it names.
+// refuseLocalstackEndpoint refuses, as a usage error, a run with
+// LOCALSTACK_ENDPOINT set and AWS_ENDPOINT_URL unset (#3171). CargoShip took
+// LOCALSTACK_ENDPOINT for the endpoint then, for backward compatibility, and
+// no longer reads it: ignored, it would send every request to AWS rather
+// than to the emulator it names (cargoconfig.CheckEndpointEnv).
 func refuseLocalstackEndpoint() error {
-	if os.Getenv("LOCALSTACK_ENDPOINT") == "" || os.Getenv("AWS_ENDPOINT_URL") != "" {
-		return nil
+	if err := cargoconfig.CheckEndpointEnv(); err != nil {
+		return fmt.Errorf("%w: refusing to run: %w", ErrUsage, err)
 	}
-	return fmt.Errorf("%w: refusing to run: LOCALSTACK_ENDPOINT is set, and CargoShip no longer reads it (#3171), "+
-		"so every request would go to AWS rather than to that endpoint: set AWS_ENDPOINT_URL to it instead, "+
-		"or unset LOCALSTACK_ENDPOINT", ErrUsage)
+	return nil
 }
 
 // refuseIdleObservabilityFlags refuses, as usage errors, the root's

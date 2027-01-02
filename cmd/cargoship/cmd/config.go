@@ -319,11 +319,9 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	}
 	termsafe.Println()
 
-	// #2616: first, the check every other command makes of the file
-	// (refuseUnreadableConfig): the settings, as ReadFileSettings reads them,
-	// and the magika section, as the upload commands read it.
-	if err := config.CheckConfigFile(configFile); err != nil {
-		return validationRefused(err, warnings, "; "+refusedBy(configFile))
+	// #2616: first, the checks every other command makes before it runs.
+	if err := refuseAsTheCommandsDo(warnings); err != nil {
+		return err
 	}
 	settings, settingsErr := config.LoadFileSettings(configFile)
 	if settingsErr != nil { // CheckConfigFile read it; only a file changed since can fail
@@ -482,6 +480,22 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 			"detailed", detailed)
 	}
 
+	return nil
+}
+
+// refuseAsTheCommandsDo is config --validate's refusal, with the warnings so
+// far, of what every other command refuses to run with
+// (refuseUnreadableConfig): LOCALSTACK_ENDPOINT set alone (#3171), before
+// --validate-detailed's credentials check sends a request to AWS; then the
+// config file, its settings as ReadFileSettings reads them, and the magika
+// section as the upload commands read it (#2616).
+func refuseAsTheCommandsDo(warnings []string) error {
+	if err := cargoconfig.CheckEndpointEnv(); err != nil {
+		return validationRefused(err, warnings, "")
+	}
+	if err := config.CheckConfigFile(configFile); err != nil {
+		return validationRefused(err, warnings, "; "+refusedBy(configFile))
+	}
 	return nil
 }
 
