@@ -30,10 +30,9 @@ it (manifest.json.gz.pre-compact.bak), which it HEADs for a manifest with such
 a key that records no compaction. A HEAD that fails other than as a missing
 object's leaves that unknown: the analysis warns and goes on, a dry run says
 --execute would be refused, shows no plan, and exits 1, and --execute
-refuses, exit 1; --repair and --repair --execute do the same only for a
-repair that changes the manifest, and otherwise warn and go on. S3 answers a
-HEAD of a missing key with 403 to a caller without s3:ListBucket on the
-bucket, so a role that balances such a version needs s3:ListBucket. Every
+refuses, exit 1. S3 answers a HEAD of a missing key with 403 to a caller
+without s3:ListBucket on the bucket, so a role that balances such a version
+needs s3:ListBucket. Every
 entry of an upload, or of a full version a sync stored, is its own, whatever
 its key.
 
@@ -169,78 +168,25 @@ that there is nothing to run again. When the store gave no ETag for the
 manifest, there is nothing to condition the write on, so a balance that moves
 files is refused before anything is written, exit 1, as its dry run says.
 
---repair repairs what a balance of a release from v0.31.0 to v0.51.1 did to
-a version prune had compacted (#1940). Such a balance could read a file it
-moved from another version's chunk, and store those bytes as the file
-(#1930). --repair checks each file such a balance moved, as verify --deep
-does, and points each one that holds another version's bytes (MISBALANCED)
-back at its original chunk: the chunk of the version that holds it with the
-bytes its per-file checksum records or, with none, with its size and mtime
-(to the second). Restore then reads its own bytes and header again. With no
-checksum, a file is pointed back only when the chunk it was moved into
-provably holds another version's bytes: a size other than the file's, or the
-bytes of another copy of the file the version lists. A same-size copy stored
-in the same second can be another version's once the file's own chunk is
-gone, and the moved file may hold its own bytes. That proves what the chunk
-it was moved into holds, not that the copy pointed back at is the file's
-own, which its size and mtime still pick: with its own chunk gone, a file
-stored again at the same size within a second is pointed at another
-version's copy, and the version marked, when its content went back to an
-older version's, or the chunk it was moved into holds another size. Where
-that matters, keep per-file checksums (the default, unless
---no-file-checksums): with them, --repair picks the copy by its bytes. It
-writes no data object, and the chunk the file was moved into stays listed,
-so prune and delete reclaim it.
-A file its content vouches for records its original chunk, so it isn't
-checked again. Once each moved file is cleared or repaired, the version is
-marked checked, and a second run changes nothing. A file it can neither vouch
-for nor repair (an UNRESOLVED or ORDER UNKNOWN file, or a MISBALANCED one it
-can't repair) leaves the version unmarked; --accept-unresolved marks it
-checked with those recorded as unresolved. A version marked checked isn't
-checked again, so the mark also lets dataset prune and delete, which refuse
-a version with such files since v0.54.0 (#1940), remove it and the chunks
-those files' repair would need, and a balance without --repair rebalance it;
-verify --deep reports the files the mark records.
+--execute and --dry-run refuse, exit 1, an upload read from its encrypted
+manifest whose content records no manifest encryption: CargoShip seals only
+a manifest that records it, so another writer stored it (#2463).
 
-Since v0.54.0, --execute and --dry-run check the upload for such files
-first, as dataset prune and delete do (#2450), unless --threshold calls it
-balanced, when nothing is moved. Since v0.55.0 neither is one that no move
-of a whole file makes less imbalanced, which a balance leaves as it is
-(#2658). An upload with a file verify --deep fails (MISBALANCED or
-UNRESOLVED) is refused, before anything is written, until
---repair --execute repairs it or marks it checked: a balance deletes the
-chunks it vacates, which can hold such a file's own bytes, the ones its
-repair reads. One with a file whose order can't be told (ORDER UNKNOWN) is
-refused until --accept-unresolved, and then rebalanced with the file still
-reported by verify --deep. A dry run shows its plan, and says the balance
-would be refused, exit 1, as it does of a copied or moved upload, which
---execute refuses.
-
---execute, --dry-run and --repair refuse, exit 1, an upload read from its
-encrypted manifest whose content records no manifest encryption: CargoShip
-seals only a manifest that records it, so another writer stored it (#2463).
-Since v0.55.0 --repair of a compacted or an incremental version whose manifest
-names an object whose key names no upload under its prefix keeps the shard
-statistics the manifest records, and says so, rather than recount them from
-the version's own entries, which can't count that object. It moves each file
-it repairs in them, out of the shard it was counted in and into the one a
-recount counts it in, and prints each move. It still repairs and marks it.
-
-Since v0.55.0, --execute, --dry-run and --repair also judge the upload's
+Since v0.55.0, --execute and --dry-run also judge the upload's
 version chain as a read of it does, and as sync judges the chain it builds
 on, by how its manifests and data are stored, before anything is planned or
 written (https://github.com/scttfrdmn/cargoship/issues/2614): a plaintext
 manifest of data under a KMS key must be stored under that key, as
-CargoShip has stored one since v0.44.0. --execute and --repair --execute
-refuse one that isn't, exit 1, with nothing changed: someone who may write
+CargoShip has stored one since v0.44.0. --execute refuses one that isn't,
+exit 1, with nothing changed: someone who may write
 to the bucket but not use the key may have stored it, with its encryption
 left out, to have balance rewrite the upload's chunks outside KMS and delete
-the ones under the key. A dry run shows its plan, or its report, and says
-the run would be refused, exit 1. --trust-plaintext-manifest takes such a
+the ones under the key. A dry run shows its plan, and says the run would be
+refused, exit 1. --trust-plaintext-manifest takes such a
 manifest as genuine, as readers read it with that flag, for reading only,
 and --trust-manifest-key trusts a change of key, as readers do. A flag's
 effect is per run: a run it lets a manifest through stores what it writes
-of it (the rebalanced or repaired manifest) as that manifest is stored, so a
+of it (the rebalanced manifest) as that manifest is stored, so a
 read without the flag refuses it after as before (refused, exit 1, where S3
 reports no encryption for that manifest, which a dry run says too), and --execute refuses an
 upload whose data is stored under a KMS key when --trust-plaintext-manifest
@@ -280,17 +226,6 @@ class is unknown, and why, which --execute would fail on, and goes on: it
 says every refusal it found, exit 1 for any. A signal interrupts a dry run,
 exit 130 or 143, as it does --execute.
 
---repair is a dry run unless --execute. --execute stores the repaired
-manifest only if it is still the one the run read, removes a pre-#1012 copy
-of it, as --execute does, and reads it back to check it. Run on a version
-already marked, it removes a pre-#1012 copy a failed run left. It keeps a
-copy S3 stored after the manifest, and says why: a release before v0.44.0
-may have stored it since, as the only manifest that names its chunks. A dry
-run exits 1 when it finds a MISBALANCED or an UNRESOLVED file; --execute
-exits 1 when an UNRESOLVED file, or a MISBALANCED one it can't repair, is
-left that the version's mark doesn't record. An ORDER UNKNOWN file is a warning, exit 0, as
-in verify --deep. --format json reports what it found and did.
-
 Examples:
   # Analyze shard balance only (read-only)
   cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4e5f60718
@@ -307,10 +242,6 @@ Examples:
   # Output as JSON
   cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4e5f60718 --format json
 
-  # Show what --repair would repair, then repair it (#1940)
-  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4e5f60718 --repair
-  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4e5f60718 --repair --execute
-
 ```
 cargoship balance <s3://bucket/prefix/uploads/upload-id> [flags]
 ```
@@ -318,14 +249,12 @@ cargoship balance <s3://bucket/prefix/uploads/upload-id> [flags]
 ### Options
 
 ```
-      --accept-unresolved            With --repair, mark the version checked although some moved files can be neither vouched for nor repaired, recording them as unresolved; the mark also lets dataset prune and delete remove the version, and balance rebalance it. With --execute or --dry-run, rebalance an upload with moved files whose order can't be told (ORDER UNKNOWN)
       --dry-run                      Show rebalancing plan without executing
       --execute                      Execute rebalancing (modifies data)
-  -f, --format string                Output format (table, json); json reports the analysis, or --repair's report, not --dry-run or --execute (default "table")
+  -f, --format string                Output format (table, json); json reports the analysis, not --dry-run or --execute (default "table")
   -h, --help                         help for balance
       --profile string               AWS profile to use (not CPU profiling, which is --cpu-profile)
       --region string                AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --repair                       Repair the files a balance before v0.52.0 moved that hold another version's bytes, pointing each back at its original chunk (#1940); a dry run unless --execute
       --tag-chunks                   Write every chunk and direct-mode object with the tag cargoship-object=chunk that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged)
       --threshold float              Imbalance threshold: the largest shard over the average (max/avg ratio), 1 or more (default 2)
       --trust-manifest-key key-arn   Trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable, or a comma list) as its dataset's, as after a key rotation; without it, one sealed under another key than the version it builds on, or its data, is not trusted

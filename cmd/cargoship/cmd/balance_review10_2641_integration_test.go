@@ -66,7 +66,7 @@ func TestBalance_AParentThatIsntWhereItLooksFirstIsJudgedByEveryPlace(t *testing
 					}})
 			}
 
-			for _, args := range [][]string{{"--dry-run"}, {"--repair"}} {
+			for _, args := range [][]string{{"--dry-run"}} {
 				reads.Store(0)
 				out, err := e.balance(t, prefix, child.UploadID, nil, args...)
 				t.Logf("%v:\n%s\nerr: %v", args, out, err)

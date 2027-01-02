@@ -744,30 +744,17 @@ manifest key (or remove the delete marker over the encrypted manifest), then run
 `verify --deep` again. Rotate the credentials that wrote it, and review who can
 write to the bucket. See the [security model](/project/security#plaintext-manifests-over-kms-encrypted-data).
 
-Since v0.55.0 `balance --execute`, its dry run and `--repair` make this check
+Since v0.55.0 `balance --execute` and its dry run make this check
 of the upload's version chain before they plan or write anything.
-`--execute` and `--repair --execute` refuse such a manifest, exit `1`, and
-change nothing. A dry run says the run would be refused, and exits `1`
+`--execute` refuses such a manifest, exit `1`, and
+changes nothing. A dry run says the run would be refused, and exits `1`
 ([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)). Before, a
 balance rewrote the files such a manifest names into new chunks outside KMS
-and deleted the chunks under the key, and `--repair --execute` stored it again
-under the key its content records, after which readers trusted it. For a
+and deleted the chunks under the key. For a
 genuine manifest, pass `balance --trust-plaintext-manifest`. What that run
 stores of it is stored as the manifest was, so readers still refuse it
 without the flag: store it again under its data's key, as above, to have
-them trust it. A repair of a manifest readers trust is stored as its data
-is stored, with its algorithm and S3 Bucket Key setting, or, when none of
-its data is under a KMS key, as the manifest object is stored: never under a
-key only the manifest's content records, which whoever wrote the manifest
-chose. When a repair is to be stored and how its data is stored can't be
-read, it stops with nothing changed, and a dry run of it exits 1 too
-([#2654](https://github.com/scttfrdmn/cargoship/issues/2654)). A repair
-of a manifest whose content records no key is stored the same way, as far
-as that can be told, and is never refused for it. When nothing shows how it
-is stored, the repair is stored as the bucket stores objects by default, as
-before, and a warning says so. A rerun that removes a
-pre-#1012 copy, and has to store the manifest again, stores it as it was
-stored ([#2841](https://github.com/scttfrdmn/cargoship/issues/2841)).
+them trust it.
 
 `sync`, `upload --incremental` and a `ghostship` cycle make the same check of
 the version chain they build on, and refuse such a manifest too: `sync` and
@@ -1266,53 +1253,13 @@ cargoship verify s3://my-bucket/archives/uploads/<upload-id> --deep
 
 Plain `verify` checks only the manifest. `--deep` downloads the stored objects,
 re-hashes them, and exits `1` on any mismatch. A completed upload can't be
-repaired in place, except for the files an old balance moved (next scenario).
+repaired in place.
 If it is damaged:
 
 1. Upload the source again. That creates a new upload ID.
 2. Run `verify --deep` on the new upload.
 3. Delete the damaged one with `cargoship delete s3://my-bucket/archives/uploads/<old-id> --dry-run`,
    then without `--dry-run`.
-
-### When `verify --deep` reports MISBALANCED
-
-```
-❌ Balanced files FAIL
-```
-
-with files listed as `MISBALANCED` or `UNRESOLVED` under
-`🔎 Files a balance before v0.52.0 moved`. A `balance --execute` of v0.31.0 to
-v0.51.1, run after `dataset prune` compacted the version, stored another
-version's bytes under those files' names
-([#1940](https://github.com/scttfrdmn/cargoship/issues/1940)).
-
-1. **Change nothing yet.** Don't prune, delete or balance the version: each can
-   remove the chunks the repair points back at. Since v0.54.0, `dataset prune`,
-   `delete` and `balance --execute` refuse such a version, their dry runs too
-   (`refusing to prune: version … holds N file(s) …`, exit `1`), until it is
-   repaired or `--accept-unresolved` marks it checked
-   ([#2450](https://github.com/scttfrdmn/cargoship/issues/2450) for balance). They refuse a version
-   with an ORDER UNKNOWN file too, until their own `--accept-unresolved`
-   ([#2432](https://github.com/scttfrdmn/cargoship/issues/2432)). Of a copy,
-   which `balance --repair` refuses, `delete` only warns, and `dataset prune`
-   refuses until its `--accept-unresolved`: repair the original and copy it
-   again instead, where you can. A release
-   before v0.54.0 doesn't, so stop any scheduled prune, delete or balance that
-   one runs.
-   If a refusal names an archived chunk, restore it first: it may be the only
-   copy of the file's own bytes.
-2. **See the repair:** `cargoship balance s3://BUCKET/PREFIX/uploads/UPLOAD_ID --repair`,
-   the command the output names, is a dry run. It shows each MISBALANCED file it
-   would point back at its original chunk, which still holds its own bytes, and
-   each it can't repair.
-3. **Store it:** the same command with `--execute`, then `verify --deep` again.
-4. **A file it can't repair:** if the source still holds it, `sync --force`
-   stores a full version with its own bytes. On a versioned bucket, the
-   manifest's noncurrent version from before the balance names the original
-   chunks, as a last resort.
-
-See [Files an old balance moved](/guides/verifying#files-an-old-balance-moved) and
-[Repairing what an older balance moved](/guides/inspecting#repairing-what-an-older-balance-moved-repair-since-v0-52-0).
 
 ### Expired or rotated credentials mid-run
 
@@ -1487,9 +1434,11 @@ beside it. Since v0.52.0 the error says which case it is.
    version before it, as it then marks nothing and stops every later prune
    from compacting the version (since v0.55.0,
    [#2659](https://github.com/scttfrdmn/cargoship/issues/2659)).
-3. **Run `verify --deep` on the version.** If it fails, don't prune the dataset
-   or delete the version until it is repaired
-   ([When `verify --deep` reports MISBALANCED](#when-verify-deep-reports-misbalanced)).
+3. **Run `verify --deep` on the version.** If it fails, the version's data
+   isn't what was stored: don't prune the dataset or delete a version of it,
+   which may hold the good copy, until you know why. Then restore the files
+   from a version `verify --deep` passes, or upload them again from their
+   source ([A chunk fails verification](#a-chunk-fails-verification-looks-damaged)).
 
 See [Datasets and versions](/guides/inspecting#datasets-and-versions) for how
 `dataset prune` checks a compaction.

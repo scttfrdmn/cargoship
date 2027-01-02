@@ -91,13 +91,6 @@ func TestBalance_RefusesAPlantedManifest(t *testing.T) {
 		assert.Contains(t, out, "not trusted")
 		assert.ElementsMatch(t, before, e.keys(t, prefix))
 	})
-	t.Run("--repair --execute", func(t *testing.T) {
-		out, err := e.balance(t, prefix, m.UploadID, nil, "--repair", "--execute")
-		t.Log(out)
-		require.Error(t, err, out)
-		assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
-		assert.ElementsMatch(t, before, e.keys(t, prefix))
-	})
 	t.Run("--trust-plaintext-manifest takes it as genuine, for reading only", func(t *testing.T) {
 		// The #2641 review, 9: balance doesn't write on that word over data
 		// under a KMS key (TestBalance_TrustDoesNotRewriteDataUnderAKey).
@@ -138,45 +131,4 @@ func (e *uploadEmulator) manifestSSE2614(t *testing.T, prefix, id string) (algor
 		Key: aws.String(manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ))})
 	require.NoError(t, err)
 	return string(h.ServerSideEncryption), aws.ToString(h.SSEKMSKeyId)
-}
-
-// TestBalanceRepair_RefusesAPlantedManifest pins #2614 for balance --repair
-// --execute, which runs before balance's refusal of an upload under a KMS
-// key (#903). It read the manifest without the trust guard, and stored the
-// repair under the key the manifest's content records. A manifest stored
-// again by anyone who may PutObject, outside KMS, recording the upload's
-// key, and naming one file in a chunk named as a balance names one, was
-// marked checked and stored again under the upload's key with the
-// operator's credentials, so every reader trusted it after. It is refused,
-// exit 1, with nothing stored; a dry run says it would be.
-func TestBalanceRepair_RefusesAPlantedManifest(t *testing.T) {
-	e := newUploadEmulator(t)
-	key := e.newKey(t)
-	const prefix = "repair2614"
-	m := e.keyedChunked2614(t, prefix, key, 12, 2048)
-	planted := *m
-	planted.Files = append([]manifest.FileEntry(nil), m.Files...)
-	rebalanced := "uploads/" + m.UploadID + "/shard-1/chunk-rebalance-9.tar.zst"
-	_, err := e.s3.CopyObject(context.Background(), &s3.CopyObjectInput{Bucket: aws.String(e.bucket),
-		CopySource: aws.String(e.bucket + "/" + manifest.ResolveObjectKey(m.Prefix, m.Bucket, planted.Files[0].S3Key)),
-		Key:        aws.String(prefix + "/" + rebalanced)})
-	require.NoError(t, err)
-	planted.Files[0].S3Key = rebalanced
-	e.storeOutsideKMS2614(t, &planted)
-	stored := e.manifestBody(t, prefix, m.UploadID)
-
-	out, err := e.balance(t, prefix, m.UploadID, nil, "--repair", "--execute")
-	t.Log(out)
-	alg, under := e.manifestSSE2614(t, prefix, m.UploadID)
-	assert.NotEqual(t, "aws:kms", alg, "the plant isn't stored again under the upload's key (%s)", under)
-	require.Error(t, err, "balance --repair --execute must refuse the plant:\n%s", out)
-	assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
-	assert.NotContains(t, out, "Storing the repaired manifest")
-	assert.Equal(t, stored, e.manifestBody(t, prefix, m.UploadID), "nothing is stored")
-
-	out, err = e.balance(t, prefix, m.UploadID, nil, "--repair")
-	t.Log(out)
-	require.Error(t, err, out)
-	assert.Contains(t, out, "would be REFUSED")
-	assert.Equal(t, stored, e.manifestBody(t, prefix, m.UploadID), "a dry run stores nothing")
 }
