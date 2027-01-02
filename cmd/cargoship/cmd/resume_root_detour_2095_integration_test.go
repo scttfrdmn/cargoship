@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -39,13 +40,15 @@ func TestDelete_ADirectUploadAtARootDetourStoredBeforeTheFix(t *testing.T) {
 	staleListing(t, nil)                       // a partial manifest saved long ago
 
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
-	before := e.keys(t, "")
+	all := func() []string { return slices.Concat(e.keys(t, prefix), e.keys(t, "uploads")) }
+	before := all()
+	require.NotEmpty(t, before)
 	out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
 	require.Error(t, err, out)
 	assert.ErrorContains(t, err, `prefix "x/.." is not its canonical spelling "", the one form a release since v0.58.0 `+
 		"records there, so the manifest is refused (#3168)")
 	assert.ErrorContains(t, err, "--allow-unreadable")
-	assert.Equal(t, before, e.keys(t, ""), "delete deletes nothing:\n%s", out)
+	assert.Equal(t, before, all(), "delete deletes nothing:\n%s", out)
 
 	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes", "--allow-unreadable")
 	require.NoError(t, err, out)
