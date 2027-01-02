@@ -40,6 +40,15 @@ func TestUnreadConfigKeys_RefusedByEveryCommand_3171(t *testing.T) {
 			"cost_control.pricing.global_discount", func(string) []string { return []string{"list", "s3://b/p"} }},
 		{"a key of another section merged in", "base: &b\n  region: us-east-1\naws:\n  <<: *b\nsecurity:\n  <<: *b\n",
 			"security.region", func(string) []string { return []string{"list", "s3://b/p"} }},
+		// #3171 review: a misspelled section's require_encryption, which a
+		// read key aliased, and a key whose name holds a dot each read as
+		// accepted, and the upload ran with no KMS key required.
+		{"a misspelled section a read key aliases, on upload",
+			"securty:\n  require_encryption: &t true\nstorage:\n  sse_encryption: *t\n", "securty.require_encryption",
+			func(src string) []string { return []string{"upload", src, "s3://b/p", "--ignore-budget"} }},
+		{"a key whose name holds a dot, on upload", "security:\n  \"require_encryption.enabled\": true\n",
+			`security."require_encryption.enabled"`,
+			func(src string) []string { return []string{"upload", src, "s3://b/p", "--ignore-budget"} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := configHome(t, tc.yaml)

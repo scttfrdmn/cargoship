@@ -67,23 +67,26 @@ func refusedByValidateAndList(t *testing.T, text string, want ...string) {
 // left it: a mapping merged into aws and security brings security the key
 // region, which only aws reads, and aws require_encryption, which only
 // security reads. It was warned of as merged in and ignored there, and every
-// command ran. Since #3171 each is refused, with the alias that brought it;
-// the keys each section reads, and the block, are not named.
+// command ran. Since #3171 each is refused, with the alias that brought it,
+// and, since its review, the block's own keys, which nothing reads where
+// they are written.
 func TestSharedAnchor_StopsEveryCommand_3048(t *testing.T) {
 	text := "common: &c\n  region: us-east-1\n  require_encryption: true\naws:\n  <<: *c\nsecurity:\n  <<: *c\n"
 	refusedByValidateAndList(t, text,
-		"aws.require_encryption (line 3, through the alias at line 5) and "+
-			"security.region (line 2, through the alias at line 7) are not keys CargoShip reads")
+		"aws.require_encryption (line 3, through the alias at line 5), common.region (line 2), "+
+			"common.require_encryption (line 3) and security.region (line 2, through the alias at line 7) are not keys CargoShip reads")
 }
 
 // TestDefaultsBlock_StopsEveryCommand_3048 pins #3048's fifth review round
 // on the reviewer's file, as #3171 left it: a defaults block merged into
 // security that also sets region, with aws writing its own, was warned of,
-// and every command ran. Since #3171 security.region is refused.
+// and every command ran. Since #3171 security.region is refused, and, since
+// its review, the block's own keys.
 func TestDefaultsBlock_StopsEveryCommand_3048(t *testing.T) {
 	refusedByValidateAndList(t,
 		"defaults: &d\n  region: us-east-1\n  require_encryption: true\nsecurity:\n  <<: *d\naws:\n  region: us-east-1\n",
-		"security.region (line 2, through the alias at line 5) is not a key CargoShip reads")
+		"defaults.region (line 2)", "defaults.require_encryption (line 3)",
+		"security.region (line 2, through the alias at line 5)")
 }
 
 // TestUnreadKeyOfTheOtherSafeguard_StopsEveryCommand_3048 pins #3048's
@@ -93,9 +96,9 @@ func TestDefaultsBlock_StopsEveryCommand_3048(t *testing.T) {
 func TestUnreadKeyOfTheOtherSafeguard_StopsEveryCommand_3048(t *testing.T) {
 	for _, tc := range []struct{ name, text, want string }{
 		{"a budget into security", "d: &d\n  max_budget: 100\n  require_encryption: true\nsecurity:\n  <<: *d\n",
-			"security.max_budget (line 2, through the alias at line 5) is not a key CargoShip reads"},
+			"security.max_budget (line 2, through the alias at line 5)"},
 		{"a policy into cost_control", "d: &d\n  allowed_regions: [us-east-1]\n  budget_store_location: ~/b.json\n" +
-			"cost_control:\n  <<: *d\n", "cost_control.allowed_regions (line 2, through the alias at line 5) is not a key CargoShip reads"},
+			"cost_control:\n  <<: *d\n", "cost_control.allowed_regions (line 2, through the alias at line 5)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			refusedByValidateAndList(t, tc.text, tc.want)

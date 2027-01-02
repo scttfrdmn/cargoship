@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -46,13 +47,28 @@ func TestParseFileSettings_RefusesEveryKeyItDoesntRead_3171(t *testing.T) {
 			"security.region", "line 2, through the alias at line 6"},
 		{"a key a shared mapping writes for another section",
 			"security: &s\n  require_encryption: true\n  region: us-east-1\naws: *s\n", "security.region", "line 3"},
-		// The template rule lets the keys an anchor writes through only
-		// where they are used: a template that only a key nothing reads
-		// uses, an old section's, say, is refused there.
+		// #3171 review: every key, at every position, must be one CargoShip
+		// reads, whatever anchor it carries or alias reaches it. An anchor
+		// under a name nothing reads is refused there, whoever uses it; the
+		// template rule let it through when a read key aliased it, so a
+		// misspelled section's require_encryption set sse_encryption and
+		// nothing else.
 		{"a template only a key nothing reads uses", "upload: &u\n  max_concurrency: 4\nfoo: *u\n",
-			"foo.max_concurrency", "line 2, through the alias at line 3"},
+			"upload.max_concurrency", "line 2"},
 		{"a templated value only a key nothing reads uses", "upload:\n  max_concurrency: &u 4\nfoo: *u\n",
-			"foo", "line 3"},
+			"upload.max_concurrency", "line 2"},
+		{"a misspelled section a safeguard aliases", "securty:\n  require_encryption: &t true\nstorage:\n  sse_encryption: *t\n",
+			"securty.require_encryption", "line 2"},
+		{"an old section magika aliases", "cargohold:\n  enable: &on true\nmagika:\n  enabled: *on\n",
+			"cargohold.enable", "line 2"},
+		{"a template a read section merges", "defaults: &d\n  region: us-east-1\naws:\n  <<: *d\n",
+			"defaults.region", "line 2"},
+		// A key is matched segment by segment: a name that holds a dot is
+		// one key, which nothing reads, however it joins.
+		{"a key whose name holds a dot", "security:\n  \"require_encryption.enabled\": true\n",
+			`security."require_encryption.enabled"`, "line 2"},
+		{"a top-level key that spells a read key's path", "\"security.require_encryption\": true\n",
+			`"security.require_encryption"`, "line 1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := writeSettingsFile(t, tc.text)
@@ -113,9 +129,15 @@ cost_control:
 	require.Error(t, err, "common.t is an anchor no read key aliases")
 	assert.Contains(t, err.Error(), "common.t (line 2")
 
-	s, err = ReadFileSettings(writeSettingsFile(t, "common:\n  t: &t true\nsecurity:\n  require_encryption: *t\n"))
-	require.NoError(t, err, "an anchor outside the sections that a read key aliases is read through it")
+	_, err = ReadFileSettings(writeSettingsFile(t, "common:\n  t: &t true\nsecurity:\n  require_encryption: *t\n"))
+	require.Error(t, err, "common.t is refused, though a read key aliases it (#3171 review)")
+	assert.Contains(t, err.Error(), "common.t (line 2")
+
+	// An anchor on a read key, aliased by another read key: both are read.
+	s, err = ReadFileSettings(writeSettingsFile(t, "security:\n  require_encryption: &t true\nstorage:\n  sse_encryption: *t\n"))
+	require.NoError(t, err)
 	assert.True(t, s.RequireEncryption)
+	assert.False(t, s.SSEDisabled)
 }
 
 // TestUnreadKeyError_StatesEachWayOnOnce_3171: the refusal says how to set
@@ -138,7 +160,8 @@ func TestUnreadKeyError_StatesEachWayOnOnce_3171(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := ReadFileSettings(writeSettingsFile(t, tc.text))
 			require.ErrorIs(t, err, ErrUnreadKeys)
-			assert.Equal(t, 1, strings.Count(err.Error(), "remove "), "one way on: %v", err)
+			assert.Len(t, regexp.MustCompile(`remove (it|each)\b`).FindAllString(err.Error(), -1), 1,
+				"one way on: %v", err)
 			for _, c := range []struct {
 				want string
 				on   bool
@@ -151,6 +174,20 @@ func TestUnreadKeyError_StatesEachWayOnOnce_3171(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestUnreadKeyError_BudgetNoteRemovesFirst_3171: budget set refuses to
+// run while the file sets a budget, as every command does, so the refusal's
+// budget note says to take the keys out of the file before it, not after
+// (#3171 review).
+func TestUnreadKeyError_BudgetNoteRemovesFirst_3171(t *testing.T) {
+	_, err := ReadFileSettings(writeSettingsFile(t, "cost_control:\n  max_budget: 5\n"))
+	require.ErrorIs(t, err, ErrUnreadKeys)
+	_, note, ok := strings.Cut(err.Error(), "A budget is set")
+	require.True(t, ok, "the budget note: %v", err)
+	remove, set := strings.Index(note, "remove"), strings.Index(note, "'cargoship budget set'")
+	require.GreaterOrEqual(t, set, 0, "the note names budget set: %q", note)
+	assert.True(t, remove >= 0 && remove < set, "the note removes the keys before budget set: %q", note)
 }
 
 // assertRefusedKeys checks err is the refusal of a key CargoShip doesn't

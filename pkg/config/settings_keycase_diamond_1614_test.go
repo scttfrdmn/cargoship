@@ -16,6 +16,8 @@ import (
 // merge 2^40 copies of l0's keys into aws. foldKeyCase records each
 // spelling once however many merges bring it, and stops at 10,000 merged
 // spellings, so the read is quick. Without both it ran for more than 20 s.
+// #3171 review: the levels are under names nothing reads, so the file is
+// refused for them, once the fold and the walk are done, as quickly.
 func TestReadFileSettings_DiamondMergesAreLinear(t *testing.T) {
 	var b strings.Builder
 	b.WriteString("x-l0: &l0\n  Region: us-west-2\n")
@@ -26,11 +28,8 @@ func TestReadFileSettings_DiamondMergesAreLinear(t *testing.T) {
 
 	r := readSettingsBounded(t, writeSettingsFile(t, b.String()), time.Second)
 	t.Logf("40 levels of diamonds: the child took %v of CPU, and the read %v", r.CPU, r.Took)
-	if r.Err != "" {
-		t.Fatalf("ReadFileSettings: %s", r.Err)
-	}
-	if r.Region != "us-west-2" {
-		t.Errorf("Region = %q, want us-west-2, merged in from l0 and folded", r.Region)
+	if !strings.Contains(r.Err, "x-l0.region (line 2)") || !strings.Contains(r.Err, "are not keys CargoShip reads") {
+		t.Errorf("ReadFileSettings: err %q, want the levels' keys refused", r.Err)
 	}
 }
 

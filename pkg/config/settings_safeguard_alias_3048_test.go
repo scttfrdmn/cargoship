@@ -2,9 +2,6 @@ package config
 
 import (
 	"testing"
-
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // TestReadFileSettings_AnAliasedTypoIsRefused_3048 pins #3048's review: a
@@ -33,19 +30,19 @@ func TestReadFileSettings_AnAliasedTypoIsRefused_3048(t *testing.T) {
 	}
 }
 
-// TestReadFileSettings_AnAnchorOutsideTheSectionsIsRead_3048: an anchor
-// outside the sections, there only for a read key to alias, isn't a key
-// CargoShip refuses, and the documented security: *common form reads as
-// before.
-func TestReadFileSettings_AnAnchorOutsideTheSectionsIsRead_3048(t *testing.T) {
-	for _, text := range []string{
-		"common:\n  enc: &e true\nsecurity:\n  require_encryption: *e\n",
-		"aws:\n  region: us-east-1\ncommon: &common\n  require_encryption: true\nsecurity: *common\n",
-		"common: &c\n  require_encryption: true\nsecurity:\n  <<: *c\n",
+// TestReadFileSettings_AnAnchorOutsideTheSectionsIsRefused_3048: an anchor
+// outside the sections, there only for a read key to alias, was read as a
+// template, and the documented security: *common form read as before.
+// #3171 review: it is a key nothing reads where it is written, and is
+// refused, whoever aliases it: a misspelled section's key passed as one.
+func TestReadFileSettings_AnAnchorOutsideTheSectionsIsRefused_3048(t *testing.T) {
+	for _, tc := range []struct{ text, key string }{
+		{"common:\n  enc: &e true\nsecurity:\n  require_encryption: *e\n", "common.enc"},
+		{"aws:\n  region: us-east-1\ncommon: &common\n  require_encryption: true\nsecurity: *common\n",
+			"common.require_encryption"},
+		{"common: &c\n  require_encryption: true\nsecurity:\n  <<: *c\n", "common.require_encryption"},
 	} {
-		s, err := ReadFileSettings(writeSettingsFile(t, text))
-		require.NoError(t, err, text)
-		assert.True(t, s.RequireEncryption, text)
+		assertFileRefusesKeys(t, tc.text, tc.key)
 	}
 }
 

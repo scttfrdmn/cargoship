@@ -82,7 +82,8 @@ func TestConfigValidate_RefusesTheOldDocsBlocks_3063(t *testing.T) {
 // block brings into cost_control was warned of as another section's key, and
 // the commands ran (#3063). Since #3171 it is refused, exit 2, named with the
 // alias that brought it, as is the metrics section that merges the same
-// block; the block itself, a template nothing reads in place, is not named.
+// block. #3171 review: and the block itself, a key nothing reads where it is
+// written.
 func TestAMergedInEnabled_StopsEveryCommand_3063(t *testing.T) {
 	const text = "d: &d\n  enabled: true\nmetrics:\n  <<: *d\ncost_control:\n  <<: *d\n"
 	for _, args := range append([][]string{{"config", "--validate"}}, budgetRefusalArgs...) {
@@ -93,10 +94,9 @@ func TestAMergedInEnabled_StopsEveryCommand_3063(t *testing.T) {
 			require.Error(t, err, "%v ran:\n%s", args, out)
 			assert.Equal(t, ExitUsage, ExitCode(err), "a usage error, exit 2: %v", err)
 			for _, want := range []string{path, "cost_control.enabled (line 2, through the alias at line 6)",
-				"metrics.enabled (line 2, through the alias at line 4)", "cargoship budget set"} {
+				"metrics.enabled (line 2, through the alias at line 4)", " d.enabled (line 2)", "cargoship budget set"} {
 				assert.Contains(t, err.Error(), want)
 			}
-			assert.NotContains(t, err.Error(), "d.enabled", "the block is a template, read through its aliases")
 		})
 	}
 }

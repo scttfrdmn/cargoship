@@ -54,8 +54,8 @@ lower case when it is refused. The names under
 A mapping that sets a key CargoShip reads twice in two cases (`aws:` and `AWS:`,
 or `kms_key_id` and `KMS_Key_ID`) stops every command with exit `2`, and
 `config --validate` reports it with exit `2` too (before v0.55.0, exit `1`). That includes keys a `<<` merge
-brings in, so `aws: {<<: *base, region: eu-west-1}` is refused when `base` spells
-the key `Region`. Before v0.52.0 the commands read keys only in lower case, while
+brings in, so a price override `{<<: *glacier_rates, storage_per_gb_month: 0.001}`
+is refused when the rates it merges spell the key `Storage_Per_GB_Month`. Before v0.52.0 the commands read keys only in lower case, while
 `config --validate` read them whatever their case. So
 `Default_Storage_Class: glacierr` failed validation, while the commands stored
 their data in `STANDARD` and warned that the key had no effect
@@ -99,7 +99,9 @@ policy by the writers, and a misspelling only under `cost_control`, `security` o
 `storage` ([#3171](https://github.com/scttfrdmn/cargoship/issues/3171)).
 
 YAML anchors, aliases (`*name`) and `<<` merge keys work for every key above, as
-in any YAML reader: `security: *common` reads the keys `common` sets. Before
+in any YAML reader, between keys CargoShip reads: `storage: {sse_encryption: &on true}`
+with `security: {require_encryption: *on}` sets both, and one price override can
+merge another's rates (`DEEP_ARCHIVE: {<<: *glacier_rates}`). Before
 v0.52.0 a key reached through either was silently not read
 ([#1644](https://github.com/scttfrdmn/cargoship/issues/1644)), so
 `require_encryption: true` set through an alias wasn't enforced. A list or a
@@ -110,16 +112,27 @@ reports it with exit `2` too. So does an alias of a mapping it's inside (`a: &a 
 which YAML readers refuse too, and a file that expands to more than 10,000 keys,
 merged mappings and list items, counting what an alias names at each use.
 
-A key a merge or an alias brings into a section is that section's: it is read
-when the section reads it, and refused otherwise, as a key written there is.
-`defaults: &d {region: us-east-1, require_encryption: true}` merged into both
-`aws` and `security` is refused, since `aws` doesn't read `require_encryption`
-and `security` doesn't read `region`, and the refusal says to share into each
-section only the keys it reads. A key outside the sections, under an anchor an
-alias or a merge uses (`defaults` above, or `common: {t: &t true}` with
-`security: {require_encryption: *t}`), is a template: it is read through those
-uses, and not refused where it is written. One under no anchor, or under one
-nothing uses, is refused.
+Every key, where the file writes it and wherever an alias or a merge brings it,
+must be one CargoShip reads, whatever anchor it carries. A key a merge or an
+alias brings into a section is that section's: it is read when the section
+reads it, and refused otherwise, as a key written there is. So
+`security: &s {require_encryption: true, region: us-east-1}` aliased as `aws: *s`
+is refused, since `aws` doesn't read `require_encryption` and `security`
+doesn't read `region`, and the refusal says to share into each section only the
+keys it reads. An anchor under a name CargoShip doesn't read, such as
+`common: {t: &t true}` with `security: {require_encryption: *t}`, or
+`defaults: &d` merged into `aws`, is refused where it is written, as any such key
+is, though a key CargoShip reads uses it. Before v0.58.0 it was read through its
+uses as a template and not named, so a misspelled section's key
+(`securty: {require_encryption: &t true}`) passed where `storage.sse_encryption`
+aliased it, and set no requirement.
+
+Each key is matched whole, one level at a time. A key whose name holds a dot is
+one key, which CargoShip doesn't read: `security: {"require_encryption.enabled": true}`
+and a top-level `"security.require_encryption": true` are refused, each named as
+the file writes it (`security."require_encryption.enabled"`), where before
+v0.58.0 the first was taken for a key under `require_encryption` and set
+nothing, and the second was read as `security.require_encryption`.
 
 ## Schema
 

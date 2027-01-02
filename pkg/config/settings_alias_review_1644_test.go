@@ -112,25 +112,19 @@ func TestReadFileSettings_RecursiveAndExcessiveAliases(t *testing.T) {
 	}
 }
 
-// TestReadFileSettings_AnchorUsedByAReadKeyIsNotUnread pins review round 2 of
-// #1644: with the issue's own repro, `security: *sec` read
+// TestReadFileSettings_AnchorUsedByAReadKeyIsRefused pinned review round 2
+// of #1644: with the issue's own repro, `security: *sec` read
 // require_encryption: true and enforced it, while the run warned that the
-// anchor's own copy, x-common.require_encryption, "has no effect". An anchor's
-// key that a read key uses through an alias isn't refused; one nothing reads
-// is refused where the alias uses it (#3171): the anchor is a template.
-func TestReadFileSettings_AnchorUsedByAReadKeyIsNotUnread(t *testing.T) {
-	s, err := readSettingsFromText(t, "x-common: &sec\n  require_encryption: true\nsecurity: *sec\n")
-	if err != nil {
-		t.Fatalf("the anchor's require_encryption is the one security reads: %v", err)
-	}
-	if !s.RequireEncryption {
-		t.Fatal("require_encryption wasn't read through the alias")
-	}
+// anchor's own copy, x-common.require_encryption, "has no effect". The
+// anchor was a template, and not refused. #3171 review: every key, at every
+// position, must be one CargoShip reads, so the anchor's key is refused
+// where it is written, as is a key the alias brings into security that
+// security doesn't read.
+func TestReadFileSettings_AnchorUsedByAReadKeyIsRefused(t *testing.T) {
+	_, err := readSettingsFromText(t, "x-common: &sec\n  require_encryption: true\nsecurity: *sec\n")
+	assertRefusedKeys(t, err, "x-common.require_encryption")
 	_, err = readSettingsFromText(t, "x-common: &sec\n  require_encryption: true\n  allowed_regions: [eu-north-1]\nsecurity: *sec\n")
-	assertRefusedKeys(t, err, "security.allowed_regions")
-	if err != nil && strings.Contains(err.Error(), "x-common.require_encryption") {
-		t.Errorf("the refusal names the anchor's require_encryption, which security reads: %v", err)
-	}
+	assertRefusedKeys(t, err, "security.allowed_regions", "x-common.require_encryption", "x-common.allowed_regions")
 }
 
 // TestReadFileSettings_RefusalNamesTheUse pins review round 2 of #1644: a read

@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -67,10 +66,11 @@ func TestReadFileSettings_PolicyKeyAnchorAliasedByAReadKey(t *testing.T) {
 		})
 	}
 
-	t.Run("a key that isn't in a read section", func(t *testing.T) { // #1644, as before
-		s, err := readPolicyFile(t, "x-region: &r us-east-1\naws:\n  region: *r\n")
-		require.NoError(t, err)
-		assert.Equal(t, "us-east-1", s.Region)
+	// #3171 review: and so is one outside the sections, which was let
+	// through as a template.
+	t.Run("a key that isn't in a read section", func(t *testing.T) {
+		_, err := readPolicyFile(t, "x-region: &r us-east-1\naws:\n  region: *r\n")
+		assertRefusedKeys(t, err, "x-region")
 	})
 }
 

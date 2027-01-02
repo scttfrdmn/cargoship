@@ -139,17 +139,19 @@ func TestReadKeys_ListContractPricing(t *testing.T) {
 }
 
 // TestReadFileSettings_ContractPricingAliases: a discount written through a
-// YAML anchor reads as the anchored one.
+// YAML anchor reads as the anchored one. #3171 review: the anchor is on a
+// discount, as one under a name nothing reads (edp: &edp) is refused.
 func TestReadFileSettings_ContractPricingAliases(t *testing.T) {
-	s, err := readSettingsFromText(t, `edp: &edp {name: EDP, percent: 10}
-cost_control:
+	s, err := readSettingsFromText(t, `cost_control:
   pricing:
-    discounts: [*edp]
+    discounts: [&edp {name: EDP, percent: 10}, {<<: *edp, name: PPA}]
 `)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []awsconfig.Discount{{Name: "EDP", Percent: 10}}; !reflect.DeepEqual(s.Pricing.Discounts, want) {
+	if want := []awsconfig.Discount{{Name: "EDP", Percent: 10}, {Name: "PPA", Percent: 10}}; !reflect.DeepEqual(s.Pricing.Discounts, want) {
 		t.Errorf("Discounts = %+v", s.Pricing.Discounts)
 	}
+	assertFileRefusesKeys(t, "edp: &edp {name: EDP, percent: 10}\ncost_control:\n  pricing:\n    discounts: [*edp]\n",
+		"edp.name", "edp.percent")
 }

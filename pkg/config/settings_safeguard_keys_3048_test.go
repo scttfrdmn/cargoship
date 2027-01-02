@@ -86,13 +86,11 @@ func TestReadFileSettings_KnownSafeguardKeysAreRefused_3048(t *testing.T) {
 			}
 		})
 	}
-	for _, text := range []string{
-		"common:\n  enc: &e true\nsecurity:\n  require_encryption: *e\n",
-		"security:\ncost_control: {}\n",
-	} {
-		_, err := ReadFileSettings(writeSettingsFile(t, text))
-		require.NoError(t, err, text)
-	}
+	_, err := ReadFileSettings(writeSettingsFile(t, "security:\ncost_control: {}\n"))
+	require.NoError(t, err)
+	// #3171 review: an anchor outside the sections is a key nothing reads,
+	// though a read key aliases it.
+	assertFileRefusesKeys(t, "common:\n  enc: &e true\nsecurity:\n  require_encryption: *e\n", "common.enc")
 }
 
 // TestReadFileSettings_TheCostToolsExampleIsRefused_3048:

@@ -12,8 +12,8 @@ import (
 // review, 1: the old docs' budget switch in an anchor that only cost_control
 // merges was warned of as another section's, and the commands ran. It was
 // refused by the budget gate, and since #3171 by every command, exit 2,
-// named with the alias that brought it. The block is a template nothing
-// reads in place, so it is not named.
+// named with the alias that brought it. #3171 review: and the block, a key
+// nothing reads where it is written, is named too.
 func TestAnEnabledFromABudgetBlock_StopsEveryCommand_3077(t *testing.T) {
 	for _, args := range budgetRefusalArgs {
 		t.Run(args[0], func(t *testing.T) {
@@ -23,10 +23,9 @@ func TestAnEnabledFromABudgetBlock_StopsEveryCommand_3077(t *testing.T) {
 			require.Error(t, err, "%v ran:\n%s", args, out)
 			assert.Equal(t, ExitUsage, ExitCode(err), "a usage error, exit 2: %v", err)
 			for _, want := range []string{path, "cost_control.enabled (line 2, through the alias at line 4)",
-				"cargoship budget set"} {
+				"budget.enabled (line 2)", "cargoship budget set"} {
 				assert.Contains(t, err.Error(), want)
 			}
-			assert.NotContains(t, err.Error(), "budget.enabled")
 		})
 	}
 }

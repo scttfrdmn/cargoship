@@ -60,8 +60,9 @@ for the org-wide ceiling. See [Budgets & volume quotas](/guides/cost/budgets).
 A budget in the file (`cost_control.project_budgets`, `global_budget`,
 `max_monthly_budget`, or the `enabled`, `max_budget` and `max_volume_gb` this page
 showed through v0.45.0) is refused by every command, as any key CargoShip doesn't
-read is, `--ignore-budget` or not. Set each budget with `cargoship budget set`,
-then remove the keys from the file. Before v0.58.0 only the commands that check
+read is, `--ignore-budget` or not. Note each budget's values, remove its keys
+from the file, then set it with `cargoship budget set`, which refuses to run
+while the file sets one, as every command does. Before v0.58.0 only the commands that check
 budgets refused it, and the others warned.
 
 The `security` keys `allowed_regions`, `allowed_storage_classes`,

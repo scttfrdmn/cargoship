@@ -3,7 +3,6 @@ package config
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -295,9 +294,9 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 	// #1644: a read section set to a value or a list (security: true), or
 	// a list or a mapping where a read key takes one value, read as unset.
 	// Each is refused, like a file that can't be parsed.
-	for _, key := range slices.Sorted(maps.Keys(leaves)) {
-		if n := leaves[key]; readSection(key) && !isNull(n) && n.Kind != yaml.MappingNode {
-			return s, fmt.Errorf("%s: %s must be a mapping of its keys, not %s (%s)", path, key, nodeKind(n), lv.where(key, n))
+	for _, a := range lv.all {
+		if isSectionPath(a.path) && !isNull(a.val) && a.val.Kind != yaml.MappingNode {
+			return s, fmt.Errorf("%s: %s must be a mapping of its keys, not %s (%s)", path, a.name(), nodeKind(a.val), a.at(a.val))
 		}
 	}
 	for _, sk := range []struct {
@@ -384,31 +383,26 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 	if err != nil {
 		return s, fmt.Errorf("%s: %w", path, err)
 	}
-	s.Pricing = pricing.cfg
+	s.Pricing = pricing
 
 	// #3171: every other key the file sets is refused, in any section or
 	// none, written there, merged in or aliased, whatever its value. They
 	// were refused by tiers (a misspelled safeguard key, #3048; a budget by
 	// the budget-checked commands, #1694; a policy by the writers, #2318),
-	// and the rest only named on each run's stderr. A key outside the
-	// sections in an anchor an alias or merge key uses (common: &c, x-base:
-	// &b) is a YAML template's, not refused: what it sets is, where it is
-	// used (#1644). A key of a section is that section's, read or not,
-	// whatever aliases its value, so a misspelled require_encrypton: &t
-	// true, with sse_encryption: *t, is refused (#3048 review).
-	referenced := aliasedNodes(doc.Content[0])
-	var unread []string
-	for key := range leaves {
-		switch {
-		case isReadKey(key), pricing.read[key]:
-		case !inReadSection(key) && lv.templated(key, referenced):
-		default:
-			unread = append(unread, key)
+	// and the rest only named on each run's stderr. #3171 review: each key is
+	// checked where it is written and wherever an alias or merge brings it,
+	// path segment by path segment (isReadPath), whatever anchor it carries.
+	// A key outside the sections whose anchor a read key used was let
+	// through as a template, so securty: {require_encryption: &t true} beside
+	// storage: {sse_encryption: *t} set no KMS requirement without a word.
+	var unread []leafAt
+	for _, a := range lv.all {
+		if !isReadPath(a.path) {
+			unread = append(unread, a)
 		}
 	}
 	if len(unread) > 0 {
-		slices.Sort(unread)
-		return s, fmt.Errorf("%s: %w", path, unreadKeyError(lv, unread))
+		return s, fmt.Errorf("%s: %w", path, unreadKeyError(unread))
 	}
 	return s, nil
 }
@@ -551,9 +545,43 @@ type leaves struct {
 	// reached through, the nearest the top, or 0. The value's own line is the
 	// anchor's.
 	via map[string]int
-	// keys are the key nodes of the leaves and the maps: where each key is
-	// written, for a refusal of the key itself (#3048).
-	keys map[string]*yaml.Node
+	// all is every leaf the walk reached, by its path, sorted by name. A
+	// leaf whose dotted path another's joins to, as a key "b.c" beside b:
+	// {c}, is in all, though nodes holds only one of them: the keys read
+	// are checked on all, path segment by path segment (#3171 review).
+	all []leafAt
+}
+
+// leafAt is a leaf key the walk reached: its path, key by key as the file
+// spells each (its case folded, foldKeyCase), its key and value nodes, and
+// the line of the alias or merge key it is reached through, or 0.
+type leafAt struct {
+	path     []string
+	key, val *yaml.Node
+	via      int
+}
+
+// name is the leaf's path for a message, its keys joined by dots. A key
+// whose name holds a dot, or is empty, is quoted, as the file writes it:
+// security."require_encryption.enabled".
+func (a leafAt) name() string {
+	keys := make([]string, len(a.path))
+	for i, k := range a.path {
+		keys[i] = k
+		if k == "" || strings.Contains(k, ".") {
+			keys[i] = strconv.Quote(k)
+		}
+	}
+	return strings.Join(keys, ".")
+}
+
+// at names the line of n, the leaf's key or value node, for a refusal, and
+// the alias's or merge key's when the leaf is reached through one.
+func (a leafAt) at(n *yaml.Node) string {
+	if a.via != 0 && a.via != n.Line {
+		return fmt.Sprintf("line %d, through the alias at line %d", n.Line, a.via)
+	}
+	return fmt.Sprintf("line %d", n.Line)
 }
 
 // where names the line of key's value n for a refusal: the anchor's line
@@ -568,8 +596,7 @@ func (l leaves) where(key string, n *yaml.Node) string {
 // leafKeys returns the leaf keys of mapping m (#1644), read with r.
 func leafKeys(r *yamlkeys.Reader, m *yaml.Node) (leaves, error) {
 	f := flattener{
-		leaves: leaves{nodes: map[string]*yaml.Node{}, maps: map[string]*yaml.Node{}, via: map[string]int{},
-			keys: map[string]*yaml.Node{}},
+		leaves: leaves{nodes: map[string]*yaml.Node{}, maps: map[string]*yaml.Node{}, via: map[string]int{}},
 		inside: map[*yaml.Node]bool{},
 		r:      r,
 	}
@@ -577,9 +604,10 @@ func leafKeys(r *yamlkeys.Reader, m *yaml.Node) (leaves, error) {
 	if err != nil {
 		return leaves{}, fmt.Errorf("%s: %w", keyOrTop(""), err)
 	}
-	if err := f.flatten("", m, entries, 0, 0); err != nil {
+	if err := f.flatten("", nil, m, entries, 0, 0); err != nil {
 		return leaves{}, err
 	}
+	slices.SortStableFunc(f.all, func(a, b leafAt) int { return strings.Compare(a.name(), b.name()) })
 	return f.leaves, nil
 }
 
@@ -591,7 +619,7 @@ type flattener struct {
 }
 
 // flatten records the leaf keys of mapping m, whose entries are entries,
-// under prefix, as a YAML decoder reads them: an alias is the node it names,
+// under prefix, whose keys are path, as a YAML decoder reads them: an alias is the node it names,
 // and a "<<" merge key's mappings are merged in (#1644). They were taken for
 // leaves, so a read key reached through either was dropped. A sequence, a
 // scalar or an empty mapping is a leaf, its value dereferenced. via is the
@@ -602,7 +630,7 @@ type flattener struct {
 // *a, c: *a}` walked 2^64 paths, and every command hung reading the file. So
 // is a file that takes more than maxExpandedKeys keys and merge items to read
 // (f.r's budget).
-func (f *flattener) flatten(prefix string, m *yaml.Node, entries []yamlkeys.Entry, via, depth int) error {
+func (f *flattener) flatten(prefix string, path []string, m *yaml.Node, entries []yamlkeys.Entry, via, depth int) error {
 	f.inside[m] = true
 	defer delete(f.inside, m)
 	for _, e := range entries {
@@ -610,6 +638,7 @@ func (f *flattener) flatten(prefix string, m *yaml.Node, entries []yamlkeys.Entr
 		if prefix != "" {
 			key = prefix + "." + key
 		}
+		keys := append(path[:len(path):len(path)], e.Key.Value) // its own copy
 		val := yamlkeys.Deref(e.Value)
 		if val == nil {
 			return fmt.Errorf("%s: aliases nested deeper than %d", key, yamlkeys.MaxDepth)
@@ -622,7 +651,6 @@ func (f *flattener) flatten(prefix string, m *yaml.Node, entries []yamlkeys.Entr
 		case e.Value.Kind == yaml.AliasNode:
 			at = e.Value.Line
 		}
-		f.keys[key] = e.Key
 		if val.Kind == yaml.MappingNode && depth < yamlkeys.MaxDepth {
 			if f.inside[val] {
 				return fmt.Errorf("%s: the alias at line %d names a mapping it's inside (a recursive alias)", key, e.Value.Line)
@@ -633,13 +661,14 @@ func (f *flattener) flatten(prefix string, m *yaml.Node, entries []yamlkeys.Entr
 			}
 			if len(sub) > 0 {
 				f.maps[key], f.via[key] = val, at
-				if err := f.flatten(key, val, sub, at, depth+1); err != nil {
+				if err := f.flatten(key, keys, val, sub, at, depth+1); err != nil {
 					return err
 				}
 				continue
 			}
 		}
 		f.nodes[key], f.via[key] = val, at
+		f.all = append(f.all, leafAt{path: keys, key: e.Key, val: val, via: at})
 	}
 	return nil
 }
@@ -680,24 +709,35 @@ func nodeKind(n *yaml.Node) string {
 	return "a value"
 }
 
-// readSection reports whether key is a section that holds read keys (aws,
-// storage, cost_control.pricing), not a read key itself.
-func readSection(key string) bool {
+// mappingReadKeys are the read keys whose value holds keys of its own, which
+// readPricing reads and checks key by key: a mapping, or a list of them (a
+// discount's). A key under one is read when readPricing lets it through.
+var mappingReadKeys = []string{discountsKey, priceOverridesKey, egressWaiverKey}
+
+// isReadPath reports whether path, a key's path key by key, is read: a read
+// key, a section on the way to one (an empty aws:), or a key under one of
+// mappingReadKeys. Each key matches a read key's only whole (#3171 review):
+// a key whose name holds a dot, as security's "require_encryption.enabled",
+// is one key, which nothing reads, and a top-level
+// "security.require_encryption" is not security's require_encryption. Key
+// case was folded as the file was read (foldKeyCase), as viper folds it, so
+// Magika.Enabled is magika.enabled here (#1651, #1614).
+func isReadPath(path []string) bool {
 	for _, r := range readKeys {
-		if strings.HasPrefix(r, key+".") {
+		keys := strings.Split(r, ".")
+		n := min(len(keys), len(path))
+		if slices.Equal(keys[:n], path[:n]) && (len(path) <= len(keys) || slices.Contains(mappingReadKeys, r)) {
 			return true
 		}
 	}
 	return false
 }
 
-// isReadKey reports whether key is read: a read key, a key under a read
-// section, or an empty section that holds read keys (a bare "aws:").
-func isReadKey(key string) bool {
-	// Key case was folded as the file was read (foldKeyCase), as viper folds
-	// it, so Magika.Enabled is magika.enabled here (#1651, #1614).
+// isSectionPath reports whether path is a section that holds read keys
+// (aws, storage, cost_control.pricing), not a read key itself.
+func isSectionPath(path []string) bool {
 	for _, r := range readKeys {
-		if key == r || strings.HasPrefix(key, r+".") || strings.HasPrefix(r, key+".") {
+		if keys := strings.Split(r, "."); len(path) < len(keys) && slices.Equal(keys[:len(path)], path) {
 			return true
 		}
 	}

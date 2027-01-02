@@ -156,7 +156,7 @@ pkg/chunking/strategy.go:AdaptiveChunkingStrategy.groupMixed 50 18 115 -
 pkg/config/keycase.go:keyFolder.fold 77 - - 65
 pkg/config/locate_unix.go:sharedEditDir 35 - - 63
 pkg/config/pricing.go:readDiscounts 46 - - -
-pkg/config/settings.go:ParseFileSettings 42 - 106 67
+pkg/config/settings.go:ParseFileSettings 41 - 101 62
 pkg/config/settings.go:flattener.flatten - 5 - -
 pkg/config/update.go:writeMerged 35 - - 61
 pkg/extraction/extractor.go:Extractor.createHardLink - 8 - -

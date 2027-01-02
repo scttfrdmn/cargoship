@@ -23,10 +23,14 @@ func TestConfigAliasesAndNonScalars_UploadReadsOrRefuses(t *testing.T) {
 		name, text string
 		want       []string
 	}{
-		{"require_encryption through an alias", "x-common: &sec\n  require_encryption: true\nsecurity: *sec\n",
+		// #3171 review: through an alias of a read key's value. An anchor
+		// under a name nothing reads is refused, as any such key is.
+		{"require_encryption through an alias", "magika:\n  enabled: &t true\nsecurity:\n  require_encryption: *t\n",
 			[]string{"sets security.require_encryption", "needs a KMS key"}},
+		{"require_encryption through an alias of a template", "x-common: &sec\n  require_encryption: true\nsecurity: *sec\n",
+			[]string{"x-common.require_encryption (line 2)", "is not a key CargoShip reads"}},
 		{"require_encryption through a merge key", "base: &b\n  require_encryption: true\nsecurity:\n  <<: *b\n",
-			[]string{"sets security.require_encryption", "needs a KMS key"}},
+			[]string{"base.require_encryption (line 2)", "is not a key CargoShip reads"}},
 		{"kms_key_id as a list", "storage:\n  kms_key_id: [alias/lab]\n",
 			[]string{"storage.kms_key_id takes one value, not a list"}},
 		// Review round 2: the file walk followed this for 2^64 paths, so

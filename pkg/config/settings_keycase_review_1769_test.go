@@ -1,8 +1,11 @@
 package config
 
 import (
+	"strconv"
 	"strings"
 	"testing"
+
+	awsconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
 
 // TestReadFileSettings_MergedKeyInAnotherCase pins the #1769 review: a key a
@@ -21,6 +24,11 @@ func TestReadFileSettings_MergedKeyInAnotherCase(t *testing.T) {
 			[]string{"aws.region is set twice", "Region (line 2)", "region (line 4)"}},
 		{"an inline merge", "aws:\n  <<: {Profile: p1}\n  profile: p2\n",
 			[]string{"aws.profile is set twice", "Profile (line 2)", "profile (line 3)"}},
+		// #3171 review: between read places, as docs/reference/configuration.md
+		// shows it.
+		{"a class's rates merged into another's", "cost_control:\n  pricing:\n    price_overrides:\n      GLACIER: &r\n" +
+			"        Storage_Per_GB_Month: 0.003\n      DEEP_ARCHIVE:\n        <<: *r\n        storage_per_gb_month: 0.001\n",
+			[]string{"storage_per_gb_month is set twice", "Storage_Per_GB_Month (line 5)", "storage_per_gb_month (line 8)"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := writeSettingsFile(t, tc.text)
@@ -38,10 +46,18 @@ func TestReadFileSettings_MergedKeyInAnotherCase(t *testing.T) {
 
 	// A merged key in the mapping's own case is YAML's override, and one in
 	// another case with none of the mapping's own is read folded: both as
-	// viper reads them.
-	for _, tc := range []struct{ name, text, want string }{
-		{"an override in one case", "base: &b\n  region: us-west-2\naws:\n  <<: *b\n  region: eu-west-1\n", "eu-west-1"},
-		{"a merged key alone", "base: &b\n  Region: us-west-2\naws:\n  <<: *b\n", "us-west-2"},
+	// viper reads them. #3171 review: the merged mapping is a read one, a
+	// class's rates merged into another class's, since an anchor under a name
+	// nothing reads (base: &b) is refused.
+	const rate = "cost_control.pricing.price_overrides.deep_archive.storage_per_gb_month"
+	for _, tc := range []struct {
+		name, text string
+		want       float64
+	}{
+		{"an override in one case", "cost_control:\n  pricing:\n    price_overrides:\n      GLACIER: &r\n" +
+			"        storage_per_gb_month: 0.003\n      DEEP_ARCHIVE:\n        <<: *r\n        storage_per_gb_month: 0.001\n", 0.001},
+		{"a merged key alone", "cost_control:\n  pricing:\n    price_overrides:\n      GLACIER: &r\n" +
+			"        Storage_Per_GB_Month: 0.003\n      DEEP_ARCHIVE:\n        <<: *r\n", 0.003},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := writeSettingsFile(t, tc.text)
@@ -49,14 +65,16 @@ func TestReadFileSettings_MergedKeyInAnotherCase(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ReadFileSettings: %v", err)
 			}
-			if s.Region != tc.want {
-				t.Errorf("Region = %q, want %q", s.Region, tc.want)
+			if got := overrideStorage(s, awsconfig.StorageClassDeepArchive); got != tc.want {
+				t.Errorf("DEEP_ARCHIVE's storage rate = %v, want %v", got, tc.want)
 			}
-			if got := viperString(t, p, "aws.region"); got != tc.want {
-				t.Errorf("viper reads aws.region as %q, want %q", got, tc.want)
+			if got := viperString(t, p, rate); got != strconv.FormatFloat(tc.want, 'f', -1, 64) {
+				t.Errorf("viper reads %s as %q, want %v", rate, got, tc.want)
 			}
 		})
 	}
+	// The same, under a name nothing reads: refused there.
+	assertFileRefusesKeys(t, "base: &b\n  region: us-west-2\naws:\n  <<: *b\n  region: eu-west-1\n", "base.region")
 }
 
 // TestReadFileSettings_KeyInTwoCasesNothingReads pins the #1769 review: the
