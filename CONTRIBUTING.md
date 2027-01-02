@@ -432,7 +432,7 @@ pull requests:
 
 - **`main`**: no direct pushes and no force-push or deletion; linear history; a
   pull request is required; and a core set of always-run checks must pass before
-  merge — **Build Tags Compile**, **Test with Race Detector**, **Integration
+  merge — **Build Tags Compile**, **Test Isolation**, **Test with Race Detector**, **Integration
   (emulator)**, **Lint**, **Go Vulnerability Check**, and **Go SAST (gosec)**.
   (These come from the unconditional `test.yml`/`security.yml` workflows;
   path-filtered workflows like cross-platform smoke and doc-consistency are not

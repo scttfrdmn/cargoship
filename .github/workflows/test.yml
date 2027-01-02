@@ -66,14 +66,6 @@ jobs:
       - name: Check nested modules resolve against root
         run: bash scripts/ci/check-nested-modules.sh
 
-      # The suite used to write the developer's real ~/.cargoship.yaml,
-      # ~/.cargoship-context and resume state, and could load a real AWS profile
-      # (#1048). Every test package of every module must isolate itself via
-      # internal/testenv, which also blocks the network (#3235), and every child
-      # process test code starts must inherit that environment.
-      - name: Check test packages isolate HOME
-        run: bash scripts/ci/check-test-home-isolation.sh
-
       # Anti-theater ratchet (#424 audit): fail on NEW stub/mock/fabricated-metric
       # markers in production code. Known, tracked instances are allowlisted in
       # scripts/ci/theater-allowlist.txt and burn down as each is wired or deleted.
@@ -132,6 +124,36 @@ jobs:
       # load broke its score arithmetic (#1947). Check it against stub linters.
       - name: Check the quality report script
         run: bash scripts/ci/test-quality-report.sh
+
+  # The suite used to write the developer's real ~/.cargoship.yaml,
+  # ~/.cargoship-context and resume state, and could load a real AWS profile
+  # (#1048). Every test package of every module must isolate itself via
+  # internal/testenv, which also blocks the network (#3235), and every child
+  # process test code starts must inherit that environment. A job of its own,
+  # beside Build Tags Compile, not a step in it: its child-env guard builds
+  # go list's export data for the packages it type-checks (2-5 min cold), and
+  # as a step it took that job to 18.5 min of its 20 (#3249). Required, as
+  # Build Tags Compile is.
+  test-isolation:
+    name: Test Isolation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Check test packages isolate HOME and the network
+        run: bash scripts/ci/check-test-home-isolation.sh
 
   # #2500: the tag matrix for 32-bit linux, where int and syscall.Timespec's
   # fields are 32 bits wide. No release or other lane builds 32-bit, so code
