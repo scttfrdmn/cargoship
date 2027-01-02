@@ -206,6 +206,31 @@ type syncRunResult struct {
 	// stores a second version of it, if the first is stored. A cycle that
 	// succeeds has it in ParentWarning. Empty otherwise.
 	PendingWarning string
+	// PreFloorWarning says that S3 denied the cycle's look in the trees
+	// where a release before v0.58.0 stored the uploads of its prefix, and
+	// no release since reads them (#3167 review), PreFloorUnchecked: whether
+	// one holds such an upload is unknown. It names the s3:ListBucket grant
+	// that answers it, which the writer policy v0.58.0 emits has. The cycle
+	// goes on, as it destroys nothing, and prints nothing of it: the agent
+	// logs it at WARN and puts it in the heartbeat, of a failed cycle too.
+	// Empty otherwise.
+	PreFloorWarning   string
+	PreFloorUnchecked []string
+}
+
+// cycleStore is the manifest store of the cycle p, whose check of the
+// versions it builds on notes to notes. Its look in the trees where a
+// release before v0.58.0 stored the prefix's uploads is kept for the
+// cycle's result, and not printed (writerLook.into, #3167 review).
+func cycleStore(p syncRunParams, notes io.Writer) syncManifestStore {
+	store := syncManifestStore{s3: p.s3Client, kms: p.enc.kmsClient, bucket: p.bucket, prefix: p.prefix,
+		parent: parentCheck{writerKeys: writerKeysOf(p.enc.kmsKeyID), seals: p.enc.encryptManifest, trustKeys: p.trustKeys,
+			notes: notes},
+		writer: &writerLook{writerID: p.writerID, logged: true}}
+	if !p.guardFlagOptIns {
+		store.parent.trustIn = configTrustList // #2430 review: with a config, --trust-manifest-key is refused
+	}
+	return store
 }
 
 // runOneSync performs exactly one incremental-sync cycle headlessly (no prints, no
@@ -241,12 +266,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// and the heartbeat carries. It had no notes writer, so the note went
 	// nowhere.
 	var chainNotes strings.Builder
-	store := syncManifestStore{s3: p.s3Client, kms: p.enc.kmsClient, bucket: p.bucket, prefix: p.prefix,
-		parent: parentCheck{writerKeys: writerKeysOf(p.enc.kmsKeyID), seals: p.enc.encryptManifest, trustKeys: p.trustKeys,
-			notes: &chainNotes}}
-	if !p.guardFlagOptIns {
-		store.parent.trustIn = configTrustList // #2430 review: with a config, --trust-manifest-key is refused
-	}
+	store := cycleStore(p, &chainNotes)
+	// #3167 review: a look S3 denied in the trees where a release before
+	// v0.58.0 stored the prefix's uploads is the result's, for the agent's
+	// log and the heartbeat; the cycle prints nothing.
+	defer func() { rres = store.writer.into(rres, rerr) }()
 	// chain is the version chain read from S3, newest first, for the source
 	// roots it records (#1870), and listed every manifest stored under the
 	// prefix, which a full version is numbered among (#1870 review round 2).

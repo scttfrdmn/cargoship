@@ -20,7 +20,8 @@
       "Condition": {
         "StringLike": {
           "s3:prefix": [
-            "writers/w1/*"
+            "writers/w1/*",
+            "/writers/w1/*"
           ]
         }
       }

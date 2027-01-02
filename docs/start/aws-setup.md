@@ -236,7 +236,9 @@ A role scoped to `PREFIX/*` is denied that listing, so `delete`, `scuttle`,
 `dataset prune`, `balance --execute` and `lifecycle tag-existing` refuse,
 naming the grant, and `sync` warns: add `s3:ListBucket` for the prefixes
 `/PREFIX/uploads/` and `/PREFIX//uploads/` (with the `s3:prefix` condition
-`/PREFIX/*`), which reads nothing. One command still looks outside `PREFIX/`
+`/PREFIX/*`), which reads nothing. The fleet writer policy `ghostship iam-policy`
+and `ghostship init` emit has it since v0.58.0; a writer under one made before
+warns every cycle. One command still looks outside `PREFIX/`
 itself ([#2568](https://github.com/scttfrdmn/cargoship/issues/2568)):
 
 - **`delete` of an interrupted direct upload to a prefix such as `x//y`**,

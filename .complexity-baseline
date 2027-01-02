@@ -49,12 +49,10 @@ cmd/cargoship/cmd/deletion_accrual.go:deletionRecord.sweptKept 41 - - -
 cmd/cargoship/cmd/download.go:NewDownloadCmd 100 9 286 -
 cmd/cargoship/cmd/estimate.go:outputTable 87 30 297 148
 cmd/cargoship/cmd/fleet.go:newFleetMonitorCmd 141 - 311 -
-cmd/cargoship/cmd/fleet.go:newFleetStatusCmd - - 122 -
-cmd/cargoship/cmd/ghostship.go:newGhostshipIAMPolicyCmd - - 119 -
 cmd/cargoship/cmd/ghostship.go:newGhostshipSignConfigCmd 46 - 127 -
 cmd/cargoship/cmd/ghostship.go:newGhostshipValidateConfigCmd 60 - 151 -
-cmd/cargoship/cmd/ghostship_init.go:newGhostshipInitCmd 40 - 155 -
-cmd/cargoship/cmd/ghostship_run.go:newGhostshipRunCmd 596 116 875 -
+cmd/cargoship/cmd/ghostship_init.go:newGhostshipInitCmd 40 - 123 -
+cmd/cargoship/cmd/ghostship_run.go:newGhostshipRunCmd 572 112 865 -
 cmd/cargoship/cmd/ghostship_scuttle.go:newGhostshipScuttleCmd 61 15 177 -
 cmd/cargoship/cmd/info.go:NewInfoCmd 65 15 225 -
 cmd/cargoship/cmd/lifecycle.go:dataObjectKeys 45 - - -
@@ -80,7 +78,7 @@ cmd/cargoship/cmd/sync.go:NewSyncCmd 278 50 632 -
 cmd/cargoship/cmd/syncrun.go:checkCachedParent 51 - 111 77
 cmd/cargoship/cmd/syncrun.go:checkRewrites 61 15 113 68
 cmd/cargoship/cmd/syncrun.go:revalidateExpired 47 8 122 87
-cmd/cargoship/cmd/syncrun.go:runOneSync 164 37 430 308
+cmd/cargoship/cmd/syncrun.go:runOneSync 163 37 427 308
 cmd/cargoship/cmd/syncrun_pending.go:settlePendingVersion - - 102 67
 cmd/cargoship/cmd/syncrun_pruned.go:manifestsListed 35 - - -
 cmd/cargoship/cmd/upload.go:NewUploadCmd 758 210 1361 -

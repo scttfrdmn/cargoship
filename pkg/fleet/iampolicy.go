@@ -167,8 +167,16 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 	p := strings.Trim(o.DataPrefix, "/")
 	if p != "" {
 		objectResource = bucketARN + "/" + p + "/*"
+		// #3167 review: and its rooted twin, /p/*, which holds the trees
+		// where a release before v0.58.0 stored the uploads of p and no
+		// release since writes, p//uploads/ aside, which p/* holds: a
+		// writer lists one key in each (manifest.CheckPreFloor), to refuse
+		// an upload stored there rather than take it for absent. A policy
+		// without it denied that look, and the agent warned of it every
+		// cycle. It is a listing alone: nothing grants a read or a write
+		// under /p/.
 		listCond = map[string]condKeys{
-			"StringLike": {"s3:prefix": {p + "/*"}},
+			"StringLike": {"s3:prefix": {p + "/*", "/" + p + "/*"}},
 		}
 	}
 
@@ -199,7 +207,8 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 				// so it can enumerate only its own uploads (sync base detection).
 				// It covers the writer's uploads/ prefix, so an agent can see
 				// that the version it builds on is still stored (#1561), and a
-				// missing manifest is a 404, not a 403.
+				// missing manifest is a 404, not a 403. It covers the subtree's
+				// rooted twin too (#3167 review), which no release writes.
 				Sid:       "WriterListOwnPrefix",
 				Effect:    "Allow",
 				Action:    []string{"s3:ListBucket"},

@@ -50,10 +50,11 @@ func NewUploadID(now time.Time) (string, error) {
 // write-only agent that diffs against its local manifest cache, can't be
 // checked, and the check passes without a word, as #657 keeps such an agent's
 // healthy cycles quiet; the trees before v0.58.0 aren't looked in then. So
-// does a tree S3 denies: a fleet writer may list only its own prefix
-// (fleet.WriterIAMPolicy), which /p/uploads/ isn't under, and the upload
-// writes nothing there. CreateOnly's conditional manifest write still refuses
-// to replace a manifest, and a 64-bit ID makes the collision itself
+// does a tree S3 denies, where the upload writes nothing: the fleet writer
+// policy v0.58.0 emits grants its listing (fleet.WriterIAMPolicy, #3167
+// review), and a sync's look at the trees (CheckPreFloor) warns of a
+// policy that doesn't. CreateOnly's conditional manifest write still
+// refuses to replace a manifest, and a 64-bit ID makes the collision itself
 // negligible. Any other error refuses the upload.
 func RefuseUsedUploadID(ctx context.Context, client s3.ListObjectsV2APIClient, bucket, prefix, id string) error {
 	base := UploadsPrefix(prefix)

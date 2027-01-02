@@ -278,7 +278,7 @@ func TestPreFloorUpload(t *testing.T) {
 		t.Errorf("PreFloorUpload = %v, which says not found", err)
 	}
 	if line := u.Unchecked("--allow-unreadable"); !strings.Contains(line, "were not checked") ||
-		!strings.HasSuffix(line, "(--allow-unreadable)") {
+		!strings.Contains(line, "(--allow-unreadable). Allow s3:ListBucket") {
 		t.Errorf("Unchecked = %q", line)
 	}
 }
@@ -300,5 +300,53 @@ func TestPreFloorCheck_Held(t *testing.T) {
 	if got := CheckPreFloor(ctx, &preFloorLister{deny: []string{"/p/"}}, "b", "p", "").Held(); !strings.Contains(got,
 		"couldn't be checked") || !strings.Contains(got, "Allow s3:ListBucket") {
 		t.Errorf("Held of a denied look = %q", got)
+	}
+}
+
+// TestPreFloorCheck_EveryDenialNamesTheGrant pins the #3167 review: a look
+// S3 denied names the grant that answers it, s3:ListBucket on the exact
+// prefixes, in every mode and in every message, the warning of a command
+// that goes on included. Only a destroyer's refusal and a read's did, so a
+// fleet writer's cycle warned every cycle of a denial its operator couldn't
+// tell how to end.
+func TestPreFloorCheck_EveryDenialNamesTheGrant(t *testing.T) {
+	ctx := context.Background()
+	const grant = "Allow s3:ListBucket on s3://b for the prefixes /p/uploads/ and /p//uploads/"
+	denied := CheckPreFloor(ctx, &preFloorLister{deny: []string{"/p/"}}, "b", "p", "")
+	var lines []string
+	for _, tc := range []struct {
+		mode    PreFloorMode
+		flag    string
+		allowed bool
+	}{
+		{PreFloorDestroys, "", false}, {PreFloorDestroys, "--allow-unreadable", false},
+		{PreFloorDestroys, "--allow-unreadable", true}, {PreFloorWrites, "", false}, {PreFloorPassesOver, "", false},
+	} {
+		warnings, err := denied.Judge(tc.mode, tc.flag, tc.allowed)
+		if err != nil {
+			warnings = append(warnings, err.Error())
+		}
+		if len(warnings) != 1 {
+			t.Fatalf("Judge(%v, %q, %v) = %q, %v: want one message", tc.mode, tc.flag, tc.allowed, warnings, err)
+		}
+		lines = append(lines, warnings[0])
+	}
+	lines = append(lines, denied.Held())
+	const id = "20270101-3167a1b2c3d4e5f6"
+	err := PreFloorUpload(ctx, &preFloorLister{deny: []string{"/p/"}}, "b", "p", id, errors.New("NoSuchKey"))
+	var u *PreFloorUnreadError
+	if !errors.As(err, &u) {
+		t.Fatalf("PreFloorUpload = %v", err)
+	}
+	idGrant := "Allow s3:ListBucket on s3://b for the prefixes /p/uploads/" + id + "/ and /p//uploads/" + id + "/"
+	for _, line := range lines {
+		if !strings.Contains(line, grant) {
+			t.Errorf("%q doesn't name the grant %q", line, grant)
+		}
+	}
+	for _, line := range []string{err.Error(), u.Unchecked("--allow-unreadable")} {
+		if !strings.Contains(line, idGrant) {
+			t.Errorf("%q doesn't name the grant %q", line, idGrant)
+		}
 	}
 }

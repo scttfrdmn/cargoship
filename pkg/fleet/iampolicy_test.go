@@ -53,7 +53,10 @@ func TestWriterIAMPolicy(t *testing.T) {
 		if list.Resource != "arn:aws:s3:::my-bucket" {
 			t.Errorf("list resource = %q, want bucket ARN", list.Resource)
 		}
-		if got := list.Condition["StringLike"]["s3:prefix"]; len(got) != 1 || got[0] != "backups/writers/lab-nas-1/*" {
+		// #3167 review: and its rooted twin, where the writer looks for an
+		// upload a release before v0.58.0 stored.
+		if got := list.Condition["StringLike"]["s3:prefix"]; strings.Join(got, " ") !=
+			"backups/writers/lab-nas-1/* /backups/writers/lab-nas-1/*" {
 			t.Errorf("list s3:prefix condition = %v", got)
 		}
 		if enc := doc.Statement[2]; enc.Resource != "arn:aws:s3:::my-bucket" || strings.Join(enc.Action, ",") != "s3:GetEncryptionConfiguration" {

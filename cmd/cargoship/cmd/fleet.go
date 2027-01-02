@@ -40,15 +40,8 @@ need any agent's write identity. See 'cargoship ghostship' for the agent side.`,
 	return cmd
 }
 
-func newFleetStatusCmd() *cobra.Command {
-	var (
-		asJSON    bool
-		threshold time.Duration
-	)
-	cmd := &cobra.Command{
-		Use:   "status S3_URL",
-		Short: "Show the last-known status of every writer in a fleet",
-		Long: `List every writer that has reported under the given fleet prefix, with its
+// fleetStatusLong is fleet status's help.
+const fleetStatusLong = `List every writer that has reported under the given fleet prefix, with its
 host (HOST), the start of the instance id its agent draws each time it starts
 (INSTANCE; --json has the whole instance_id), the cargoship version it runs
 (VERSION), the fleet config version it runs (CONFIG, "-" for an agent run
@@ -115,7 +108,11 @@ finished a backup. A new writer is like this until its first backup ends; see
 "completed_backup", and no "updated_at". An object under a writer where a
 release before v0.58.0 stored its uploads (writers/<id>//uploads/) is named,
 as the format floor refuses it, and isn't counted a backup; in --json,
-"pre_floor_upload" (#3167). A writer id is the one its key names, and a key
+"pre_floor_upload" (#3167). A writer whose last cycle S3 denied the listing
+of one key in those trees, or in its rooted twin (/writers/<id>/), has a
+warning naming the s3:ListBucket grant it needs, which the writer policy
+v0.58.0 emits has, and in --json "pre_floor_unchecked", the prefixes denied.
+A writer id is the one its key names, and a key
 under writers/ whose id no agent can have (one 'ghostship run --writer-id'
 would refuse) is listed so too, as HEALTHY NO, with its id made printable and
 why it was refused (#2305). Its heartbeat isn't used. In --json it has
@@ -126,8 +123,18 @@ and the command exits 1.
 
 Examples:
   cargoship fleet status s3://backups/nas
-  cargoship fleet status s3://backups/nas --json`,
-		Args: cobra.ExactArgs(1),
+  cargoship fleet status s3://backups/nas --json`
+
+func newFleetStatusCmd() *cobra.Command {
+	var (
+		asJSON    bool
+		threshold time.Duration
+	)
+	cmd := &cobra.Command{
+		Use:   "status S3_URL",
+		Short: "Show the last-known status of every writer in a fleet",
+		Long:  fleetStatusLong,
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if threshold <= 0 { // as fleet monitor's (#1650)
 				return fmt.Errorf("%w: --threshold must be positive, got %s", ErrUsage, threshold)

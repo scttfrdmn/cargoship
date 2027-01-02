@@ -308,7 +308,7 @@ version instead.
 			// version under, judge the encrypted versions it builds on.
 			store := syncManifestStore{s3: s3Client, kms: kmsClient, bucket: bucket, prefix: prefix,
 				parent: parentCheck{trust: trustPlaintext, notes: termsafe.Stderr(), trustKeys: trustKeys,
-					writerKeys: writerKeysOf(kmsKeyID), seals: encryptManifest}}
+					writerKeys: writerKeysOf(kmsKeyID), seals: encryptManifest}, writer: writerLookOf(resolvedWriterID)}
 
 			// Step 1: Try to download previous manifest (if exists and not forced)
 			var previousManifest *manifest.Manifest
@@ -3319,6 +3319,10 @@ type syncManifestStore struct {
 	bucket string
 	prefix string
 	parent parentCheck // how the versions a sync builds on are judged (#1629)
+	// writer is the fleet writer's sync's look in the trees where a release
+	// before v0.58.0 stored the prefix's uploads (judgePreFloor), nil for a
+	// sync without --writer-id.
+	writer *writerLook
 }
 
 func (s syncManifestStore) kmsClient() encryption.KMSClient {
@@ -3361,8 +3365,7 @@ func findSyncVersions(ctx context.Context, s syncManifestStore, root manifest.So
 	// it; a look S3 denies is said, and the sync goes on, as it destroys
 	// nothing. It follows the listing, so an identity that may list nothing
 	// there fails on that as before, with no word of the trees.
-	if err := judgePreFloor(ctx, termsafe.Stderr(), s.s3, s.bucket, s.prefix, manifest.PreFloorWrites, "",
-		false); err != nil {
+	if err := s.judgePreFloor(ctx); err != nil {
 		return manifest.RootVersions{}, nil, nil, err
 	}
 	return manifest.LatestForRoot(all, root), all, reads, nil
@@ -3381,8 +3384,7 @@ func findSyncVersions(ctx context.Context, s syncManifestStore, root manifest.So
 // that lists the manifests is refused.
 func forcedPredecessor(ctx context.Context, s syncManifestStore, root manifest.SourceRoot) (latest *manifest.Manifest,
 	all []*manifest.Manifest, err error) {
-	if err := judgePreFloor(ctx, termsafe.Stderr(), s.s3, s.bucket, s.prefix, manifest.PreFloorWrites, "",
-		false); err != nil {
+	if err := s.judgePreFloor(ctx); err != nil {
 		return nil, nil, err // #3167, as findSyncVersions
 	}
 	all, err = manifest.ListAllManifestsWithDecryption(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix)

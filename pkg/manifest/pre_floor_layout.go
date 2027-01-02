@@ -148,10 +148,13 @@ const (
 
 // Judge returns what a command in mode prints of r, each warning a line,
 // and its refusal. A listing that failed refuses every command. A
-// PreFloorDestroys command refuses a tree S3 denied, naming the grant it
-// needs, unless allowed: allowFlag is its flag that leaves such a tree
-// unchecked (--allow-unreadable), "" for none, and allowed whether it is
-// set. It then says the tree wasn't checked.
+// PreFloorDestroys command refuses a tree S3 denied unless allowed:
+// allowFlag is its flag that leaves such a tree unchecked
+// (--allow-unreadable), "" for none, and allowed whether it is set. It then
+// says the tree wasn't checked. Every message of a tree S3 denied names
+// the grant that answers it (#3167 review): a command that warns of it and
+// goes on, as a fleet writer's cycle does, did so every run with no word
+// of how to end it.
 func (r PreFloorCheck) Judge(mode PreFloorMode, allowFlag string, allowed bool) (warnings []string, err error) {
 	if r.Err != nil {
 		return nil, r.Err
@@ -171,7 +174,7 @@ func (r PreFloorCheck) Judge(mode PreFloorMode, allowFlag string, allowed bool) 
 		}
 		return append(warnings, uncheckedLine(r.Denied, allowFlag)), nil
 	}
-	return append(warnings, "⚠️  "+deniedLook(r.Denied)), nil
+	return append(warnings, "⚠️  "+deniedLook(r.Denied)+". "+deniedGrant(r.Denied)), nil
 }
 
 // Held returns why a command that keeps what it would act on under prefix
@@ -191,10 +194,11 @@ func (r PreFloorCheck) Held() string {
 }
 
 // uncheckedLine is what a command prints that goes on past denied, a look
-// S3 denied, with allowFlag: the trees weren't checked.
+// S3 denied, with allowFlag: the trees weren't checked, and the grant that
+// checks them.
 func uncheckedLine(denied []PreFloorDenied, allowFlag string) string {
-	return fmt.Sprintf("⚠️  %s %s not checked for an upload a release before %s stored there (%s)",
-		deniedTrees(denied), plural(len(denied), "was", "were"), floor.Release, allowFlag)
+	return fmt.Sprintf("⚠️  %s %s not checked for an upload a release before %s stored there (%s). %s",
+		deniedTrees(denied), plural(len(denied), "was", "were"), floor.Release, allowFlag, deniedGrant(denied))
 }
 
 // PreFloorDeniedError is the refusal of a PreFloorDestroys command whose

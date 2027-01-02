@@ -247,6 +247,16 @@ type SourceStatus struct {
 	// expires. It never makes the writer unhealthy, nor fleet monitor warn
 	// or alert, and it is kept beside a Warning. Empty when there is none.
 	Note string `json:"note,omitempty"`
+	// PreFloorUnchecked are the prefixes S3 denied the source's last cycle
+	// the listing of (#3167 review): trees where a release before v0.58.0
+	// stored the uploads of the writer's prefix, and no release since
+	// reads them, which the cycle lists one key in each of, to refuse an
+	// upload stored there rather than take it for absent. Whether one holds
+	// such an upload is unknown; the cycle went on, as it destroys nothing,
+	// and Warning says so, with the s3:ListBucket grant that answers it,
+	// which the writer policy v0.58.0 emits has (WriterIAMPolicy). Omitted
+	// when S3 denied none.
+	PreFloorUnchecked []string `json:"pre_floor_unchecked,omitempty"`
 }
 
 // WriterStatus is a ghostship writer's heartbeat, PUT to writers/<id>/status.json each
