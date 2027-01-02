@@ -145,6 +145,7 @@ func TestNewPipeline_RefusesARunUnderAStateItCantRead(t *testing.T) {
 			path := filepath.Join(dir, id+resume.StateFileExtension)
 			t.Cleanup(func() { _ = os.Remove(path) })
 			require.NoError(t, os.WriteFile(path, []byte("{"), 0o600))
+			before := statFile3170(t, path)
 
 			cfg := DefaultUploadConfig()
 			cfg.UseRealS3 = true
@@ -155,7 +156,7 @@ func TestNewPipeline_RefusesARunUnderAStateItCantRead(t *testing.T) {
 			assert.Contains(t, err.Error(), "refusing to "+tc.verb+" upload "+id+": kept the resume state of upload "+
 				id+", "+path+", as it is, not written over")
 			floortest.AssertEachWayOnOnce(t, err.Error(), "`cargoship resume clean "+id+"` removes it")
-			assert.Equal(t, "-rw------- {", statFile3170(t, path), "nothing writes over it")
+			assert.Equal(t, before, statFile3170(t, path), "nothing writes over it")
 		})
 	}
 }
