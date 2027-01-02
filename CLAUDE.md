@@ -135,6 +135,7 @@ magika --version    # verify: magika 1.0.x standard_v3_3
 
 **Configuration** (see `examples/magika-config.yaml`):
 ```yaml
+format_floor: v0.58   # required in every config file from v0.58.0 (#3166)
 magika:
   enabled: true
   batch_size: 100
