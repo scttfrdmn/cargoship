@@ -360,9 +360,9 @@ func TestPreFloorCheck_EveryDenialNamesTheGrant(t *testing.T) {
 	}
 }
 
-// TestCheckOtherSpellings pins the look a destroyer makes before it acts on
-// an upload root that holds no manifest (#3168 D2): one LIST of one key in
-// the upload's root under each other spelling of the prefix (OtherSpellings),
+// TestCheckOtherSpellings pins CheckOldLayouts' look under the other
+// spellings (checkOtherSpellings, #3168 D2): one LIST of one key in the
+// upload's root under each other spelling of the prefix (OtherSpellings),
 // or in the uploads/ tree under each for no ID. What it finds is the floor's
 // refusal, naming it, which a destroyer refuses on; a look S3 denies is kept,
 // which a destroyer refuses on unless it may leave it unchecked; a failed
@@ -371,7 +371,7 @@ func TestCheckOtherSpellings(t *testing.T) {
 	const id = "20261203-a1b2c3d4e5f60718"
 	ctx := context.Background()
 	l := &preFloorLister{keys: []string{"x/y/uploads/" + id + "/files/a"}}
-	r := CheckOtherSpellings(ctx, l, "b", "x/y", id)
+	r := checkOtherSpellings(ctx, l, "b", "x/y", id)
 	if r.Found != nil || r.Err != nil || len(r.Denied) != 0 {
 		t.Fatalf("a look with nothing under another spelling = %+v, want nothing", r)
 	}
@@ -381,24 +381,24 @@ func TestCheckOtherSpellings(t *testing.T) {
 		t.Errorf("asked %q, want %q", l.asked, want)
 	}
 	l = &preFloorLister{}
-	CheckOtherSpellings(ctx, l, "b", "", "")
+	checkOtherSpellings(ctx, l, "b", "", "")
 	if want := []string{"./uploads/"}; !slices.Equal(l.asked, want) {
 		t.Errorf("at the bucket root, asked %q, want %q", l.asked, want)
 	}
 
 	for _, key := range []string{"x//y/uploads/" + id + "/manifest.json.gz", "x/./y/uploads/" + id + "/files/a",
 		"./x/y/uploads/" + id + "/shard-0/chunk-0.tar.zst"} {
-		r := CheckOtherSpellings(ctx, &preFloorLister{keys: []string{key}}, "b", "x/y", id)
+		r := checkOtherSpellings(ctx, &preFloorLister{keys: []string{key}}, "b", "x/y", id)
 		wantPreFloorRefusal(t, r.Found, key)
 		_, err := r.Judge(PreFloorDestroys, "--allow-unreadable", true)
 		wantPreFloorRefusal(t, err, key)
 	}
-	r = CheckOtherSpellings(ctx, &preFloorLister{keys: []string{"x//y/uploads/other/manifest.json.gz"}}, "b", "x/y", id)
+	r = checkOtherSpellings(ctx, &preFloorLister{keys: []string{"x//y/uploads/other/manifest.json.gz"}}, "b", "x/y", id)
 	if r.Found != nil {
 		t.Errorf("another upload's root under another spelling = %v, want nothing of this one", r.Found)
 	}
 
-	r = CheckOtherSpellings(ctx, &preFloorLister{deny: []string{"x//y/"}}, "b", "x/y", id)
+	r = checkOtherSpellings(ctx, &preFloorLister{deny: []string{"x//y/"}}, "b", "x/y", id)
 	if r.Found != nil || r.Err != nil || len(r.Denied) != 1 || r.Denied[0].Prefix != "x//y/uploads/"+id+"/" {
 		t.Fatalf("a denied look = %+v, want its one root denied", r)
 	}
@@ -408,11 +408,51 @@ func TestCheckOtherSpellings(t *testing.T) {
 	if _, err := r.Judge(PreFloorDestroys, "--allow-unreadable", true); err != nil {
 		t.Errorf("a destroyer allowed to leave it unchecked refused: %v", err)
 	}
-	r = CheckOtherSpellings(ctx, &preFloorLister{fail: []string{"x//y/"}}, "b", "x/y", id)
+	r = checkOtherSpellings(ctx, &preFloorLister{fail: []string{"x//y/"}}, "b", "x/y", id)
 	if r.Err == nil || !strings.Contains(r.Err.Error(), "connection reset") {
 		t.Errorf("a failed look = %+v, want its error", r)
 	}
-	if r := CheckOtherSpellings(ctx, nil, "b", "x/y", id); r.Found != nil || r.Err != nil || len(r.Denied) != 0 {
+	if r := checkOtherSpellings(ctx, nil, "b", "x/y", id); r.Found != nil || r.Err != nil || len(r.Denied) != 0 {
+		t.Errorf("a nil client looked: %+v", r)
+	}
+}
+
+// TestCheckOldLayouts pins the one look a command makes before it acts on an
+// upload root that no manifest there accounts for (#3251 delta review): in
+// the upload's root in each pre-floor tree (CheckPreFloor) and under each
+// other spelling of the prefix (checkOtherSpellings), so what either finds,
+// or a failed look in either, ends it, and the roots S3 denies in both are
+// kept. The resume looked under the other spellings alone, so a manifest in
+// p//uploads/<id>/ didn't stop it.
+func TestCheckOldLayouts(t *testing.T) {
+	const id = "20261203-a1b2c3d4e5f60718"
+	ctx := context.Background()
+	l := &preFloorLister{}
+	if r := CheckOldLayouts(ctx, l, "b", "x/y", id); r.Found != nil || r.Err != nil || len(r.Denied) != 0 {
+		t.Fatalf("a look with nothing anywhere = %+v, want nothing", r)
+	}
+	want := []string{"x/y//uploads/" + id + "/", "/x/y/uploads/" + id + "/", "/x/y//uploads/" + id + "/",
+		"./x/y/uploads/" + id + "/", "x/y/./uploads/" + id + "/", "x//y/uploads/" + id + "/", "x/./y/uploads/" + id + "/"}
+	if !slices.Equal(l.asked, want) {
+		t.Errorf("asked %q, want %q", l.asked, want)
+	}
+
+	for _, key := range []string{"x/y//uploads/" + id + "/manifest.json.gz", "/x/y/uploads/" + id + "/files/a",
+		"x//y/uploads/" + id + "/manifest.json.gz", "./x/y/uploads/" + id + "/shard-0/chunk-0.tar.zst"} {
+		r := CheckOldLayouts(ctx, &preFloorLister{keys: []string{key}}, "b", "x/y", id)
+		wantPreFloorRefusal(t, r.Found, key)
+	}
+	r := CheckOldLayouts(ctx, &preFloorLister{deny: []string{"x/y//", "x//y/"}}, "b", "x/y", id)
+	if r.Found != nil || r.Err != nil || len(r.Denied) != 2 || r.Denied[0].Prefix != "x/y//uploads/"+id+"/" ||
+		r.Denied[1].Prefix != "x//y/uploads/"+id+"/" {
+		t.Fatalf("a look S3 denied in a tree and under a spelling = %+v, want both roots denied", r)
+	}
+	for _, fail := range []string{"/x/y/", "x/./y/"} {
+		if r := CheckOldLayouts(ctx, &preFloorLister{fail: []string{fail}}, "b", "x/y", id); r.Err == nil {
+			t.Errorf("a failed look under %s = %+v, want its error", fail, r)
+		}
+	}
+	if r := CheckOldLayouts(ctx, nil, "b", "x/y", id); r.Found != nil || r.Err != nil || len(r.Denied) != 0 {
 		t.Errorf("a nil client looked: %+v", r)
 	}
 }

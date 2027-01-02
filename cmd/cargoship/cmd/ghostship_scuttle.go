@@ -238,18 +238,15 @@ const leftSample = 10
 // objects are listed, while a layout no release since v0.58.0 reads may hold
 // what it deletes. #3167: an upload a release before v0.58.0 stored where no
 // release since reads, listed here or in the trees beside the prefix, or those
-// trees can't be looked in. #3168 D2: the uploads/ tree under another spelling
-// of the data prefix holds an object, or can't be looked in, as its manifests
-// may name what the purge deletes.
+// trees can't be looked in. #3168 D2: nor the uploads/ tree under another
+// spelling of the data prefix, as its manifests may name what the purge
+// deletes. The trees and the spellings are the one look (judgeOldLayouts).
 func refusePurgeOverOldLayouts(ctx context.Context, w io.Writer, c *s3.Client, bucket, dataPrefix string,
 	listed []string) error {
 	if err := manifest.PreFloorListed(bucket, listed); err != nil {
 		return err
 	}
-	if err := judgePreFloor(ctx, w, c, bucket, dataPrefix, manifest.PreFloorDestroys, "", false); err != nil {
-		return err
-	}
-	return judgeOtherSpellings(ctx, w, c, bucket, dataPrefix, "", "", false)
+	return judgeOldLayouts(ctx, w, c, bucket, dataPrefix, "", "", false)
 }
 
 // nestedFleetSegments are the directories of a fleet's layout: its writers'

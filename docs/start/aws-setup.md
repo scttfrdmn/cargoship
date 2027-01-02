@@ -245,15 +245,19 @@ A destroyer that acts on an upload root holding no manifest looks outside
 `PREFIX/` too, with one LIST of one key in each place
 ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)): `delete` of
 such an upload, and `scuttle` of a prefix that holds its root, look in the
-upload's root under the other spellings of its prefix (`x//y/uploads/<upload-id>/`,
-`x/./y/uploads/<upload-id>/`, `./x/y/uploads/<upload-id>/` and
-`x/y/./uploads/<upload-id>/` for `x/y`), and `ghostship scuttle --purge-data`
-in the `uploads/` tree under each other spelling of the writer's data prefix.
-A release before v0.58.0 wrote under whichever spelling it was given, and the
-manifest there may name what the command would delete. A role that denies
-those listings makes the command refuse (`delete --allow-unreadable` leaves
-them unchecked, and says so); to let it check, add `s3:ListBucket` with an
-`s3:prefix` condition for those spellings.
+upload's root in the pre-floor trees above and under the other spellings of
+its prefix (`x//y/uploads/<upload-id>/`, `x/./y/uploads/<upload-id>/`,
+`./x/y/uploads/<upload-id>/` and `x/y/./uploads/<upload-id>/` for `x/y`), and
+`ghostship scuttle --purge-data` in the `uploads/` tree in each of those
+places for the writer's data prefix. So does `create upload --resume
+--upload-id` of an upload ID that nothing of v0.58.0 or later records, no
+local resume state of the bucket and prefix and no partial manifest at the
+prefix; a resume of an upload this release started looks nowhere outside
+`PREFIX/`. A release before v0.58.0 wrote under whichever spelling it was
+given, and the manifest there may name what the command would delete or
+store over. A role that denies those listings makes the command refuse
+(`delete --allow-unreadable` leaves them unchecked, and says so); to let it
+check, add `s3:ListBucket` with an `s3:prefix` condition for those places.
 
 Since v0.58.0 no command but `budget reconcile` takes the files a release
 from v0.31.0 to v0.51.1 stored under a prefix such as `x//y` with its `//`,

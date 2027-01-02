@@ -69,11 +69,11 @@ dry run too, and deletes nothing. The refusal names the object and the way
 on, or the grant (#3167). So it does while it lists an upload's objects
 under a prefix spelled other than canonically (x//y/uploads/, x/./y/uploads/),
 and while an upload root it lists holds no manifest of its upload, and that
-upload's root under another spelling of its prefix (x//y, x/./y, ./x/y or
-x/y/. for x/y) holds an object, or S3 denies that listing (#3168): a release
-before v0.58.0 wrote under whichever spelling it was given, and the manifest
-there may name what scuttle would delete. A spelling with more than one //
-or /./ isn't looked in.
+upload's root in those trees of its prefix or under another spelling of it
+(x//y, x/./y, ./x/y or x/y/. for x/y) holds an object, or S3 denies that
+listing (#3168): a release before v0.58.0 wrote under whichever spelling it
+was given, and the manifest there may name what scuttle would delete. A
+spelling with more than one // or /./ isn't looked in.
 
 When a budget store exists, what S3 confirms it deleted closes the accrual
 ledger's entries of the uploads under the prefix, booking the rest of a
@@ -162,7 +162,7 @@ Examples:
 			if err := refuseScuttlePreFloor(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, allObjects); err != nil {
 				return err // #3167, and #3168: a key under a prefix spelled other than canonically
 			}
-			if err := refuseScuttleOtherSpellings(ctx, s3Client, bucket, allObjects); err != nil {
+			if err := refuseScuttleOldLayouts(ctx, s3Client, bucket, allObjects); err != nil {
 				return err // #3168 D2
 			}
 

@@ -1198,27 +1198,31 @@ state, and ran as a new upload under its ID:
   such object, and the budget counts it. A ghostship cycle's resume is checked the same way, but a
   manifest it can't read only warns, since its writer's role may not read the
   others, by design.
-- **Another spelling of the prefix.** S3 keys `x//y` and `x/y` apart, and
-  `path.Join` cleans both to one path. A direct upload before v0.52.0 to
-  `x//y` stored its files under `x/y/uploads/<upload-id>/files/`, apart from
-  its manifest under `x//y`, and a store that maps keys onto a filesystem
-  holds the objects of the two prefixes as one. Before v0.58.0 the resume
-  looked under the prefix's other spellings and refused to resume an upload with a
-  manifest there
-  ([#2381](https://github.com/scttfrdmn/cargoship/issues/2381)). Since
-  v0.58.0 the resume doesn't look there: it runs only under the prefix's
-  canonical spelling, as above
-  ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)), no release
-  since writes under another, and the format floor refuses what a release
-  before it wrote there
-  ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). So a
-  resume under `x/y` with `--upload-id` of an upload a release before v0.52.0
-  stored directly at `x//y` stores its files where that upload's files are,
-  and its sweep deletes those its own manifest doesn't name: don't resume
-  under an upload ID that isn't this upload's. `cargoship delete` of an
-  upload at `x/y` whose root holds no manifest does look under the other
-  spellings first, and refuses what it finds there (see [Deleting an
-  interrupted upload](#deleting-an-interrupted-upload)).
+- **Another spelling of the prefix, or a pre-floor tree.** S3 keys `x//y`
+  and `x/y` apart, and `path.Join` cleans both to one path. A direct upload
+  before v0.52.0 to `x//y` stored its files under
+  `x/y/uploads/<upload-id>/files/`, apart from its manifest under `x//y`,
+  and one from v0.31.0 to v0.43.x to `s3://b/p/` kept its manifest under
+  `p//uploads/<upload-id>/` and its files under `p/uploads/<upload-id>/files/`.
+  Since v0.58.0 the resume runs only under the prefix's canonical spelling,
+  as above ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)),
+  and no release writes under another, so an upload this release started has
+  nothing stored elsewhere. A resume whose upload ID a record of this
+  release names, the local resume state it saved of this bucket and prefix,
+  or the partial manifest it saved at the prefix, lists nothing outside the
+  prefix, so a role whose `s3:ListBucket` is scoped to the prefix resumes it.
+  `create upload --resume --upload-id` of an ID with neither may be an older
+  release's upload, so it first makes the look `delete` makes: in the
+  upload's root in each pre-floor tree (`x/y//uploads/<upload-id>/`,
+  `/x/y/uploads/<upload-id>/` and `/x/y//uploads/<upload-id>/`) and under
+  each other spelling of the prefix (`x//y`, `x/./y`, `./x/y`, `x/y/.`),
+  with one `LIST` of one key in each. It refuses, exit `1`, storing and
+  deleting nothing, while one holds an object, naming it and the way on, or
+  while S3 denies that listing, naming the grant
+  ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). Before
+  v0.58.0 the resume looked under the other spellings alone, and refused an
+  upload with a manifest there
+  ([#2381](https://github.com/scttfrdmn/cargoship/issues/2381)).
 
 An upload started with `--incremental` builds on another version, and its resume
 checks that version as the upload did. Since v0.52.0 that includes

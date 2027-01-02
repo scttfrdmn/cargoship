@@ -208,8 +208,9 @@ lists no root under the prefix collapsed. It refuses, exit `1`, with nothing
 deleted, in a dry run too, while it lists a key whose part before an `uploads/`
 segment isn't its canonical spelling (`x//y/uploads/…`, `x/./y/uploads/…`), and,
 for each upload root it lists that holds no manifest of its upload, while that
-upload's root under another spelling of its prefix (`x//y`, `x/./y`, `./x/y` or
-`x/y/.` for `x/y`) holds an object, or S3 denies that listing: the manifest a
+upload's root in a pre-floor tree of its prefix, or under another spelling of
+its prefix (`x//y`, `x/./y`, `./x/y` or `x/y/.` for `x/y`), holds an object, or
+S3 denies that listing: the manifest a
 release before v0.58.0 stored there may name what scuttle would delete
 ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). Remove such an
 upload with the `cargoship delete` of the release that wrote it, then scuttle

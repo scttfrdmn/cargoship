@@ -5,10 +5,12 @@ package cmd
 // direct upload's files under the prefix as path.Join cleaned it, apart
 // from its manifest: an upload root at the canonical spelling that holds no
 // manifest may hold the objects of an upload whose manifest is under
-// another spelling of the prefix, which S3 keys apart. A destroyer that
-// would take that root's objects for no upload's looks there first
-// (manifest.CheckOtherSpellings), and refuses what it finds as the format
-// floor refuses what such a release wrote.
+// another spelling of the prefix, which S3 keys apart, or in a tree where
+// such a release joined the prefix as typed (manifest.PreFloorTrees). A
+// destroyer that would take that root's objects for no upload's looks in
+// both first, with the one look every such command makes
+// (manifest.CheckOldLayouts, judgeOldLayouts), and refuses what it finds as
+// the format floor refuses what such a release wrote.
 
 import (
 	"context"
@@ -25,20 +27,22 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
-// refuseScuttleOtherSpellings refuses a scuttle in bucket, before it
-// deletes anything, in a dry run too, when an upload root among objects,
-// what it listed, holds no final manifest or control object of its upload
-// (manifestlessRoots), and the upload's root under another spelling of its
-// prefix holds an object, or can't be looked in, or its look fails (#3168
-// D2): the scuttle would delete what the manifest there names.
-func refuseScuttleOtherSpellings(ctx context.Context, c *s3.Client, bucket string,
+// refuseScuttleOldLayouts refuses a scuttle in bucket, before it deletes
+// anything, in a dry run too, when an upload root among objects, what it
+// listed, holds no final manifest or control object of its upload
+// (manifestlessRoots), and the upload's root where a release before v0.58.0
+// may have stored its manifest, under another spelling of its prefix or in
+// a pre-floor tree, holds an object, or can't be looked in, or its look
+// fails (judgeOldLayouts, #3168 D2): the scuttle would delete what the
+// manifest there names.
+func refuseScuttleOldLayouts(ctx context.Context, c *s3.Client, bucket string,
 	objects []types.Object) error {
 	keys := make([]string, len(objects))
 	for i, o := range objects {
 		keys[i] = aws.ToString(o.Key)
 	}
 	for _, u := range manifestlessRoots(keys) {
-		if err := judgeOtherSpellings(ctx, io.Discard, c, bucket, u.prefix, u.id, "", false); err != nil {
+		if err := judgeOldLayouts(ctx, io.Discard, c, bucket, u.prefix, u.id, "", false); err != nil {
 			return err
 		}
 	}
@@ -111,18 +115,19 @@ func sweptUploads(keys iter.Seq[string]) []uploadAt {
 	return slices.SortedFunc(maps.Keys(uploads), compareUploadAt)
 }
 
-// judgeOtherSpellings is what a destroyer makes of the look in upload id's
-// root, or the uploads/ tree for an id of "", under each other spelling of
-// prefix in bucket (manifest.CheckOtherSpellings, #3168 D2): it refuses
-// what is found, a look that failed, and one S3 denied unless allowed, by
-// allowFlag ("" for none); each warning goes to w. A nil client looks
-// nowhere.
-func judgeOtherSpellings(ctx context.Context, w io.Writer, c *s3.Client, bucket, prefix, id, allowFlag string,
+// judgeOldLayouts is what a destroyer makes of the one look in upload id's
+// root, or the uploads/ tree for an id of "", wherever a release before
+// v0.58.0 stored an upload of prefix in bucket and no release since reads
+// one, in the pre-floor trees and under the other spellings of the prefix
+// (manifest.CheckOldLayouts, #3168 D2): it refuses what is found, a look
+// that failed, and one S3 denied unless allowed, by allowFlag ("" for
+// none); each warning goes to w. A nil client looks nowhere.
+func judgeOldLayouts(ctx context.Context, w io.Writer, c *s3.Client, bucket, prefix, id, allowFlag string,
 	allowed bool) error {
 	if c == nil {
 		return nil
 	}
-	warnings, err := manifest.CheckOtherSpellings(ctx, c, bucket, prefix, id).Judge(manifest.PreFloorDestroys,
+	warnings, err := manifest.CheckOldLayouts(ctx, c, bucket, prefix, id).Judge(manifest.PreFloorDestroys,
 		allowFlag, allowed)
 	for _, line := range warnings {
 		_, _ = fmt.Fprintln(w, line)

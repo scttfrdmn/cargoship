@@ -134,9 +134,10 @@ func NewDeleteCmd() *cobra.Command {
 			// wrapping the read's once. It said "failed to download manifest
 			// from S3: failed to download manifest from S3: … NoSuchKey".
 			if manifest.IsNotFound(err) {
-				// #3168 D2: stored under another spelling of the prefix, by a
-				// release before v0.58.0, it is that, and not absent.
-				if r := manifest.CheckOtherSpellings(ctx, s3Client, bucket, prefix, uploadID); r.Found != nil {
+				// #3168 D2: stored where a release before v0.58.0 stored it,
+				// under another spelling of the prefix or in a pre-floor
+				// tree, it is that, and not absent.
+				if r := manifest.CheckOldLayouts(ctx, s3Client, bucket, prefix, uploadID); r.Found != nil {
 					return r.Found
 				}
 				return notStoredError(bucket, prefix, uploadID, err)
@@ -252,11 +253,13 @@ func NewDeleteCmd() *cobra.Command {
 				return err
 			}
 			// #3168 D2: nor, of an upload whose root holds no manifest,
-			// while its root under another spelling of the prefix holds an
-			// object, or can't be looked in, unless --allow-unreadable: the
-			// manifest there may name what the delete takes for an orphan's.
+			// while its root where a release before v0.58.0 may have stored
+			// its manifest, under another spelling of the prefix or in a
+			// pre-floor tree, holds an object, or can't be looked in, unless
+			// --allow-unreadable: the manifest there may name what the
+			// delete takes for an orphan's. The one look (judgeOldLayouts).
 			if orphan != nil {
-				if err := judgeOtherSpellings(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, uploadID,
+				if err := judgeOldLayouts(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, uploadID,
 					"--allow-unreadable", allowUnreadable); err != nil {
 					return err
 				}

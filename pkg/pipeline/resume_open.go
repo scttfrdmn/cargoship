@@ -51,13 +51,16 @@ func (p *Pipeline) resumeBuilder(ctx context.Context, config *PipelineConfig) (*
 		config.S3Prefix, config.ResumeUploadID); err != nil {
 		return nil, err
 	}
-	if err := refuseResumeUnderOtherSpelling(ctx, config); err != nil { // #3251 review, finding 1
-		return nil, err
-	}
 	p.names = resumeNames(config) // #2381 review: read once, for the check below, deleteReplaced and the sweep
 	partialManifest, err := loadResumePartial(ctx, config)
 	switch {
 	case errors.Is(err, errNoSavedProgress):
+		// #3251 review, finding 1, and its delta review: a partial
+		// manifest this release saved proves where the ID came from, and
+		// with none, only a local state does (refuseUnprovenResume).
+		if err := refuseUnprovenResume(ctx, config); err != nil {
+			return nil, err
+		}
 		return nil, p.startFresh(ctx, config)
 	case err != nil:
 		return nil, err
@@ -96,37 +99,62 @@ func (p *Pipeline) resumeBuilder(ctx context.Context, config *PipelineConfig) (*
 	return builder, nil
 }
 
-// refuseResumeUnderOtherSpelling refuses the resume of upload id under
-// config's prefix, before it loads, stores or deletes anything, while id's root
-// under another spelling of the prefix holds an object, or can't be looked
-// in, or its look fails (manifest.CheckOtherSpellings, #3168 D2). A release
-// before v0.58.0 wrote an upload under whichever spelling it was given, and
-// one before v0.52.0 stored a direct upload's files under the prefix as
-// path.Join cleaned it, apart from its manifest: a direct upload to x//y
-// kept its manifest under x//y/uploads/<id>/ and its files under
-// x/y/uploads/<id>/files/. Its resume under x/y, on a host with no state of
-// it, found no partial there, started it afresh under its ID, stored this
-// source's files over its files, and its sweep deleted those its own
-// manifest doesn't name. #2381 refused it; #3168 removed that check with
-// nothing in its place (#3251 review, finding 1).
+// refuseUnprovenResume refuses a resume of upload id under config's prefix
+// that found no saved progress there, before it stores or deletes anything,
+// when nothing of this release proves the ID came from a run of it here, and
+// the upload's root wherever a release before v0.58.0 may have stored it,
+// in a pre-floor tree or under another spelling of the prefix, holds an
+// object, or can't be looked in, or its look fails: the look delete, scuttle
+// and purge make (manifest.CheckOldLayouts). A release before v0.58.0 wrote
+// an upload under whichever spelling it was given, one from v0.31.0 to
+// v0.43.0 a prefix's uploads under p//uploads/, and one before v0.52.0
+// stored a direct upload's files under the prefix as path.Join cleaned it,
+// apart from its manifest: a direct upload to x//y kept its manifest under
+// x//y/uploads/<id>/ and its files under x/y/uploads/<id>/files/. Its
+// resume under x/y, on a host with no state of it, found no partial there,
+// started it afresh under its ID, stored this source's files over its
+// files, and its sweep deleted those its own manifest doesn't name (#3251
+// review, finding 1; its delta review: the look skipped the pre-floor trees).
 //
-// A ghostship cycle isn't looked for: its prefix is its signed config's,
-// never retyped, and canonical (RefuseNonCanonicalPrefix, #3167); its sweep
-// deletes nothing (reportUnnamed); and a writer's policy grants the
-// listing of its own subtree and its rooted twin alone, so S3 would deny the
-// look, and refuse, every cycle.
-func refuseResumeUnderOtherSpelling(ctx context.Context, config *PipelineConfig) error {
+// The ID's origin decides whether the look is made (the delta review,
+// finding 2: a role whose listing is scoped to the prefix, which resumed with
+// v0.57.0, was refused every resume). This release writes an upload under
+// the canonical prefix alone (refuseConfig) and never in a pre-floor tree; a
+// local state or partial manifest a release before v0.58.0 saved is refused
+// by the format floor (refusedLocalState, loadResumePartial); and a fresh
+// run of a command draws a new ID (NewPipeline, manifest.NewUploadID), so a
+// run holds an ID it didn't draw only past this look. An ID a record of
+// this release proves, the partial manifest it saved at the canonical
+// prefix (which the caller found, and this isn't called) or the local state
+// it saved of this destination (stateProvesOrigin), came from a run of this
+// release here, and no older release stored anything under it: that resume
+// isn't looked for. The one left unproven is an --upload-id typed with no local state of
+// the destination and no saved progress, and it is looked for, refused on
+// what is found, a look S3 denies, naming the grant, and one that fails.
+// Every entry point resolves it so, here: `upload --resume` and `cargoship
+// resume` resume the ID of a local state, a sync or ghostship cycle's
+// included, and `create upload --resume` a typed or detected one.
+func refuseUnprovenResume(ctx context.Context, config *PipelineConfig) error {
 	client, ok := config.S3Client.(s3.ListObjectsV2APIClient)
-	if !ok || client == nil || config.SyncCycle == resume.CycleGhostship {
+	if !ok || client == nil || stateProvesOrigin(config) {
 		return nil
 	}
-	_, err := manifest.CheckOtherSpellings(ctx, client, config.S3Bucket, config.S3Prefix,
+	_, err := manifest.CheckOldLayouts(ctx, client, config.S3Bucket, config.S3Prefix,
 		config.ResumeUploadID).Judge(manifest.PreFloorDestroys, "", false)
 	if err != nil {
 		return fmt.Errorf("refusing to resume upload %s under %s: %w", termsafe.Line(config.ResumeUploadID),
 			manifest.ShownURL(config.S3Bucket, manifest.NormalizePrefix(config.S3Prefix)), err)
 	}
 	return nil
+}
+
+// stateProvesOrigin reports whether the local resume state saved of the
+// upload config resumes is one this release saved (resume.LoadState refuses
+// an older release's) of config's bucket and prefix: a run of this release
+// there drew the ID, or resumed it past refuseUnprovenResume.
+func stateProvesOrigin(config *PipelineConfig) bool {
+	st, err := resume.LoadState(config.ResumeUploadID)
+	return err == nil && st.Bucket == config.S3Bucket && st.Prefix == config.S3Prefix
 }
 
 // loadResumePartial downloads the partial manifest of the upload config

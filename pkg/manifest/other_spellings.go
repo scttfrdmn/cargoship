@@ -26,10 +26,10 @@ import (
 // (CanonicalPrefix, #3167), and a release before it wrote under whichever
 // one it was given. A destroyer that acts on an upload root under the
 // canonical spelling that holds no manifest looks at these spellings of its
-// prefix first (#3168 D2): the upload whose objects are there may have
-// stored its manifest under one of them, which S3 keys apart, and a store
-// that maps keys onto a filesystem holds the objects of two spellings as
-// one.
+// prefix first (CheckOldLayouts, #3168 D2): the upload whose objects are
+// there may have stored its manifest under one of them, which S3 keys apart,
+// and a store that maps keys onto a filesystem holds the objects of two
+// spellings as one.
 //
 // #2381 review: for a prefix typed unclean, only the cleaned one was
 // returned, so an upload under x/./y was resumed under x//y, and its files
@@ -63,28 +63,52 @@ func OtherSpellings(prefix string) []string {
 	return out
 }
 
-// CheckOtherSpellings is the look a destroyer makes before it acts on an
-// upload root under prefix, as it is written, that holds no manifest (#3168
-// D2): in upload id's root, <s>/uploads/<id>/, under each spelling s of
-// OtherSpellings(prefix), or in the uploads/ tree under each, <s>/uploads/,
-// when id is "", with one LIST of one key in each. Nothing there is read.
-// What it finds is refused as the format floor refuses what a release
-// before v0.58.0 wrote (Found), named, with the way on from it
+// CheckOldLayouts is the look a command makes before it acts on an upload
+// root under prefix, or the uploads/ tree under it, that no manifest there
+// accounts for (#3168 D2): in upload id's root, or in the uploads/ tree for
+// an id of "", wherever a release before v0.58.0 stored an upload of prefix
+// and no release since reads one. It looks in each tree of PreFloorTrees
+// (CheckPreFloor), where a release before v0.58.0 joined the prefix as it
+// was typed, and then under each spelling of OtherSpellings(prefix)
+// (checkOtherSpellings), as a release before v0.58.0 wrote under whichever
+// spelling it was given: one LIST of one key in each. Nothing there is read.
+// What it finds first, or a look that fails, ends it; the roots S3 denies
+// are kept from both. Judge judges it.
+//
+// It is the one look, so no two commands look in different places (#3251
+// delta review: the resume looked under the other spellings alone, so a
+// manifest in p//uploads/<id>/ didn't stop it storing over, and sweeping,
+// the files the upload kept under p/uploads/<id>/files/). It is made by
+// delete of an upload whose root holds no manifest (an orphan's, or one that
+// holds nothing), by scuttle once for each upload root it lists that holds
+// no manifest, by ghostship scuttle --purge-data once for the writer's
+// prefix, and by a resume of an upload whose ID nothing of this release
+// proves came from it (pipeline). The other-spelling look has no way in but
+// this one. A nil client looks nowhere.
+func CheckOldLayouts(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, id string) PreFloorCheck {
+	r := CheckPreFloor(ctx, c, bucket, prefix, id)
+	if r.Found != nil || r.Err != nil {
+		return r
+	}
+	o := checkOtherSpellings(ctx, c, bucket, prefix, id)
+	o.Denied = append(r.Denied, o.Denied...)
+	return o
+}
+
+// checkOtherSpellings is CheckOldLayouts' look under the other spellings of
+// prefix (#3168 D2): in upload id's root, <s>/uploads/<id>/, under each
+// spelling s of OtherSpellings(prefix), or in the uploads/ tree under each,
+// <s>/uploads/, when id is "", with one LIST of one key in each. What it
+// finds is refused as the format floor refuses what a release before
+// v0.58.0 wrote (Found), named, with the way on from it
 // (PreFloorLayoutWayOn): that release wrote under whichever spelling it was
-// given, and the manifest there may name the objects the destroyer would
-// take for no upload's. A LIST S3 denies is kept (Denied), and the look goes
-// on; one that fails another way stops it (Err). Judge judges it as it does
-// CheckPreFloor's. A nil client looks nowhere.
+// given, and the manifest there may name the objects a command would take
+// for no upload's. A LIST S3 denies is kept (Denied), and the look goes on;
+// one that fails another way stops it (Err).
 //
 // The look is bounded: a spelling with more than one "//" or "/./" between
 // its segments, x///y or x/././y, isn't among those it makes.
-//
-// It is made by the destroyers that act on what no manifest at the
-// canonical spelling names: delete of an upload whose root holds no
-// manifest (an orphan's, or one that holds nothing), scuttle once for each
-// upload root it lists that holds no manifest, and ghostship scuttle
-// --purge-data once for the writer's prefix.
-func CheckOtherSpellings(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, id string) PreFloorCheck {
+func checkOtherSpellings(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, id string) PreFloorCheck {
 	var r PreFloorCheck
 	if c == nil {
 		return r
@@ -112,7 +136,7 @@ func CheckOtherSpellings(ctx context.Context, c s3.ListObjectsV2APIClient, bucke
 }
 
 // otherSpellingFound is the refusal of key, an object found under
-// spelling, another spelling of prefix in bucket (CheckOtherSpellings): the
+// spelling, another spelling of prefix in bucket (checkOtherSpellings): the
 // format floor's, naming it, with the way on from it.
 func otherSpellingFound(bucket, prefix, spelling, key string) error {
 	what := fmt.Sprintf("%s, under %s, another spelling of %s, where a release before %s stored uploads and no "+
