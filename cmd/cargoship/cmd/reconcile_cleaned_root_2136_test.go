@@ -143,7 +143,8 @@ func TestBudgetReconcile_AfterAPruneHoldsWhatItLeftUnderTheCleanedPrefix(t *test
 // A root that holds a final manifest of V is the upload stored at x/y
 // (TestBudgetReconcile_JudgesTheUploadStoredAtTheCleanedPrefixAsACopy). An
 // upload whose manifest is listed is counted as before, and a location
-// path.Join leaves makes no request more.
+// path.Join leaves makes no request more, but #3167's look in the trees
+// where a release before v0.58.0 stored its uploads.
 func TestBudgetReconcile_ListsTheCleanedRootOfAnUploadWithNoManifest(t *testing.T) {
 	at := time.Now().Add(-time.Hour)
 	for _, tc := range []struct {
@@ -223,7 +224,10 @@ func TestBudgetReconcile_ListsTheCleanedRootOfAnUploadWithNoManifest(t *testing.
 				assert.Empty(t, e.Closes)
 			}
 			if tc.location == "s3://b/x/y" {
-				assert.Equal(t, []string{"b/x/y/uploads/", "b/x/y//uploads/"}, f.listed, "the location's own roots alone are listed")
+				// #3167: and one key of each tree where a release before
+				// v0.58.0 stored the location's uploads.
+				assert.Equal(t, []string{"b/x/y/uploads/", "b/x/y//uploads/", "b//x/y/uploads/", "b//x/y//uploads/"},
+					f.listed, "the location's own root alone is listed")
 			}
 		})
 	}
@@ -315,55 +319,6 @@ func TestBudgetReconcile_JudgesTheUploadStoredAtTheCleanedPrefixAsACopy(t *testi
 			require.Len(t, open, 1, "one entry of V is open, at x/y")
 			assert.Equal(t, "s3://b/x/y", open[0].Location)
 			assert.Equal(t, int64(30), open[0].StoredBytes, "what is stored, once")
-		})
-	}
-}
-
-// TestBudgetReconcile_LeavesARootedUploadToItsListing checks #2136 against
-// #2139's rooted uploads (#2132). V's manifest at x//y/uploads/V/ records the
-// prefix "/x//y", as a v0.44.0–v0.51.1 resume of a state saved for
-// s3://b//x//y stores it, and its chunk is under /x//y/uploads/V/, where that
-// release stored it. V is held rooted (manifest.HeldRooted), and its
-// manifest stays. holdCleanedRoots judges only an upload
-// with no final manifest at the location, so it leaves V to the listing of
-// s3://b/x//y, which finds its manifest and none of its data there: V's
-// entry is left as it is (manifest_only), not closed as gone, whether V's
-// root under the prefix cleaned holds objects or not. When it does,
-// addCleanedFiles reads V's manifest, which #2139 marks there, and counts
-// nothing of it.
-func TestBudgetReconcile_LeavesARootedUploadToItsListing(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		cleaned map[string]int64 // stored in V's root under the prefix cleaned
-	}{
-		{name: "its root under the prefix cleaned empty"},
-		{name: "objects in its root under the prefix cleaned", cleaned: map[string]int64{fileA2136: 10}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			reconcileStore(t)
-			f := &fakeBuckets{pageSize: 1}
-			m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: "/x//y", SourcePath: "/src",
-				Chunks: []manifest.ChunkEntry{{S3Key: "uploads/V/shard-0/chunk-0.tar.zst", CompressedSize: 30}}}
-			storeManifest2095(t, f, ownV2136, m)
-			f.put("b", "/x//y/uploads/V/shard-0/chunk-0.tar.zst", 30, s3types.ObjectStorageClassStandard, cleanedAt)
-			for k, n := range tc.cleaned {
-				f.put("b", k, n, s3types.ObjectStorageClassStandard, cleanedAt)
-			}
-			recordV2136(t, "s3://b/x//y")
-			held, err := manifest.HeldRooted(context.Background(), f, "b", "x//y", m)
-			require.NoError(t, err)
-			require.True(t, held, "V is held rooted")
-			f.listed = nil
-
-			out, err := reconcileRun(t, f, reconcileOptions{apply: true})
-			require.NoError(t, err, out)
-			t.Log(out)
-			assert.Regexp(t, `manifest_only\s+"V"`, out)
-			assert.NotRegexp(t, `gone\s+"V"`, out)
-			assert.NotContains(t, out, "no manifest of it is stored under", "holdCleanedRoots leaves V to its listing")
-			assert.Empty(t, entryV2136(t).Closes, "V's entry is left as it is")
-			assert.Equal(t, tc.cleaned != nil, slices.Contains(f.listed, "b//x//y/uploads/V/"),
-				"#2139 marks V's manifest when addCleanedFiles reads it: %v", f.listed)
 		})
 	}
 }

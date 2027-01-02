@@ -262,7 +262,7 @@ func TestFloor_EachManifestReaderRefusesOneV057Wrote(t *testing.T) {
 					require.NoError(t, m.UploadToS3(ctx, client, false))
 				}
 				got, _, err := DownloadFromS3WithOptions(ctx, client, &fakeKMS{}, "b", "p", floorUploadID,
-					DownloadOptions{RootedLocation: true})
+					DownloadOptions{})
 				return got, err
 			}},
 		{name: "a partial manifest, DownloadPartialManifestFromS3", partial: true,

@@ -216,11 +216,12 @@ func (p *Pipeline) sweepNamed(ctx context.Context, client sweepAPI, m *manifest.
 // uploads/<id>/ under the prefix normalized, where its manifests are. #2049:
 // the second, when it differs, is the root the uploaders store its objects
 // under, the prefix as the state carries it (objectKeyFor). A resume state
-// saved before #1012 can carry a prefix such as "p/", so its chunks are stored
-// at p//uploads/<id>/…, the legacy root manifest.UploadsPrefixes names. S3
-// keeps that apart from p/uploads/<id>/, so what a stopped run left there was
-// never swept. A state with a normalized prefix stores nothing outside the
-// first, and the sweep lists nothing more.
+// saved before #1012 could carry a prefix such as "p/", so its chunks were
+// stored at p//uploads/<id>/…. S3 keeps that apart from p/uploads/<id>/, so
+// what a stopped run left there was never swept. A state with a normalized
+// prefix stores nothing outside the first, and the sweep lists nothing more;
+// since #3167 a resume of one with another prefix is refused first
+// (RefuseNonCanonicalPrefix).
 func (p *Pipeline) sweepRoots() []string {
 	base := manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, "")
 	stored := objectKeyFor(p.config.S3Prefix, "uploads/"+p.config.UploadID+"/")

@@ -331,42 +331,17 @@ anything ([#2470](https://github.com/scttfrdmn/cargoship/issues/2470)). When
 another command rewrote one in between, the version isn't compacted, prune
 deletes nothing and exits `1`, and the error names the version that changed and
 says to run prune again. Two examples are a `balance --execute` that re-keyed a
-file of a version prune had listed, and one that moved the
-manifest of a version a release before v0.44.0 stored at `<prefix>//uploads/`
-to the normalized key. In a dataset with more than one branch, a branch prune
+file of a version prune had listed. In a dataset with more than one branch, a branch prune
 compacted before the refusal keeps its compaction and its `.pre-compact.bak`,
 and the versions it no longer needs are still stored: the next prune compacts
 the other branch and deletes them.
 
 The compaction is stored at `<prefix>/uploads/<id>/`, with its
-`.pre-compact.bak` beside it. A version that a release before v0.44.0 stored
-at the legacy `<prefix>//uploads/<id>/`, for a prefix given with a trailing
-slash, has its manifest there removed once the compaction is stored, as
-`balance --execute` removes it, so the version keeps one manifest. Both
-commands store a version's manifest at the normalized key, on condition that
+`.pre-compact.bak` beside it. Prune and `balance --execute` store a version's
+manifest there on condition that
 the manifest there is still the one they read, so of a prune and a balance
 that read the same manifest of one version, the one whose write lands second
-fails, and stores nothing. A balance may also read the compaction itself and
-store its manifest over it while prune removes the legacy original. Prune
-stores the compaction again when that removal took it too, as on a store
-that keeps both keys in one file, but only while the compaction is still
-there, so the balance's manifest stands. Prune then deletes nothing, keeps
-the `.pre-compact.bak`, and exits `1`. The error says not to store the backup
-over the balance's manifest, to check the version with `verify --deep`, and,
-if that fails, not to prune the dataset or delete a version of it, which may
-hold the good copy, until you know why, and then to restore the files from a
-version `verify --deep` passes or upload them again from their source. It
-says the same when storing the compaction again fails for another reason, as
-what is there then can't be told. A balance does the same with its own
-manifest: it stores it again after removing the legacy original only while
-it is still there, so of two balances of one such upload, the second's
-manifest stands, and the first keeps the chunks it vacated and exits `1`.
-Nothing names those chunks then, so it lists them, to delete once `verify
---deep` passes on the upload; it says so too when another command, such as
-delete, removed the manifest meanwhile.
-Before v0.52.0 the legacy original stayed, with the backup beside it.
-Readers read the compacted manifest, which they look for first, and prune reads
-a backup beside either key.
+fails, and stores nothing.
 
 Once its check finds the compaction good, or standing, the compaction records
 that on its `.pre-compact.bak`, as the user metadata
@@ -467,8 +442,7 @@ for the manifest prune read, nothing tells that it is still that object, and
 the message takes no branch.
 
 A prune, and its dry run, once it has made its plan, names each
-`.pre-compact.bak` its listing finds, at `PREFIX/uploads/ID/` or at
-`PREFIX//uploads/ID/`, in an `ℹ️` note on stderr once it is done. A prune
+`.pre-compact.bak` its listing finds, at `PREFIX/uploads/ID/`, in an `ℹ️` note on stderr once it is done. A prune
 refused before it has made its plan names none. The note is information. It names what the backup is and what
 it is beside: its key and LastModified, the version it is beside, by upload ID
 (one the prune's plan removes, or one of another dataset, says so), and the
@@ -514,10 +488,7 @@ manifest as stored then, such as one an undo stored again, or through a backup
 that doesn't record its check. It also checks that every object the kept
 versions name is stored. It lists the objects of each upload a kept version
 names an object in, one LIST request per 1,000 objects there, as `delete` lists
-what it deletes. For an upload with an object it doesn't find there, it lists
-the upload's legacy `<prefix>//uploads/<id>/` location as well, where a release
-before v0.44.0 stored the objects of a prefix given with a trailing slash. When
-one isn't stored (another command
+what it deletes. When one isn't stored (another command
 deleted it while prune ran, or an interrupted `delete` did), prune deletes
 nothing, exits `1`, and names the version and the objects. Without these
 checks, a second `prune` during a compaction removed the version the
@@ -710,8 +681,7 @@ balanced at its `--threshold`, stores nothing. It ends with
 `✅ Nothing moved, so the manifest is left as it is` and exits `0`
 ([#2542](https://github.com/scttfrdmn/cargoship/issues/2542)). Before, it
 said "Uploading updated manifest", and stored the manifest it had read,
-unchanged. A manifest a release before v0.44.0 stored at the
-`<prefix>//uploads/` key was moved to the normalized one. It doesn't change
+unchanged. It doesn't change
 the manifest, so a `prune` it overlaps isn't refused. A signal that stops
 such a run exits `130` or `143`, as below, since it stores nothing.
 
@@ -767,13 +737,7 @@ When the manifest's write fails, `balance` reads the manifest back first:
   command, such as another balance, has moved files out of the rest since,
   and its manifest is the one kept. Before v0.52.0 that balance said its
   manifest wasn't stored, and left the chunks it vacated, with nothing naming
-  them. For an upload a release before v0.44.0 stored at
-  `<prefix>//uploads/`, the manifest balance stores again once it removes the
-  legacy copy is the one it read back, on condition that it is still there,
-  so a third command's manifest stored meanwhile stands, and balance exits
-  `1`. Before v0.52.0 that was a plain write, which stored the read-back over
-  the third command's manifest, which then named chunks that command had
-  deleted.
+  them.
 - **It can't be read:** every new chunk is kept and named in the error.
 - **S3 refused the write:** it answered every attempt with a 4xx, or the write
   was refused before it was sent. Nothing was stored, so the new chunks the

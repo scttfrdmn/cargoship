@@ -6,8 +6,6 @@ import (
 	"bytes"
 	"context"
 	"net/http"
-	"os"
-	"path"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -511,54 +509,6 @@ func TestPrune_TheFlagKeepsAnObjectInAStoredDatasetsTwinRoot(t *testing.T) {
 	restoresUpper2769(t, e, base, up)
 }
 
-// TestPrune_TheFlagKeepsAnObjectInARootedDatasetsRoot pins the #2769 review,
-// round 3, finding 1: a release before v0.44.0 stored a dataset at s3://b//x
-// under /x/uploads/, and its sync's, for s3://b//x/, under /x//uploads/,
-// while a release since stores such a dataset's objects without the slash,
-// as a balance or a resume does (rootedTwin). The dataset at q2769r is
-// compacted and its manifests moved to /q2769r/uploads/, its data left at
-// the keys without the slash, and the #2769 plant under q2769r/uploads names
-// a chunk whose prior key is in the root of the version it compacted. Only
-// q2769r/uploads/ and q2769r//uploads/ were listed with that tree, so no
-// root held a manifest, and --allow-outside-objects deleted it. Now the
-// rooted spellings are listed too, and the object is kept, as is the
-// dataset's manifest.
-func TestPrune_TheFlagKeepsAnObjectInARootedDatasetsRoot(t *testing.T) {
-	e := newUploadEmulator(t)
-	const base = "q2769r"
-	up := e.compactedDataset2769(t, base)
-	var live []string
-	for _, k := range e.keys(t, base+"/uploads") {
-		if manifest.IsManifestObjectName(k[strings.LastIndex(k, "/")+1:]) {
-			e.rootObject(t, k)
-			live = append(live, "/"+k)
-		}
-	}
-	require.Contains(t, live, "/"+manifest.UploadKey(base, up[1].UploadID, manifest.ManifestFileNameGZ))
-	c := e.plantUnder2769(t, up, base+"/uploads", "")
-	url := "s3://" + e.bucket + "/" + c.prefix
-
-	out, err := runOut(t, NewDatasetCmd(), "prune", url, "--dataset-id", c.datasetID, "--keep-last", "1",
-		"--allow-outside-objects", "--dry-run", "--region", testRegion)
-	t.Log(out)
-	require.NoError(t, err, out)
-	assert.Contains(t, out, "Not deleted: 1 object(s)", "the victim is kept")
-	assert.Contains(t, out, "s3://"+e.bucket+"/"+c.victim, "and named")
-	assert.Contains(t, out, "s3://"+e.bucket+"/"+c.victim+" (")
-	assert.NotContains(t, out, "aws s3 rm")
-	assert.NotContains(t, out, "Outside: ", "nothing outside is deleted")
-
-	out, err = runOut(t, NewDatasetCmd(), "prune", url, "--dataset-id", c.datasetID, "--keep-last", "1",
-		"--allow-outside-objects", "--force", "--region", testRegion)
-	t.Log(out)
-	require.NoError(t, err, out)
-	keys := bucketKeys2734(t, e)
-	assert.Contains(t, keys, c.victim, "the dataset at q2769r's chunk survives")
-	for _, k := range live {
-		assert.Contains(t, keys, k, "as do its manifests")
-	}
-}
-
 // TestPrune_ListsABalancesChunkUnderThePrefixUploadsAsKept pins the #2769
 // review, round 3, finding 2, as round 4 settled it: under the prefix
 // "uploads", a balance of a release from v0.42.0 to v0.51.1 stored a chunk
@@ -743,84 +693,6 @@ func TestPrune_KeepsAChunkWhosePriorKeyIsInAnotherUploadRoot(t *testing.T) {
 	}
 	assert.Contains(t, bucketKeys2734(t, e), prior, "the dataset at q2769o's chunk survives")
 	restoresUpper2769(t, e, base, up)
-}
-
-// TestPrune_KeepsARootedUploadsChunkAPlantNames pins the #2769 review, round
-// 5, finding 1. Round 4's fix 1 took /p/uploads/<id>/ and /p//uploads/<id>/
-// as a pruned version's own root, so an object there skipped containment. A
-// release before v0.44.0 stored upload X of s3://b//p under /p/uploads/X/,
-// its manifest too. Here a version of the dataset at p is planted at
-// p/uploads/X/, recording the prefix /p and naming X's objects there, or at
-// another ID: X's objects are kept, flag or not, and X restores.
-//
-// It passed at 38cf26c9b too, as prune never reaches such a key: the plant
-// at X is held rooted, X's objects being under /p/uploads/X/, so
-// refuseRootedPrune refuses the prune, and one at another ID is read without
-// the slash (manifest.HeldRootedAt), so it names none of them.
-// TestPrunedOutside pins the roots themselves, and failed at 38cf26c9b.
-func TestPrune_KeepsARootedUploadsChunkAPlantNames(t *testing.T) {
-	for _, at := range []string{"X", "another ID"} {
-		t.Run(at, func(t *testing.T) { keepsARootedUploadsChunk2769(t, at == "X") })
-	}
-}
-
-func keepsARootedUploadsChunk2769(t *testing.T, atX bool) {
-	e := newUploadEmulator(t)
-	ctx := context.Background()
-	const prefix = "q2769x"
-	want := map[string]string{"a.txt": "cargoship-test 2769 rooted a\n", "b/c.txt": "cargoship-test 2769 rooted c\n"}
-	_, err := e.upload(t, writeSourceTree(t, want), prefix, "--direct-upload=false")
-	require.NoError(t, err)
-	x := e.newUploadID(t, prefix)
-	e.rootUpload(t, prefix, x)
-	xm, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, x)
-	require.NoError(t, err)
-	require.Equal(t, "/"+prefix, xm.Prefix, "X records the rooted prefix")
-	e.rootObject(t, manifest.UploadKey(prefix, x, manifest.ManifestFileNameGZ))
-	genuine := e.keys(t, "/"+prefix)
-	require.NotEmpty(t, genuine)
-	require.Empty(t, e.keys(t, prefix), "all of X is under /"+prefix+"/uploads/"+x+"/")
-
-	require.NoError(t, e.sync(t, writeSourceTree(t, map[string]string{"d.txt": "cargoship-test 2769 d\n"}), prefix))
-	ms := e.manifestsUnder(t, prefix)
-	require.Len(t, ms, 1)
-	v := ms[0]
-	require.Positive(t, v.VersionOrdinal)
-
-	// The plant: X's manifest, at X's current location, as a version of the
-	// dataset at prefix below v, recording /prefix and naming X's objects.
-	planted := *xm
-	if !atX {
-		planted.UploadID, err = manifest.NewUploadID(time.Now())
-		require.NoError(t, err)
-	}
-	planted.DatasetID = v.DatasetID
-	planted.VersionOrdinal = v.VersionOrdinal - 1
-	planted.PreviousManifestID = ""
-	planted.SyncType = manifest.SyncTypeFull
-	planted.CreatedAt = v.CreatedAt.Add(-time.Hour)
-	body, err := planted.ToJSONCompressed()
-	require.NoError(t, err)
-	_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket),
-		Key: aws.String(manifest.UploadKey(prefix, planted.UploadID, manifest.ManifestFileNameGZ)), Body: bytes.NewReader(body)})
-	require.NoError(t, err)
-
-	// The plant's files are in no kept version: the drop is allowed, so
-	// that what is judged is where its objects are.
-	for _, args := range [][]string{{"--dry-run"}, nil, {"--allow-outside-objects"}} {
-		out, err := e.prune2614(t, prefix, v.DatasetID, append(args, "--allow-dropping-files")...)
-		t.Logf("%v: %v\n%s", args, err, out)
-		assert.Equal(t, genuine, e.keys(t, "/"+prefix), "%v: X's objects under /%s/uploads/%s/ are kept", args, prefix, x)
-	}
-	dest := t.TempDir()
-	url := "s3://" + e.bucket + "//" + prefix + "/uploads/" + x
-	out, err := runOut(t, NewRestoreCmd(), url, dest, "--region", testRegion, "--all")
-	require.NoError(t, err, "restore %s:\n%s", url, out)
-	for rel, body := range want {
-		got, err := os.ReadFile(findRestored(t, dest, path.Base(rel)))
-		require.NoError(t, err, url)
-		assert.Equal(t, body, string(got), rel)
-	}
 }
 
 // TestPrune_GoesOnWhereAChunkAtItsKeyKeepsItsPriorKey pins the #2769 review,

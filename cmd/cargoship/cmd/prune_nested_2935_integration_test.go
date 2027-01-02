@@ -326,45 +326,6 @@ func TestPrune_PrunesATreeThatHoldsUploadsFilesItself(t *testing.T) {
 	assert.NotContains(t, e.keys(t, prefix), icon, "the pruned version's file goes")
 }
 
-// TestPrune_RefusesBesideAnUploadRootUnderThePrefixCleaned pins #2935 for
-// the root a direct upload before #2052 stored its files in, under its
-// prefix with the // collapsed (x/y/uploads/<v1>/ for x//y), which prune
-// deletes v1's files from: an upload root there that holds a manifest,
-// beside a file prune deletes, refuses the prune.
-func TestPrune_RefusesBesideAnUploadRootUnderThePrefixCleaned(t *testing.T) {
-	e := newUploadEmulator(t)
-	deletionStore(t)
-	const top = "cleaned2935"
-	prefix := top + "//y"
-	m1, ds := e.twoVersions2783(t, writeSourceTree(t, files2052), prefix, "--force-direct-upload", func(id string) {
-		e.asBeforeTheFix2052(t, prefix, id)
-	})
-	cleaned := top + "/y/uploads/" + m1.UploadID + "/"
-	require.Contains(t, e.keys(t, top), cleaned+"files/a.txt", "v1's file is under the prefix cleaned")
-	root := cleaned + "files/uploads/20261227-c2935c2935c2935c2/"
-	e.putObject(t, root+manifest.ManifestFileNameGZ, "cargoship-test 2935 an upload under the cleaned prefix")
-
-	e.refusedPrune2935(t, prefix, top, ds, root)
-	// #3166 review round 12: with the flag, a manifest there it can't read,
-	// as this one, is refused too, as prune has no --allow-unreadable; one
-	// it reads whole, the flag prunes past as v0.55.0 did. Round 15, rule J:
-	// a pre-floor one is one it doesn't read whole.
-	const c = "20261227-c2935c2935c2935c2"
-	for _, body := range [][]byte{[]byte("cargoship-test 2935 not a manifest"), rawGz3166(t, belowRaw3166(c))} {
-		e.put2141(t, root+manifest.ManifestFileNameGZ, body)
-		_, _, err := e.pruneSplit(t, prefix, ds, 1, "--"+allowNestedUploadsFlag)
-		require.Error(t, err, "the flag alone doesn't prune past a manifest it doesn't read whole")
-		assert.Contains(t, err.Error(), "--"+allowNestedUploadsFlag+" alone doesn't delete one it can't judge")
-	}
-	current, err := (&manifest.Manifest{Version: manifest.ManifestVersion, UploadID: c}).ToJSON()
-	require.NoError(t, err)
-	e.put2141(t, root+manifest.ManifestFileNameGZ, gzip3166(t, current))
-	e.prunedWithFlag2935(t, prefix, ds, root)
-	left := e.keys(t, top)
-	assert.NotContains(t, left, cleaned+"files/a.txt", "the flag prunes as v0.55.0 did")
-	assert.Contains(t, left, root+manifest.ManifestFileNameGZ, "what no version names stays")
-}
-
 // TestPrune_WithTheFlagSaysWhichBudgetEntriesStayOpen pins what
 // --allow-nested-uploads says of the budget. The prune's record closes v1's
 // entry, and the entry this budget store holds of an upload B stored inside

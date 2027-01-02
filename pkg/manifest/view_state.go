@@ -22,15 +22,6 @@ import (
 // keeps which files those are (ancestorOf), and MarkCachedView judges them
 // again.
 //
-// The #2704 review, round 2, 3: nor readUnrooted, the verdict of HeldRooted's
-// listing that nothing of a manifest recording "/p" is under
-// /p/uploads/<id>/, so its keys are read under p, as a moved upload's are.
-// Kept, every read back took the view for moved, and no cycle listed there
-// again, so objects stored there since, by a resume of an upload before
-// #2132, were missed. Read back, the view is read held rooted, with the
-// other spelling of each key as the alternate, as v0.54.0 read it back, and
-// a cycle judges it again (refuseRootedChain, HeldRootedAt).
-//
 // FileEntry.unordered isn't kept: placeFiles sets it on the entry it places,
 // never on Files. Nor are UnstoredFiles: a merge reads them as entries with
 // no S3Key (withUnstored), which no key, and no depth, is read for.

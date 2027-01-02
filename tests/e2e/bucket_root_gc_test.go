@@ -146,13 +146,16 @@ func TestBucketRoot_PruneCompletes(t *testing.T) {
 	rootRestoreAll(t, head, "s3://"+bucket, "--dataset-id", ids[0])
 }
 
-// TestBucketRoot_LegacyManifestsAreGuarded: an archive written before #1012
-// keeps its root manifests at /uploads/<id>/. delete listed only uploads/, so it
-// saw no version chaining through v1 and deleted it; prune must also compact
-// from the legacy location.
-func TestBucketRoot_LegacyManifestsAreGuarded(t *testing.T) {
+// TestBucketRoot_ManifestsWhereAReleaseBefore1012StoredThemAreRefused: an
+// archive written before #1012 keeps its root manifests at /uploads/<id>/.
+// delete listed only uploads/, so it saw no version chaining through v1 and
+// deleted it; prune compacted from there until v0.58.0. No release since
+// reads an upload there (#3167): delete and prune each find one with a LIST
+// of one key in /uploads/, and refuse, exit 1 in the format floor's terms,
+// naming it, with nothing changed.
+func TestBucketRoot_ManifestsWhereAReleaseBefore1012StoredThemAreRefused(t *testing.T) {
 	const bucket = "root-legacy-manifests"
-	ids, head := rootThreeVersions(t, bucket)
+	ids, _ := rootThreeVersions(t, bucket)
 	for _, id := range ids {
 		from := "uploads/" + id + "/manifest.json.gz"
 		ctx := context.Background()
@@ -172,18 +175,15 @@ func TestBucketRoot_LegacyManifestsAreGuarded(t *testing.T) {
 			t.Fatalf("put %s at the legacy key: %v", from, err)
 		}
 	}
-	before := rootKeys(t, bucket, "uploads/"+ids[0]+"/")
+	before := strings.Join(listKeys(t, bucket, ""), "\n")
+	found := "s3://" + bucket + "//uploads/" + ids[0] + "/"
 
-	out, err := rootRun(t, "yes\n", "delete", "--bucket", bucket, "--upload-id", ids[0], "--region", "us-east-1")
-	if err == nil {
-		t.Errorf("delete of v1 went ahead although v2 and v3 chain through it:\n%s", out)
+	out := runRefused(t, "delete", "--bucket", bucket, "--upload-id", ids[0], "--region", "us-east-1", "--yes")
+	assertRemovedLayoutRefusal(t, out, found)
+	out = runRefused(t, "dataset", "prune", "s3://"+bucket, "--dataset-id", ids[0], "--keep-last", "1", "--force",
+		"--region", "us-east-1")
+	assertRemovedLayoutRefusal(t, out, "s3://"+bucket+"//uploads/")
+	if after := strings.Join(listKeys(t, bucket, ""), "\n"); after != before {
+		t.Errorf("a refused delete or prune changed the bucket:\nbefore %q\nafter  %q", before, after)
 	}
-	if after := rootKeys(t, bucket, "uploads/"+ids[0]+"/"); len(after) != len(before) {
-		t.Fatalf("v1's objects: %d before, %d after a delete that should have been refused\n%s", len(before), len(after), out)
-	}
-
-	if out, err := rootRun(t, "", "dataset", "prune", "s3://"+bucket, "--dataset-id", ids[0], "--keep-last", "1", "--force", "--region", "us-east-1"); err != nil {
-		t.Fatalf("prune of a legacy bucket-root dataset failed: %v\n%s", err, out)
-	}
-	rootRestoreAll(t, head, "s3://"+bucket, "--dataset-id", ids[0])
 }

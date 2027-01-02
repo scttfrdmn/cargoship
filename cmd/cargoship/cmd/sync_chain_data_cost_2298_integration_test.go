@@ -184,27 +184,3 @@ func TestSync_AnObjectLostAfterACheckIsCaughtByTheNext(t *testing.T) {
 		assert.Contains(t, err.Error(), `f02.dat"`, "it names the file that does not restore")
 	}
 }
-
-// TestSync_AnAncestorsObjectAtItsLegacyTwinIsStored: an object a release
-// before #1012 stored at the //uploads/ twin of its key is stored, so the
-// check, which lists the legacy tree once now, finds it there, as the
-// listing of each twin root did, and the sync goes on (#2298).
-func TestSync_AnAncestorsObjectAtItsLegacyTwinIsStored(t *testing.T) {
-	e := newUploadEmulator(t)
-	ctx := context.Background()
-	prefix := "chain-twin-2298"
-	src := writeSourceTree(t, map[string]string{"f00.dat": "cargoship-test 0\n"})
-	vs := chainOf2298(t, e, src, prefix, 4)
-	key := ownObjectOf2298(t, vs[1], prefix, "f01.dat")
-	twin, ok := manifest.LegacySlashedKey(prefix, key)
-	require.True(t, ok)
-	_, err := e.s3.CopyObject(ctx, &s3.CopyObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(twin),
-		CopySource: aws.String(e.bucket + "/" + key)})
-	require.NoError(t, err)
-	_, err = e.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key)})
-	require.NoError(t, err)
-
-	out, err := runOut(t, NewSyncCmd(), src, "s3://"+e.bucket+"/"+prefix, "--region", testRegion)
-	require.NoError(t, err, "the object is stored, at its twin:\n%s", out)
-	assert.Contains(t, out, "No changes detected")
-}

@@ -108,6 +108,22 @@ func (e lineError) Unwrap() error { return e.err }
 // Unwrap returns ErrChainDatasetMismatch.
 func (e *ChainDatasetMismatchError) Unwrap() error { return ErrChainDatasetMismatch }
 
+// AncestorFetchError is ResolveChain's error of a chain whose ancestor
+// UploadID, the version the one after it names as its previous, couldn't be
+// fetched: Err. A fleet writer's cycle tells an ancestor that is gone from
+// one it can't read by it (#3167).
+type AncestorFetchError struct {
+	UploadID string
+	Err      error
+}
+
+func (e *AncestorFetchError) Error() string {
+	return fmt.Sprintf("resolve chain: fetch ancestor %q: %s", e.UploadID, lineError{e.Err}.Error())
+}
+
+// Unwrap returns Err.
+func (e *AncestorFetchError) Unwrap() error { return e.Err }
+
 // ResolveChain walks the PreviousManifestID chain from m (newest) back to the
 // root, returning the manifests newest-first (chain[0] == m). A cycle, or a
 // chain deeper than maxChainDepth, is an error — a corrupt chain must fail
@@ -144,7 +160,7 @@ func ResolveChain(ctx context.Context, m *Manifest, fetch ChainFetcher) ([]*Mani
 		}
 		anc, err := fetch(ctx, prev)
 		if err != nil {
-			return nil, fmt.Errorf("resolve chain: fetch ancestor %q: %w", prev, lineError{err})
+			return nil, &AncestorFetchError{UploadID: prev, Err: err}
 		}
 		if anc == nil {
 			return nil, fmt.Errorf("resolve chain: ancestor %q not found", prev)
@@ -633,15 +649,6 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 	}
 
 	eff := *newest // copy top-level metadata from the newest manifest
-	// #2139 review of 413e2134, M1: the view is read unrooted only when every
-	// version that records its rooted prefix was found moved. One that
-	// wasn't may be held rooted, and the rooted reading, with its twins,
-	// finds both layouts.
-	for _, m := range chain {
-		if IsRootedPrefix(m.Prefix) && NormalizePrefix(m.Prefix) == NormalizePrefix(newest.Prefix) && !m.readUnrooted {
-			eff.readUnrooted = false
-		}
-	}
 	// The review of #2665, round 3: a view that holds an older version's
 	// entry lists another upload's entries (EntryOwners).
 	eff.merged = slices.Contains(holds[1:], true)

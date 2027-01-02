@@ -3,13 +3,11 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,7 +21,6 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
-	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // TestResume_AReplacedChunkBooksItsEarlyDeletion pins #2049 item 1. A
@@ -96,57 +93,4 @@ func TestResume_AReplacedChunkBooksItsEarlyDeletion(t *testing.T) {
 	assert.Equal(t, int64(1), c.Objects, "the replaced chunk")
 	booked := en.Cost(en.Start, en.Start.AddDate(1, 0, 0))
 	assert.Positive(t, booked.EarlyDeletion.ListCost, "GLACIER_IR deleted at once books the rest of its 90 days")
-}
-
-// TestResume_ALegacyRootsLeftoversAreSwept pins #2049 item 2. A resume
-// state saved before #1012 can carry the prefix "p/", so its runs store
-// their chunks at p//uploads/<id>/…, which S3 keeps apart from
-// p/uploads/<id>/…. The sweep listed only the latter, so what a stopped run
-// left under the former stayed, billed and named nowhere. It sweeps both
-// roots now, and keeps the manifest's own chunks there.
-func TestResume_ALegacyRootsLeftoversAreSwept(t *testing.T) {
-	e := newUploadEmulator(t)
-	src := interruptedSource(t)
-	prefix := fmt.Sprintf("resume-sweep-legacy-2049-%d", time.Now().UnixNano())
-	id := fmt.Sprintf("20261208-%016x", time.Now().UnixNano())
-	e.interruptedUploadWith(t, src, prefix, id, func(cfg *pipeline.PipelineConfig) { cfg.S3Prefix = prefix + "/" })
-	state, err := resume.LoadState(id)
-	require.NoError(t, err)
-	require.Equal(t, prefix+"/", state.Prefix, "the state carries the prefix as typed, as one before #1012 does")
-	legacy := prefix + "//uploads/" + id + "/"
-	require.NotEmpty(t, e.keys(t, prefix+"/"), "the interrupted run stored its chunks under %s", legacy)
-
-	ctx := context.Background()
-	leftover := legacy + "shard-1/chunk-999.tar.zst"
-	_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(leftover),
-		Body: bytes.NewReader(bytes.Repeat([]byte("cargoship-test 2049 leftover\n"), 100))})
-	require.NoError(t, err)
-	mpu := legacy + "shard-0/chunk-997.tar.zst"
-	open, err := e.s3.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: aws.String(e.bucket),
-		Key: aws.String(mpu)})
-	require.NoError(t, err)
-	_, err = e.s3.UploadPart(ctx, &s3.UploadPartInput{Bucket: aws.String(e.bucket), Key: aws.String(mpu),
-		UploadId: open.UploadId, PartNumber: aws.Int32(1), Body: strings.NewReader("cargoship-test 2049 part")})
-	require.NoError(t, err)
-	sweepEndpoint(t, "2026-01-01T00:00:00.000Z", false, false) // as if the run stopped long ago
-
-	out, err := resumeOut(t, id)
-	require.NoError(t, err, out)
-	assert.Contains(t, out, "🧹 Removed 1 object (2.8 KiB) and 1 open multipart upload (24 B of parts) that a "+
-		"stopped run left under upload "+id+", which no manifest names")
-
-	t.Setenv("AWS_ENDPOINT_URL", substrateURL)
-	cargoconfig.ClearGlobalCache()
-	_, err = e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(leftover)})
-	var notFound *types.NotFound
-	assert.True(t, errors.As(err, &notFound), "the stopped run's object is deleted: %v", err)
-	assert.NotContains(t, e.openMultipartKeys(t, prefix), mpu, "its open multipart upload is aborted")
-	m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, id)
-	require.NoError(t, err)
-	require.NotEmpty(t, m.Chunks)
-	for _, c := range m.Chunks {
-		_, err := e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket),
-			Key: aws.String(prefix + "//" + c.S3Key)})
-		assert.NoError(t, err, "the manifest's chunk %s is kept", c.S3Key)
-	}
 }

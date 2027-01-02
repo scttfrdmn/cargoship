@@ -171,14 +171,12 @@ func TestRefuseOtherSpelling(t *testing.T) {
 		{name: "complete under x/y, resumed as x//y", prefix: "x//y",
 			objects: []string{"x/y/uploads/u/" + manifest.EncryptedManifestFileNameGZ},
 			want:    []string{"refusing to resume upload u under s3://b/x//y: it is complete under s3://b/x/y,"}},
-		{name: "at the legacy location", prefix: "x/y", objects: []string{"x/./y//uploads/u/" + manifest.ManifestFileName},
-			want: []string{"it is complete under s3://b/x/./y,", "(its manifest is s3://b/x/./y//uploads/u/manifest.json)"}},
 		{name: "started under x//y", prefix: "x/y", objects: []string{"x//y/uploads/u/" + manifest.PartialManifestFileNameGZ},
 			want: []string{"refusing to resume upload u under s3://b/x/y: it was started under s3://b/x//y, another " +
 				"spelling", "(its partial manifest is s3://b/x//y/uploads/u/manifest.partial.json.gz)",
 				"resume it under s3://b/x//y, the prefix it was started with"}},
 		{name: "a final manifest before a partial one", prefix: "x/y", objects: []string{
-			"x//y/uploads/u/" + manifest.PartialManifestFileNameGZ, "x//y//uploads/u/" + manifest.ManifestFileNameGZ},
+			"x//y/uploads/u/" + manifest.PartialManifestFileNameGZ, "x//y/uploads/u/" + manifest.ManifestFileNameGZ},
 			want: []string{"it is complete under s3://b/x//y,"}},
 		{name: "none", prefix: "x/y", objects: []string{
 			"x/y/uploads/u/" + manifest.ManifestFileNameGZ, // the prefix as typed: refuseCompletedResume's

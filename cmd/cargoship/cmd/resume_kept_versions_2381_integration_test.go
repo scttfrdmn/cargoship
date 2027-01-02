@@ -303,64 +303,40 @@ func TestResume_ReadsTheOtherManifestsOnce(t *testing.T) {
 // pins #2381's second route. A completed upload's ID, resumed with
 // --upload-id under another spelling of its prefix on a host without its
 // state, passed the check that refuses resuming a completed upload, which
-// looked only under the prefix as this run spells it:
-//   - forward: a direct upload to x//y before #2052 stored its files under
-//     x/y/uploads/<id>/files/ and its manifest under x//y. The resume to x/y
-//     stored its own files there, over the completed upload's of the same
-//     path, and its sweep deleted those it doesn't name.
-//   - reverse: an upload to x/y, resumed to x//y. The resume stored its files
-//     and its manifest under x//y, which a store that maps keys onto a
-//     filesystem, as Substrate does, holds as the completed upload's: its
-//     manifest no longer read.
-//   - review round 2: an upload to top/y/., resumed to top/y, and one to
-//     top/., resumed to top, a prefix of one segment. Neither was checked,
-//     as no spelling had a "/." after it: the resume deleted a file the
-//     completed manifest names and stored over another, and that manifest no
-//     longer read.
-//
-// Each is refused now, before it stores anything.
+// looked only under the prefix as this run spells it: an upload to x/y,
+// resumed to x//y, stored its files and its manifest under x//y, which a
+// store that maps keys onto a filesystem, as Substrate does, holds as the
+// completed upload's: its manifest no longer read. Since #3167 a resume to
+// a prefix that isn't canonical is refused before it reads anything, so it
+// stores nothing. An upload stored under such a spelling, by a release
+// before v0.58.0 or by hand, and resumed under the canonical one is still
+// refused by refuseOtherSpelling (TestRefuseOtherSpelling): no release since
+// v0.58.0 stores one there to resume end to end.
 func TestCreateUploadResume_AnotherSpellingOfThePrefixLeavesTheCompletedUpload(t *testing.T) {
-	for _, tc := range []struct {
-		name           string
-		stored, resume string // the completed upload's prefix and the resume's, under top
-		before2052     bool
-	}{
-		{name: "forward", stored: "//y", resume: "/y", before2052: true},
-		{name: "reverse", stored: "/y", resume: "//y"},
-		{name: "a trailing dot", stored: "/y/.", resume: "/y"},
-		{name: "a trailing dot after one segment", stored: "/.", resume: ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			e := newUploadEmulator(t)
-			ctx := context.Background()
-			top := fmt.Sprintf("resume-spelling-2381-%s-%d", tc.name, time.Now().UnixNano())
-			stored := top + tc.stored
-			src := writeSourceTree(t, files2381)
-			z := e.uploadedIDWith(t, src, stored, "--force-direct-upload")
-			if tc.before2052 {
-				e.asBeforeTheFix2052(t, stored, z)
-			}
-			completed, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, stored, z)
-			require.NoError(t, err)
-			require.Equal(t, files2381, restoredTree(t, e, stored, z))
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	top := fmt.Sprintf("resume-spelling-2381-%d", time.Now().UnixNano())
+	stored := top + "/y"
+	src := writeSourceTree(t, files2381)
+	z := e.uploadedIDWith(t, src, stored, "--force-direct-upload")
+	completed, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, stored, z)
+	require.NoError(t, err)
+	require.Equal(t, files2381, restoredTree(t, e, stored, z))
 
-			require.NoError(t, resume.DeleteState(z))
-			require.NoError(t, os.Remove(filepath.Join(src, "b.txt")))
-			touchFile(t, src, "a.txt", "cargoship-test 2381 a, changed\n", time.Now().Add(20*time.Minute))
-			sweepEndpointDenying(t, "2026-01-01T00:00:00.000Z", func(*http.Request) bool { return false })
-			before := e.keys(t, top)
-			out, err := e.createUpload(t, src, "--prefix", top+tc.resume, "--resume", "--upload-id", z)
-			endpointDirect2381(t)
-			require.Error(t, err, "the resume under another spelling is refused:\n%s", out)
-			assert.Contains(t, err.Error(), "refusing to resume upload "+z+" under s3://"+e.bucket+"/"+top+tc.resume+
-				": it is complete under s3://"+e.bucket+"/"+stored+", another spelling of this prefix")
-			assert.Contains(t, err.Error(), "its manifest is s3://"+e.bucket+"/"+manifest.UploadKey(stored, z, manifest.ManifestFileNameGZ))
-			assert.ElementsMatch(t, before, e.keys(t, top), "the refused resume stored and deleted nothing")
+	require.NoError(t, resume.DeleteState(z))
+	require.NoError(t, os.Remove(filepath.Join(src, "b.txt")))
+	touchFile(t, src, "a.txt", "cargoship-test 2381 a, changed\n", time.Now().Add(20*time.Minute))
+	sweepEndpointDenying(t, "2026-01-01T00:00:00.000Z", func(*http.Request) bool { return false })
+	before := e.keys(t, top)
+	out, err := e.createUpload(t, src, "--prefix", top+"//y", "--resume", "--upload-id", z)
+	endpointDirect2381(t)
+	require.Error(t, err, "the resume under another spelling is refused:\n%s", out)
+	assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+	assert.ErrorContains(t, err, "is not a canonical prefix")
+	assert.ElementsMatch(t, before, e.keys(t, top), "the refused resume stored and deleted nothing")
 
-			e.namedKeysStored2381(t, completed, stored)
-			assert.Equal(t, files2381, restoredTree(t, e, stored, z), "the completed upload restores what it recorded")
-		})
-	}
+	e.namedKeysStored2381(t, completed, stored)
+	assert.Equal(t, files2381, restoredTree(t, e, stored, z), "the completed upload restores what it recorded")
 }
 
 // TestCreateUploadResume_ManifestsItCantReadRefuseAResumeWithNoneOfItsOwn

@@ -17,16 +17,19 @@ import (
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
-// TestCrossVersionRootedChain_DeleteIsRefused pins the format floor (#3166)
-// on delete, over the chain v0.43.1 stored for s3://b//archives, every
-// version of it under /archives/uploads/<id>/, manifest and all. #2141's
-// delete read such a chain, refused the delete of a version the next one
-// builds on, or of one copied to archives/uploads/<id>/, and deleted the
-// newest whole. Each is refused now with the one message, as the delete of
-// any upload a release before v0.58.0 wrote is, and the bucket is left as it
-// was. The bucket is versioned, which the emulator needed before v0.136.0 to
-// keep "/k" and "k" apart (#2142).
-func TestCrossVersionRootedChain_DeleteIsRefused(t *testing.T) {
+// TestCrossVersionV0431Chain_DeleteRefusesTheRemovedLayout pins the format
+// floor (#3166) and #3167 on delete, over the chain v0.43.1 stored for
+// s3://b//archives, every version of it under /archives/uploads/<id>/,
+// manifest and all. #2141's delete read such a chain, refused the delete of
+// a version the next one builds on, or of one copied to
+// archives/uploads/<id>/, and deleted the newest whole. Each is refused now
+// with the one message, as the delete of any upload a release before v0.58.0
+// wrote is: a version read at archives/uploads/<id>/ by the floor, and one
+// stored only under /archives/uploads/, which no release since reads, as
+// what a LIST of one key of its root there finds (#3167). The bucket is left
+// as it was. The bucket is versioned, which the emulator needed before
+// v0.136.0 to keep "/k" and "k" apart (#2142).
+func TestCrossVersionV0431Chain_DeleteRefusesTheRemovedLayout(t *testing.T) {
 	dir := filepath.Join(archivesDir, "v0.43.1", "rooted-chain")
 	fm := loadFixtureManifest(t, dir)
 	for _, tc := range []string{"dependent", "copy", "newest"} {
@@ -60,7 +63,10 @@ func TestCrossVersionRootedChain_DeleteIsRefused(t *testing.T) {
 				target = head
 			}
 			before := listKeys(t, bucket, "")
-			runRefused(t, "delete", url(target), "--region", "us-east-1", "--yes")
+			out := runRefused(t, "delete", url(target), "--region", "us-east-1", "--yes")
+			if tc != "copy" {
+				assertRemovedLayoutRefusal(t, out, "s3://"+bucket+"/"+removedRoot("rooted-chain", target))
+			}
 			if after := listKeys(t, bucket, ""); strings.Join(after, "\n") != strings.Join(before, "\n") {
 				t.Errorf("the refused delete changed the bucket:\nbefore %q\nafter  %q", before, after)
 			}

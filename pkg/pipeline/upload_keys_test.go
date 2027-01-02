@@ -25,14 +25,15 @@ func (h headKeys) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...fun
 // The #904 guard built "%s/uploads/…" from the prefix as given, so at a bucket
 // root it looked for "/uploads/<id>/…" and missed a manifest written at
 // "uploads/<id>/…" (the location since #1012): a completed root upload could be
-// resumed and overwritten. It must find both the current and the legacy key.
+// resumed and overwritten. It must find the manifest at every key it may have;
+// #3167: the location before #1012 is no longer one.
 func TestRefuseCompletedResume_FindsEveryManifestLocation(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct{ name, prefix, key string }{
-		{"bucket root, current", "", "uploads/u/manifest.json.gz"},
-		{"bucket root, legacy", "", "/uploads/u/manifest.json.gz"},
-		{"prefix, current", "p", "p/uploads/u/manifest.encrypted.json.gz"},
-		{"trailing-slash prefix, legacy", "p/", "p//uploads/u/manifest.json.gz"},
+		{"bucket root", "", "uploads/u/manifest.json.gz"},
+		{"bucket root, uncompressed", "", "uploads/u/manifest.json"},
+		{"prefix", "p", "p/uploads/u/manifest.encrypted.json.gz"},
+		{"prefix, encrypted and uncompressed", "p", "p/uploads/u/manifest.encrypted.json"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := refuseCompletedResume(ctx, headKeys{tc.key: true}, "b", tc.prefix, "u")

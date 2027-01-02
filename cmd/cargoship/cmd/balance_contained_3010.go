@@ -24,12 +24,10 @@ import (
 const balanceContainedIssue = "https://github.com/scttfrdmn/cargoship/issues/3010"
 
 // balanceOwnRoots returns the roots a balance of upload m, read under
-// prefix, takes as that upload's own: its upload roots there, in either
-// spelling (uploadRoots), and, for one a release before v0.44.0 stored
-// rooted, its rooted roots (manifest.RootedUploadRoots). Every chunk an
-// upload, a sync or a balance stores is in one of them (#3010).
+// prefix, takes as that upload's own: its upload root there (uploadRoots).
+// Every chunk an upload, a sync or a balance stores is in it (#3010).
 func balanceOwnRoots(prefix string, m *manifest.Manifest) []string {
-	return append(uploadRoots(prefix, m.UploadID), manifest.RootedUploadRoots(m)...)
+	return uploadRoots(prefix, m.UploadID)
 }
 
 // balanceTakenKeys returns, sorted, each once, the keys of the chunks of m
@@ -52,8 +50,8 @@ func balanceTakenKeys(m *manifest.Manifest) []string {
 // balanceChunk is a chunk a balance takes as its upload's own
 // (balanceTakenKeys): its key, and each key a balance may read it at, and
 // delete it at once it vacates it (the #3010 review, round 2, 3): that key,
-// then its alternates (manifest.ObjectKeys.Alternates), its pre-#1012
-// slashed twin, its key before #1637 and its rooted twin, as
+// then its alternates (manifest.ObjectKeys.Alternates), its key before
+// #1637, as
 // pipeline.InspectSourceChunks and the move read it when S3 doesn't hold it
 // at its key.
 type balanceChunk struct {
@@ -320,7 +318,7 @@ type chunkReadCheck struct {
 func newChunkReadCheck(client nestedListAPI, bucket, prefix string, m *manifest.Manifest,
 	src manifest.ManifestSource) *chunkReadCheck {
 	r := &chunkReadCheck{client: client, bucket: bucket, prefix: prefix, m: m, src: src,
-		own: balanceOwnRoots(prefix, m), trees: manifest.UploadsPrefixes(prefix), chunks: balanceReadKeys(m),
+		own: balanceOwnRoots(prefix, m), trees: []string{manifest.UploadsPrefix(prefix)}, chunks: balanceReadKeys(m),
 		stored: manifest.NewStoredUploads(client, bucket), objects: map[string]bool{},
 		marks: map[string]*counterpartMark{}, readable: map[string]bool{}}
 	if i := strings.LastIndex(src.Key, "/"); i >= 0 && manifest.IsManifestObjectName(src.Key[i+1:]) {
@@ -752,12 +750,16 @@ func balanceUnlisted(bucket, id string, roots []string, multiparts, late bool, e
 	if multiparts {
 		also = ", and s3:ListBucketMultipartUploads on the bucket"
 	}
+	prefixes, them := "prefixes", "them"
+	if len(roots) == 1 {
+		prefixes, them = "prefix", "it"
+	}
 	return fmt.Errorf("refusing to balance upload %s, so nothing was %s: unable to tell whether a chunk its manifest "+
 		"names as this upload's own is another upload's (%s): %w. A balance lists each upload root a chunk may be "+
-		"read at, and what is in it, for another upload stored there, %s. Allow s3:ListBucket on the prefixes %s, "+
-		"and those under them%s, and run the balance again, as a dry run first: with that, it goes on unless a "+
+		"read at, and what is in it, for another upload stored there, %s. Allow s3:ListBucket on the %s %s, "+
+		"and those under %s%s, and run the balance again, as a dry run first: with that, it goes on unless a "+
 		"chunk is another upload's, and names any that is", id, done, balanceContainedIssue, err, when,
-		joinAnd(balanceRootURLs(bucket, roots)), also)
+		prefixes, joinAnd(balanceRootURLs(bucket, roots)), them, also)
 }
 
 // balanceForeignRefusal is the refusal of the balance of upload id in

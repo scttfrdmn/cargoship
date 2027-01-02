@@ -126,9 +126,6 @@ func TestDeleteAndPrunePlans_ANewlineInAKeyStaysInItsRow(t *testing.T) {
 		{"printCleanedCopies kept", func(w io.Writer) {
 			printCleanedCopies(w, "b", map[string]bool{key: false}, nil, []string{key}, "the upload", "its")
 		}},
-		{"printKeptUnderCleanedRoot", func(w io.Writer) {
-			printKeptUnderCleanedRoot(w, "b", []string{"p/x/uploads/u1/" + fakeRow2879}, "u1")
-		}},
 		{"printDeleteKeptRooted", func(w io.Writer) {
 			printDeleteKeptRooted(w, "b", []string{"p/uploads/u9/" + fakeRow2879}, func(string) string { return "p/uploads/u9/" })
 		}},

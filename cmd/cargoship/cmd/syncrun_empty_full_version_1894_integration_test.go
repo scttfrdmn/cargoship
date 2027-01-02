@@ -65,16 +65,6 @@ func otherRoot1894(t *testing.T, e *uploadEmulator) emptyFull1894 {
 		filepath.ToSlash(root)}
 }
 
-// legacy1894: a chain read from S3 whose chunks sit at the pre-#1012 "//"
-// keys, which a cycle doesn't build on (#1642).
-func legacy1894(t *testing.T, e *uploadEmulator) emptyFull1894 {
-	t.Helper()
-	src := t.TempDir()
-	p := fleetCycleParams(t, e, src, e.s3)
-	legacy := legacySlashedVersionAt(t, e, p.prefix, p.sourcePath, "a.txt", "b.txt")
-	return emptyFull1894{p: p, root: p.sourcePath, replaced: legacy.UploadID, cause: `chunks at the "//" keys`}
-}
-
 // gone1894: a write-only writer whose cached version was deleted (#1561).
 func gone1894(t *testing.T, e *uploadEmulator) emptyFull1894 {
 	t.Helper()
@@ -222,8 +212,6 @@ func TestRunOneSync_AnEmptySourceOnAFullVersionPath(t *testing.T) {
 	}{
 		{name: "another root, track_deletes", setup: otherRoot1894, trackDeletes: true},
 		{name: "another root, track_deletes, dry run", setup: otherRoot1894, trackDeletes: true, dryRun: true},
-		{name: "a legacy chain, track_deletes", setup: legacy1894, trackDeletes: true},
-		{name: "a legacy chain", setup: legacy1894},
 		{name: "a gone cached version, track_deletes", setup: gone1894, trackDeletes: true},
 		{name: "a gone cached version", setup: gone1894},
 		{name: "a version it reads files from gone, track_deletes", setup: readsFromGone1894, trackDeletes: true},

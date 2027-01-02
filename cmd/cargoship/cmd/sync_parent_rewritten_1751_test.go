@@ -29,9 +29,6 @@ func TestLostCachedParent(t *testing.T) {
 		listed  []string // keys under p/
 		unnamed []string // nil: not rewritten
 		intact  bool     // checkData finds nothing gone
-		// noneUnnamed: every object stored is one the cache names, at one of
-		// the keys a read finds it at.
-		noneUnnamed bool
 	}{
 		{name: "balanced: a cached chunk vacated, new ones stored", cached: []string{chunk0, chunk1},
 			listed: []string{own + chunk1, own + "shard-2/chunk-rebalance-3.tar.zst", own + "shard-3/chunk-rebalance-4.tar.zst",
@@ -41,15 +38,7 @@ func TestLostCachedParent(t *testing.T) {
 			listed: []string{own + chunk1, own + manifest.ManifestFileNameGZ}},
 		{name: "manifest objects aren't data", cached: []string{chunk0},
 			listed: []string{own + manifest.ManifestFileNameGZ, own + manifest.PartialManifestFileNameGZ,
-				own + manifest.EncryptedManifestFileNameGZ, "p//uploads/" + parent + "/" + manifest.ManifestFileNameGZ}},
-		{name: "a named chunk at its pre-#1012 key isn't unnamed", cached: []string{chunk0, chunk1},
-			listed: []string{"p//uploads/" + parent + "/" + chunk1, own + manifest.ManifestFileNameGZ}, noneUnnamed: true},
-		// #1758 round 4, nit 3: a kept chunk at its legacy key is named, so
-		// it doesn't spoil a balance's shape.
-		{name: "balanced, with a kept chunk at its pre-#1012 key", cached: []string{chunk0, chunk1},
-			listed: []string{"p//uploads/" + parent + "/" + chunk1, own + "shard-2/chunk-rebalance-3.tar.zst",
-				own + manifest.ManifestFileNameGZ},
-			unnamed: []string{own + "shard-2/chunk-rebalance-3.tar.zst"}},
+				own + manifest.EncryptedManifestFileNameGZ}},
 		// A balance whose manifest write failed leaves its new chunks, and the
 		// manifest it didn't replace still has all of its own.
 		{name: "nothing gone is nothing rewritten", cached: []string{chunk0},
@@ -58,10 +47,6 @@ func TestLostCachedParent(t *testing.T) {
 		{name: "balanced, uncompressed", cached: []string{chunk0, chunk1},
 			listed:  []string{own + chunk1, own + "shard-2/chunk-rebalance-3.tar", own + manifest.ManifestFileNameGZ},
 			unnamed: []string{own + "shard-2/chunk-rebalance-3.tar"}},
-		{name: "balanced, at the pre-#1012 root", cached: []string{chunk0, chunk1},
-			listed: []string{own + chunk1, "p//uploads/" + parent + "/shard-2/chunk-rebalance-3.tar.zst",
-				own + manifest.ManifestFileNameGZ},
-			unnamed: []string{"p//uploads/" + parent + "/shard-2/chunk-rebalance-3.tar.zst"}},
 		// #1758 round 3, item 5: lost data beside any unnamed object was
 		// called a rewrite. A balance vacates only chunks, and stores only
 		// chunk-rebalance-N chunks in their place, so anything else is lost.
@@ -125,9 +110,6 @@ func TestLostCachedParent(t *testing.T) {
 				return
 			}
 			require.False(t, tt.intact, "checkData finds %v gone", lost.lost)
-			if tt.noneUnnamed {
-				assert.Empty(t, p.unnamedData(m))
-			}
 			cp := lostCachedParent(p, m, lost)
 			if tt.unnamed == nil {
 				assert.True(t, cp.gone, "#1638's lost data")

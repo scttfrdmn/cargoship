@@ -18,15 +18,16 @@ import (
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
-// TestCrossVersionRootedChain_UploadIsRefused pins the format floor (#3166)
+// TestCrossVersionV0431Chain_UploadRefusesTheRemovedLayout pins the format floor (#3166)
 // on what v0.43.1 stored for s3://b//archives: an upload, or a chain of two,
 // every object under /archives/uploads/<id>/, with each manifest moved to
 // archives/uploads/<id>/, as a v0.44.0–v0.51.1 resume of such an upload left
 // it, or only the head's (#2486). Option (c) of #2141 stored a full version
 // on it for `upload --incremental`; that upload is refused now with the one
 // message, as one on any upload a release before v0.58.0 wrote is, and
-// nothing is stored.
-func TestCrossVersionRootedChain_UploadIsRefused(t *testing.T) {
+// nothing is stored. Its objects under /archives/uploads/, which no release
+// since v0.58.0 reads, are only looked for there (#3167).
+func TestCrossVersionV0431Chain_UploadRefusesTheRemovedLayout(t *testing.T) {
 	for _, tc := range []struct {
 		set      string
 		onlyHead bool // only the head's manifest is moved (#2486)

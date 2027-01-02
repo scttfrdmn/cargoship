@@ -256,38 +256,6 @@ func TestPrune_ANestedManifestItCantReadIsRefusedWithTheFlag(t *testing.T) {
 	}
 }
 
-// TestDelete_ADeniedListingAtTheFirstLookDeletesNothing guards delete's
-// first look: it lists only the roots of the upload's own that the delete's
-// own listing didn't cover, such as the root under /PREFIX/ of an upload
-// held rooted. With a later release's upload nested there and that root's
-// listing denied, the delete is refused, exit 1, whatever the flags, and
-// nothing is deleted: its own listing of that root refuses it first (#2132),
-// and the nested look, past it, refuses as the one just before the deletes
-// does (nestedLookWay).
-func TestDelete_ADeniedListingAtTheFirstLookDeletesNothing(t *testing.T) {
-	for i, args := range deleteFlags3166 {
-		t.Run(strings.Join(args[1:], " "), func(t *testing.T) {
-			e := newVersionedUploadEmulator(t)
-			prefix := fmt.Sprintf("r12rooted%d", i)
-			id := e.uploadedIDWith(t, writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3166 r12 a\n"}), prefix,
-				"--direct-upload=false")
-			e.rootUpload(t, prefix, id)
-			own := "/" + prefix + "/uploads/" + id + "/"
-			root := own + "inner/uploads/20261227-c3166c3166c3166c2/"
-			e.put2141(t, root+manifest.ManifestFileNameGZ, rawGz3166(t, laterRaw3166("20261227-c3166c3166c3166c2")))
-			raceProxy(t, &raceStep{every: true, status: http.StatusForbidden, match: isListOf(own)})
-			before := allBucketKeys(t, e)
-
-			out, err := runOut(t, NewDeleteCmd(), append([]string{"s3://" + e.bucket + "/" + prefix + "/uploads/" + id,
-				"--region", testRegion}, args...)...)
-			t.Log(out, err)
-			require.Error(t, err, "a look that fails authorizes no deletion:\n%s", out)
-			assert.Equal(t, ExitError, ExitCode(err), out)
-			assert.Equal(t, before, allBucketKeys(t, e), "nothing is deleted:\n%s", out)
-		})
-	}
-}
-
 // unjudgedNested3166 runs delete of url with --yes and --allow-nested-uploads
 // alone, and fails unless it is refused, exit 1, over the manifest at key in
 // a nested root, which it can't read, naming it, and deletes nothing under

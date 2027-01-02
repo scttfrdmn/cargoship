@@ -29,7 +29,7 @@ func TestBalance_RefusesAKeyNoRunWritesInTheRootItReadsIn(t *testing.T) {
 	prior := e.rebalanced1637(t, m)
 	require.False(t, e.stored3010(t, prior1637+"/"+prior), "the chunk is gone from its key")
 	odd := "uploads/" + id + "/notes.txt"
-	e.put2141(t, odd, []byte("cargoship-test 3079: an object no CargoShip run writes"))
+	e.putBytes(t, odd, []byte("cargoship-test 3079: an object no CargoShip run writes"))
 	before := e.keys(t, prefix)
 
 	out, err := e.balance(t, prefix, id, nil, "--dry-run")

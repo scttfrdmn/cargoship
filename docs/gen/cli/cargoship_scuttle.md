@@ -43,50 +43,32 @@ that holds an object named like a manifest of the upload stored at the
 collapsed prefix may hold that upload's objects, so scuttle names no command
 for it, and says they may be that upload's.
 
-A release before v0.44.0 kept the slash after the bucket: it stored an
-upload to s3://b//p under /p/uploads/&lt;id&gt;/, its sync of s3://b//p/ under
-/p//uploads/&lt;id&gt;/, and a direct upload's files for s3://b//x//y under
-/x/y/uploads/&lt;id&gt;/. A v0.44.0-v0.51.1 resume of one stored its manifest under
-the prefix (p/uploads/&lt;id&gt;/) and left data in that root, which isn't under
-it. While such a root of an upload under the prefix holds objects, scuttle
-refuses, in a dry run too, and deletes nothing. It names the root, the
-objects there and what to run first. That is the delete of the upload when
-its manifest is its own, not one copied or moved from another upload ID,
-and records /p, and the root is one S3 listed and the delete deletes:
-/p/uploads/&lt;id&gt;/ for /p, /p//uploads/&lt;id&gt;/ for /p/, and /x//y/uploads/&lt;id&gt;/
-and /x/y/uploads/&lt;id&gt;/ for /x//y. The delete deletes them too and records
-that in the budget store. For any other root it is the scuttle of the root.
-An upload is judged by the manifest restore reads, an encrypted one
-decrypted with your own KMS access, or by an
-interrupted upload's partial manifest; one copied or moved from another
-upload ID by the prefix and keys it records. When that can't be read, it
-refuses while such a root holds objects or its listing fails, and names the
-grant that would tell: s3:ListBucket on /p/uploads/, or kms:Decrypt on the
-manifest's key when KMS denied it.
+While the prefix holds an upload a release before v0.58.0 stored where no
+release since reads one (P//uploads/, /P/uploads/, /P//uploads/, or /uploads/
+at the bucket root), or S3 denies a listing of those, scuttle refuses, in a
+dry run too, and deletes nothing. The refusal names the object and the way
+on, or the grant (#3167).
 
 When a budget store exists, what S3 confirms it deleted closes the accrual
 ledger's entries of the uploads under the prefix, booking the rest of a
 storage class's minimum storage duration for data deleted before it ends. A
 prefix inside an upload's root (&lt;prefix&gt;/uploads/&lt;id&gt;/files/sub/) deletes
 part of the upload: scuttle lists the rest of its root after the deletion,
-and the entry stays open on what is left there. So it does on what an
-upload's rooted root (/p/uploads/&lt;id&gt;/) holds when another upload's manifest
-there names each object at the size the listing shows: whose they are can't
-be told, so scuttle deletes none of them and lists them as not deleted. An
-entry recorded with no location, as before v0.52.0, is closed by its upload
-ID, unless the upload is also recorded under another location. If that early
-deletion takes or keeps a cost budget over its limit, scuttle warns; it
-doesn't refuse. An upload's files it leaves under the collapsed prefix keep
-its entry open on them, and a "budget reconcile --apply" keeps it open while
-their root there holds objects. Scuttle their root first, and this scuttle
-closes the entry itself. A scuttle of the root after this one records its
-deletion under the collapsed prefix, not the upload's location, so a "budget
-reconcile --location" of the upload's location after it closes the entry.
-Every object left in that root counts on the entry, in files/ or not,
-whatever manifest is there or the upload's manifest records: a name is no
-proof of whose an object is, so the entry errs high where they are another
-upload's, never low. An upload whose root there can't be listed after the
-deletion is left out of the record, with a warning.
+and the entry stays open on what is left there. An entry recorded with no
+location, as before v0.52.0, is closed by its upload ID, unless the upload is
+also recorded under another location. If that early deletion takes or keeps a
+cost budget over its limit, scuttle warns; it doesn't refuse. An upload's
+files it leaves under the collapsed prefix keep its entry open on them, and a
+"budget reconcile --apply" keeps it open while their root there holds
+objects. Scuttle their root first, and this scuttle closes the entry itself.
+A scuttle of the root after this one records its deletion under the collapsed
+prefix, not the upload's location, so a "budget reconcile --location" of the
+upload's location after it closes the entry. Every object left in that root
+counts on the entry, in files/ or not, whatever manifest is there or the
+upload's manifest records: a name is no proof of whose an object is, so the
+entry errs high where they are another upload's, never low. An upload whose
+root there can't be listed after the deletion is left out of the record, with
+a warning.
 
 Examples:
   # Scuttle all data in a bucket (with triple confirmation)

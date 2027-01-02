@@ -20,7 +20,7 @@ import (
 // upload of another dataset between each two, and the IDs of the versions,
 // in order.
 func chainOf2378(n, k int, final string) (keys, ids []string) {
-	cur := func(id, name string) string { return manifest.UploadsPrefixes("p")[0] + id + "/" + name }
+	cur := func(id, name string) string { return manifest.UploadsPrefix("p") + id + "/" + name }
 	for i := range n {
 		id := fmt.Sprintf("20261214-%016x", 2*i+1)
 		other := fmt.Sprintf("20261214-%016x", 2*i+2)
@@ -71,10 +71,8 @@ func TestPrunedVersions_LargeRootsCostNoMoreThanAListingOfEach(t *testing.T) {
 // review: a root with no final manifest was listed on through its chunks,
 // which sort after the manifests' names, a LIST a page of them: 151 LISTs
 // for 30 pruned versions of 50 chunks at a page of 10, where a listing of
-// each root costs 60, and 6 every cycle for a version whose manifest is at
-// its pre-#1012 root only and whose current root holds 5,000 chunks, where
-// one costs 2. A page that ends in a root past its last final manifest's
-// name ends the look at that root.
+// each root costs 60. A page that ends in a root past its last final
+// manifest's name ends the look at that root.
 func TestPrunedVersions_APrunedRootCostsAListingOfItsManifestsNames(t *testing.T) {
 	t.Run("30 pruned versions", func(t *testing.T) {
 		keys, ids := chainOf2378(30, 50, "")
@@ -82,59 +80,36 @@ func TestPrunedVersions_APrunedRootCostsAListingOfItsManifestsNames(t *testing.T
 		got, err := prunedVersions(context.Background(), keyLister{keys: keys, lists: &lists, page: 10}, "b", "p", ids)
 		require.NoError(t, err)
 		assert.Equal(t, ids, got)
-		assert.LessOrEqual(t, lists.Load(), int32(len(ids)+1),
-			"a LIST a root of the uploads tree, and one of the pre-#1012 tree, which holds none of them")
-	})
-	t.Run("a manifest at the pre-#1012 root only", func(t *testing.T) {
-		const id = "20261214-0000000000000001"
-		lps := manifest.UploadsPrefixes("p")
-		keys := []string{lps[1] + id + "/" + manifest.ManifestFileName}
-		for j := range 5000 {
-			keys = append(keys, fmt.Sprintf("%s%s/shard-%d/chunk-%d.tar.zst", lps[0], id, j%8, j))
-		}
-		var lists atomic.Int32
-		got, err := prunedVersions(context.Background(), keyLister{keys: keys, lists: &lists}, "b", "p", []string{id})
-		require.NoError(t, err)
-		assert.Empty(t, got)
-		assert.Equal(t, int32(2), lists.Load(), "one LIST of each tree, as one of each root")
+		assert.LessOrEqual(t, lists.Load(), int32(len(ids)), "a LIST a root of the uploads tree")
 	})
 }
 
 // TestPrunedVersions_FindsWhatAListingOfEachRootFinds holds the listing of the
 // tree to #1984's listing of each root (isPruned), over every layout of a
-// version's roots a cycle meets, at pages of every size down to one key: a
-// manifest at either root or none, a backup a prune keeps of one, chunks,
-// a direct upload's files, which sort before the manifests' names, a root
-// with nothing, and another dataset's uploads between.
+// version's root a cycle meets, at pages of every size down to one key: a
+// manifest or none, a backup a prune keeps of one, chunks, a direct upload's
+// files, which sort before the manifests' names, a root with nothing, and
+// another dataset's uploads between.
 func TestPrunedVersions_FindsWhatAListingOfEachRootFinds(t *testing.T) {
-	lps := manifest.UploadsPrefixes("p")
-	at := func(tree int, id, name string) string { return lps[tree] + id + "/" + name }
+	tree := manifest.UploadsPrefix("p")
+	at := func(id, name string) string { return tree + id + "/" + name }
 	finals := []string{manifest.ManifestFileNameGZ, manifest.ManifestFileName, manifest.EncryptedManifestFileNameGZ,
 		manifest.EncryptedManifestFileName}
 	var keys, ids []string
 	n := 0
-	for _, cur := range append([]string{"", manifest.ManifestFileNameGZ + preCompactBackupSuffix}, finals...) {
-		for _, old := range []string{"", manifest.ManifestFileName} {
-			for _, data := range []string{"", "shard-1/chunk-1.tar.zst", "files/a.txt", "files/z/" + manifest.ManifestFileNameGZ} {
-				for _, oldData := range []string{"", "shard-2/chunk-2.tar.zst"} {
-					n++
-					id := fmt.Sprintf("20261214-%016x", 2*n)
-					ids = append(ids, id)
-					for tree, name := range map[int]string{0: cur, 1: old} {
-						if name != "" {
-							keys = append(keys, at(tree, id, name))
-						}
-					}
-					if data != "" {
-						keys = append(keys, at(0, id, data))
-					}
-					if oldData != "" {
-						keys = append(keys, at(1, id, oldData))
-					}
-					other := fmt.Sprintf("20261214-%016x", 2*n+1)
-					keys = append(keys, at(0, other, "shard-1/chunk-1.tar.zst"), at(1, other, manifest.ManifestFileName))
-				}
+	for _, name := range append([]string{"", manifest.ManifestFileNameGZ + preCompactBackupSuffix}, finals...) {
+		for _, data := range []string{"", "shard-1/chunk-1.tar.zst", "files/a.txt", "files/z/" + manifest.ManifestFileNameGZ} {
+			n++
+			id := fmt.Sprintf("20261214-%016x", 2*n)
+			ids = append(ids, id)
+			if name != "" {
+				keys = append(keys, at(id, name))
 			}
+			if data != "" {
+				keys = append(keys, at(id, data))
+			}
+			other := fmt.Sprintf("20261214-%016x", 2*n+1)
+			keys = append(keys, at(other, "shard-1/chunk-1.tar.zst"), at(other, manifest.ManifestFileName))
 		}
 	}
 	var want []string
@@ -156,12 +131,10 @@ func TestPrunedVersions_FindsWhatAListingOfEachRootFinds(t *testing.T) {
 	}
 	t.Run("a tree S3 denies is listed root by root", func(t *testing.T) {
 		denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
-		for _, tree := range lps {
-			l := keyLister{keys: keys, fail: map[string]error{tree: denied}}
-			got, err := prunedVersions(context.Background(), l, "b", "p", ids)
-			require.NoError(t, err, tree)
-			assert.Equal(t, want, got, tree)
-		}
+		l := keyLister{keys: keys, fail: map[string]error{tree: denied}}
+		got, err := prunedVersions(context.Background(), l, "b", "p", ids)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
 	})
 	t.Run("in the order asked", func(t *testing.T) {
 		asked := slices.Clone(ids)

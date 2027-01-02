@@ -147,11 +147,14 @@ minutes. The aborts come before any object is deleted, so if S3 refuses one,
 `delete` stops with nothing deleted and exits `1`. That takes
 `s3:ListBucketMultipartUploads`, `s3:ListMultipartUploadParts` and
 `s3:AbortMultipartUpload`, which the [minimal IAM policy](/start/aws-setup#minimal-iam-policy)
-grants. Since v0.54.0 `delete` also lists where older releases stored some
-uploads, `/PREFIX/uploads/` and `/PREFIX//uploads/`, so it can refuse a role
-scoped to `PREFIX/*`, deleting nothing. The "Least privilege" tip under the
-[minimal IAM policy](/start/aws-setup#minimal-iam-policy) lists the grants to
-add.
+grants. Since v0.58.0 `delete` reads and deletes nothing under
+`/PREFIX/uploads/`, `/PREFIX//uploads/` or `PREFIX//uploads/`, where a
+release before v0.58.0 stored some uploads, but lists one key in each, and
+refuses, exit `1` with nothing deleted, while one holds an object or S3
+denies that listing; `--allow-unreadable` leaves a tree S3 denies unchecked,
+and says so ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167),
+[Layouts no release reads since
+v0.58.0](/reference/format/archive-layout#layouts-no-release-reads-since-v0-58-0)).
 
 Under a prefix with an interior `//`, or a `.` or `..` segment (`s3://b/x//y`), a
 resume can keep objects under the [cleaned prefix](/reference/glossary#cleaned-prefix),
@@ -216,15 +219,13 @@ as `gone`, or until you close it by hand with `cargoship budget entry close`.
 
 A release before v0.44.0 stored some uploads in a
 [rooted root](/reference/glossary#rooted-root), outside the prefix:
-`/p/uploads/<id>/` for `s3://b//p`. While such a root of an upload under the prefix
-holds objects, scuttle refuses, in a dry run too, and deletes nothing, unless another
-upload's manifest there names every one. It refuses too while it can't list such a
-root. The refusal names the root, the objects there and why. An object there may be
-another upload's or another tool's, so find out whose each one is before you remove
-any: list the root for a manifest of its own, and, on a bucket with CloudTrail data
-events, look up who stored each object (its `PutObject`).
-[`scuttle` and rooted roots](/reference/commands/destructive#scuttle-and-rooted-roots)
-gives the rules it judges each root by.
+`/p/uploads/<id>/` for `s3://b//p`. Since v0.58.0 scuttle deletes nothing
+there, and while such a root, or `p//uploads/`, holds an object, or S3 denies
+the listing of one key there, a scuttle of `p` refuses, exit `1`, with
+nothing deleted ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)).
+The format floor refuses what such a release wrote, so none of it restores
+with this release: restore it with that release's signed binary and upload
+it again, then remove it with that release's `cargoship delete`.
 :::
 
 Other commands also remove data. `dataset prune`, `balance --execute` and

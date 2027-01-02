@@ -3,35 +3,10 @@
 package cmd
 
 import (
-	"path/filepath"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// TestSync_LegacySlashedPredecessorOnAnEmptiedSourceIsRefused pins #1757's
-// round-1 review, N6 (P10). A chain with pre-#1012 "//" chunks gets a full
-// version, as a --force sync does, and a full version of an emptied source
-// records nothing: with --allow-empty-source the sync reported "unchanged",
-// and the dataset's newest version still held every file. It is refused, as
-// the --force sync is (#1642), and the refusal doesn't name --force, which
-// this sync didn't pass.
-func TestSync_LegacySlashedPredecessorOnAnEmptiedSourceIsRefused(t *testing.T) {
-	e := newUploadEmulator(t)
-	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test a\n", "b.txt": "cargoship-test b\n"})
-	abs, err := filepath.Abs(src)
-	require.NoError(t, err)
-	legacySlashedVersion(t, e, abs, "a.txt", "b.txt")
-	emptyDir(t, src)
-
-	out, err := runOut(t, NewSyncCmd(), src, "s3://"+e.bucket+"/p", "--region", testRegion, "--allow-empty-source", "--json")
-	require.Error(t, err, "a full version of an emptied source must not report unchanged:\n%s", out)
-	t.Log(err)
-	assert.Contains(t, err.Error(), "full version")
-	assert.NotContains(t, err.Error(), "--force", "this sync didn't pass --force")
-	assert.Len(t, finalManifestKeys(t, e), 1, "nothing is recorded")
-}
 
 // TestSync_ForceOnAnEmptiedSourceOfAnEmptyDatasetGoesAhead pins #1757's
 // round-1 review, M22: the --force refusal of an emptied source (#1642) is

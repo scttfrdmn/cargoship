@@ -326,20 +326,20 @@ when none of its upload has an open entry; otherwise the reason names the
 run that adopts it, so its spend doesn't move to another project.
 
 It lists the locations of the open entries, and each --location: under each
-it lists <prefix>/uploads/ (and <prefix>//uploads/, where a release before
-#1012 put some), paginated, which needs only s3:ListBucket on each bucket.
+it lists <prefix>/uploads/, paginated, which needs only s3:ListBucket on each
+bucket. While a tree where a release before v0.58.0 stored its uploads holds
+an object or can't be listed (#3167), its open entries stay open, uncounted.
 Every object under uploads/<id>/ but its manifests, partial manifests and
 compaction backups is the upload's data. It writes only the budget store's
 accrual ledger and its listing record (accrual/* on an S3 store; on a local
 store, budgets.accrual.json and budgets.accrual-listings.json beside its
-file), and only with --apply. With a project it lists
-every project's locations too, so it judges that project's entries as a run
-of every project does (an upload moved to another project's location is
-moved there, not gone), and changes only them. A listing that fails stops
-the run before it writes anything, but for one: with a project, S3 denying
-a location only other projects' entries are recorded under is a warning,
-and that run closes none of the project's entries as gone, or in a move
-(unlisted).
+file), and only with --apply. With a project it lists every project's
+locations too, so it judges that project's entries as a run of every project
+does (an upload moved to another project's location is moved there, not
+gone), and changes only them. A listing that fails stops the run before it
+writes anything, but for one: with a project, S3 denying a location only
+other projects' entries are recorded under is a warning, and that run closes
+none of the project's entries as gone, or in a move (unlisted).
 
 Noncurrent versions and incomplete multipart uploads aren't listed: in a
 versioned bucket a deleted upload is closed as gone though its noncurrent
@@ -554,11 +554,11 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 	// first: one nested in an upload's root, s3://b/p/uploads/<A>/q, sorts
 	// after s3://b/p and is listed before it. Each location is in
 	// UploadLocation's form (ReconcileLocations, and given), never as an
-	// entry spells it, so one recorded rooted, s3://b//p/uploads/<A>/q, is
-	// s3://b/p/uploads/<A>/q here and is listed before s3://b/p too (the
+	// entry spells it, so one recorded with a leading slash,
+	// s3://b//p/uploads/<A>/q, is s3://b/p/uploads/<A>/q here and is listed before s3://b/p too (the
 	// #2718 review, round 5). That holds for every key the
 	// rule reads (the #2718 review, round 4): only those under the listed
-	// location's own uploads prefixes (manifest.UploadsPrefixes, never the
+	// location's own uploads prefix (manifest.UploadsPrefix, never the
 	// prefix path.Join cleans it to), and the location of an upload whose
 	// root is under one of those has the listed one and a slash for a
 	// prefix. Under the prefix cleaned, the listing reads only an upload's
@@ -635,9 +635,8 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 		if err == nil && !missing && manifest.CleanedPrefix(prefix) != "" { // #2136
 			missing, err = holdCleanedRoots(ctx, c, bucket, prefix, mgr.ReconcileOpenUploads(loc), listed, uploads)
 		}
-		if err == nil && !missing { // #2141
-			missing, err = holdRootedRoots(ctx, c, bucket, prefix, mgr.ReconcileOpenUploads(loc), rootedEntries(mgr.AccrualLedger(), loc),
-				uploads)
+		if err == nil && !missing { // #3167
+			err = holdPreFloorRoots(ctx, c, o.stderr, bucket, prefix, mgr.ReconcileOpenUploads(loc), uploads)
 		}
 		if err != nil {
 			if denied(err) {
@@ -747,7 +746,7 @@ func setOf(ss []string) map[string]bool {
 }
 
 // listReconcileLocationCounting lists every object under prefix's uploads
-// roots (manifest.UploadsPrefixes) in bucket, paginated, and sums each upload's
+// root (manifest.UploadsPrefix) in bucket, paginated, and sums each upload's
 // data objects by storage class. Every object under uploads/<id>/ is data
 // except CargoShip's control objects there (isUploadControlObject): a
 // chunked upload's shard-N/ chunks, a direct upload's files/ (v0.44.0 on,
@@ -835,64 +834,61 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 	nested := map[string][]cost.ListedNested{}       // by the upload whose root they are under
 	denied := map[string]string{}                    // by the upload whose root they are under: the location
 	deniedNested := map[string][]cost.ListedNested{} // by the upload whose root they are under (#2753)
-	for li, lp := range manifest.UploadsPrefixes(prefix) {
-		missing, err := listEveryObject(ctx, c, bucket, lp, func(o s3types.Object) {
-			if li == 0 && cleaned == "" {
-				sums.addUnder(lp, o) // #2793: every object in a root, as addCleanedFiles lists it
-			}
-			id, name, ok := manifest.UploadIDFromKey(lp, aws.ToString(o.Key))
-			if !ok {
-				return
-			}
-			// Round 4: a denied location below id's is looked for before the
-			// deepest located upload, so an upload nested in one the run
-			// listed leaves id unmeasured too. #2753: the object is that
-			// upload's, as it is once its location is listed, so it is
-			// counted in no upload's here.
-			if in, ok := unlistedWithin(aws.ToString(o.Key), lp, id, unlisted); ok {
-				if denied[id] == "" {
-					denied[id] = unlisted[in]
-				}
-				deniedNested[id] = append(deniedNested[id], cost.ListedNested{Upload: in.id, Location: unlisted[in],
-					Class: listedClassOf(o), Bytes: aws.ToInt64(o.Size), Object: objectIdentityOf(o)})
-				return
-			}
-			if in, ok := nestedElsewhere(aws.ToString(o.Key), lp, id, located); ok {
-				nested[id] = append(nested[id], cost.ListedNested{Upload: in.id, Location: cost.UploadLocation(bucket, in.prefix),
-					Class: listedClassOf(o), Bytes: aws.ToInt64(o.Size), Object: objectIdentityOf(o)})
-				return
-			}
-			u := uploads[id]
-			switch {
-			case isFinalManifestName(name):
-				u.Manifest = true
-				if r, ok := plaintextManifestRank(li, name); ok && cleaned != "" {
-					if m, seen := manifests[id]; !seen || r < m.rank {
-						manifests[id] = listedPlaintextManifest{key: aws.ToString(o.Key), rank: r}
-					}
-				}
-			case isUploadControlObject(name):
-				u.Other++
-			default:
-				class := addListedData(&u, o)
-				if li == 0 {
-					keys.note(id, name, aws.ToString(o.Key))
-				}
-				// #1473: a balance's chunk is counted in its cohort.
-				_, m, balance := parseBalanceChunkName(name)
-				if balance {
-					u.Rebalance = append(u.Rebalance, cost.ListedChunk{ID: int64(m), Class: class, Bytes: aws.ToInt64(o.Size)})
-				} else if in, ok := withinUpload(aws.ToString(o.Key), lp, id); ok { // #2729
-					u.Within = append(u.Within, cost.ListedNested{Upload: in.id, Location: cost.UploadLocation(bucket, in.prefix),
-						Class: class, Bytes: aws.ToInt64(o.Size), Object: objectIdentityOf(o)})
-				}
-			}
-			noteListed(&u, o)
-			uploads[id] = u
-		})
-		if missing || err != nil {
-			return nil, nil, nil, missing, err
+	lp := manifest.UploadsPrefix(prefix)
+	missing, err := listEveryObject(ctx, c, bucket, lp, func(o s3types.Object) {
+		if cleaned == "" {
+			sums.addUnder(lp, o) // #2793: every object in a root, as addCleanedFiles lists it
 		}
+		id, name, ok := manifest.UploadIDFromKey(lp, aws.ToString(o.Key))
+		if !ok {
+			return
+		}
+		// Round 4: a denied location below id's is looked for before the
+		// deepest located upload, so an upload nested in one the run
+		// listed leaves id unmeasured too. #2753: the object is that
+		// upload's, as it is once its location is listed, so it is
+		// counted in no upload's here.
+		if in, ok := unlistedWithin(aws.ToString(o.Key), lp, id, unlisted); ok {
+			if denied[id] == "" {
+				denied[id] = unlisted[in]
+			}
+			deniedNested[id] = append(deniedNested[id], cost.ListedNested{Upload: in.id, Location: unlisted[in],
+				Class: listedClassOf(o), Bytes: aws.ToInt64(o.Size), Object: objectIdentityOf(o)})
+			return
+		}
+		if in, ok := nestedElsewhere(aws.ToString(o.Key), lp, id, located); ok {
+			nested[id] = append(nested[id], cost.ListedNested{Upload: in.id, Location: cost.UploadLocation(bucket, in.prefix),
+				Class: listedClassOf(o), Bytes: aws.ToInt64(o.Size), Object: objectIdentityOf(o)})
+			return
+		}
+		u := uploads[id]
+		switch {
+		case isFinalManifestName(name):
+			u.Manifest = true
+			if r, ok := plaintextManifestRank(name); ok && cleaned != "" {
+				if m, seen := manifests[id]; !seen || r < m.rank {
+					manifests[id] = listedPlaintextManifest{key: aws.ToString(o.Key), rank: r}
+				}
+			}
+		case isUploadControlObject(name):
+			u.Other++
+		default:
+			class := addListedData(&u, o)
+			keys.note(id, name, aws.ToString(o.Key))
+			// #1473: a balance's chunk is counted in its cohort.
+			_, m, balance := parseBalanceChunkName(name)
+			if balance {
+				u.Rebalance = append(u.Rebalance, cost.ListedChunk{ID: int64(m), Class: class, Bytes: aws.ToInt64(o.Size)})
+			} else if in, ok := withinUpload(aws.ToString(o.Key), lp, id); ok { // #2729
+				u.Within = append(u.Within, cost.ListedNested{Upload: in.id, Location: cost.UploadLocation(bucket, in.prefix),
+					Class: class, Bytes: aws.ToInt64(o.Size), Object: objectIdentityOf(o)})
+			}
+		}
+		noteListed(&u, o)
+		uploads[id] = u
+	})
+	if missing || err != nil {
+		return nil, nil, nil, missing, err
 	}
 	// #2106 review, Low: a chunked upload, whose root holds a chunk, stores
 	// no file under the cleaned prefix, and its manifest can run to tens of
@@ -928,8 +924,8 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 
 // dropUnmeasuredCounts takes out of counts, what a listing counted of each
 // upload under the prefix cleaned (addCleanedFiles), the counts of each
-// upload of uploads left unmeasured: by a hold (holdCleanedRoots,
-// holdRootedRoots), or a nested location S3 denied
+// upload of uploads left unmeasured: by a hold (holdCleanedRoots), or a
+// nested location S3 denied
 // (listReconcileLocationCounting). The #2718 review, round 4: they stayed,
 // and leaveCleanedCounted took them out of the listing of the prefix
 // cleaned, as counted twice by an entry that "stood for" them only beside
@@ -975,7 +971,7 @@ func unlistedWithin(key, lp, id string, unlisted map[uploadAt]string) (uploadAt,
 // objects were all deleted was closed as gone, all it counted booked
 // deleted, the nested upload's stored objects and their early deletion
 // with it. It runs once every object of the location is counted
-// (holdCleanedRoots, holdRootedRoots), so an upload they add is given its.
+// (holdCleanedRoots), so an upload they add is given its.
 func attachNested(uploads map[string]cost.ListedUpload, nested map[string][]cost.ListedNested) map[string][]cost.ListedNested {
 	var rest map[string][]cost.ListedNested
 	for id, ns := range nested {
@@ -1427,17 +1423,17 @@ type listedPlaintextManifest struct {
 	rank int
 }
 
-// plaintextManifestRank is where name, a final manifest's name in the li-th
-// of a prefix's uploads roots (manifest.UploadsPrefixes), is in the order the
-// readers look for a manifest: root by root, the compressed one first. ok is
-// false for an encrypted manifest, which reconcile has no key to read. Only a
-// chunked upload stores one: --encrypt-manifest refuses direct mode.
-func plaintextManifestRank(li int, name string) (rank int, ok bool) {
+// plaintextManifestRank is where name, a final manifest's name in an
+// upload's root, is in the order the readers look for a manifest: the
+// compressed one first. ok is false for an encrypted manifest, which
+// reconcile has no key to read. Only a chunked upload stores one:
+// --encrypt-manifest refuses direct mode.
+func plaintextManifestRank(name string) (rank int, ok bool) {
 	switch name {
 	case manifest.ManifestFileNameGZ:
-		return 2 * li, true
+		return 0, true
 	case manifest.ManifestFileName:
-		return 2*li + 1, true
+		return 1, true
 	}
 	return 0, false
 }
@@ -1461,7 +1457,7 @@ func plaintextManifestRank(li int, name string) (rank int, ok bool) {
 // counted (round 2, below), when the manifest records a key it can't count:
 // one shaped like an upload's own object, a chunk's or a manifest's
 // (OwnObjectInCleanedPrefix), which another upload may own, or one in
-// neither of the upload's roots, its root under prefix (UploadsPrefixes)
+// neither of the upload's roots, its root under prefix (UploadsPrefix)
 // and its root under cleaned. And when that root holds a manifest
 // (StoredUploads.Holding, asked once, of that root, not of one in the
 // upload's own tree below it): it is another upload's, the one stored at
@@ -1568,9 +1564,6 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 			refuse(err.Error(), id)
 			continue
 		}
-		// #2139 review of 374d890b, H1: one moved from a rooted prefix reads
-		// its keys where they are, as the manifest package's reads mark it.
-		_, _ = manifest.HeldRooted(ctx, c, bucket, prefix, m)
 		files, bad := cleanedFileKeys(m, prefix, id, root)
 		copies := cleanedCopyKeys(m, prefix, root) // #2149
 		if bad != "" {
@@ -2275,15 +2268,10 @@ func cleanedFileKeys(m *manifest.Manifest, prefix, id, root string) (files map[s
 	return files, bad
 }
 
-// inUploadRoot reports whether key is under one of upload id's roots under
-// prefix (manifest.UploadsPrefixes), where a listing of prefix counts it.
+// inUploadRoot reports whether key is under upload id's root under prefix
+// (manifest.UploadsPrefix), where a listing of prefix counts it.
 func inUploadRoot(prefix, id, key string) bool {
-	for _, lp := range manifest.UploadsPrefixes(prefix) {
-		if strings.HasPrefix(key, lp+id+"/") {
-			return true
-		}
-	}
-	return false
+	return strings.HasPrefix(key, manifest.UploadsPrefix(prefix)+id+"/")
 }
 
 // whyUncountable says why bad, a key upload id's manifest m records

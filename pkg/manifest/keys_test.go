@@ -8,35 +8,77 @@ import (
 )
 
 func TestUploadKeyNormalizesThePrefix(t *testing.T) {
-	for _, tc := range []struct{ prefix, want, legacy string }{
-		{"", "uploads/u/manifest.json.gz", "/uploads/u/manifest.json.gz"},
-		{"/", "uploads/u/manifest.json.gz", "/uploads/u/manifest.json.gz"},
-		{"p", "p/uploads/u/manifest.json.gz", "p//uploads/u/manifest.json.gz"},
-		{"p/", "p/uploads/u/manifest.json.gz", "p//uploads/u/manifest.json.gz"},
-		{"/p/q/", "p/q/uploads/u/manifest.json.gz", "p/q//uploads/u/manifest.json.gz"},
+	for _, tc := range []struct{ prefix, want string }{
+		{"", "uploads/u/manifest.json.gz"},
+		{"/", "uploads/u/manifest.json.gz"},
+		{"p", "p/uploads/u/manifest.json.gz"},
+		{"p/", "p/uploads/u/manifest.json.gz"},
+		{"/p/q/", "p/q/uploads/u/manifest.json.gz"},
 	} {
 		if got := UploadKey(tc.prefix, "u", ManifestFileNameGZ); got != tc.want {
 			t.Errorf("UploadKey(%q) = %q, want %q", tc.prefix, got, tc.want)
 		}
-		if got := uploadKeyCandidates(tc.prefix, "u", ManifestFileNameGZ); !slices.Equal(got, []string{tc.want, tc.legacy}) {
-			t.Errorf("uploadKeyCandidates(%q) = %q, want [%q %q]", tc.prefix, got, tc.want, tc.legacy)
-		}
 	}
 }
 
+// TestManifestObjectKeysCoversEveryName: every final manifest name, at the
+// one location (#3167): the pre-#1012 one is gone.
 func TestManifestObjectKeysCoversEveryName(t *testing.T) {
 	keys := ManifestObjectKeys("", "u")
-	for _, want := range []string{
+	want := []string{
 		"uploads/u/manifest.json.gz", "uploads/u/manifest.json",
 		"uploads/u/manifest.encrypted.json.gz", "uploads/u/manifest.encrypted.json",
-		"/uploads/u/manifest.json.gz", "/uploads/u/manifest.encrypted.json.gz",
-	} {
-		if !slices.Contains(keys, want) {
-			t.Errorf("ManifestObjectKeys lacks %q: %q", want, keys)
-		}
 	}
-	if len(keys) != 8 {
-		t.Errorf("want 4 names x 2 locations, got %d: %q", len(keys), keys)
+	slices.Sort(keys)
+	slices.Sort(want)
+	if !slices.Equal(keys, want) {
+		t.Errorf("ManifestObjectKeys = %q, want the 4 names at one location, %q", keys, want)
+	}
+}
+
+// TestManifestReadOrder: a read tries 4 keys, not 8 (#3167): the encrypted
+// names, then the plaintext ones, each compressed before not.
+func TestManifestReadOrder(t *testing.T) {
+	want := []string{
+		"p/uploads/u/manifest.encrypted.json.gz", "p/uploads/u/manifest.encrypted.json",
+		"p/uploads/u/manifest.json.gz", "p/uploads/u/manifest.json",
+	}
+	if got := ManifestReadOrder("p", "u"); !slices.Equal(got, want) {
+		t.Errorf("ManifestReadOrder = %q, want %q", got, want)
+	}
+}
+
+// TestCanonicalPrefix pins #3167: a prefix has one spelling, with no leading
+// or trailing "/" and no empty, "." or ".." segment. The canonical one, and
+// it with the one trailing "/" of a directory's URL, pass.
+func TestCanonicalPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		prefix, canonical string
+		ok                bool
+	}{
+		{"", "", true},
+		{"p", "p", true},
+		{"p/", "p", true},
+		{"x/y", "x/y", true},
+		{"x/y/", "x/y", true},
+		{"...", "...", true},
+		{".x/x.", ".x/x.", true},
+		{"/", "", false},
+		{"//", "", false},
+		{"/p", "p", false},
+		{"//p", "p", false},
+		{"p//", "p", false},
+		{"x//y", "x/y", false},
+		{"x/./y", "x/y", false},
+		{"./p", "p", false},
+		{"p/.", "p", false},
+		{"x/../y", "y", false},
+		{"x/y/../z", "x/z", false},
+	} {
+		c, ok := CanonicalPrefix(tc.prefix)
+		if c != tc.canonical || ok != tc.ok {
+			t.Errorf("CanonicalPrefix(%q) = %q, %v; want %q, %v", tc.prefix, c, ok, tc.canonical, tc.ok)
+		}
 	}
 }
 
@@ -56,26 +98,6 @@ func TestUploadIDFromKey(t *testing.T) {
 		if id != tc.id || name != tc.name || ok != tc.ok {
 			t.Errorf("UploadIDFromKey(%q, %q) = (%q, %q, %v), want (%q, %q, %v)",
 				tc.listPrefix, tc.key, id, name, ok, tc.id, tc.name, tc.ok)
-		}
-	}
-}
-
-func TestHasUnreachableLegacyChunks(t *testing.T) {
-	chunked := []ChunkEntry{{S3Key: "uploads/u/shard-0/chunk-0.tar.zst"}}
-	for _, tc := range []struct {
-		name string
-		m    *Manifest
-		want bool
-	}{
-		{"nil", nil, false},
-		{"normalized chunked", &Manifest{Prefix: "p", Chunks: chunked}, false},
-		{"root chunked", &Manifest{Prefix: "", Chunks: chunked}, false},
-		{"trailing-slash chunked", &Manifest{Prefix: "p/", Chunks: chunked}, true},
-		{"leading-slash chunked", &Manifest{Prefix: "/p", Chunks: chunked}, true},
-		{"trailing-slash direct", &Manifest{Prefix: "p/"}, false},
-	} {
-		if got := HasUnreachableLegacyChunks(tc.m); got != tc.want {
-			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

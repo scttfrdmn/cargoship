@@ -17,14 +17,12 @@ import (
 // chainObjectsStored returns which of keys, the data objects a check of a
 // chain looks for and their alternates (chainSkipsStored), are stored in
 // bucket, with their sizes, as existingObjects does, in fewer LISTs (#2298).
-// existingObjects lists each upload root a key is in, and each key's
-// alternates include its twin in the legacy //uploads/ tree (#1105), so a
-// check of a chain of n versions cost 2 LISTs a version on every sync and
-// ghostship cycle, with nothing changed too. The keys in the roots of one
-// of prefix's uploads trees (manifest.UploadsPrefixes) are found here in one
-// listing of that tree instead, from the first root they are in to the last
-// (treeObjectsStored). No release since #1012 writes the legacy tree, so its
-// listing is one LIST that finds nothing. Any other key, and every key of a
+// existingObjects lists each upload root a key is in, so a check of a chain
+// of n versions cost a LIST a version on every sync and ghostship cycle,
+// with nothing changed too. The keys in the roots of prefix's uploads tree
+// (manifest.UploadsPrefix) are found here in one listing of that tree
+// instead, from the first root they are in to the last
+// (treeObjectsStored). Any other key, and every key of a
 // tree whose listing S3 denies, is found by existingObjects, as before.
 //
 // Each object is still found by a listing made now: one deleted since an
@@ -32,7 +30,7 @@ import (
 // before it removed the manifest or a lifecycle rule, is reported missing
 // (#2196), which a record of an earlier listing can't promise.
 func chainObjectsStored(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, keys []string) (existingSet, error) {
-	trees := manifest.UploadsPrefixes(prefix)
+	trees := []string{manifest.UploadsPrefix(prefix)}
 	inTree := make([]map[string]bool, len(trees)) // the keys of each tree's roots
 	var rest []string
 	for _, k := range keys {

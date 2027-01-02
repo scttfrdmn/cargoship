@@ -157,9 +157,8 @@ type listedManifest struct {
 }
 
 // manifestIDs lists the uploads under prefix in bucket that have a final
-// manifest, and those that have a partial one, at the current and the legacy
-// location (manifest.UploadsPrefixes), each once, in listing order, with
-// whether a manifest of the kind it lists is encrypted.
+// manifest, and those that have a partial one, each once, in listing order,
+// with whether a manifest of the kind it lists is encrypted.
 func manifestIDs(ctx context.Context, client s3.ListObjectsV2APIClient, bucket, prefix string) (finals, partials []listedManifest,
 	err error) {
 	note := func(list []listedManifest, id string, encrypted bool) []listedManifest {
@@ -170,23 +169,22 @@ func manifestIDs(ctx context.Context, client s3.ListObjectsV2APIClient, bucket, 
 		list[i].encrypted = list[i].encrypted || encrypted
 		return list
 	}
-	for _, lp := range manifest.UploadsPrefixes(prefix) {
-		pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(lp)})
-		for pages.HasMorePages() {
-			page, err := pages.NextPage(ctx)
-			if err != nil {
-				return nil, nil, err
-			}
-			for _, o := range page.Contents {
-				id, name, ok := manifest.UploadIDFromKey(lp, aws.ToString(o.Key))
-				switch {
-				case !ok:
-				case isFinalManifest(name):
-					finals = note(finals, id, name == manifest.EncryptedManifestFileNameGZ ||
-						name == manifest.EncryptedManifestFileName)
-				case isPartialManifest(name):
-					partials = note(partials, id, name == manifest.PartialEncryptedManifestFileNameGZ)
-				}
+	lp := manifest.UploadsPrefix(prefix)
+	pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(lp)})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, o := range page.Contents {
+			id, name, ok := manifest.UploadIDFromKey(lp, aws.ToString(o.Key))
+			switch {
+			case !ok:
+			case isFinalManifest(name):
+				finals = note(finals, id, name == manifest.EncryptedManifestFileNameGZ ||
+					name == manifest.EncryptedManifestFileName)
+			case isPartialManifest(name):
+				partials = note(partials, id, name == manifest.PartialEncryptedManifestFileNameGZ)
 			}
 		}
 	}
@@ -464,30 +462,27 @@ func refuseOtherSpelling(ctx context.Context, config *PipelineConfig) error {
 }
 
 // manifestUnder returns the key of a manifest of upload id under prefix,
-// final or partial, at the current or the legacy location
-// (manifest.UploadsPrefixes), and whether it is a final one; "" when there
-// is none. A final manifest is returned before a partial one.
+// final or partial, and whether it is a final one; "" when there is none. A
+// final manifest is returned before a partial one.
 func manifestUnder(ctx context.Context, client s3.ListObjectsV2APIClient, bucket, prefix, id string) (string, bool, error) {
 	partial := ""
-	for _, lp := range manifest.UploadsPrefixes(prefix) {
-		root := lp + id + "/"
-		pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
-			Prefix: aws.String(root + "manifest.")})
-		for pages.HasMorePages() {
-			page, err := pages.NextPage(ctx)
-			if err != nil {
-				return "", false, err
-			}
-			for _, o := range page.Contents {
-				key := aws.ToString(o.Key)
-				name, under := strings.CutPrefix(key, root)
-				switch {
-				case !under:
-				case isFinalManifest(name):
-					return key, true, nil
-				case isPartialManifest(name) && partial == "":
-					partial = key
-				}
+	root := manifest.UploadsPrefix(prefix) + id + "/"
+	pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
+		Prefix: aws.String(root + "manifest.")})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return "", false, err
+		}
+		for _, o := range page.Contents {
+			key := aws.ToString(o.Key)
+			name, under := strings.CutPrefix(key, root)
+			switch {
+			case !under:
+			case isFinalManifest(name):
+				return key, true, nil
+			case isPartialManifest(name) && partial == "":
+				partial = key
 			}
 		}
 	}

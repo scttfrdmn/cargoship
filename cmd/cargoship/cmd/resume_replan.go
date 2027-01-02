@@ -112,9 +112,6 @@ func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 			src = read // judged as read, not read again
 		}
 		if _, err := store.guardedChainRead(cctx, p.prev, src, way.chain()); err != nil {
-			if errors.As(err, new(*rootedChainError)) { // #2139 review H1
-				return fmt.Errorf("%w. To back up this source, %s", err, way.full())
-			}
 			return err
 		}
 		return chainSkipsStored(cctx, client, state.Bucket, state.Prefix, p)

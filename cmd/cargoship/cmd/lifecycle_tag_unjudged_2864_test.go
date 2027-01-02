@@ -47,8 +47,8 @@ func (throttledList2864) ListObjectsV2(context.Context, *s3.ListObjectsV2Input, 
 // transitioned. v0.54.0's tagDataObject returned such an error, and the run
 // exited 1. It still keeps the object untagged, with or without
 // --allow-outside-objects, naming the error, and fails the run again, at
-// each place the judge reads: another key of the object (storedAt), a rooted
-// root (judgeRootedRoot), a root of the prefix's own (judgeOwnRoot), and the
+// each place the judge reads: another key of the object (storedAt), a root
+// of the prefix's own (judgeOwnRoot), and the
 // naming upload's root under the prefix cleaned, for a direct file and for a
 // resume's copy (judgeCleanedRoot). One another upload's manifest decides is
 // still kept, and fails nothing.
@@ -83,12 +83,6 @@ func TestTagExisting_AnObjectAReadFailedToJudgeFailsTheRun(t *testing.T) {
 			stored:  []string{own, "p/uploads/u1/manifest.json.gz"}, listed: true,
 			getErrs: map[string]error{prior: slowDown2864("GetObjectTagging")}, kept: own,
 			why: "can't tell whether it is also stored at " + strconv.Quote("s3://b/"+prior) + ": "},
-		{name: "a rooted root (judgeRootedRoot)", prefix: "p",
-			ms: []*manifest.Manifest{{UploadID: "u1", Bucket: "b", Prefix: "/p",
-				Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u1/shard-0/chunk-0.tar.zst"}}}},
-			stored: []string{"/p/uploads/u1/shard-0/chunk-0.tar.zst"}, kept: "/p/uploads/u1/shard-0/chunk-0.tar.zst",
-			why: "it is in s3://b//p/uploads/u1/, a rooted root of upload u1, and whether a manifest is stored there " +
-				"can't be told: "},
 		{name: "a root of the prefix's own (judgeOwnRoot)", prefix: "p",
 			ms:     []*manifest.Manifest{chunkedManifest2770("p", "u2", "uploads/u1/shard-0/chunk-0.tar.zst")},
 			stored: []string{own}, kept: own, why: "can't check whether another upload stores it: "},

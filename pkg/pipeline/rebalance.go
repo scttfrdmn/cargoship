@@ -986,10 +986,9 @@ func PrintShardBalance(balance *ShardBalance) {
 }
 
 // chunkKeys returns where m's chunks are (manifest.ObjectKeys), as restore
-// reads them: an archive synced to "s3://b/p/" before #1012 stored its chunks
-// at "p//uploads/…" (#1121), and a balance before #1637 under a prefix or in a
-// bucket named "uploads" stored the chunks it made where that release's
-// resolution named them. A rebalance reads an archive where its manifest
+// reads them: a balance before #1637 under a prefix or in a bucket named
+// "uploads" stored the chunks it made where that release's resolution named
+// them. A rebalance reads an archive where its manifest
 // records it (refuseRelocatedRebalance), so the recorded prefix is the read one.
 func chunkKeys(m *manifest.Manifest) *manifest.ObjectKeys {
 	return manifest.NewObjectKeys(m, m.Prefix)
@@ -1406,9 +1405,9 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 		// Download and extract files
 		// #903: S3Key is relative to the manifest's prefix; fetching it raw 404'd
 		// under any prefix.
-		// #1121: a pre-#1012 slashed-prefix chunk is found at its legacy key,
-		// and #1637: one an earlier balance wrote under a prefix or in a
-		// bucket named "uploads" where that release's resolution named it.
+		// #1637: a chunk an earlier balance wrote under a prefix or in a
+		// bucket named "uploads" is found where that release's resolution
+		// named it.
 		key := manifest.ResolveObjectKey(m.Prefix, m.Bucket, chunk.S3Key)
 		extracted, found, err := downloadAndExtractFiles(ctx, config.S3Client, config.Bucket,
 			key, at.Alternates(key), filesToExtract, config.CompressionType, bounds.Of(chunk.S3Key))
@@ -1431,7 +1430,7 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 		// before anything is written, so a check that fails stops the balance
 		// with nothing changed.
 		read := sourceRead{key: found, deletable: true}
-		if legacy, ok := manifest.LegacySlashedKey(m.Prefix, key); found != key && (!ok || found != legacy) {
+		if found != key {
 			if read.deletable, err = obsoleteAt(ctx, stored, found); err != nil {
 				return fmt.Errorf("chunk %s was read at %s, not at its key: %w", key, found, err)
 			}
@@ -1540,22 +1539,14 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 	for _, f := range m.Files {
 		referenced[manifest.ResolveObjectKey(m.Prefix, m.Bucket, f.S3Key)] = true
 	}
-	// #1121: a chunk of a pre-#1012 slashed-prefix archive is stored at its
-	// legacy twin ("p//uploads/…"), so that key goes on the list too; deleting
-	// the one of the two that doesn't exist is a no-op.
-	// #1637: so does the key the chunk was read at, when that was another
-	// (chunkKeys), unless it may be another upload's (obsoleteAt).
-	legacyPrefix := m.Prefix != manifest.NormalizePrefix(m.Prefix)
+	// #1637: the key the chunk was read at goes on the list too, when that was
+	// another (chunkKeys), unless it may be another upload's (obsoleteAt).
 	kept := m.Chunks[:0]
 	for _, c := range m.Chunks {
 		key := manifest.ResolveObjectKey(m.Prefix, m.Bucket, c.S3Key)
 		if read, ok := sourceChunkKeys[c.S3Key]; ok && !referenced[key] {
 			obsolete := []string{key}
-			legacy, slashed := manifest.LegacySlashedKey(m.Prefix, key)
-			if slashed && legacyPrefix {
-				obsolete = append(obsolete, legacy)
-			}
-			if !slices.Contains(obsolete, read.key) {
+			if read.key != key {
 				if read.deletable {
 					obsolete = append(obsolete, read.key)
 				} else {
@@ -1682,8 +1673,7 @@ func SettleContext(ctx context.Context) (context.Context, context.CancelFunc) {
 // manifest is stored (#1852 review, nit 2): it is ctx until ctx is
 // cancelled, and lasts newChunkCleanupTimeout longer then. The stored
 // manifest no longer names the chunks the rebalance vacated, so an interrupt
-// there left them billed, named by nothing, with the removal of a pre-#1012
-// copy of the manifest failing on the cancelled context. Unlike
+// there left them billed, named by nothing. Unlike
 // SettleContext, it doesn't bound a run that isn't interrupted.
 func GraceContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return graceContext(ctx, newChunkCleanupTimeout)

@@ -76,10 +76,6 @@ func TestReferencingUploads_CreditsAlternateKeys(t *testing.T) {
 			&Manifest{UploadID: "u2", Prefix: "uploads", Version: "2.3",
 				Chunks: []ChunkEntry{{S3Key: "uploads/u1/shard-0/chunk-rebalance-3.tar.zst"}}},
 			[]string{"uploads/u1/shard-0/chunk-rebalance-3.tar.zst"}},
-		{"the pre-#1012 twin of a chunk (#1105)", "p",
-			&Manifest{UploadID: "u2", Prefix: "p", Version: "2.3",
-				Chunks: []ChunkEntry{{S3Key: "uploads/u1/shard-0/chunk-0.tar.zst"}}},
-			[]string{"p//uploads/u1/shard-0/chunk-0.tar.zst"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

@@ -10,13 +10,13 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/spf13/cobra"
 
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
@@ -111,16 +111,14 @@ Examples:
 			}
 
 			var s3Client *s3.Client
-			var sweepRead sweepManifests
 			var dataPrefix, control string
 			var configKeys []string
 			if purgeData != "" {
 				// #1699: a purge that would reach a nested fleet is refused
 				// before anything is changed, the IAM identity included.
 				s3Client = newS3Client(awsCfg)
-				sweepRead = s3SweepManifests(s3Client, kms.NewFromConfig(awsCfg))
 				dataPrefix, control, configKeys = fleetPurgeTargets(purgeBase, id)
-				keys, nested, lerr := writerPurgeKeys(cmd.Context(), s3Client, purgeBucket, dataPrefix)
+				listed, nested, lerr := writerPurgeKeys(cmd.Context(), s3Client, purgeBucket, dataPrefix)
 				if lerr != nil {
 					return fmt.Errorf("purge %s: %w", dataPrefix, lerr)
 				}
@@ -128,10 +126,14 @@ Examples:
 					return nestedFleetRefusal(purgeBucket, dataPrefix, nested,
 						"the writer's IAM identity is still in place: re-run without --purge-data to revoke it alone")
 				}
-				// #2141 (c): and one whose upload's data a rooted root
-				// holds, outside the data prefix.
-				if _, err := refuseRootedPurge(cmd.Context(), s3Client, sweepRead, purgeBucket,
-					strings.TrimSuffix(dataPrefix, "/")+"/", keys, "the writer's IAM identity is still in place"); err != nil {
+				// #3167: nor while the data prefix holds an upload a release
+				// before v0.58.0 stored where no release since reads, listed
+				// here or in the trees beside it, or those can't be looked in.
+				if err := manifest.PreFloorListed(purgeBucket, listed); err != nil {
+					return err
+				}
+				if err := judgePreFloor(cmd.Context(), cmd.ErrOrStderr(), s3Client, purgeBucket, dataPrefix,
+					manifest.PreFloorDestroys, "", false); err != nil {
 					return err
 				}
 			}
@@ -170,15 +172,6 @@ Examples:
 				if len(nested) > 0 {
 					return nestedFleetRefusal(purgeBucket, dataPrefix, nested, revoked)
 				}
-				// #2755: and a rooted root another upload's manifest there
-				// names the objects of is left, its objects named, and counted
-				// on the upload's entries, which stay open on them.
-				rootedKept, err := refuseRootedPurge(cmd.Context(), s3Client, sweepRead, purgeBucket,
-					strings.TrimSuffix(dataPrefix, "/")+"/", keys, revoked)
-				if err != nil {
-					return err
-				}
-				printKeptRooted(cmd.ErrOrStderr(), purgeBucket, rootedKept, budgetStoreExists())
 				// #1699: a step that fails after objects were deleted says how
 				// many were, before its error.
 				total := 0
@@ -200,7 +193,7 @@ Examples:
 					// prefix escapes it, which is contrived (#2150 review, N4).
 					errW := cmd.ErrOrStderr()
 					rec := listBeforeSweep(cmd.Context(), errW, s3Client, purgeBucket, strings.TrimSuffix(dataPrefix, "/")+"/", cost.CloseScuttle, nil,
-						sweptCleaned{rooted: heldRootedOf(rootedKept)})
+						sweptCleaned{})
 					n, confirmed, derr := deleteS3ObjectsConfirmed(cmd.Context(), s3Client, purgeBucket, keys)
 					rec.record(cmd.Context(), errW, errW, confirmed)
 					total += n

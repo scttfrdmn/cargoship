@@ -34,7 +34,6 @@ func TestDeletionRecord_ASweepInsideAnUploadsRootCountsWhatIsLeftOfIt(t *testing
 	}{
 		{name: "the rest of its root listed"},
 		{name: "its root refused", denied: "b/p/uploads/U/"},
-		{name: "its pre-#1012 root refused", denied: "b/p//uploads/U/"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reconcileStore(t)

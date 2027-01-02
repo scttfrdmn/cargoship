@@ -19,7 +19,6 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -239,64 +238,6 @@ func TestRestore_AMixedRestoreRetrievesWhatItCanRead(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(dest, "a.txt"))
 	require.NoError(t, err)
 	assert.Equal(t, "cargoship-test 2148 a, under the key\n", string(got), "the file the first restore refused is restored")
-}
-
-// TestRestore_ARefusedChunkAtAnotherKeyIsntRetrieved pins #2148 for an
-// object found at another key than the one its manifest resolves to
-// (AltKeys), here "<p>//uploads/…", where a release before #1012 stored an
-// archive under a prefix typed with a trailing slash (#1105) (#2454 review,
-// N3a). The pre-flight leaves it out by the key it was asked for, so it is
-// neither priced nor counted, and the read, which finds it there too, fails
-// with the refusal and sends no GET for it.
-func TestRestore_ARefusedChunkAtAnotherKeyIsntRetrieved(t *testing.T) {
-	e := newUploadEmulator(t)
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-	ctx := context.Background()
-	const prefix = "alt-refused-2148"
-	d := e.newDowngraded2148(t, prefix, map[string]string{"a.txt": "cargoship-test 2148 a, at another key\n"})
-	primary := d.objects["a.txt"]
-	alt, ok := manifest.LegacySlashedKey(prefix, primary)
-	require.True(t, ok)
-	got, err := e.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(primary)})
-	require.NoError(t, err)
-	body, err := io.ReadAll(got.Body)
-	require.NoError(t, err)
-	require.NoError(t, got.Body.Close())
-	_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(alt),
-		Body: bytes.NewReader(body), StorageClass: s3types.StorageClassGlacier,
-		ServerSideEncryption: s3types.ServerSideEncryptionAwsKms, SSEKMSKeyId: aws.String(d.key)})
-	require.NoError(t, err)
-	_, err = e.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(primary)})
-	require.NoError(t, err)
-	proxy := newGlacierProxy(t)
-	gets := countGetsOf(t, proxy.url, e.bucket, alt)
-
-	c := NewRestoreCmd()
-	c.SetArgs([]string{d.url, t.TempDir(), "--region", testRegion, "--all", "--dry-run", "--json"})
-	c.SetOut(io.Discard)
-	c.SetErr(io.Discard)
-	c.SilenceUsage = true
-	stdout := captureStdout(t, func() { err = c.Execute() })
-	requireReadRefused(t, err, stdout) // #2617
-	var dry struct {
-		Chunks  int `json:"chunks"`
-		Refused []struct {
-			Key string `json:"key"`
-		} `json:"refused_chunks"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(stdout), &dry), stdout)
-	require.Len(t, dry.Refused, 1, stdout)
-	assert.Equal(t, alt, dry.Refused[0].Key, "named where it was found")
-	assert.Zero(t, dry.Chunks, "and not counted by the key it was asked for")
-
-	dest := t.TempDir()
-	out, err := runOut(t, NewRestoreCmd(), d.url, dest, "--region", testRegion, "--all")
-	require.Error(t, err, out)
-	assert.Equal(t, ExitError, ExitCode(err), "refused, not pending: %v\n%s", err, out)
-	assert.ErrorContains(t, err, "restore refused: ")
-	assert.Zero(t, proxy.restores.Load(), "RestoreObject requests sent")
-	assert.Zero(t, gets.Load(), "GETs of the refused object at the other key")
-	assert.NoFileExists(t, filepath.Join(dest, "a.txt"))
 }
 
 // TestRestore_DoesntRetrieveTheChunksOfAManifestSealedUnderAnotherKey pins

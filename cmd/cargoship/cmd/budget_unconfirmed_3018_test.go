@@ -68,7 +68,7 @@ func TestRanBudgetHold_ARunWhoseOnlyWritesWentUnansweredMayHaveStoredData(t *tes
 func TestResumeGateLoad_NamesTheUploadsLocation(t *testing.T) {
 	src := t.TempDir()
 	state := &resume.UploadState{UploadID: "upload-r", StartTime: time.Now().Add(-time.Hour), SourceDir: src, Bucket: "b",
-		Prefix: "p/", Region: "us-east-1", TotalFiles: 2, TotalBytes: 2 << 20, CompletedFiles: 1, CompletedBytes: 1 << 20,
+		Prefix: "p", Region: "us-east-1", TotalFiles: 2, TotalBytes: 2 << 20, CompletedFiles: 1, CompletedBytes: 1 << 20,
 		Settings: &resume.UploadSettings{FileChecksums: true, TransferMode: resume.TransferModeChunked}}
 	load := resumeGateLoad(context.Background(), state)
 	assert.Equal(t, "s3://b/p", load.location)

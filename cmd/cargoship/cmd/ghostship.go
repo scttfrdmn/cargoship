@@ -48,19 +48,8 @@ Subcommands:
 	return cmd
 }
 
-func newGhostshipIAMPolicyCmd() *cobra.Command {
-	var (
-		writerID  string
-		kmsKeyARN string
-		output    string
-		writeOnly bool
-		underBase bool   // #997
-		region    string // #1763
-	)
-	cmd := &cobra.Command{
-		Use:   "iam-policy S3_URL",
-		Short: "Emit a least-privilege, delete-free IAM policy for a fleet writer",
-		Long: `Emit the least-privilege AWS IAM policy for one ghostship writer of the fleet at
+// ghostshipIAMPolicyLong is ghostship iam-policy's help.
+const ghostshipIAMPolicyLong = `Emit the least-privilege AWS IAM policy for one ghostship writer of the fleet at
 s3://BUCKET/PREFIX. Attach the emitted policy to the IAM user or role that your
 writer runs as — a ghostship agent, or a cron'd 'cargoship sync --writer-id'.
 
@@ -74,7 +63,13 @@ Either way the signed config is read from PREFIX/fleet/<id>/.
 
 The policy grants only what a writer needs: PutObject/PutObjectTagging/GetObject/
 AbortMultipartUpload scoped to writers/<id>/, plus ListBucket gated to that prefix
-and GetEncryptionConfiguration on the bucket, which reads its default encryption
+and to its rooted twin, /writers/<id>/ (since v0.58.0), where a release before
+v0.58.0 may have stored the writer's uploads, which an agent lists one key of to
+refuse such an upload rather than take it for absent (a listing alone, in a
+statement of its own, WriterListPreFloorTrees; a policy made before v0.58.0
+lacks it, and its writer warns every cycle, naming that statement, to add to the
+writer's policy with nothing else in it changed), and
+GetEncryptionConfiguration on the bucket, which reads its default encryption
 and no object data (PutObjectTagging is used only when the writer opts in to
 lifecycle chunk tags with tag_chunks / --tag-chunks). It is deliberately delete-free and cannot reach
 another writer's data: a compromised writer can't delete anything, but PutObject
@@ -104,8 +99,22 @@ no spaces, are usage errors; a profile it can't load is an error.
 Examples:
   cargoship ghostship iam-policy s3://my-bucket/backups --writer-id lab-nas-1
   cargoship ghostship iam-policy s3://my-bucket/backups --writer-id auto \
-    --kms-key-arn arn:aws:kms:us-west-2:123456789012:key/abcd-1234 -o policy.json`,
-		Args: cobra.ExactArgs(1),
+    --kms-key-arn arn:aws:kms:us-west-2:123456789012:key/abcd-1234 -o policy.json`
+
+func newGhostshipIAMPolicyCmd() *cobra.Command {
+	var (
+		writerID  string
+		kmsKeyARN string
+		output    string
+		writeOnly bool
+		underBase bool   // #997
+		region    string // #1763
+	)
+	cmd := &cobra.Command{
+		Use:   "iam-policy S3_URL",
+		Short: "Emit a least-privilege, delete-free IAM policy for a fleet writer",
+		Long:  ghostshipIAMPolicyLong,
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			bucket, prefix, err := parseFleetURL(args[0]) // #1309, #1611
 			if err != nil {

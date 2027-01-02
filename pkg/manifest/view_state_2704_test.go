@@ -78,7 +78,7 @@ func TestViewState_KeepsWhatTheViewKnows(t *testing.T) {
 	view := &Manifest{Version: ManifestVersion, UploadID: "v3", Bucket: "b", Prefix: "/p", SourcePath: "/src",
 		Files:  []FileEntry{{Path: "/src/a", S3Key: "k/a"}, {Path: "/src/b", S3Key: "k/b"}, {Path: "/src/c", S3Key: "k/c"}},
 		Chunks: []ChunkEntry{{S3Key: "c/0"}, {S3Key: "c/1"}}}
-	view.readUnrooted, view.merged, view.compacted = true, true, true
+	view.merged, view.compacted = true, true
 	a, c := &view.Files[0], &view.Files[2]
 	a.chainDepth, a.fullKey, a.cleanedKey, a.recordedIn = 2, true, true, entryPrefix{prefix: "q", bucket: "o", set: true}
 	c.chainDepth, c.ancestorKey, c.ancestorOf = 1, true, ancestorRoot{version: "v2", root: "v1"}
@@ -86,7 +86,6 @@ func TestViewState_KeepsWhatTheViewKnows(t *testing.T) {
 	view.Chunks[1].recordedIn = entryPrefix{prefix: "q", set: true}
 
 	back := readBackView(t, view)
-	assert.False(t, back.readUnrooted, "the #2704 review, round 2, 3: a listing's verdict, never kept")
 	assert.True(t, back.merged)
 	assert.True(t, back.compacted)
 	for i := range view.Files {

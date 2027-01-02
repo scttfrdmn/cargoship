@@ -18,7 +18,13 @@ Either way the signed config is read from PREFIX/fleet/&lt;id&gt;/.
 
 The policy grants only what a writer needs: PutObject/PutObjectTagging/GetObject/
 AbortMultipartUpload scoped to writers/&lt;id&gt;/, plus ListBucket gated to that prefix
-and GetEncryptionConfiguration on the bucket, which reads its default encryption
+and to its rooted twin, /writers/&lt;id&gt;/ (since v0.58.0), where a release before
+v0.58.0 may have stored the writer's uploads, which an agent lists one key of to
+refuse such an upload rather than take it for absent (a listing alone, in a
+statement of its own, WriterListPreFloorTrees; a policy made before v0.58.0
+lacks it, and its writer warns every cycle, naming that statement, to add to the
+writer's policy with nothing else in it changed), and
+GetEncryptionConfiguration on the bucket, which reads its default encryption
 and no object data (PutObjectTagging is used only when the writer opts in to
 lifecycle chunk tags with tag_chunks / --tag-chunks). It is deliberately delete-free and cannot reach
 another writer's data: a compromised writer can't delete anything, but PutObject

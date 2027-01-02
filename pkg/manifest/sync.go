@@ -863,9 +863,8 @@ func (e *UnreadableManifestsError) Unwrap() []error {
 // chain. A manifest deleted between the list and the read is skipped, since it
 // is genuinely gone.
 //
-// #1012: the prefix is normalized, the legacy "/uploads/" and "<p>//uploads/"
-// locations are listed too, and the upload ID is the segment right after the
-// list prefix, so a prefix with its own "uploads" segment parses correctly.
+// #1012: the prefix is normalized, and the upload ID is the segment right
+// after the list prefix, so a prefix with its own "uploads" segment parses correctly.
 func ListAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix string) ([]*Manifest, error) {
 	manifests, _, err := listAllManifests(ctx, s3Client, bucket, prefix, plaintextManifests)
 	return manifests, err
@@ -934,32 +933,30 @@ func listAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix s
 	var ids []string
 	seen := make(map[string]bool)
 	encrypted := make(map[string]bool)
-	listPrefixes := UploadsPrefixes(prefix)
-	for _, listPrefix := range listPrefixes {
-		paginator := s3list.NewListObjectsV2Paginator(s3Client, &s3.ListObjectsV2Input{
-			Bucket: aws.String(bucket),
-			Prefix: aws.String(listPrefix),
-		})
-		for paginator.HasMorePages() {
-			page, err := paginator.NextPage(ctx)
-			if err != nil {
-				return nil, nil, fmt.Errorf("failed to list S3 objects: %w", err)
+	listPrefix := UploadsPrefix(prefix)
+	paginator := s3list.NewListObjectsV2Paginator(s3Client, &s3.ListObjectsV2Input{
+		Bucket: aws.String(bucket),
+		Prefix: aws.String(listPrefix),
+	})
+	for paginator.HasMorePages() {
+		page, err := paginator.NextPage(ctx)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to list S3 objects: %w", err)
+		}
+		for _, obj := range page.Contents {
+			uploadID, name, ok := UploadIDFromKey(listPrefix, aws.ToString(obj.Key))
+			if !ok {
+				continue
 			}
-			for _, obj := range page.Contents {
-				uploadID, name, ok := UploadIDFromKey(listPrefix, aws.ToString(obj.Key))
-				if !ok {
-					continue
-				}
-				isManifest, isEncrypted := r.kind(name)
-				if !isManifest {
-					continue
-				}
-				encrypted[uploadID] = encrypted[uploadID] || isEncrypted
-				// An upload with both manifest.json.gz and manifest.json is one upload.
-				if !seen[uploadID] {
-					seen[uploadID] = true
-					ids = append(ids, uploadID)
-				}
+			isManifest, isEncrypted := r.kind(name)
+			if !isManifest {
+				continue
+			}
+			encrypted[uploadID] = encrypted[uploadID] || isEncrypted
+			// An upload with both manifest.json.gz and manifest.json is one upload.
+			if !seen[uploadID] {
+				seen[uploadID] = true
+				ids = append(ids, uploadID)
 			}
 		}
 	}
@@ -982,7 +979,7 @@ func listAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix s
 
 	if len(unreadable) > 0 {
 		dependentsOfUnreadable(unreadable, manifests)
-		return manifests, srcs, &UnreadableManifestsError{Bucket: bucket, ListPrefix: listPrefixes[0], Manifests: unreadable}
+		return manifests, srcs, &UnreadableManifestsError{Bucket: bucket, ListPrefix: listPrefix, Manifests: unreadable}
 	}
 	return manifests, srcs, nil
 }

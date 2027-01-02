@@ -49,14 +49,9 @@ func TestManifestStorageGuard_Missing(t *testing.T) {
 			chain: []sampledVersion{{id: "v2", manifest: at(sses3), chunks: []*storedObject{nil, obj(sses3)}},
 				{id: "v1", manifest: at(sses3), chunks: []*storedObject{nil}}},
 			wantMissing: []string{chunkN("v2", 0), chunkN("v1", 0)}},
-		{name: "none at its legacy key, where it is",
-			chain: []sampledVersion{{id: "v1", manifest: at(sses3), chunks: []*storedObject{obj(sses3)}, legacy: true}}},
 		{name: "none when S3 refuses the HEAD",
 			chain:  []sampledVersion{{id: "v1", manifest: at(sses3), chunks: []*storedObject{nil}}},
 			denied: []string{chunkN("v1", 0)}},
-		{name: "none when S3 refuses the HEAD at the legacy key",
-			chain:  []sampledVersion{{id: "v1", manifest: at(sses3), chunks: []*storedObject{nil}}},
-			denied: []string{legacyChunkN("v1", 0)}},
 		{name: "the one before a refused HEAD, which ends the search",
 			chain:       []sampledVersion{{id: "v1", manifest: at(sses3), chunks: []*storedObject{nil, nil, nil}}},
 			denied:      []string{chunkN("v1", 1)},
@@ -68,9 +63,6 @@ func TestManifestStorageGuard_Missing(t *testing.T) {
 		{name: "none when the HEAD fails otherwise",
 			chain:   []sampledVersion{{id: "v1", manifest: at(sses3), chunks: []*storedObject{nil, nil}}},
 			failing: []string{chunkN("v1", 0)}, wantFailure: true},
-		{name: "none when the HEAD at the legacy key fails otherwise, where it may be",
-			chain:   []sampledVersion{{id: "v1", manifest: at(sses3), chunks: []*storedObject{nil, nil}}},
-			failing: []string{legacyChunkN("v1", 0)}, wantFailure: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, chain := sampledChain(tc.chain)

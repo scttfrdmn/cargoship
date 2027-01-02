@@ -37,8 +37,9 @@ func TestWriterIAMPolicy(t *testing.T) {
 		if doc.Version != "2012-10-17" {
 			t.Errorf("Version=%q, want 2012-10-17", doc.Version)
 		}
-		if len(doc.Statement) != 4 {
-			t.Fatalf("want 4 statements (objects, list, bucket encryption, kms), got %d", len(doc.Statement))
+		if len(doc.Statement) != 5 {
+			t.Fatalf("want 5 statements (objects, list, its rooted twin's list, bucket encryption, kms), got %d",
+				len(doc.Statement))
 		}
 		obj := doc.Statement[0]
 		if obj.Effect != "Allow" || obj.Resource != "arn:aws:s3:::my-bucket/backups/writers/lab-nas-1/*" {
@@ -53,13 +54,20 @@ func TestWriterIAMPolicy(t *testing.T) {
 		if list.Resource != "arn:aws:s3:::my-bucket" {
 			t.Errorf("list resource = %q, want bucket ARN", list.Resource)
 		}
-		if got := list.Condition["StringLike"]["s3:prefix"]; len(got) != 1 || got[0] != "backups/writers/lab-nas-1/*" {
+		if got := list.Condition["StringLike"]["s3:prefix"]; strings.Join(got, " ") != "backups/writers/lab-nas-1/*" {
 			t.Errorf("list s3:prefix condition = %v", got)
 		}
-		if enc := doc.Statement[2]; enc.Resource != "arn:aws:s3:::my-bucket" || strings.Join(enc.Action, ",") != "s3:GetEncryptionConfiguration" {
+		// #3167 review: and, in a statement of its own (#3250 review), its
+		// rooted twin, where the writer looks for an upload a release before
+		// v0.58.0 stored.
+		if twin := doc.Statement[2]; twin.Resource != "arn:aws:s3:::my-bucket" ||
+			strings.Join(twin.Condition["StringLike"]["s3:prefix"], " ") != "/backups/writers/lab-nas-1/*" {
+			t.Errorf("rooted twin's list statement = %+v", twin)
+		}
+		if enc := doc.Statement[3]; enc.Resource != "arn:aws:s3:::my-bucket" || strings.Join(enc.Action, ",") != "s3:GetEncryptionConfiguration" {
 			t.Errorf("bucket encryption statement = %+v", enc)
 		}
-		kms := doc.Statement[3]
+		kms := doc.Statement[4]
 		if kms.Resource != "arn:aws:kms:us-west-2:111122223333:key/abcd" {
 			t.Errorf("kms resource = %q", kms.Resource)
 		}
@@ -77,8 +85,8 @@ func TestWriterIAMPolicy(t *testing.T) {
 		if strings.Contains(out, "kms:") {
 			t.Errorf("no-kms policy should not mention kms:\n%s", out)
 		}
-		if n := strings.Count(out, `"Sid"`); n != 3 {
-			t.Errorf("want 3 statements without kms, got %d", n)
+		if n := strings.Count(out, `"Sid"`); n != 4 {
+			t.Errorf("want 4 statements without kms (objects, list, its rooted twin's list, bucket encryption), got %d", n)
 		}
 	})
 

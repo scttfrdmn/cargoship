@@ -180,7 +180,6 @@ func TestJudgePrefix(t *testing.T) {
 	sealed, older := upload3001("u2", manifest.EncryptedManifestFileNameGZ), upload3001("u1", manifest.EncryptedManifestFileNameGZ)
 	plain, plainOlder := upload3001("u3", manifest.ManifestFileNameGZ), upload3001("u1", manifest.ManifestFileNameGZ)
 	chunk := upload3001("u2", "shard-0/chunk-0.tar.zst")
-	legacy := manifest.UploadsPrefixes("writers/w1")[1]
 	for _, tc := range []struct {
 		name        string
 		f           *prefix3001
@@ -303,18 +302,10 @@ func TestJudgePrefix(t *testing.T) {
 		{name: "an upload with both manifests", key: "alias/aws/s3",
 			f: &prefix3001{keys: []string{upload3001("u3", manifest.EncryptedManifestFileNameGZ), plain},
 				manifests: map[string]*manifest.Manifest{"u3": version3001("u3", src, "alias/aws/s3")}}, sealed: "u3"},
-		{name: "the legacy layout refused, the other shows an encrypted manifest", key: "alias/aws/s3",
-			f:      &prefix3001{keys: []string{sealed}, listErr: map[string]error{legacy: denied3001}},
-			sealed: "u2", unlisted: []string{legacy}},
-		{name: "the current layout refused, the legacy one shows the watch path's version", key: "alias/aws/s3",
-			f: &prefix3001{keys: []string{legacy + "u5/" + manifest.ManifestFileNameGZ},
-				listErr:   map[string]error{manifest.UploadsPrefix("writers/w1"): denied3001},
-				manifests: map[string]*manifest.Manifest{"u5": version3001("u5", src, "alias/aws/s3")}},
-			own: "u5", unlisted: []string{manifest.UploadsPrefix("writers/w1")}},
-		{name: "every layout refused", key: "alias/aws/s3", notHeadRead: true,
-			f: &prefix3001{keys: []string{sealed}, listErr: map[string]error{legacy: denied3001,
+		{name: "the listing refused", key: "alias/aws/s3", notHeadRead: true,
+			f: &prefix3001{keys: []string{sealed}, listErr: map[string]error{
 				manifest.UploadsPrefix("writers/w1"): denied3001}},
-			unlisted: []string{manifest.UploadsPrefix("writers/w1"), legacy}, blind: true},
+			unlisted: []string{manifest.UploadsPrefix("writers/w1")}, blind: true},
 		// #3062: a role that may list its prefix but read none of its
 		// manifests, as one made before v0.51.0, sees nothing either.
 		{name: "every manifest refused", key: "alias/aws/s3",
@@ -322,10 +313,6 @@ func TestJudgePrefix(t *testing.T) {
 			unread: 2, blind: true},
 		{name: "every manifest refused, for no key",
 			f: &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": denied3001}}, unread: 1, blind: true},
-		{name: "every manifest refused, and the legacy layout", key: "alias/aws/s3",
-			f: &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": denied3001},
-				listErr: map[string]error{legacy: denied3001}},
-			unread: 1, unlisted: []string{legacy}, blind: true},
 		// #3081 review, item 1: a manifest of another watch path, which a
 		// copy or a plant can store, shows nothing of this one's.
 		{name: "one manifest refused, another watch path's read", key: "alias/aws/s3",
@@ -336,13 +323,6 @@ func TestJudgePrefix(t *testing.T) {
 			f: &prefix3001{keys: []string{plainOlder, plain}, written: since3001, readErr: map[string]error{"u3": denied3001},
 				manifests: map[string]*manifest.Manifest{"u1": version3001("u1", other, customer3001)}},
 			unread: 1, blind: true},
-		// Item 2: a layout it may not list may hold the watch path's versions.
-		{name: "the legacy layout refused, nothing in the other", key: "alias/aws/s3",
-			f: &prefix3001{listErr: map[string]error{legacy: denied3001}}, unlisted: []string{legacy}, blind: true},
-		{name: "the legacy layout refused, another watch path's version in the other", key: "alias/aws/s3",
-			f: &prefix3001{keys: []string{plain}, listErr: map[string]error{legacy: denied3001},
-				manifests: map[string]*manifest.Manifest{"u3": version3001("u3", other, "alias/aws/s3")}},
-			unlisted: []string{legacy}, blind: true},
 		{name: "a manifest refused, for a customer managed key, and nothing else", key: customer3001,
 			f: &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": denied3001}}},
 		{name: "the listing failed", key: "alias/aws/s3",
@@ -588,9 +568,8 @@ func TestRefuseNewDatasetDowngrade(t *testing.T) {
 
 	t.Run("what it couldn't look at is in the heartbeat", func(t *testing.T) {
 		older := upload3001("u1", manifest.ManifestFileNameGZ)
-		legacy := manifest.UploadsPrefixes("writers/w1")[1]
 		f := &prefix3001{keys: []string{older, plain, upload3001("u4", manifest.ManifestFileNameGZ)},
-			readErr: map[string]error{"u3": denied3001, "u4": denied3001}, listErr: map[string]error{legacy: denied3001},
+			readErr:   map[string]error{"u3": denied3001, "u4": denied3001},
 			manifests: map[string]*manifest.Manifest{"u1": version3001("u1", src, "")}}
 		for _, drop := range []bool{false, true} {
 			p := params("alias/aws/s3", false)
@@ -600,7 +579,7 @@ func TestRefuseNewDatasetDowngrade(t *testing.T) {
 			assert.Equal(t, "this cycle starts a new dataset of the watch path, and it couldn't check every version "+
 				"stored under its prefix, s3://b/writers/w1, for stronger encryption than its config names: S3 refused "+
 				"this writer the plaintext manifests of 2 uploads stored there, after upload u1, the newest version of the "+
-				"watch path it could read, and S3 refused it the listing of s3://b/"+legacy+". It refuses only for what "+
+				"watch path it could read. It refuses only for what "+
 				"it can show, so it went ahead (#3001, #3062). A version there under a customer managed key, or with an "+
 				"encrypted manifest, when this cycle's version has neither, is one this cycle stored weaker encryption "+
 				"beside: aws s3api head-object, as a principal that may, shows the key its manifest is under", w)
@@ -773,7 +752,6 @@ func TestRefuseNewDatasetDowngrade(t *testing.T) {
 	// served again stored the new dataset under it, beside a dataset under a
 	// customer managed key. A config with no key, or no encrypt_manifest,
 	// goes ahead, and the heartbeat says it couldn't check, and why.
-	legacy := manifest.UploadsPrefixes("writers/w1")[1]
 	for _, tc := range []struct {
 		name               string
 		f                  func() *prefix3001
@@ -782,21 +760,13 @@ func TestRefuseNewDatasetDowngrade(t *testing.T) {
 	}{
 		{name: "a role that may list none of its prefix", f: func() *prefix3001 {
 			return &prefix3001{keys: []string{sealed}, listErr: map[string]error{
-				manifest.UploadsPrefix("writers/w1"): denied3001, legacy: denied3001}}
+				manifest.UploadsPrefix("writers/w1"): denied3001}}
 		},
-			why:  "S3 refused it the listing of s3://b/writers/w1/uploads/ and s3://b/" + legacy,
-			beat: "S3 refused it the listing of s3://b/writers/w1/uploads/ and s3://b/" + legacy,
-			grant: "Its role needs s3:ListBucket on its own prefix, which covers s3://b/writers/w1/uploads/ and s3://b/" +
-				legacy + ": the policy `cargoship ghostship iam-policy --write-only` prints grants it, as the one " +
+			why:  "S3 refused it the listing of s3://b/writers/w1/uploads/",
+			beat: "S3 refused it the listing of s3://b/writers/w1/uploads/",
+			grant: "Its role needs s3:ListBucket on its own prefix, which covers s3://b/writers/w1/uploads/: the policy " +
+				"`cargoship ghostship iam-policy --write-only` prints grants it, as the one " +
 				"`ghostship init --mint` attaches does"},
-		// #3081 review, item 2: a layout it may not list, the other empty.
-		{name: "a role that may not list one layout, the other empty", f: func() *prefix3001 {
-			return &prefix3001{listErr: map[string]error{legacy: denied3001}}
-		},
-			why:  "S3 refused it the listing of s3://b/" + legacy,
-			beat: "S3 refused it the listing of s3://b/" + legacy,
-			grant: "Its role needs s3:ListBucket on its own prefix, which covers s3://b/" + legacy + ": the policy " +
-				"`cargoship ghostship iam-policy --write-only` prints grants it"},
 		// Item 1: another watch path's manifest it may read.
 		{name: "a role that may read only another watch path's manifest", f: func() *prefix3001 {
 			return &prefix3001{keys: []string{upload3001("u1", manifest.ManifestFileNameGZ), plain},
