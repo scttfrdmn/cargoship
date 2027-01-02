@@ -1,5 +1,6 @@
 // Package testenv isolates a test binary from the developer's real home
-// directory and AWS configuration (#1048).
+// directory and AWS configuration (#1048) and, unless the run opts into real
+// AWS, from every host outside loopback (#3235).
 //
 // Before this existed, `go test ./...` wrote ~/.cargoship.yaml,
 // ~/.cargoship-context and ~/.cargoship/state on the developer's machine, and an
@@ -89,7 +90,44 @@ var (
 // APPDATA/LOCALAPPDATA at a fresh
 // temporary directory and, unless the run opted into real AWS, points the AWS
 // shared config and credentials files at empty files and clears AWS credential
-// variables. It also clears the variables that point git at another
+// variables.
+//
+// Without a real-AWS opt-in it also blocks the network (#3235): it sets
+// HTTPS_PROXY and HTTP_PROXY to http://127.0.0.1:9, a dead loopback port, and
+// NO_PROXY to localhost,127.0.0.1,::1, replacing any value they had. On Unix
+// it sets https_proxy, http_proxy and no_proxy to the same, as Python,
+// botocore and curl read those first; on Windows, whose variable names are
+// case-insensitive, they are the same variables. Every HTTP(S) request the
+// test binary, or a process it starts, sends to a host outside loopback is
+// then refused at once, whatever endpoint a test sets, clears or forgets; the
+// emulator and httptest servers, on loopback, are unaffected. There is no
+// exemption: nothing records the values it replaced, and no child of a test
+// gets them back (#3249 round 3). The go command a test runs gets the block
+// too (RunGo, with GOPROXY=off, so it fetches nothing), and what needs the
+// network, a cold module cache or a released binary, is fetched before the
+// tests, outside the test binary. It leaves AWS_ENDPOINT_URL alone. With an
+// opt-in, it sets none of them. Isolate runs from init, before any
+// transport reads the proxy variables, which net/http reads once per
+// process.
+//
+// The block holds for code that takes its proxy from those variables, and
+// for children whose environment test code builds the ways
+// TestChildEnvsComeFromTheEnvironment, a source guard, allows. The guard is
+// a second line against accidental forms, not a proof: it doesn't follow a
+// helper's parameters, nested selectors, index expressions or pointers, or
+// writes through a shared backing array (append(env[:0], …),
+// sort.Sort(sort.StringSlice(env))), or go or gh named by a value computed
+// at run time. The guarantee is the OS's:
+// scripts/ci/without-network.sh runs a command where no packet leaves the
+// machine but to loopback, in a network namespace on Linux and under
+// sandbox-exec on macOS. CI's Linux unit and integration lanes and the
+// macOS smoke lane run in it, and so does the pre-commit hook's go test
+// (which, on a Linux box that can make no namespace, warns and runs with
+// the block alone). Run go test locally the same way:
+//
+//	bash scripts/ci/without-network.sh go test -short ./...
+//
+// It also clears the variables that point git at another
 // repository (gitRepoVars), so a test's git call can't reach the developer's
 // checkout, and those that name an editor (editorVars), so no test runs the
 // developer's own. Go's build and module caches are pinned to their real locations
@@ -187,6 +225,7 @@ func isolate() (string, error) {
 		set["AWS_CONFIG_FILE"] = filepath.Join(awsDir, "config")
 		set["AWS_SHARED_CREDENTIALS_FILE"] = filepath.Join(awsDir, "credentials")
 		set["AWS_EC2_METADATA_DISABLED"] = "true"
+		blockNetwork(set)
 		for _, name := range awsCredentialVars {
 			if err := os.Unsetenv(name); err != nil {
 				return "", fmt.Errorf("unset %s: %w", name, err)

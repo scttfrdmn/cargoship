@@ -66,13 +66,6 @@ jobs:
       - name: Check nested modules resolve against root
         run: bash scripts/ci/check-nested-modules.sh
 
-      # The suite used to write the developer's real ~/.cargoship.yaml,
-      # ~/.cargoship-context and resume state, and could load a real AWS profile
-      # (#1048). Every test package linking home-reading code (or the AWS SDK
-      # config loader) must isolate itself via internal/testenv.
-      - name: Check test packages isolate HOME
-        run: bash scripts/ci/check-test-home-isolation.sh
-
       # Anti-theater ratchet (#424 audit): fail on NEW stub/mock/fabricated-metric
       # markers in production code. Known, tracked instances are allowlisted in
       # scripts/ci/theater-allowlist.txt and burn down as each is wired or deleted.
@@ -131,6 +124,37 @@ jobs:
       # load broke its score arithmetic (#1947). Check it against stub linters.
       - name: Check the quality report script
         run: bash scripts/ci/test-quality-report.sh
+
+  # The suite used to write the developer's real ~/.cargoship.yaml,
+  # ~/.cargoship-context and resume state, and could load a real AWS profile
+  # (#1048). Every test package of every module must isolate itself via
+  # internal/testenv, which also blocks the network (#3235), and every child
+  # process test code starts must inherit that environment. A job of its own,
+  # beside Build Tags Compile, not a step in it: its child-env guard builds
+  # go list's export data for the packages it type-checks (2-5 min cold), and
+  # as a step it took that job to 18.5 min of its 20 (#3249). It blocks a
+  # merge through Integration (emulator), a required check whose job needs
+  # this one and fails unless it passed; the ruleset doesn't list it.
+  test-isolation:
+    name: Test Isolation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Check test packages isolate HOME and the network
+        run: bash scripts/ci/check-test-home-isolation.sh
 
   # #2500: the tag matrix for 32-bit linux, where int and syscall.Timespec's
   # fields are 32 bits wide. No release or other lane builds 32-bit, so code
@@ -211,6 +235,11 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
+      # The test builds cargoship with GOPROXY=off (testenv.RunGo, #3235),
+      # so the caches are filled here, outside it.
+      - name: Fill the build cache for the build in the test
+        run: go build -tags e2e ./...
+
       # Drives the real cargoship binary through the documented Quick Start
       # (upload → info → verify → restore) against an in-process Substrate S3
       # emulator. No AWS credentials required. Guards docs/start/quickstart.md.
@@ -254,6 +283,13 @@ jobs:
       # with go list's own error when it fails; read from a process
       # substitution, a failure was an empty list and "cmd is not one of
       # ./...'s packages".
+      # #3235: the tests run in a network namespace with loopback alone
+      # (scripts/ci/without-network.sh), the OS-level backstop to
+      # internal/testenv's network block; the emulator is on loopback. The
+      # namespace has no network, so the caches are filled first, outside it.
+      - name: Fill the build cache for the run without network
+        run: go build -tags integration ./...
+
       - name: Run integration tests (every package but cmd/cargoship/cmd)
         run: |
           set -euo pipefail
@@ -266,7 +302,7 @@ jobs:
             exit 1
           fi
           echo "Testing ${#rest[@]} of ./...'s ${#all[@]} packages: integration-cmd runs $cmd"
-          go test -tags integration -short -timeout 15m "${rest[@]}"
+          bash scripts/ci/without-network.sh go test -tags integration -short -timeout 15m "${rest[@]}"
 
   # #2098: cmd/cargoship/cmd's integration tests took 860 s of go test's 15m
   # in the integration job, at 37955e6a, and a run went past it on #2094. It
@@ -308,11 +344,16 @@ jobs:
           bash scripts/ci/race-shards.sh entry "$LABEL" "$INDEX" "$SHARDS"
           bash scripts/ci/race-shards.sh check "$SHARDS" ./cmd/cargoship/cmd/ -tags integration
 
+      # #3235: in a network namespace with loopback alone, as in the
+      # integration job.
+      - name: Fill the build cache for the run without network
+        run: go build -tags integration ./...
+
       - name: Run cmd/cargoship/cmd's integration tests (one shard)
         env:
           INDEX: ${{ strategy.job-index }}
           SHARDS: ${{ strategy.job-total }}
-        run: bash scripts/ci/race-shards.sh run "$((INDEX + 1))" "$SHARDS" ./cmd/cargoship/cmd/ -tags integration -short -timeout 15m
+        run: bash scripts/ci/without-network.sh bash scripts/ci/race-shards.sh run "$((INDEX + 1))" "$SHARDS" ./cmd/cargoship/cmd/ -tags integration -short -timeout 15m
 
   # #2098: main's ruleset requires a check named "Integration (emulator)",
   # which was the one job that ran every package. This job has that name, and
@@ -324,29 +365,33 @@ jobs:
   # required check, so a re-run of a failed shard cancelled before it ended
   # left every required check passing. A cancelled job gets its own error,
   # so a cancel doesn't read as a failure.
+  # Integration (emulator) is a required check, so it also gates Test
+  # Isolation, which the ruleset doesn't list (#3249).
   integration-all:
     name: Integration (emulator)
-    needs: [integration, integration-cmd]
+    needs: [integration, integration-cmd, test-isolation]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
     steps:
-      - name: Require every integration job to pass
+      - name: Require every integration job, and Test Isolation, to pass
         env:
           REST: ${{ needs.integration.result }}
           CMD: ${{ needs.integration-cmd.result }}
+          ISOLATION: ${{ needs.test-isolation.result }}
         run: |
-          echo "every package but cmd/cargoship/cmd: $REST; cmd/cargoship/cmd's shards: $CMD"
-          if [ "$REST" = success ] && [ "$CMD" = success ]; then
+          echo "every package but cmd/cargoship/cmd: $REST; cmd/cargoship/cmd's shards: $CMD; Test Isolation: $ISOLATION"
+          if [ "$REST" = success ] && [ "$CMD" = success ] && [ "$ISOLATION" = success ]; then
             exit 0
           fi
           # Nothing failed or was skipped, and a job was cancelled.
-          if { [ "$REST" = success ] || [ "$REST" = cancelled ]; } && { [ "$CMD" = success ] || [ "$CMD" = cancelled ]; }; then
-            echo "::error::an integration job was cancelled before it passed, as when the run is cancelled or a job runs past its timeout-minutes: every package but cmd $REST, cmd's shards $CMD. Run them again: this check fails, not skips, on a cancel, so a cancelled run can't pass it"
+          ok_or_cancelled() { [ "$1" = success ] || [ "$1" = cancelled ]; }
+          if ok_or_cancelled "$REST" && ok_or_cancelled "$CMD" && ok_or_cancelled "$ISOLATION"; then
+            echo "::error::a job this check requires was cancelled before it passed, as when the run is cancelled or a job runs past its timeout-minutes: every package but cmd $REST, cmd's shards $CMD, Test Isolation $ISOLATION. Run them again: this check fails, not skips, on a cancel, so a cancelled run can't pass it"
             exit 1
           fi
-          echo "::error::an integration job didn't pass: every package but cmd $REST, cmd's shards $CMD"
+          echo "::error::a job this check requires didn't pass: every package but cmd $REST, cmd's shards $CMD, Test Isolation $ISOLATION"
           exit 1
 
   test-race:
@@ -457,8 +502,13 @@ jobs:
           test "$(grep -c -- '    --- PASS: TestProbes_NameWhatTheyCouldntRemove/' test-append.log)" -eq 4
           test "$(grep -c -- '    --- PASS: TestRestore_NamesATemporaryFileItCouldntRemove/' test-append.log)" -eq 7
 
+      # #3235: in a network namespace with loopback alone, as in the
+      # integration job. The steps above need the real host and run outside.
+      - name: Fill the build cache for the run without network
+        run: go build ./...
+
       - name: Run tests with race detector
-        run: go test ./... -short -race -timeout=15m
+        run: bash scripts/ci/without-network.sh go test ./... -short -race -timeout=15m
 
   # #1299: the race job above has no integration tag and the integration job
   # has no -race, so the emulator suites, the only tests that push concurrent
@@ -485,8 +535,13 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
+      # #3235: in a network namespace with loopback alone, as in the
+      # integration job.
+      - name: Fill the build cache for the run without network
+        run: go build -tags integration ./...
+
       - name: Run upload-path integration tests with race detector
-        run: go test -tags integration -short -race -timeout 15m ./pkg/aws/s3/ ./pkg/pipeline/
+        run: bash scripts/ci/without-network.sh go test -tags integration -short -race -timeout 15m ./pkg/aws/s3/ ./pkg/pipeline/
 
   # #1862: under -race, cmd/cargoship/cmd outgrew go test's 25m limit (1501 s
   # at 82408a7a; #1804 had already raised the job from 15m), and at c583c206
@@ -531,11 +586,16 @@ jobs:
           bash scripts/ci/race-shards.sh entry "$LABEL" "$INDEX" "$SHARDS"
           bash scripts/ci/race-shards.sh check "$SHARDS" ./cmd/cargoship/cmd/ -tags integration -race
 
+      # #3235: in a network namespace with loopback alone, as in the
+      # integration job.
+      - name: Fill the build cache for the run without network
+        run: go build -tags integration ./...
+
       - name: Run cmd/cargoship/cmd's integration tests with race detector (one shard)
         env:
           INDEX: ${{ strategy.job-index }}
           SHARDS: ${{ strategy.job-total }}
-        run: bash scripts/ci/race-shards.sh run "$((INDEX + 1))" "$SHARDS" ./cmd/cargoship/cmd/ -tags integration -short -race -timeout 20m
+        run: bash scripts/ci/without-network.sh bash scripts/ci/race-shards.sh run "$((INDEX + 1))" "$SHARDS" ./cmd/cargoship/cmd/ -tags integration -short -race -timeout 20m
 
   fuzz:
     name: Fuzz (short burst)
@@ -757,8 +817,167 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
+      # #3235: the unit lane runs in a network namespace with loopback alone
+      # (scripts/ci/without-network.sh), the OS-level backstop to
+      # internal/testenv's network block. The namespace has no network, so
+      # the caches are filled first, outside it. The namespace check,
+      # TestNoNetworkButLoopback, runs first inside it and requires "network
+      # is unreachable" for 192.0.2.1:443 and a resolver it can't reach. The
+      # control below runs it on the host, where it requires the dial to
+      # time out and NXDOMAIN for a name under .invalid: the two runs differ
+      # in exactly that way, so a pass inside means the namespace is in
+      # effect. Neither reaches a real host: TEST-NET-1 never routes, and
+      # .invalid has no answer but NXDOMAIN.
+      - name: Fill the build cache for the run without network
+        run: go build ./...
+
+      - name: Check the namespace check tells the host from the namespace
+        run: CARGOSHIP_CI_NETNS=outside go test -count=1 -v -run '^TestNoNetworkButLoopback$' ./internal/testenv/
+
+      # The pre-commit hook asks --can-run whether a Linux box can make the
+      # namespace. It runs without the block, with a warning, only on exit 3:
+      # the box has no namespace facility at all. Any other refusal stops the
+      # commit (#3249). With AppArmor's restriction on, an unprivileged user
+      # namespace can't map the caller (writing uid_map is denied), so with
+      # that way forced the box has none: --can-run must exit 3, not 0.
+      # Unforced, it must choose sudo.
+      - name: Check --can-run refuses a way its run can't take
+        run: |
+          test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+          rc=0
+          CARGOSHIP_NETNS_VIA=userns bash scripts/ci/without-network.sh --can-run || rc=$?
+          case "$rc" in
+            0) echo "::error::--can-run took the unprivileged way while AppArmor restricts it: its probe doesn't take the run's steps"; exit 1 ;;
+            3) ;;
+            *) echo "::error::--can-run exited $rc, want 3: this way's facility isn't here"; exit 1 ;;
+          esac
+          out=$(env -u GITHUB_ACTIONS bash scripts/ci/without-network.sh --can-run)
+          echo "$out"
+          case "$out" in
+            *'by sudo') ;;
+            *) echo "::error::--can-run chose \"$out\" where only sudo makes the namespace"; exit 1 ;;
+          esac
+
+      # Rootless docker and podman listen under XDG_RUNTIME_DIR, a docker
+      # context can name any socket, and so can podman's CONTAINER_HOST and
+      # its connections; a container either starts can have the host's
+      # network (#3249). The namespace hides each with /dev/null: every
+      # context's socket, not only the current one's. The namespace check
+      # requires every path in CARGOSHIP_NETNS_EXPECT_HIDDEN to be /dev/null
+      # inside. This and the checks below run even if a check above failed,
+      # since they are independent.
+      - name: Check the namespace hides rootless container sockets
+        if: ${{ !cancelled() }}
+        run: |
+          dir=$(mktemp -d)
+          mkdir -p "$dir/run/podman"
+          for sock in run/docker.sock run/podman/podman.sock ctx-current.sock ctx-other.sock container-host.sock podman-conn.sock; do
+            python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$dir/$sock"
+          done
+          expect=("$dir/run/docker.sock" "$dir/run/podman/podman.sock" "$dir/ctx-current.sock" "$dir/ctx-other.sock" "$dir/container-host.sock")
+          docker context create cargoship-netns-current --docker "host=unix://$dir/ctx-current.sock"
+          docker context create cargoship-netns-other --docker "host=unix://$dir/ctx-other.sock"
+          if command -v podman >/dev/null && podman system connection add cargoship-netns-check "unix://$dir/podman-conn.sock"; then
+            expect+=("$dir/podman-conn.sock")
+          else
+            echo "::notice::podman isn't here, or took no connection: its connections aren't checked"
+          fi
+          XDG_RUNTIME_DIR=$dir/run DOCKER_CONTEXT=cargoship-netns-current CONTAINER_HOST=unix://$dir/container-host.sock \
+            CARGOSHIP_NETNS_EXPECT_HIDDEN="$(printf '%s\n' "${expect[@]}")" \
+            bash scripts/ci/without-network.sh true
+          docker context rm cargoship-netns-current cargoship-netns-other
+          if command -v podman >/dev/null; then podman system connection rm cargoship-netns-check || true; fi
+
+      # Where XDG_RUNTIME_DIR is unset, rootless sockets are still under
+      # /run/user/<uid>, so the script and the namespace check look there too.
+      - name: Check the namespace hides /run/user's sockets without XDG_RUNTIME_DIR
+        if: ${{ !cancelled() }}
+        run: |
+          run=/run/user/$(id -u)
+          if [ ! -d "$run" ]; then
+            sudo mkdir -p "$run"
+            sudo chown "$(id -u):$(id -g)" "$run"
+          fi
+          mkdir -p "$run/podman"
+          for sock in docker.sock podman/podman.sock; do
+            test -e "$run/$sock" || python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$run/$sock"
+          done
+          env -u XDG_RUNTIME_DIR CARGOSHIP_NETNS_EXPECT_HIDDEN="$run/docker.sock"$'\n'"$run/podman/podman.sock" \
+            bash scripts/ci/without-network.sh true
+
+      # podman-docker's /var/run/docker.sock is a link to podman's socket,
+      # which dangles while podman's socket is off. A link to nothing isn't a
+      # socket: the script and the check both decide by stat, not lstat, so
+      # it doesn't refuse every run.
+      - name: Check a dangling socket link doesn't refuse the run
+        if: ${{ !cancelled() }}
+        run: |
+          dir=$(mktemp -d)
+          mkdir -p "$dir/run"
+          ln -s /nonexistent/podman.sock "$dir/run/docker.sock"
+          XDG_RUNTIME_DIR=$dir/run bash scripts/ci/without-network.sh true
+
+      # A relative TMPDIR: the script's own files, and the TMPDIR the command
+      # gets, are absolute, so the check, run from the package's directory,
+      # still finds them.
+      - name: Check a relative TMPDIR
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p rel-tmp
+          TMPDIR=rel-tmp bash scripts/ci/without-network.sh true
+
+      # Local Linux runs make the namespace without sudo where they can: an
+      # unprivileged user namespace (unshare --user, then --map-user back to
+      # the caller). Ubuntu 24.04 restricts those, so the lanes use sudo;
+      # this step lifts the restriction for itself alone, to check that way
+      # on a real kernel, with the same namespace check.
+      - name: Check the unprivileged namespace, local Linux runs' way
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          CARGOSHIP_NETNS_VIA=userns bash scripts/ci/without-network.sh go version
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+
+      # The probe must take every step the run takes, not only the first
+      # (#3249). Here the first works: the namespaces can be made, as the
+      # one-line probe the script used to have checked. A later one fails:
+      # setpriv isn't on the PATH the probe sees. --can-run must refuse with
+      # 1, not 3 (the facility is here, so the hook must not run without the
+      # block), and name that step.
+      - name: Check --can-run refuses a way whose later step fails
+        if: ${{ !cancelled() }}
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1' EXIT
+          bin=$(mktemp -d)
+          for d in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
+            for f in "$d"/*; do
+              name=${f##*/}
+              # -L too: a link to a missing file fails -e, and a later
+              # directory's copy would collide with it.
+              if [ "$name" != setpriv ] && [ ! -e "$bin/$name" ] && [ ! -L "$bin/$name" ]; then ln -s "$f" "$bin/$name"; fi
+            done
+          done
+          env PATH="$bin" unshare --user --map-root-user --net --mount -- true
+          echo "the one-line probe (unshare --user --map-root-user --net --mount -- true) passes here"
+          if env PATH="$bin" sh -c 'command -v setpriv'; then
+            echo "::error::setpriv is still on PATH"
+            exit 1
+          fi
+          rc=0
+          out=$(env PATH="$bin" CARGOSHIP_NETNS_VIA=userns bash scripts/ci/without-network.sh --can-run 2>&1) || rc=$?
+          echo "$out"
+          case "$rc" in
+            0) echo "::error::--can-run took the userns way with setpriv missing"; exit 1 ;;
+            1) ;;
+            *) echo "::error::--can-run exited $rc, want 1: the facility is here, so the hook must refuse, not run without the block"; exit 1 ;;
+          esac
+          case "$out" in
+            *"setpriv isn't on PATH"*) ;;
+            *) echo "::error::--can-run refused, but didn't name setpriv"; exit 1 ;;
+          esac
+
       - name: Run tests with coverage
-        run: go test ./... -short -coverprofile=coverage.out -covermode=atomic -timeout=10m
+        run: bash scripts/ci/without-network.sh go test ./... -short -coverprofile=coverage.out -covermode=atomic -timeout=10m
 
       # Per-package coverage ratchet (#238 Phase 6): enforce that no package
       # regressed below its floor in .coverage-baseline. Reuses the profile just

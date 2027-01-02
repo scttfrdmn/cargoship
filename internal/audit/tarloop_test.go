@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/internal/testenv"
 )
 
 // tarLoopAllowlist is every non-test site that constructs a tar.Reader, with the
@@ -107,18 +109,16 @@ func repoRoot(t *testing.T) string {
 // than the tree under test. That produced two failures whose messages pointed
 // nowhere near the cause ("git grep for tar.NewReader failed", and an
 // allowlisted file reported as nonexistent at a path with internal/audit
-// wrongly prefixed).
+// wrongly prefixed). testenv.Environ drops them, and keeps the network block
+// (#3235).
 func auditGitEnv() []string {
-	env := os.Environ()
-	out := make([]string, 0, len(env))
-	for _, kv := range env {
-		switch strings.SplitN(kv, "=", 2)[0] {
+	return testenv.Environ(func(name string) bool {
+		switch name {
 		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
 			"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_PREFIX",
 			"GIT_CEILING_DIRECTORIES":
-			continue
+			return true
 		}
-		out = append(out, kv)
-	}
-	return out
+		return false
+	})
 }

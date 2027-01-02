@@ -15,6 +15,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/internal/testenv"
 )
 
 // uploadSplit is upload with stdout and stderr apart, for a test of what
@@ -39,15 +41,10 @@ func gitIn(t *testing.T, dir string, args ...string) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("needs git")
 	}
-	var env []string
-	for _, kv := range os.Environ() {
-		if k, _, _ := strings.Cut(kv, "="); !strings.HasPrefix(k, "GIT_") {
-			env = append(env, kv)
-		}
-	}
+	gitVar := func(name string) bool { return strings.HasPrefix(name, "GIT_") }
 	c := exec.Command("git", args...)
 	c.Dir = dir
-	c.Env = append(env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull,
+	c.Env = testenv.Environ(gitVar, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull,
 		"GIT_AUTHOR_NAME=CargoShip Test", "GIT_AUTHOR_EMAIL=test@cargoship.test",
 		"GIT_COMMITTER_NAME=CargoShip Test", "GIT_COMMITTER_EMAIL=test@cargoship.test")
 	out, err := c.CombinedOutput()

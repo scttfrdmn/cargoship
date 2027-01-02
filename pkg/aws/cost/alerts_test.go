@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -571,13 +572,21 @@ func TestMonitorAllBudgets(t *testing.T) {
 func TestSendEmailAlert(t *testing.T) {
 	testutil.RequireNoGoroutineLeak(t)
 
+	// The SMTP server is a loopback port nothing listens on, so the send fails
+	// at the dial with no DNS lookup and no connection off the machine. A raw
+	// dial goes around the test network block, which covers HTTP(S) (#3235).
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	deadPort := l.Addr().(*net.TCPAddr).Port
+	require.NoError(t, l.Close())
+
 	// Create notifier with email enabled
 	cfg := &BudgetAlertConfig{
 		Enabled:           true,
 		EmailEnabled:      true,
 		EmailRecipients:   []string{"test@example.com", "admin@example.com"},
-		SMTPHost:          "smtp.example.com",
-		SMTPPort:          587,
+		SMTPHost:          "127.0.0.1",
+		SMTPPort:          deadPort,
 		SMTPUsername:      "user@example.com",
 		SMTPPassword:      "password",
 		SMTPFrom:          "budget@cargoship.io",
@@ -605,7 +614,7 @@ func TestSendEmailAlert(t *testing.T) {
 
 	// This will attempt to send email - without a real SMTP server, it will fail
 	// But we're testing the code path exists and error handling works
-	err := notifier.SendAlert(ctx, alert)
+	err = notifier.SendAlert(ctx, alert)
 
 	// We expect this to fail without a real SMTP server
 	if err != nil {

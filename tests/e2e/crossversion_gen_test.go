@@ -8,7 +8,7 @@
 // and runs it; otherwise it skips.
 //
 // A released binary is an AWS client this repo no longer controls, so it runs
-// only here, and only with the environment isolatedEnv builds from nothing:
+// only here, and only with the environment testenv.SealedEnv builds from nothing:
 // a temporary HOME, USERPROFILE and XDG directories; AWS config and
 // credentials files that are empty; dummy emulator credentials and no profile;
 // the emulator as its only endpoint; and an HTTP(S) proxy that forwards
@@ -173,7 +173,7 @@ func TestGenerateArchiveFixtures(t *testing.T) {
 
 	front := startEmulatorFront(t, substrateURL)
 	trap := startProxyTrap(t)
-	trap.selfTest(t, front.url)
+	trap.selfTest(t)
 	frontBefore := front.count()
 	// The last check, after every set: an attempt recorded late still fails
 	// the run.
@@ -459,7 +459,9 @@ func generateFixture(t *testing.T, r *releaseRun, set string) {
 type releaseRun struct {
 	version string
 	bin     string
-	env     []string
+	// envDir holds the home, temp directory and empty AWS files of the
+	// environment the binary runs with (env).
+	envDir  string
 	workDir string
 	front   *emulatorFront
 	trap    *proxyTrap
@@ -473,59 +475,27 @@ func newReleaseRun(t *testing.T, version, bin string, front *emulatorFront, trap
 	r := &releaseRun{
 		version: version,
 		bin:     bin,
-		env:     isolatedEnv(t, front.url, trap.url),
+		envDir:  t.TempDir(),
 		workDir: t.TempDir(),
 		front:   front,
 		trap:    trap,
 		prefix:  fixturePrefix,
 	}
-	t.Logf("%s runs with exactly this environment: %s", version, strings.Join(r.env, " "))
+	t.Logf("%s runs with exactly this environment: %s", version, strings.Join(r.env(t), " "))
 	return r
 }
 
-// isolatedEnv is the whole environment a released binary runs with. It is
-// built from nothing rather than filtered from os.Environ(), so no variable of
-// the machine running the generator reaches the binary.
-func isolatedEnv(t *testing.T, endpoint, proxy string) []string {
+// env is the whole environment the binary runs with, testenv.SealedEnv's:
+// built from nothing rather than filtered from os.Environ(), so no variable
+// of the machine running the generator reaches the binary, with the
+// emulator's front as its only endpoint and the trap as its proxy.
+func (r *releaseRun) env(t *testing.T) []string {
 	t.Helper()
-	root := t.TempDir()
-	home := filepath.Join(root, "home")
-	tmp := filepath.Join(root, "tmp")
-	empty := filepath.Join(root, "empty")
-	for _, d := range []string{home, tmp} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+	env, err := testenv.SealedEnv(r.envDir, r.front.url, r.trap.url)
+	if err != nil {
 		t.Fatal(err)
 	}
-	const local = "127.0.0.1,localhost"
-	return []string{
-		// No magika and no aws CLI: nothing for the binary to run that
-		// reaches anything.
-		"PATH=/usr/bin:/bin",
-		"HOME=" + home,
-		"USERPROFILE=" + home,
-		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
-		"XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
-		"XDG_DATA_HOME=" + filepath.Join(home, ".local", "share"),
-		"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"),
-		"TMPDIR=" + tmp,
-		"AWS_CONFIG_FILE=" + empty,
-		"AWS_SHARED_CREDENTIALS_FILE=" + empty,
-		"AWS_ACCESS_KEY_ID=test",
-		"AWS_SECRET_ACCESS_KEY=test",
-		"AWS_REGION=us-east-1",
-		"AWS_EC2_METADATA_DISABLED=true",
-		"AWS_ENDPOINT_URL=" + endpoint,
-		"HTTPS_PROXY=" + proxy,
-		"HTTP_PROXY=" + proxy,
-		"https_proxy=" + proxy,
-		"http_proxy=" + proxy,
-		"NO_PROXY=" + local,
-		"no_proxy=" + local,
-	}
+	return env
 }
 
 // run runs the binary with args and returns its stdout and stderr. It fails
@@ -536,7 +506,7 @@ func (r *releaseRun) run(t *testing.T, args ...string) (stdout, stderr string, e
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, r.bin, args...)
-	cmd.Env = r.env
+	cmd.Env = r.env(t)
 	cmd.Dir = r.workDir
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &outBuf, &errBuf
@@ -1167,76 +1137,51 @@ func (p *proxyTrap) since(n int) []string {
 
 func (p *proxyTrap) all() []string { return p.since(0) }
 
-// selfTest shows a released binary's environment sends anything bound off
-// the loopback to the trap, so the trap's zero count means nothing was. It
-// re-runs this test binary as TestFixtureProxyHelper with isolatedEnv's
-// environment, and the helper sends a request to a name that can't resolve
-// through Go's default transport, which reads the proxy variables as a
-// released binary's does. The trap must record that CONNECT and fail it. A
-// misspelt proxy variable, or a NO_PROXY that covers the name, would let the
-// request go direct and fail this. It then clears the record.
-func (p *proxyTrap) selfTest(t *testing.T, endpoint string) {
+// selfTest shows the trap records a request sent to it and fails it, so its
+// zero count means nothing was. It sends a request to a name that can't
+// resolve through a transport with the trap as its proxy, and the trap must
+// record that CONNECT and fail it. That a released binary's environment,
+// testenv.SealedEnv's, sends its requests bound off the loopback to the
+// trap, and its requests to the emulator straight there, is
+// TestProxyTrapEnvSendsToTheTrap's to show: this test binary can't, as
+// testenv.Isolate points its own proxy variables at a dead port (#3235). It
+// then clears the record.
+func (p *proxyTrap) selfTest(t *testing.T) {
 	t.Helper()
-	self, err := os.Executable()
+	proxy, err := url.Parse(p.url)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, self, "-test.run=^TestFixtureProxyHelper$", "-test.count=1", "-test.v")
-	cmd.Env = append(isolatedEnv(t, endpoint, p.url), proxyHelperEnv+"=1")
-	cmd.Dir = t.TempDir()
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("the proxy self-test's helper failed: %v\n%s", err, out)
-	}
-	if !bytes.Contains(out, []byte("--- PASS: TestFixtureProxyHelper")) {
-		t.Fatalf("the proxy self-test's helper didn't run:\n%s", out)
-	}
-	got := p.all()
-	if len(got) != 1 || !strings.Contains(got[0], "CONNECT egress-check.invalid:443") {
-		t.Fatalf("in a released binary's environment, a request to egress-check.invalid reached the proxy trap as %v; want one CONNECT", got)
-	}
-	p.mu.Lock()
-	p.attempts = nil
-	p.mu.Unlock()
-	t.Logf("proxy trap at %s: in a released binary's environment, a request bound off the loopback goes to it and fails (%s)", p.url, got[0])
-}
-
-// proxyHelperEnv marks a run of this test binary as the proxy self-test's
-// helper. TestMain then starts no emulator and builds nothing.
-const proxyHelperEnv = "CARGOSHIP_FIXTURE_PROXY_HELPER"
-
-// TestFixtureProxyHelper is selfTest's helper, not a test of its own: it skips
-// unless selfTest runs it. It sends a request to a name that can't resolve
-// through http.DefaultClient, which honours HTTPS_PROXY and NO_PROXY, and
-// requires it to fail.
-func TestFixtureProxyHelper(t *testing.T) {
-	if os.Getenv(proxyHelperEnv) == "" {
-		t.Skip("the proxy self-test's helper; selfTest runs it")
-	}
+	transport := &http.Transport{Proxy: http.ProxyURL(proxy)}
+	defer transport.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://egress-check.invalid/", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := (&http.Client{Transport: transport}).Do(req)
 	if err == nil {
 		_ = resp.Body.Close()
-		t.Fatal("a request to egress-check.invalid succeeded")
+		t.Fatal("a request to egress-check.invalid through the proxy trap succeeded")
 	}
-	t.Logf("a request to egress-check.invalid failed, as it must: %v", err)
+	got := p.all()
+	if len(got) != 1 || !strings.Contains(got[0], "CONNECT egress-check.invalid:443") {
+		t.Fatalf("a request to egress-check.invalid through the proxy trap reached it as %v; want one CONNECT", got)
+	}
+	p.mu.Lock()
+	p.attempts = nil
+	p.mu.Unlock()
+	t.Logf("proxy trap at %s: a request sent to it is recorded and fails (%s; %v)", p.url, got[0], err)
 }
 
 // TestFixtureIsolationSelfTest runs the generator's isolation checks without a
-// released binary, so CI keeps them working: the proxy trap's self-test in a
-// released binary's environment, and the front's record of who signed a
-// request.
+// released binary, so CI keeps them working: the proxy trap's self-test, and
+// the front's record of who signed a request.
 func TestFixtureIsolationSelfTest(t *testing.T) {
 	front := startEmulatorFront(t, substrateURL)
 	trap := startProxyTrap(t)
-	trap.selfTest(t, front.url)
+	trap.selfTest(t)
 	if n := trap.count(); n != 0 {
 		t.Fatalf("the self-test left %d attempt(s) recorded", n)
 	}

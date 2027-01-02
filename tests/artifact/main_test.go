@@ -160,12 +160,12 @@ func binaryUnderTest() (path, source string, cleanup func(), err error) {
 	p := filepath.Join(dir, "cargoship")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	// -trimpath and CGO_ENABLED=0, as .goreleaser.yml builds a release.
-	cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", p, "../../cmd/cargoship")
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if out, err := cmd.CombinedOutput(); err != nil {
+	// -trimpath and CGO_ENABLED=0, as .goreleaser.yml builds a release. go
+	// runs in the network block and fetches nothing: a cold module cache
+	// fails the build with what to run first (#3235).
+	if _, err := testenv.RunGo(ctx, ".", []string{"CGO_ENABLED=0"}, "build", "-trimpath", "-o", p, "../../cmd/cargoship"); err != nil {
 		_ = os.RemoveAll(dir)
-		return "", "", nil, fmt.Errorf("build cargoship: %w\n%s", err, out)
+		return "", "", nil, fmt.Errorf("build cargoship: %w", err)
 	}
 	return p, "build", func() { _ = os.RemoveAll(dir) }, nil
 }

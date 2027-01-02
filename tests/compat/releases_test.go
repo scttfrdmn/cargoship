@@ -55,9 +55,6 @@ var format2Releases = []string{"v0.54.0", "v0.56.0"}
 //     marker is to them.
 var floorReleases = []string{"v0.57.0", "v0.51.1"}
 
-// releaseRepo is where the releases are published.
-const releaseRepo = "scttfrdmn/cargoship"
-
 // fetched is each version's fetch, made once per run.
 var fetched sync.Map // version → *fetch
 
@@ -72,9 +69,12 @@ type fetch struct {
 }
 
 // releasedBinary returns the path of version's released cargoship binary for
-// this host: downloaded with gh, or taken from the cache, checked against the
-// release's checksums.txt, and asked its version. When it can't be fetched,
-// the test is skipped loudly; when it fails a check, the test fails.
+// this host: taken from the cache that scripts/ci/compat-fetch.sh fills
+// before the tests, checked against the release's checksums.txt, and asked
+// its version. The test binary fetches nothing (#3235). When the release
+// isn't in the cache, the test is skipped loudly, or fails under
+// CARGOSHIP_COMPAT_REQUIRE, as CI sets it; when it fails a check, the test
+// fails.
 func releasedBinary(t *testing.T, version string) string {
 	t.Helper()
 	v, _ := fetched.LoadOrStore(version, &fetch{})
@@ -115,8 +115,10 @@ func assetName(version string) (string, error) {
 	return fmt.Sprintf("cargoship_%s_%s_%s.tar.gz", strings.TrimPrefix(version, "v"), runtime.GOOS, arch), nil
 }
 
-// cacheDir is where downloads are kept between runs, one directory per
-// version.
+// cacheDir is where scripts/ci/compat-fetch.sh keeps the releases, one
+// directory per version: $CARGOSHIP_COMPAT_CACHE, or
+// cargoship-compat-releases under the temp directory, as the script's
+// default is.
 func cacheDir() string {
 	if d := os.Getenv("CARGOSHIP_COMPAT_CACHE"); d != "" {
 		return d
@@ -125,7 +127,9 @@ func cacheDir() string {
 }
 
 // fetchRelease returns the path of version's binary, extracted from its
-// verified release archive.
+// release archive in the cache, verified. A release not in the cache is an
+// error, not a finding; an archive that doesn't match its checksums.txt is
+// a finding.
 func fetchRelease(version string) (bin string, fatal bool, err error) {
 	asset, err := assetName(version)
 	if err != nil {
@@ -133,14 +137,14 @@ func fetchRelease(version string) (bin string, fatal bool, err error) {
 	}
 	dir := filepath.Join(cacheDir(), version)
 	archive := filepath.Join(dir, asset)
-	if verifyChecksum(dir, asset) != nil {
-		// Not cached, or cached and damaged: fetch it afresh.
-		if err := download(version, asset, dir); err != nil {
-			return "", false, err
+	for _, name := range []string{asset, "checksums.txt"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			return "", false, fmt.Errorf("%s isn't in the cache (%s); the tests fetch nothing, so fetch the releases first with scripts/ci/compat-fetch.sh: %w",
+				name, dir, err)
 		}
-		if err := verifyChecksum(dir, asset); err != nil {
-			return "", true, err
-		}
+	}
+	if err := verifyChecksum(dir, asset); err != nil {
+		return "", true, err
 	}
 	bin = filepath.Join(binDir, version, "cargoship")
 	if err := extractBinary(archive, bin); err != nil {
@@ -150,41 +154,6 @@ func fetchRelease(version string) (bin string, fatal bool, err error) {
 		return "", true, err
 	}
 	return bin, false, nil
-}
-
-// download fetches asset and the release's checksums.txt into dir with gh,
-// through a scratch directory so an interrupted download leaves no partial
-// file in the cache.
-func download(version, asset, dir string) error {
-	if _, err := exec.LookPath("gh"); err != nil {
-		return fmt.Errorf("the gh CLI isn't installed: %w", err)
-	}
-	if err := os.MkdirAll(cacheDir(), 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.MkdirTemp(cacheDir(), "download-")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.RemoveAll(tmp) }()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "gh", "release", "download", version,
-		"--repo", releaseRepo, "--pattern", asset, "--pattern", "checksums.txt", "--dir", tmp)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("gh release download %s: %w: %s (gh needs GH_TOKEN or GH_CONFIG_DIR under the test's isolated HOME)",
-			version, err, strings.TrimSpace(string(out)))
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	for _, name := range []string{asset, "checksums.txt"} {
-		if err := os.Rename(filepath.Join(tmp, name), filepath.Join(dir, name)); err != nil {
-			return fmt.Errorf("cache %s: %w", name, err)
-		}
-	}
-	return nil
 }
 
 // verifyChecksum checks dir's asset against the SHA-256 that dir's
@@ -281,4 +250,52 @@ func checkVersion(bin, version string) error {
 		return fmt.Errorf("the %s binary reports version %q", version, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// TestFetchReleaseReadsOnlyTheCache pins that the test binary fetches no
+// release (#3249 round 3, on #3235): it reads the cache that
+// scripts/ci/compat-fetch.sh fills before the tests, and runs no gh. A
+// release not in the cache is an error, not a finding, that names the
+// script; a cached archive that doesn't match its checksums.txt is a
+// finding. A stand-in gh, first on PATH, records whether it ran.
+func TestFetchReleaseReadsOnlyTheCache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in gh is a shell script")
+	}
+	version := releases[0]
+	asset, err := assetName(version)
+	if err != nil {
+		t.Skip(err)
+	}
+	bin := t.TempDir()
+	ran := filepath.Join(t.TempDir(), "gh-ran")
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\ntouch \"$CARGOSHIP_STAND_IN_GH_RAN\"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CARGOSHIP_STAND_IN_GH_RAN", ran)
+	cache := t.TempDir()
+	t.Setenv("CARGOSHIP_COMPAT_CACHE", cache)
+
+	_, fatal, err := fetchRelease(version)
+	if err == nil || fatal || !strings.Contains(err.Error(), "scripts/ci/compat-fetch.sh") {
+		t.Errorf("fetchRelease(%s) on an empty cache = fatal %v, %v; want an error, not a finding, that names scripts/ci/compat-fetch.sh", version, fatal, err)
+	}
+
+	dir := filepath.Join(cache, version)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, asset), []byte("not the release"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "checksums.txt"), []byte(strings.Repeat("0", 64)+"  "+asset+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, fatal, err := fetchRelease(version); err == nil || !fatal || !strings.Contains(err.Error(), "SHA-256") {
+		t.Errorf("fetchRelease(%s) on a cached archive that doesn't match its checksums.txt = fatal %v, %v; want a finding", version, fatal, err)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("fetchRelease ran gh; the test binary must only read the cache")
+	}
 }

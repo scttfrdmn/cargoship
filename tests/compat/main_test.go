@@ -37,11 +37,18 @@
 //
 //	go test -tags compat -v ./tests/compat/ -timeout 15m
 //
-// Fetching needs the gh CLI authenticated, by GH_TOKEN or GH_CONFIG_DIR, since
-// the test runs under an isolated HOME. A version that can't be fetched is
-// skipped loudly (a GitHub Actions warning in CI); set CARGOSHIP_COMPAT_REQUIRE
-// to fail instead. Downloads are cached by version in $CARGOSHIP_COMPAT_CACHE
-// (default: cargoship-compat-releases under the temp directory).
+// The tests fetch nothing (#3235): they run in the network block, and read
+// the releases from a cache that scripts/ci/compat-fetch.sh fills, with gh,
+// before them. Run it first, with gh authenticated (gh auth login, or
+// GH_TOKEN), and the module cache filled for the build of this tree:
+//
+//	go mod download
+//	bash scripts/ci/compat-fetch.sh
+//
+// The cache is $CARGOSHIP_COMPAT_CACHE, one directory per version (default:
+// cargoship-compat-releases under the temp directory), for the script and
+// the tests alike. A release not in it is skipped loudly (a GitHub Actions
+// warning in CI); set CARGOSHIP_COMPAT_REQUIRE to fail instead, as CI does.
 //
 // CI runs the lane in .github/workflows/compat.yml, on a change to the code
 // the build under test is made from or to the lane.
@@ -54,12 +61,13 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 
 	substrate "github.com/scttfrdmn/substrate/emulator"
+
+	"github.com/scttfrdmn/cargoship/internal/testenv"
 )
 
 var (
@@ -111,15 +119,14 @@ func run(m *testing.M) int {
 	return m.Run()
 }
 
-// buildCargoship builds this tree's cargoship binary at bin.
+// buildCargoship builds this tree's cargoship binary at bin. go runs in the
+// network block and fetches nothing (testenv.RunGo, #3235): a cold module
+// cache fails the build with what to run first.
 func buildCargoship(bin string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "go", "build", "-o", bin, "../../cmd/cargoship").CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%w\n%s", err, out)
-	}
-	return nil
+	_, err := testenv.RunGo(ctx, ".", nil, "build", "-o", bin, "../../cmd/cargoship")
+	return err
 }
 
 // launchSubstrate starts an in-process Substrate S3 emulator on a free local
