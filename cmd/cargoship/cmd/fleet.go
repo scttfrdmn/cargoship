@@ -40,15 +40,8 @@ need any agent's write identity. See 'cargoship ghostship' for the agent side.`,
 	return cmd
 }
 
-func newFleetStatusCmd() *cobra.Command {
-	var (
-		asJSON    bool
-		threshold time.Duration
-	)
-	cmd := &cobra.Command{
-		Use:   "status S3_URL",
-		Short: "Show the last-known status of every writer in a fleet",
-		Long: `List every writer that has reported under the given fleet prefix, with its
+// fleetStatusLong is fleet status's help.
+const fleetStatusLong = `List every writer that has reported under the given fleet prefix, with its
 host (HOST), the start of the instance id its agent draws each time it starts
 (INSTANCE; --json has the whole instance_id), the cargoship version it runs
 (VERSION), the fleet config version it runs (CONFIG, "-" for an agent run
@@ -112,19 +105,37 @@ finished a backup. A new writer is like this until its first backup ends; see
 'fleet monitor' for when it counts as stale. In --json such a writer has
 "heartbeat": "missing", "unparseable", or "wrong_writer_id" (with
 "heartbeat_writer_id", the writer it names), "last_activity" and
-"completed_backup", and no "updated_at". A writer id is the one its key
-names, and a key under writers/ whose id no agent can have (one 'ghostship
-run --writer-id' would refuse) is listed so too, as HEALTHY NO, with its id
-made printable and why it was refused (#2305). Its heartbeat isn't used. In
---json it has "heartbeat": "invalid_writer_id" and "invalid_writer_id", the
-reason. These rows don't change the exit code. A heartbeat that exists but
-can't be read (a fleet with a KMS key needs kms:Decrypt on it) is reported
-after the others, and the command exits 1.
+"completed_backup", and no "updated_at". An object under a writer where a
+release before v0.58.0 stored its uploads (writers/<id>//uploads/) is named,
+as the format floor refuses it, and isn't counted a backup; in --json,
+"pre_floor_upload" (#3167). A writer whose last cycle S3 denied the listing
+of one key in those trees, or in its rooted twin (/writers/<id>/), has a
+warning naming the s3:ListBucket grant it needs and the one statement of the
+writer policy v0.58.0 emits that grants it, to add to the writer's policy, and
+in --json "pre_floor_unchecked", the prefixes denied.
+A writer id is the one its key names, and a key
+under writers/ whose id no agent can have (one 'ghostship run --writer-id'
+would refuse) is listed so too, as HEALTHY NO, with its id made printable and
+why it was refused (#2305). Its heartbeat isn't used. In --json it has
+"heartbeat": "invalid_writer_id" and "invalid_writer_id", the reason. These
+rows don't change the exit code. A heartbeat that exists but can't be read (a
+fleet with a KMS key needs kms:Decrypt on it) is reported after the others,
+and the command exits 1.
 
 Examples:
   cargoship fleet status s3://backups/nas
-  cargoship fleet status s3://backups/nas --json`,
-		Args: cobra.ExactArgs(1),
+  cargoship fleet status s3://backups/nas --json`
+
+func newFleetStatusCmd() *cobra.Command {
+	var (
+		asJSON    bool
+		threshold time.Duration
+	)
+	cmd := &cobra.Command{
+		Use:   "status S3_URL",
+		Short: "Show the last-known status of every writer in a fleet",
+		Long:  fleetStatusLong,
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if threshold <= 0 { // as fleet monitor's (#1650)
 				return fmt.Errorf("%w: --threshold must be positive, got %s", ErrUsage, threshold)
@@ -148,14 +159,7 @@ Examples:
 				return fmt.Errorf("list writer statuses: %w", err)
 			}
 
-			now := time.Now()
-			if asJSON {
-				enc := json.NewEncoder(cmd.OutOrStdout())
-				enc.SetIndent("", "  ")
-				if err := enc.Encode(fleetStatusRows(statuses, silent, now, threshold)); err != nil {
-					return err
-				}
-			} else if err := renderFleetTable(cmd, args[0], statuses, silent, now, threshold); err != nil {
+			if err := writeFleetStatus(cmd, asJSON, args[0], statuses, silent, threshold); err != nil {
 				return err
 			}
 			writeEmptyFleetHint(cmd, asJSON, bucket, prefix, len(statuses)+len(silent), unreadable != nil)
@@ -266,6 +270,10 @@ type fleetStatusRow struct {
 	CompletedBackup *bool `json:"completed_backup,omitempty"`
 	// ListError is why the writer's objects couldn't be listed.
 	ListError string `json:"list_error,omitempty"`
+	// PreFloorUpload is the format floor's refusal of an object found under
+	// the writer where a release before v0.58.0 stored its uploads and no
+	// release since reads them (#3167).
+	PreFloorUpload string `json:"pre_floor_upload,omitempty"`
 	// InvalidWriterID is why the writer id its key names is one no agent
 	// can have, for a "heartbeat": "invalid_writer_id" row (#2305).
 	InvalidWriterID string `json:"invalid_writer_id,omitempty"`
@@ -305,6 +313,9 @@ func fleetStatusRows(statuses []fleet.WriterStatus, silent []fleet.SilentWriter,
 		case s.Unparseable:
 			row.Heartbeat = "unparseable"
 		}
+		if s.PreFloor != nil {
+			row.PreFloorUpload = s.PreFloor.Error()
+		}
 		if s.ListErr != nil {
 			row.ListError = s.ListErr.Error()
 		} else {
@@ -343,7 +354,11 @@ func silentWriterDetail(s fleet.SilentWriter, now time.Time) string {
 	if s.LastActivity.IsZero() {
 		return what + ", no objects found"
 	}
-	return fmt.Sprintf("%s, newest object written %s ago", what, humanizeAge(now.Sub(s.LastActivity)))
+	what = fmt.Sprintf("%s, newest object written %s ago", what, humanizeAge(now.Sub(s.LastActivity)))
+	if s.PreFloor != nil { // #3167: not read, nor counted a backup
+		what += "; " + printable(s.PreFloor.Error())
+	}
+	return what
 }
 
 func newFleetMonitorCmd() *cobra.Command {
@@ -907,6 +922,19 @@ func renderLockStatus(cmd *cobra.Command, report fleet.ImmutabilityReport) {
 			_, _ = fmt.Fprintf(out, "  %s: %s\n", f.Check, f.Remediation)
 		}
 	}
+}
+
+// writeFleetStatus writes the status of the writers, statuses and silent, to
+// cmd's stdout: as JSON with asJSON, else as the table of target.
+func writeFleetStatus(cmd *cobra.Command, asJSON bool, target string, statuses []fleet.WriterStatus,
+	silent []fleet.SilentWriter, threshold time.Duration) error {
+	now := time.Now()
+	if !asJSON {
+		return renderFleetTable(cmd, target, statuses, silent, now, threshold)
+	}
+	enc := json.NewEncoder(cmd.OutOrStdout())
+	enc.SetIndent("", "  ")
+	return enc.Encode(fleetStatusRows(statuses, silent, now, threshold))
 }
 
 // renderFleetTable prints a one-row-per-writer table: the heartbeats, then the

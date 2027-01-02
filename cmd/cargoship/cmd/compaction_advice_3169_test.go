@@ -10,13 +10,16 @@ import (
 )
 
 // TestCompactionAdvice_3169StatesTheFailureAndAWayOn pins the #3169 review.
-// A compaction another command's manifest replaced, or whose undo another
-// command stopped, says to check the version with verify --deep. For a
-// CORRUPTED file or a missing chunk it said to prune and delete nothing
-// "until it is repaired", as a balance of v0.31.0 to v0.51.1 may have stored
-// another version's bytes (#1930, #1940). Under the format floor (#3166) no
-// such balance wrote a version this release reads, and no repair exists. So
-// each says what the failure means, what not to run, and a way on.
+// A compaction whose undo another command stopped says to check the version
+// with verify --deep. For a CORRUPTED file or a missing chunk it said to
+// prune and delete nothing "until it is repaired", as a balance of v0.31.0
+// to v0.51.1 may have stored another version's bytes (#1930, #1940). Under
+// the format floor (#3166) no such balance wrote a version this release
+// reads, and no repair exists. So it says what the failure means, what not
+// to run, and a way on. (#3167: so did a compaction another command's
+// manifest replaced while prune removed the copy a release before v0.44.0
+// stored at <prefix>//uploads/<id>/, compactionNotRestored; no prune reads
+// or removes that copy now.)
 func TestCompactionAdvice_3169StatesTheFailureAndAWayOn(t *testing.T) {
 	const bucket, key = "bk", "p/uploads/u1/manifest.json.gz"
 	bak := key + preCompactBackupSuffix
@@ -26,9 +29,6 @@ func TestCompactionAdvice_3169StatesTheFailureAndAWayOn(t *testing.T) {
 		name string
 		msg  string
 	}{
-		{"a compaction another command's manifest replaced",
-			compactionNotRestored("u1", bucket, key, bak, manifest.ErrManifestChanged).Error()},
-		{"a compaction stored again that can't be told", compactionNotRestored("u1", bucket, key, bak, cause).Error()},
 		{"an undo another command's manifest stopped",
 			undoFailed("u1", "run-1", "u0", bucket, bak, sent, cause, cause, true).Error()},
 	} {

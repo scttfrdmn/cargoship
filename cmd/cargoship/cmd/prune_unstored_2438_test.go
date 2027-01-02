@@ -149,18 +149,17 @@ func TestRefuseUnstoredKeptObjects_ADryRunWarnsOfAFailedListOnly(t *testing.T) {
 	assert.Contains(t, err.Error(), "read kept version "+v1.UploadID)
 	assert.Empty(t, warned.String())
 
-	// The #2443 review round 2, N1: a LIST of the legacy root
-	// "<prefix>//uploads/<id>/", which the check makes for an object not
-	// found at its other keys, is a LIST too.
+	// The #2443 review round 2, N1: a LIST of the version's root, which the
+	// check makes for the objects it names, is a LIST too.
 	key := "uploads/" + v1.UploadID + "/shard-0/chunk-0.tar.zst"
 	v1.Chunks = []manifest.ChunkEntry{{S3Key: key, FileCount: 1, FilePaths: []string{"a.txt"}, CompressedSize: 1}}
 	v1.Files = []manifest.FileEntry{{Path: "a.txt", Size: 1, ChunkID: 0, S3Key: key}}
-	f.deniedPrefixes = map[string]bool{"b/p//uploads/" + v1.UploadID + "/": true}
+	f.deniedPrefixes = map[string]bool{"b/p/uploads/" + v1.UploadID + "/": true}
 	err = refuseUnstoredKeptObjects(ctx, nil, f, "b", "p", v1.UploadID, []*manifest.Manifest{v1}, nil,
 		[]*manifest.Manifest{v1}, nil)
 	require.Error(t, err, "a real run refuses")
 	assert.Contains(t, err.Error(), "can't be told")
-	require.Contains(t, f.listed, "b/p//uploads/"+v1.UploadID+"/", "the legacy root is listed, or the test tests nothing")
+	require.Contains(t, f.listed, "b/p/uploads/"+v1.UploadID+"/", "the root is listed, or the test tests nothing")
 	require.NoError(t, refuseUnstoredKeptObjects(ctx, &warned, f, "b", "p", v1.UploadID, []*manifest.Manifest{v1}, nil,
 		[]*manifest.Manifest{v1}, nil), "a dry run warns")
 	assert.Contains(t, warned.String(), "Warning: couldn't tell whether every object the kept versions name is stored")

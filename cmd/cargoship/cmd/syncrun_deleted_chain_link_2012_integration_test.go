@@ -5,6 +5,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -230,44 +231,117 @@ func TestRunOneSync_TheCycleAfterAPruneCostsNoMore(t *testing.T) {
 // it, keeping the time the entry was cached. A version whose manifest it
 // doesn't find is gone, and the cycle uploads a full version, as for an
 // entry that records its chain.
+//
+// #3167: the cycle reads S3 first (resolvePreviousManifest). A writer with
+// #1561's policy met a deleted link as a denial only because the read went
+// on to the key before #1012, which the policy doesn't grant, and the cache
+// stood in. That read is gone, and one rule judges an ancestor whose fetch
+// fails (judgeBrokenChain): whether it failed as NoSuchKey ("a link
+// deleted") or AccessDenied ("a link deleted and denied"), a listing of its
+// root that shows no manifest.* object makes it gone, and the cycle uploads
+// a full version with the warning; a listing that shows one ("a link whose
+// root lists a manifest"), or that fails ("a link whose root can't be
+// listed"), refuses the cycle, storing nothing, since the ancestor may be
+// there.
 func TestRunOneSync_AChainlessEntryReadsItsChainOnce(t *testing.T) {
-	for _, deleted := range []bool{false, true} {
-		name := "whole"
-		if deleted {
-			name = "a link deleted"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		deleted bool
+		denied  bool   // the reads under the link's root are denied
+		plant   string // an object planted in the link's root, by its name
+		unlist  bool   // the listing of the link's root is denied
+		refused string // what the refusal says, "" for a full version
+	}{
+		{name: "whole"},
+		{name: "a link deleted", deleted: true},
+		{name: "a link deleted and denied", deleted: true, denied: true},
+		{name: "a link whose root lists a manifest", deleted: true, denied: true, plant: manifest.PartialManifestFileNameGZ,
+			refused: "which the read didn't, so upload %s may be stored"},
+		{name: "a link whose root can't be listed", deleted: true, denied: true, unlist: true,
+			refused: "whether upload %s's manifest is gone couldn't be told"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
 			ctx := context.Background()
 			p, _, vs := chainLinkDataset2012(t, e, manifestReadRole(e.s3, "writers/w1"))
 			dropEntryChain(t, p)
 			cachedAt := entryCachedAt(t, p)
 			v2 := vs[1].UploadID
-			if deleted {
+			root := p.prefix + "/uploads/" + v2 + "/"
+			if c.deleted {
 				out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+p.prefix+"/uploads/"+v2, "--yes",
 					"--allow-dependents", "--region", testRegion)
 				require.NoError(t, err, out)
 			}
+			if c.plant != "" {
+				_, err := e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(root + c.plant),
+					Body: strings.NewReader("x")})
+				require.NoError(t, err)
+			}
+			if c.denied {
+				p.s3Client = deniedUnder2012(p.s3Client, root, c.unlist)
+			}
 
 			res, err := runOneSync(ctx, p)
-			require.NoError(t, err)
-			if !deleted {
+			if !c.deleted {
+				require.NoError(t, err)
 				assert.True(t, res.NoChanges)
 				assert.Empty(t, res.ParentWarning)
 				assert.Equal(t, []string{vs[2].UploadID, v2, vs[0].UploadID}, entryChain(t, p), "the chain read is recorded")
 				assert.True(t, entryCachedAt(t, p).Equal(cachedAt), "and the entry isn't cached again")
 				return
 			}
-			require.False(t, res.NoChanges, "the dataset as cached chains through %s, which was deleted", v2)
+			if c.refused != "" {
+				require.Error(t, err, "upload %s may be stored", v2)
+				assert.Contains(t, err.Error(), "cannot read the previous backup state")
+				assert.Contains(t, err.Error(), fmt.Sprintf(c.refused, v2))
+				assert.Contains(t, err.Error(), "sync --force", "with its way on")
+				assert.Len(t, deletionTestVersions(t, e, p.prefix), 2, "nothing is stored")
+				return
+			}
+			require.NoError(t, err)
+			require.False(t, res.NoChanges, "the dataset chains through %s, which was deleted", v2)
 			assert.Contains(t, res.ParentWarning, v2)
+			assert.Contains(t, res.ParentWarning, "uploads every file again as a full version of the dataset")
 			vs = deletionTestVersions(t, e, p.prefix)
 			require.Len(t, vs, 3)
 			full := vs[2]
 			assert.Empty(t, full.PreviousManifestID)
 			assert.Equal(t, manifest.SyncTypeFull, full.SyncType)
+			assert.Equal(t, vs[0].DatasetID, full.DatasetID, "the full version continues the dataset")
 			assertDatasetRestores(t, e, p.prefix, map[string]string{"a.txt": "cargoship-test a, v3\n", "b.txt": "cargoship-test b\n"})
 		})
 	}
+}
+
+// deniedUnder2012 is c with every GetObject and HeadObject of a key under
+// root denied, as a policy that doesn't grant it denies it, and, when
+// unlist is set, every listing of a prefix under it.
+func deniedUnder2012(c *s3.Client, root string, unlist bool) *s3.Client {
+	deny := middleware.InitializeMiddlewareFunc("deniedUnder2012", func(ctx context.Context, in middleware.InitializeInput,
+		next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
+		var key string
+		switch params := in.Parameters.(type) {
+		case *s3.GetObjectInput:
+			key = aws.ToString(params.Key)
+		case *s3.HeadObjectInput:
+			key = aws.ToString(params.Key)
+		case *s3.ListObjectsV2Input:
+			if unlist {
+				key = aws.ToString(params.Prefix)
+			}
+		}
+		if key != "" && strings.HasPrefix(key, root) {
+			return middleware.InitializeOutput{}, middleware.Metadata{},
+				&smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
+		}
+		return next.HandleInitialize(ctx, in)
+	})
+	return s3.New(c.Options(), func(o *s3.Options) {
+		o.APIOptions = append(o.APIOptions, func(st *middleware.Stack) error {
+			return st.Initialize.Add(deny, middleware.After)
+		})
+	})
 }
 
 // TestRunOneSync_AChainlessEntryItCantReadNotesEveryCycle pins the rest of

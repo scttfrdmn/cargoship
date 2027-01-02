@@ -42,7 +42,7 @@ func (l *leftoverLister) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2In
 // that the manifest doesn't name, and so what reconcile counts of it. One
 // with a ".", ".." or empty segment below the root, or outside it, is left
 // unbooked, and asks nothing. One in a root that holds an upload's manifest,
-// the upload's own, its legacy twin, one above it or one below it, is that
+// the upload's own, one above it or one below it, is that
 // upload's. One in an upload root below the upload's own that holds none is
 // kept and booked (#2125 review B1′). Any other is the stopped run's, which
 // the sweep deletes. A check S3 denies leaves it unchecked, with the error.
@@ -70,8 +70,6 @@ func TestCleanedLeftoverOf(t *testing.T) {
 			want: LeftoverHeld, requests: -1},
 		{name: "the upload's root holds a partial manifest", key: gone,
 			stored: []string{"x/y/uploads/V/" + PartialManifestFileNameGZ}, want: LeftoverHeld, requests: -1},
-		{name: "its pre-#1012 twin holds a manifest", key: gone, stored: []string{"x/y//uploads/V/" + ManifestFileName},
-			want: LeftoverHeld, requests: -1},
 		{name: "an upload root above it holds a manifest", root: "a/uploads/A/files/y/uploads/V/files/",
 			key: "a/uploads/A/files/y/uploads/V/files/gone.txt", stored: []string{"a/uploads/A/" + ManifestFileNameGZ},
 			want: LeftoverHeld, requests: -1},

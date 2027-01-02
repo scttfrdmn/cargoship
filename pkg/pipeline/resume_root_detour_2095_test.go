@@ -42,8 +42,6 @@ func TestDirectFileStored_AKeyStoredBeforeTheFixAtARootDetour(t *testing.T) {
 		{"a/../uploads, which cleans to uploads", "a/../uploads", "uploads/uploads/u/files/a",
 			"a/../uploads/uploads/u/files/a", true},
 		{"the bucket root", "", "uploads/u/files/a", "uploads/u/files/a", true},
-		// A resume state before #1012 carries the prefix as typed.
-		{"/p, saved before #1012", "/p", "/p/uploads/u/files/a", "p/uploads/u/files/a", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			recorded := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "u", Prefix: tc.prefix,

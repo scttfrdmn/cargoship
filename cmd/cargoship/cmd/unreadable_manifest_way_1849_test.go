@@ -165,7 +165,8 @@ func TestUnreadableManifestsWay_SaysWhatARemovalGivesUp(t *testing.T) {
 	}
 	got := unreadableManifestsWay(&manifest.UnreadableManifestsError{Bucket: "b", ListPrefix: "p/uploads/", Manifests: ms},
 		"cycle of this writer")
-	assert.Contains(t, got, "removing upload v4's gives up upload later; and 2 more. The next cycle of this writer is then refused")
+	assert.Contains(t, got, "removing upload v4's gives up upload later; and 2 more. The next cycle of this writer then finds "+
+		"the version those build on gone, and uploads a full version, with a warning that names their broken chain.")
 	assert.NotContains(t, got, "v5's gives up")
 	// And of what each may also give up.
 	assert.Contains(t, got, "removing upload v0's may also give up uploads v1, v2, v3, v4, v5, v6; ")

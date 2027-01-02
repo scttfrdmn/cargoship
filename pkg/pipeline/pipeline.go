@@ -821,15 +821,13 @@ func isNoSuchKeyErr(err error) bool {
 }
 
 // encryptedPartialKey returns the key of upload uploadID's encrypted partial
-// manifest under bucket/prefix, at either key layout (#1012), as a HEAD finds
-// it; "" when no HEAD finds one. A resume without the KMS settings refuses
-// an upload that has one (#913, #2403 review item 1).
+// manifest under bucket/prefix, as a HEAD finds it; "" when no HEAD finds
+// one. A resume without the KMS settings refuses an upload that has one
+// (#913, #2403 review item 1).
 func encryptedPartialKey(ctx context.Context, client headObjectAPI, bucket, prefix, uploadID string) string {
-	for _, base := range manifest.UploadsPrefixes(prefix) {
-		key := base + uploadID + "/" + manifest.PartialEncryptedManifestFileNameGZ
-		if _, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}); err == nil {
-			return key
-		}
+	key := manifest.UploadKey(prefix, uploadID, manifest.PartialEncryptedManifestFileNameGZ)
+	if _, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}); err == nil {
+		return key
 	}
 	return ""
 }

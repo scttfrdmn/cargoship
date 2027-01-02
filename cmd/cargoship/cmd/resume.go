@@ -95,9 +95,7 @@ Each state file contains upload progress, configuration, and file hashes.
 				termsafe.Println("\n✅ This upload already completed — nothing to resume.")
 				return nil
 			}
-			// #2132: a state whose prefix is a pipeline.StrayPrefix, before
-			// any write.
-			if err := refuseRootedPrefix(state); err != nil {
+			if err := refuseNonCanonicalState(state); err != nil { // #3167: before any write
 				return err
 			}
 			if err := refuseBucketless(state); err != nil { // #3018 review, round 5: before its gate
@@ -1938,17 +1936,12 @@ type versionUnlistedError struct {
 	role                parentRole
 }
 
-// Error names the permission the check needs, and what to run again. #1778:
-// the check lists both of manifest.UploadsPrefixes, and the denial doesn't say
-// which listing it refused, so both are named. Only P/uploads/ was, which a
-// policy granting s3:ListBucket on that prefix alone can already list: it is
-// the legacy one that is denied.
+// Error names the permission the check needs, and what to run again.
 func (e *versionUnlistedError) Error() string {
-	prefixes := manifest.UploadsPrefixes(e.prefix)
 	return fmt.Sprintf("the version number upload %s resumes as (version %d of dataset %s) can't be checked: listing the "+
-		"destination's versions is denied (%v). The check lists s3://%s/%s and the legacy s3://%s/%s, where versions "+
-		"before v0.44.0 stored some manifests, and needs s3:ListBucket on both, so nothing was uploaded: grant it, then "+
-		"resume. %s", e.uploadID, e.ordinal, e.datasetID, e.err, e.bucket, prefixes[0], e.bucket, prefixes[1], e.role.retry())
+		"destination's versions is denied (%v). The check lists s3://%s/%s, and needs s3:ListBucket on it, so nothing "+
+		"was uploaded: grant it, then resume. %s", e.uploadID, e.ordinal, e.datasetID, e.err, e.bucket,
+		manifest.UploadsPrefix(e.prefix), e.role.retry())
 }
 
 // Unwrap returns the denial.
@@ -2262,6 +2255,17 @@ func resumeRecordedBytes(m *manifest.Manifest, result *pipeline.Result, fallback
 		n += result.Undeleted.Bytes
 	}
 	return n
+}
+
+// refuseNonCanonicalState refuses the resume of state when the prefix it
+// records isn't canonical (pipeline.RefuseNonCanonicalPrefix, #3167): a
+// resume keys the upload's objects under the prefix as recorded, where no
+// reader looks for them. It comes before the resume writes anything, the
+// state included.
+func refuseNonCanonicalState(state *resume.UploadState) error {
+	recorded := &manifest.Manifest{UploadID: state.UploadID, SourcePath: state.SourceDir, Bucket: state.Bucket,
+		Prefix: state.Prefix}
+	return pipeline.RefuseNonCanonicalPrefix(recorded, state.Bucket, "its local resume state")
 }
 
 // refuseBucketless refuses state when it names no bucket (#3018 review,

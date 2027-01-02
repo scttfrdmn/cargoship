@@ -3,6 +3,8 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"path"
+	"strings"
 
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 )
@@ -17,22 +19,36 @@ func parseFleetURL(raw string) (bucket, base string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	if base, err = fleet.CleanBase(base); err != nil {
+	cleaned, err := fleet.CleanBase(base)
+	if err != nil {
+		// #3167: it names the canonical spelling, where the base has one
+		// that isn't the bucket root, which --purge-data refuses.
+		if c := path.Clean(base); c != "." && c != ".." && !strings.HasPrefix(c, "../") {
+			err = fmt.Errorf("%w; its canonical spelling is %s", err, bucketURL(bucket, c))
+		}
 		return "", "", fleetBaseError{err}
 	}
-	return bucket, base, nil
+	return bucket, cleaned, nil
 }
 
 // parseFleetBase is parseFleetURL for a command that builds a writer's
 // control or data prefix under the base, an agent's or the bundle, policy or
 // signature for one. It also refuses a base fleet.ValidateBase refuses, whose
-// prefixes would overlap another writer's.
+// prefixes would overlap another writer's, and, as every command that
+// writes under a prefix does, one typed other than its canonical spelling
+// (#3167): s3://b//base, s3://b/a//b and s3://b/base// were read as the
+// cleaned base without a word.
 func parseFleetBase(raw string) (bucket, base string, err error) {
 	bucket, base, err = parseFleetURL(raw)
 	if err != nil {
 		return "", "", err
 	}
 	if err := fleet.ValidateBase(base); err != nil {
+		return "", "", fleetBaseError{err}
+	}
+	if err := nonCanonicalPrefix("fleet base", raw, urlPrefixAsTyped(raw), func(c string) string {
+		return bucketURL(bucket, c)
+	}); err != nil {
 		return "", "", fleetBaseError{err}
 	}
 	return bucket, base, nil

@@ -65,7 +65,7 @@ func TestFloorRefusals_EachKindGivesItsOwnWayOnOnce(t *testing.T) {
 	t.Run("a parent snapshot, a resume's first write", func(t *testing.T) {
 		emptyHome(t)
 		id := cleanID()
-		state := &resume.UploadState{UploadID: id, StartTime: time.Now(), Bucket: "b", Prefix: "p/",
+		state := &resume.UploadState{UploadID: id, StartTime: time.Now(), Bucket: "b", Prefix: "p",
 			Settings: &resume.UploadSettings{}}
 		require.NoError(t, resume.SaveState(state))
 		path := savedSnapshot(t, id)

@@ -51,9 +51,8 @@ func TestPrevManifestLocated(t *testing.T) {
 	ctx := context.Background()
 	prev := &manifest.Manifest{UploadID: "u1", Bucket: "elsewhere", Prefix: "old"}
 	for name, h := range map[string]headStatus{
-		"plaintext":             {"p/uploads/u1/" + manifest.ManifestFileNameGZ: http.StatusOK},
-		"encrypted":             {"p/uploads/u1/" + manifest.EncryptedManifestFileNameGZ: http.StatusOK},
-		"legacy slashed layout": {"p//uploads/u1/" + manifest.ManifestFileNameGZ: http.StatusOK},
+		"plaintext": {"p/uploads/u1/" + manifest.ManifestFileNameGZ: http.StatusOK},
+		"encrypted": {"p/uploads/u1/" + manifest.EncryptedManifestFileNameGZ: http.StatusOK},
 	} {
 		t.Run(name, func(t *testing.T) {
 			assert.NoError(t, prevManifestLocated(headClient(t, h), "b", "p")(ctx, prev),

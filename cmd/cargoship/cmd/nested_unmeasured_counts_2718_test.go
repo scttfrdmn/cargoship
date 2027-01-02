@@ -20,8 +20,7 @@ import (
 // an entry of V that counts them (30 B in 2 objects); V's entry at x//y
 // counts 5 B in 1 object. The run leaves V unmeasured at x//y: an upload B
 // is stored inside V's root there, and S3 denies the run the listing of
-// B's location, project q's; or V's rooted root holds objects
-// (holdRootedRoots). The listing of x//y still returned what it counted of
+// B's location, project q's. The listing of x//y still returned what it counted of
 // V's files under x/y (addCleanedFiles), and leaveCleanedCounted took them
 // out of x/y's listing on that count: as counted twice, by an entry at x//y
 // that "stands for" them only because an unmeasured listing holds nothing
@@ -40,7 +39,6 @@ func TestBudgetReconcile_AnUnmeasuredUploadsCleanedCountsCutNothing(t *testing.T
 	}{
 		{name: "a nested location S3 denies", at: "s3://b/x//y", nested: true,
 			why: `S3 denied listing "s3://b/` + nestedXY + `", where an upload stored inside its root is recorded`},
-		{name: "objects under its rooted root", at: "s3://b//x//y", why: `"s3://b//x/y/uploads/V/"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reconcileStore(t)
@@ -50,8 +48,6 @@ func TestBudgetReconcile_AnUnmeasuredUploadsCleanedCountsCutNothing(t *testing.T
 			f.put("b", fileB2136, 20, s3types.ObjectStorageClassStandard, written)
 			if tc.nested {
 				f.put("b", nestedXY+"/uploads/"+inner2687+"/shard-0/chunk-0.tar.zst", 200, s3types.ObjectStorageClassStandardIa, written)
-			} else {
-				f.put("b", "/x/y/uploads/V/files/c.txt", 7, s3types.ObjectStorageClassStandard, written)
 			}
 			storeManifest2095(t, f, ownV2136, manifestV2136())
 			recordV2136(t, "") // recorded before v0.52.0, with no location

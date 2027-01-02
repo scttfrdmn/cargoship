@@ -559,8 +559,7 @@ func (p *PrunePlan) PrunableObjectKeys() []string {
 }
 
 // PrunablePriorKeys maps the PriorObjectKey of each of PrunableObjectKeys
-// (ObjectKeys) to the object's other keys, that key and its LegacySlashedKey,
-// leaving out any a kept version may read (KeepObjectKeys). A writer before
+// (ObjectKeys) to the object's other key, that key, leaving out any a kept version may read (KeepObjectKeys). A writer before
 // #1637 may have stored the object there, where restore also reads it, so a
 // prune deletes it there too, but only when the object is at none of its
 // other keys: then the object at the prior key is another one, such as the
@@ -587,11 +586,7 @@ func (p *PrunePlan) PrunablePriorKeys() map[string][]string {
 			if !ok || p.KeepObjectKeys[prior] {
 				continue
 			}
-			others := []string{key}
-			if legacy, ok := LegacySlashedKey(m.Prefix, key); ok {
-				others = append(others, legacy)
-			}
-			out[prior] = others
+			out[prior] = []string{key}
 		}
 	}
 	for c := range p.PrunableCleanedCopies() {

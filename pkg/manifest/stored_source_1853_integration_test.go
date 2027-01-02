@@ -54,8 +54,8 @@ func TestSentObjectSource(t *testing.T) {
 // that got no ETag was a plain write, of which a caller warned (#1852), and
 // it replaced another writer's manifest. CheckRewrite says why such a write
 // is refused, as it says of one whose condition can't apply (#2090), and the
-// write is refused before anything is sent. A read at a legacy key needs no
-// ETag: the write goes where the read found nothing.
+// write is refused before anything is sent. #3167: a read at the key before
+// #1012, which a read no longer tries, is refused as another upload's is.
 func TestCheckRewrite(t *testing.T) {
 	bucket, client := newPrefixKeysBucket(t)
 	ctx := context.Background()
@@ -71,7 +71,8 @@ func TestCheckRewrite(t *testing.T) {
 		{"read at the key, with no ETag", ManifestSource{Bucket: bucket, Key: current}, false,
 			"the write stores s3://" + bucket + "/" + current + ", where the manifest was read, but the store gave no " +
 				"ETag for it when it was read"},
-		{"read at a legacy key, with no ETag", ManifestSource{Bucket: bucket, Key: "p//uploads/u-guard/" + ManifestFileNameGZ}, false, ""},
+		{"read at the key before #1012, with no ETag", ManifestSource{Bucket: bucket, Key: "p//uploads/u-guard/" + ManifestFileNameGZ},
+			false, "which a read of it doesn't try after that key"},
 		// #2090: the write isn't sent either.
 		{"read in another bucket", ManifestSource{Bucket: "other", Key: current, ETag: `"e"`}, false, "in another bucket"},
 		{"read at another upload's key", ManifestSource{Bucket: bucket, Key: UploadKey("p", "u-other", ManifestFileNameGZ)}, false,

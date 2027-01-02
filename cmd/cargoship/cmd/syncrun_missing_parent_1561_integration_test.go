@@ -4,8 +4,11 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,24 +22,74 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
 
 // fleetRoleS3 is base limited to what a fleet writer's role may read (#1561):
-// a List only of a prefix under writerPrefix/ (the policy's s3:ListBucket on
-// writers/<id>/*), and a Get or Head only of a key read allows (nil: none).
-// Writes go through, and so does a read of the bucket's default encryption,
-// which the policy grants (s3:GetEncryptionConfiguration, #3064). The
-// emulator doesn't check IAM, so this is how a test gets the answers S3 gives
-// that role.
+// a List only of a prefix the s3:ListBucket grant of the policy
+// fleet.WriterIAMPolicy emits for writerPrefix allows (writerListGrant: its
+// own writers/<id>/*, and since the #3167 review that prefix's rooted
+// twin), and a Get or Head only of a key read allows (nil: none). Writes go
+// through, and so does a read of the bucket's default encryption, which the
+// policy grants (s3:GetEncryptionConfiguration, #3064). The emulator
+// doesn't check IAM, so this is how a test gets the answers S3 gives that
+// role.
 func fleetRoleS3(base *s3.Client, writerPrefix string, read func(key string) bool) *s3.Client {
+	return roleS3(base, writerListGrant(writerPrefix), read)
+}
+
+// writerListGrant is whether the s3:ListBucket grant of the writer policy
+// fleet.WriterIAMPolicy emits for writerPrefix allows a listing of a
+// prefix, as IAM's StringLike matches s3:prefix: "*" matches any run of
+// characters, "/" included. A policy it can't emit or read allows none.
+func writerListGrant(writerPrefix string) func(prefix *string) bool {
+	none := func(*string) bool { return false }
+	policy, err := fleet.WriterIAMPolicy(fleet.WriterPolicyOptions{Bucket: "b", DataPrefix: writerPrefix, WriteOnly: true})
+	if err != nil {
+		return none
+	}
+	var doc struct {
+		Statement []struct {
+			Effect    string
+			Action    []string
+			Condition map[string]map[string][]string
+		}
+	}
+	if json.Unmarshal([]byte(policy), &doc) != nil {
+		return none
+	}
+	var like []*regexp.Regexp
+	for _, st := range doc.Statement { // the writer's own listing and its rooted twin's (#3250 review)
+		if st.Effect != "Allow" || !slices.Contains(st.Action, "s3:ListBucket") {
+			continue
+		}
+		if len(st.Condition) == 0 {
+			return func(*string) bool { return true }
+		}
+		for _, v := range st.Condition["StringLike"]["s3:prefix"] {
+			like = append(like, regexp.MustCompile("^"+strings.NewReplacer(`\*`, ".*", `\?`, ".").Replace(
+				regexp.QuoteMeta(v))+"$"))
+		}
+	}
+	return func(prefix *string) bool {
+		if prefix == nil { // a listing with no prefix has no s3:prefix to match
+			return false
+		}
+		return slices.ContainsFunc(like, func(re *regexp.Regexp) bool { return re.MatchString(*prefix) })
+	}
+}
+
+// roleS3 is base limited to a role that may list a prefix list allows, and
+// Get or Head a key read allows (nil: none), as fleetRoleS3 is.
+func roleS3(base *s3.Client, list func(prefix *string) bool, read func(key string) bool) *s3.Client {
 	deny := middleware.InitializeMiddlewareFunc("fleetRole", func(ctx context.Context, in middleware.InitializeInput,
 		next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
 		var denied bool
 		switch params := in.Parameters.(type) {
 		case *s3.ListObjectsV2Input:
-			denied = !strings.HasPrefix(aws.ToString(params.Prefix), writerPrefix+"/")
+			denied = !list(params.Prefix)
 		case *s3.GetObjectInput:
 			denied = read == nil || !read(aws.ToString(params.Key))
 		case *s3.HeadObjectInput:
@@ -233,8 +286,7 @@ func TestRunOneSync_UnlistableParentWarns(t *testing.T) {
 	assert.Contains(t, first.ParentWarning, "ghostship iam-policy --write-only", "it says how to grant the listing")
 	assert.Contains(t, first.ParentWarning, "it couldn't check any version of the watch path stored under its prefix, s3://"+e.bucket+"/"+
 		p.prefix+", for stronger encryption than its config names: S3 refused it the listing of s3://"+e.bucket+"/"+
-		manifest.UploadsPrefix(p.prefix)+" and s3://"+e.bucket+"/"+manifest.UploadsPrefixes(p.prefix)[1]+
-		". It refuses only for what it can show, so it went ahead (#3001, #3062)", "#3062: and that it couldn't check")
+		manifest.UploadsPrefix(p.prefix)+". It refuses only for what it can show, so it went ahead (#3001, #3062)", "#3062: and that it couldn't check")
 	touchFile(t, src, "a.txt", "cargoship-test a, v2\n", time.Now().Add(-time.Hour))
 	res, err := runOneSync(ctx, p)
 	require.NoError(t, err, "a parent that can't be confirmed doesn't fail the cycle")

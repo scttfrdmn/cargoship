@@ -51,7 +51,7 @@ func checkCachedChainData(ctx context.Context, p syncRunParams, cached *manifest
 		judged[v.uploadID] = true
 	}
 	at := manifest.NewObjectKeys(cached, p.prefix)
-	lps := manifest.UploadsPrefixes(p.prefix)
+	lp := manifest.UploadsPrefix(p.prefix)
 	var outside []manifest.FileEntry
 	for _, f := range cached.Files {
 		if f.S3Key == "" {
@@ -61,7 +61,7 @@ func checkCachedChainData(ctx context.Context, p syncRunParams, cached *manifest
 		if parent.owns(k) {
 			continue
 		}
-		if id := uploadOfKey(lps, k); id != "" && judged[id] {
+		if id, _, ok := manifest.UploadIDFromKey(lp, k); ok && judged[id] {
 			continue
 		}
 		outside = append(outside, f)
@@ -91,21 +91,6 @@ func checkCachedChainData(ctx context.Context, p syncRunParams, cached *manifest
 	if len(lost) == 0 {
 		return nil, rewritten, nil
 	}
-	// #2492: an object stored under its version's rooted root,
-	// /p/uploads/<id>/, or /p//uploads/<id>/ (#2545), isn't lost: that
-	// version gets #2141's full version, and says so.
-	lost, rootedIDs, ids, rootedAt, denied, err := splitRootedKeys(ctx, p, lost)
-	switch {
-	case err != nil:
-		return nil, nil, err
-	case len(lost) == 0:
-		return fullVersionForRooted(p, cached.UploadID, rootedAt, rootedIDs, true), nil, nil
-	}
-	// The #2526 review, N2: held rooted, they would restore.
-	restore := "don't restore"
-	if denied != nil {
-		restore = "may not restore"
-	}
 	var files []string
 	for i, k := range missing.keys {
 		if slices.Contains(lost, k) && !slices.Contains(files, missing.files[i]) {
@@ -114,18 +99,10 @@ func checkCachedChainData(ctx context.Context, p syncRunParams, cached *manifest
 	}
 	full = fullVersionInstead(fmt.Sprintf("upload %s, the version this source's manifest cache builds on, reads files "+
 		"from data objects that the versions before it stored, and %d of those objects are no longer in s3://%s/%s "+
-		"(s3://%s/%s among them), so %d file(s) of the dataset as cached %s: %s. A `cargoship delete "+
+		"(s3://%s/%s among them), so %d file(s) of the dataset as cached don't restore: %s. A `cargoship delete "+
 		"--allow-dependents` interrupted before it removed a version's manifest leaves it so, as does removing a "+
 		"version's objects outside CargoShip, by hand or by a lifecycle rule", cached.UploadID, len(lost), p.bucket,
-		p.prefix, p.bucket, lost[0], len(files), restore, namedLostPaths(files)))
-	switch {
-	case denied != nil:
-		full.cause += fmt.Sprintf(". Or %s %s %s", uploadList(ids), isAre(len(ids)), rootedUnlisted(p, ids, denied))
-		full.warning = fullVersionInstead(full.cause).warning
-	case len(rootedIDs) > 0:
-		full.cause += ". It also reads files from " + heldRootedAncestors(p, rootedAt, rootedIDs, true)
-		full.warning = fullVersionInstead(full.cause).warning + rootedAncestorsKept(p, rootedIDs)
-	}
+		p.prefix, p.bucket, lost[0], len(files), namedLostPaths(files)))
 	return full, nil, nil
 }
 
@@ -139,15 +116,4 @@ func cachedChainDataDenied(p syncRunParams, uploadID string, err error) string {
 		"seen, and the next version would record its files as stored and not restore. Give this writer's role the "+
 		"policy `cargoship ghostship iam-policy --write-only` prints, as `ghostship init --mint` does, which lists its "+
 		"own prefix", uploadID, p.bucket, p.prefix, err)
-}
-
-// uploadOfKey returns the upload whose root, under one of lps (the uploads/
-// prefixes, manifest.UploadsPrefixes), holds k, or "" when none does.
-func uploadOfKey(lps []string, k string) string {
-	for _, lp := range lps {
-		if id, _, ok := manifest.UploadIDFromKey(lp, k); ok {
-			return id
-		}
-	}
-	return ""
 }

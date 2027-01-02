@@ -4,7 +4,6 @@ package cmd
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -94,59 +93,5 @@ func TestBalance_NoFlagGetsPastAChainItCantRead(t *testing.T) {
 		assert.Contains(t, out+err.Error(), "can't be read", "%v", args)
 		assert.Contains(t, out+err.Error(), "No flag gets past this", "%v", args)
 		assert.Contains(t, out+err.Error(), "sync --force", "%v", args)
-	}
-}
-
-// TestBalance_RewritesTheChunksOfAVersionOnARootedParent pins the #2641
-// review, 11: balance reads a parent a release before v0.44.0 stored under
-// /x/uploads/<id>/ to judge the chain (TestBalance_ReadsARootedParentAsSyncDoes),
-// and --execute reads, rewrites and deletes only the version's own chunks,
-// under x/uploads/<id>/, which it resolves as every write does. So it
-// needs no refusal of a rooted chain: the parent's objects are untouched,
-// and every chunk the version names is stored after.
-func TestBalance_RewritesTheChunksOfAVersionOnARootedParent(t *testing.T) {
-	e := newVersionedUploadEmulator(t)
-	ctx := context.Background()
-	const prefix = "x"
-	files := map[string]string{"old.txt": "cargoship-test 2641 rooted old\n"}
-	src := writeSourceTree(t, files)
-	store := func(args ...string) string {
-		t.Helper()
-		known := uploadIDs(e.keys(t, prefix), prefix)
-		out, err := e.upload(t, src, prefix, append([]string{"--direct-upload=false", "--shard-count", "4"}, args...)...)
-		require.NoError(t, err, out)
-		return e.newUploadID(t, prefix, known...)
-	}
-	parent := store()
-	for i := range 12 {
-		name := fmt.Sprintf("f%03d.dat", i)
-		files[name] = fmt.Sprintf("cargoship-test 2641 rooted %d %s\n", i, time.Now())
-		touchFile(t, src, name, files[name], time.Now().Add(-time.Hour))
-	}
-	child := store("--incremental", "--prev-manifest", e.prevManifestFile(t, prefix, parent))
-	m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, child)
-	require.NoError(t, err)
-	require.Equal(t, parent, m.PreviousManifestID, "the test needs a child built on the parent")
-	rooted := e.rootUpload(t, prefix, parent)
-	e.rootObject(t, prefix+"/uploads/"+parent+"/"+manifest.ManifestFileNameGZ)
-	parentKeys := e.keys(t, "/"+prefix+"/uploads/"+parent)
-	require.NotEmpty(t, parentKeys, "the parent is under /x/uploads/<id>/: %v", rooted)
-
-	out, err := e.balance(t, prefix, child, nil, "--execute", "--yes", "--threshold", "1.01")
-	t.Log(out)
-	require.NoError(t, err, out)
-	assert.NotContains(t, out, "No files to move", "the test needs a balance that moves files")
-	assert.ElementsMatch(t, parentKeys, e.keys(t, "/"+prefix+"/uploads/"+parent), "the parent's objects are untouched")
-	// A restore doesn't read a chain over a rooted parent's data, which is
-	// why sync writes a full version over one (#2141): the version's own
-	// files are checked where its manifest names them.
-	got, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, child)
-	require.NoError(t, err)
-	stored := e.keys(t, prefix+"/uploads/"+child)
-	for _, c := range got.Chunks {
-		assert.Contains(t, stored, manifest.ResolveObjectKey(got.Prefix, got.Bucket, c.S3Key), "chunk %s is stored", c.S3Key)
-	}
-	for _, f := range got.Files {
-		assert.Contains(t, stored, manifest.ResolveObjectKey(got.Prefix, got.Bucket, f.S3Key), "%s's chunk is the version's own", f.Path)
 	}
 }

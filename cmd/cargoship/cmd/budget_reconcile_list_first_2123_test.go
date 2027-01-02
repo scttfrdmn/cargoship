@@ -182,8 +182,8 @@ func TestListReconcileLocation_ListsTheCleanedRootOnce(t *testing.T) {
 			cleaned = append(cleaned, l)
 		}
 	}
-	assert.Equal(t, []string{"b/x/y/uploads/V/", "b/x/y/uploads/V/manifest.", "b/x/y//uploads/V/manifest."}, cleaned,
-		"listed once, then asked for a manifest, in both spellings of the root (Holding)")
+	assert.Equal(t, []string{"b/x/y/uploads/V/", "b/x/y/uploads/V/manifest."}, cleaned,
+		"listed once, then asked for a manifest (Holding)")
 	assert.Equal(t, []string{"x//y/uploads/V/manifest.json.gz"}, f.got)
 }
 
@@ -239,7 +239,7 @@ func TestListReconcileLocation_HoldsOnePageOfTheCleanedRoot(t *testing.T) {
 	counted := cost.ListedUpload{Manifest: true, Newest: cleanedAt,
 		Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 2, Objects: 2, Oldest: cleanedAt, Newest: cleanedAt}}}
 	refused := cost.ListedUpload{Manifest: true, Newest: cleanedAt, Unmeasured: unmeasuredXY}
-	read := []string{"LIST " + root, "GET x//y/uploads/V/manifest.json.gz", "LIST " + root + "manifest.", "LIST x/y//uploads/V/manifest."}
+	read := []string{"LIST " + root, "GET x//y/uploads/V/manifest.json.gz", "LIST " + root + "manifest."}
 	for _, tc := range []struct {
 		name     string
 		pageSize int

@@ -9,7 +9,6 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -243,7 +242,6 @@ func TestRemoval_RefusalNamesEachVersionAndWhatToDo(t *testing.T) {
 			"nothing restores from it, and verify can't check it. Store its files in full from the machine that ran " +
 			"it (`cargoship sync --force`, or the upload, without --incremental), and then `cargoship delete` of its " +
 			"URL removes what it stored, once nothing of it is newer than 5 minutes.",
-		"/PREFIX/uploads/",
 	} {
 		assert.Contains(t, msg, want)
 	}
@@ -321,63 +319,6 @@ func TestRemedies_NameTheWaitDeleteApplies(t *testing.T) {
 	assert.Contains(t, interruptedRemedy(), "once nothing of it is newer than 5 minutes.")
 	assert.Contains(t, goneRemedy(), "once nothing of it is newer than 15 minutes.")
 	assert.Equal(t, "15 minutes", waitOf(orphanQuietPeriod))
-}
-
-// TestRemoval_UnlistedRootedRootStopsAsDeleteStops pins #3147 review round
-// 7, finding 1: the check took every failed listing of a rooted root of an
-// interrupted upload whose partial manifest is gone as what it couldn't
-// judge, S3's refusal to a role whose policy covers only p/* too, and said to
-// run `cargoship delete`, which S3 refuses the same. It stops where delete
-// stops (rootedOrphanProbe.stop): on S3's refusal only when something says
-// a release that stored there stored the upload, and then it names each
-// permission delete's listings there take; on any other failure, to fix it.
-func TestRemoval_UnlistedRootedRootStopsAsDeleteStops(t *testing.T) {
-	const newID = "20261231-0123456789abcdef" // the shape each release since v0.51.0 makes
-	denied := &rootedListing{root: "/p/uploads/" + newID + "/",
-		err: &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}}
-	slow := &rootedListing{root: "/p/uploads/" + newID + "/", err: &smithy.GenericAPIError{Code: "SlowDown"}}
-	versions := []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}
-	r := removal{bucket: "b", prefix: "p"}
-
-	assert.Nil(t, (&rootedOrphanProbe{open: []*rootedListing{denied}}).stop("b", newID, versions),
-		"S3's refusal, and nothing says a release that stored there stored it: delete goes on, and so does the check")
-	assert.Nil(t, (&rootedOrphanProbe{}).stop("b", newID, versions))
-
-	f := (&rootedOrphanProbe{open: []*rootedListing{slow}}).stop("b", newID, versions)
-	require.NotNil(t, f, "a failure but S3's refusal stops delete")
-	assert.Empty(t, f.why)
-	err := r.unlisted(newID, f)
-	require.ErrorIs(t, err, errPartialGone, "the advice on an upload whose partial manifest is gone follows")
-	assert.Contains(t, err.Error(), "whether multipart uploads of it are open under s3://b//p/uploads/"+newID+"/, "+
-		"where a release before v0.52.0 stored an upload to s3://b//p, can't be told: the listing there failed (")
-	assert.Contains(t, err.Error(), "`cargoship delete` of it can't tell either, so first fix the listing "+
-		"(permissions, throttling)")
-
-	// A version records the prefix "/p", so a release before v0.44.0 may
-	// have left one open there: delete stops on S3's refusal, and the check
-	// names the permissions its listings there take. (No ID is judged by its
-	// shape any more, #3166.)
-	denied.root = "/p/uploads/u/"
-	recordsRooted := []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion, Prefix: "/p"}}
-	f = (&rootedOrphanProbe{open: []*rootedListing{denied}}).stop("b", "u", recordsRooted)
-	require.NotNil(t, f)
-	assert.Contains(t, f.why, `upload a records the prefix "/p"`)
-	err = r.unlisted("u", f)
-	require.ErrorIs(t, err, errPartialGone)
-	assert.Contains(t, err.Error(), `, and such a release may have left one open, as upload a records the prefix "/p"`)
-	assert.Contains(t, err.Error(), "`cargoship delete` of it can't tell either, so first allow it "+
-		"s3:ListBucketMultipartUploads on the bucket b, and s3:ListBucket on each of the prefixes /p/uploads/u/, "+
-		"/p//uploads/u/, which it lists for what an earlier release stored of the upload")
-	assert.Equal(t, []string{"/p/uploads/u/", "/p//uploads/u/"}, rootedOrphanRoots("p", "u"))
-
-	// Round 8: under a prefix path.Join changes, delete lists the root it
-	// cleans to as well (notStoredRoots), so the list names it.
-	r.prefix = "a//b"
-	err = r.unlisted("u", f)
-	rooted, cleaned := notStoredRoots("a//b", "u")
-	require.Equal(t, "a/b/uploads/u/", cleaned)
-	assert.Contains(t, err.Error(), "s3:ListBucket on each of the prefixes "+strings.Join(rooted, ", ")+", "+cleaned+
-		", which it lists")
 }
 
 // TestRemoval_ListAdviceChecksEveryVersionAndInterruptedUpload pins #3139

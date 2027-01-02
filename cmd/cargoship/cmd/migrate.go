@@ -115,8 +115,8 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("%w: invalid DESTINATION %q: %w", ErrUsage, destination, err)
 			}
-			if err := rootDetourPrefix("DESTINATION", destination, dest.Key, "s3://"+dest.Bucket); err != nil {
-				return err // #2095 item 4
+			if err := writtenURLPrefix("DESTINATION", destination, dest.Bucket, dest.Key); err != nil {
+				return err // #2095 item 4, #3167
 			}
 			if shardCount < 1 || shardCount > 100 {
 				return fmt.Errorf("%w: --shard-count must be 1-100, got %d", ErrUsage, shardCount)

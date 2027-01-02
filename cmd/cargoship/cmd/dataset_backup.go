@@ -318,11 +318,9 @@ type pendingBackup struct {
 // under prefix that don't record that their compaction is checked
 // (compactionMetaKey). A compaction backs up a manifest.json.gz only.
 //
-// #1858 review round 4: it looks beside both of the keys a version's
-// manifest may have, the normalized one and the one a release before #1012
-// used ("<prefix>//uploads/…"): a release before v0.52.0 stored the
-// compaction of a version read from the latter at the former, and left its
-// backup beside the original. Each backup's HEAD is read first, as its
+// It looks beside the version's manifest at its normalized key, where a
+// compaction stores its backup (#1858 review round 5). The backup's HEAD is
+// read first, as its
 // metadata is there, and its GET only when it doesn't record the check: a
 // backup a lifecycle rule moved to an archive storage class can't be read by
 // a GET until it is restored, and stopped every prune. One that doesn't
@@ -335,30 +333,21 @@ type pendingBackup struct {
 // and the ETag of that object (#3162).
 func pendingBackupsOf(ctx context.Context, s3Client *s3.Client, bucket, prefix, id string,
 	read manifest.ManifestSource) ([]pendingBackup, error) {
-	var out []pendingBackup
-	for _, base := range manifest.UploadsPrefixes(prefix) {
-		key := base + id + "/" + manifest.ManifestFileNameGZ + preCompactBackupSuffix
-		head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
-		switch {
-		case manifest.IsNotFound(err):
-			continue
-		case err != nil:
-			return nil, fmt.Errorf("read s3://%s/%s: %w", bucket, key, err)
-		case head.Metadata[compactionMetaKey] == compactionChecked:
-			continue
-		}
-		m, err := readPendingBackup(ctx, s3Client, bucket, key, read, head)
-		if err != nil {
-			return nil, err
-		}
-		if m != nil {
-			// #2139 review of 374d890b, H1: marked as the manifest package's
-			// reads mark one moved from a rooted prefix.
-			_, _ = manifest.HeldRooted(ctx, s3Client, bucket, prefix, m)
-			out = append(out, pendingBackup{m: m, key: key, stored: aws.ToTime(head.LastModified)})
-		}
+	key := manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ+preCompactBackupSuffix)
+	head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	switch {
+	case manifest.IsNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("read s3://%s/%s: %w", bucket, key, err)
+	case head.Metadata[compactionMetaKey] == compactionChecked:
+		return nil, nil
 	}
-	return out, nil
+	m, err := readPendingBackup(ctx, s3Client, bucket, key, read, head)
+	if err != nil || m == nil {
+		return nil, err
+	}
+	return []pendingBackup{{m: m, key: key, stored: aws.ToTime(head.LastModified)}}, nil
 }
 
 // readPendingBackup reads the manifest the backup at key, whose HEAD is

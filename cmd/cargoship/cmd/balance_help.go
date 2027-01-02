@@ -66,8 +66,7 @@ which the refusal shows escaped, with no command (#3079): the refusal names
 the first ten of those, and gives no command that removes them. A multipart
 upload elsewhere counts as an object at its key does. The key a chunk is
 read at is its own when S3 lists it there; otherwise it is each other key a
-balance may read it at (its pre-#1012 twin under PREFIX//, or its key before
-#1637), and each is checked. --execute checks again, before it writes
+balance may read it at (its key before #1637), and each is checked. --execute checks again, before it writes
 anything, any other key S3 then gives a chunk at, listing afresh where it
 is, and refuses as the check before the plan does. To tell, it lists the
 upload's roots and each root a chunk may be read in (s3:ListBucket, and
@@ -178,15 +177,13 @@ SSE-KMS or DSSE-KMS and the manifest isn't stored with it under its key: its
 new chunks would be under the key and its manifest outside it, which every
 read after, and balance without the flag, refuses. It reads the default then
 (s3:GetEncryptionConfiguration), and a dry run says --execute would refuse,
-exit 1. A run the flag lets nothing through is as one without it. A version the upload builds on that a release before v0.44.0
-stored under /PREFIX/uploads/ is read there, as sync reads it; one that
-isn't there, or isn't a manifest the chain can use (its bytes, read in
+exit 1. A run the flag lets nothing through is as one without it. A version the upload builds on
+that isn't stored, or isn't a manifest the chain can use (its bytes, read in
 full, aren't one, or it records another upload or dataset), is refused, as
 sync refuses it, and no flag gets past that: store that version's manifest
 again, or write a full version (sync --force). Anything else that stops a
 read of one, as when S3 or KMS refuses or throttles it, or its response is
-cut short, where it is stored now or where a release before v0.44.0 stored
-it, is no refusal: the run fails with that error, exit 1, a dry run too. So does a failed HEAD of how its data, or
+cut short, is no refusal: the run fails with that error, exit 1, a dry run too. So does a failed HEAD of how its data, or
 a manifest a trust flag let through, is stored, where nothing is refused; a
 HEAD of its data S3 denies is judged by the key its manifest records, as a
 read judges it. This costs a GET of each manifest the version builds on, and

@@ -281,11 +281,10 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 	// Get flags
 	bucket, _ := cmd.Flags().GetString("bucket")
 	prefix, _ := cmd.Flags().GetString("prefix")
-	if err := rootDetourPrefix("--prefix", prefix, prefix, "no --prefix"); err != nil { // #2095 item 4
+	if err := refuseCreatePrefix(prefix); err != nil { // #2095 item 4, #3167
 		return err
 	}
-	// #1118: keys are built from one prefix form (#1012). "--prefix /p" stored
-	// objects at "/p/uploads/…" while the manifest went to "p/uploads/…".
+	// #1118: keys are built from one prefix form (#1012): "p/" is "p".
 	prefix = manifest.NormalizePrefix(prefix)
 	region, _ := cmd.Flags().GetString("region")
 	// #1532: the config file's storage.default_storage_class is the
@@ -1527,10 +1526,9 @@ func findCreateResume(ctx context.Context, warn io.Writer, client *s3.Client, bu
 			return nil, fmt.Errorf("refusing to resume: %w; resuming it would add this run's files to it. "+
 				"Resume it with the source and destination it was started with, or start a new upload", err)
 		}
-		// #2132 review: v0.44.0 and v0.44.1 stored the partial manifest of
-		// an upload of --prefix /x under x/uploads/<id>/, its chunks under
-		// /x/uploads/<id>/.
-		if err := pipeline.RefuseStrayPrefix(m, bucket, "its partial manifest"); err != nil {
+		// #3167: a partial manifest that records a prefix that isn't
+		// canonical, whose resume keys its objects where no reader looks.
+		if err := pipeline.RefuseNonCanonicalPrefix(m, bucket, "its partial manifest"); err != nil {
 			return nil, err
 		}
 	}
@@ -1990,7 +1988,7 @@ func localResumeState(id, source, bucket, prefix string) (*resume.UploadState, e
 		return nil, fmt.Errorf("refusing to resume: %w, as its local resume state records; resuming it would add this "+
 			"run's files to it. Resume it with the source and destination it was started with, or start a new upload", err)
 	}
-	if err := pipeline.RefuseStrayPrefix(recorded, bucket, "its local resume state"); err != nil {
+	if err := pipeline.RefuseNonCanonicalPrefix(recorded, bucket, "its local resume state"); err != nil {
 		return nil, err
 	}
 	return st, nil
@@ -2015,16 +2013,15 @@ func describeEncryption(st *resume.UploadState) string {
 // upload may have been started with. It returns the key of the one found,
 // "" when there is none.
 func hasEncryptedPartial(ctx context.Context, client *s3.Client, bucket, prefix, id string) (string, error) {
-	for _, base := range manifest.UploadsPrefixes(prefix) {
-		key := base + id + "/" + manifest.PartialEncryptedManifestFileNameGZ
-		_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
-		switch {
-		case err == nil:
-			return key, nil
-		case !manifest.IsNotFound(err):
-			return "", fmt.Errorf("HEAD s3://%s/%s to resume upload %s with its encryption: %w; the encryption it "+
-				"was started with can't be told without it", bucket, key, id, err)
-		}
+	base := manifest.UploadsPrefix(prefix)
+	key := base + id + "/" + manifest.PartialEncryptedManifestFileNameGZ
+	_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	switch {
+	case err == nil:
+		return key, nil
+	case !manifest.IsNotFound(err):
+		return "", fmt.Errorf("HEAD s3://%s/%s to resume upload %s with its encryption: %w; the encryption it "+
+			"was started with can't be told without it", bucket, key, id, err)
 	}
 	return "", nil
 }
@@ -2629,35 +2626,34 @@ func autoDetectResumeUploadID(ctx context.Context, lister s3.ListObjectsV2APICli
 	}
 	partials := map[string]*partial{}
 	completed := map[string]bool{}
-	for _, listPrefix := range manifest.UploadsPrefixes(prefix) {
-		pager := s3list.NewListObjectsV2Paginator(lister, &s3.ListObjectsV2Input{
-			Bucket: aws.String(bucket), Prefix: aws.String(listPrefix),
-		})
-		for pager.HasMorePages() {
-			page, err := pager.NextPage(ctx)
-			if err != nil {
-				return "", fmt.Errorf("list s3://%s/%s: %w", bucket, listPrefix, err)
+	listPrefix := manifest.UploadsPrefix(prefix)
+	pager := s3list.NewListObjectsV2Paginator(lister, &s3.ListObjectsV2Input{
+		Bucket: aws.String(bucket), Prefix: aws.String(listPrefix),
+	})
+	for pager.HasMorePages() {
+		page, err := pager.NextPage(ctx)
+		if err != nil {
+			return "", fmt.Errorf("list s3://%s/%s: %w", bucket, listPrefix, err)
+		}
+		for _, obj := range page.Contents {
+			id, name, ok := manifest.UploadIDFromKey(listPrefix, aws.ToString(obj.Key))
+			if !ok {
+				continue
 			}
-			for _, obj := range page.Contents {
-				id, name, ok := manifest.UploadIDFromKey(listPrefix, aws.ToString(obj.Key))
-				if !ok {
-					continue
+			switch name {
+			case manifest.PartialManifestFileNameGZ, manifest.PartialEncryptedManifestFileNameGZ:
+				p := partials[id]
+				if p == nil {
+					p = &partial{id: id}
+					partials[id] = p
 				}
-				switch name {
-				case manifest.PartialManifestFileNameGZ, manifest.PartialEncryptedManifestFileNameGZ:
-					p := partials[id]
-					if p == nil {
-						p = &partial{id: id}
-						partials[id] = p
-					}
-					if t := aws.ToTime(obj.LastModified); t.After(p.modified) {
-						p.modified = t
-					}
-					p.encrypted = p.encrypted || name == manifest.PartialEncryptedManifestFileNameGZ
-				case manifest.ManifestFileNameGZ, manifest.ManifestFileName,
-					manifest.EncryptedManifestFileNameGZ, manifest.EncryptedManifestFileName:
-					completed[id] = true
+				if t := aws.ToTime(obj.LastModified); t.After(p.modified) {
+					p.modified = t
 				}
+				p.encrypted = p.encrypted || name == manifest.PartialEncryptedManifestFileNameGZ
+			case manifest.ManifestFileNameGZ, manifest.ManifestFileName,
+				manifest.EncryptedManifestFileNameGZ, manifest.EncryptedManifestFileName:
+				completed[id] = true
 			}
 		}
 	}

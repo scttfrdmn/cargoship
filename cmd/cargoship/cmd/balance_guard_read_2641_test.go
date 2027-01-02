@@ -121,12 +121,8 @@ func TestGuardReadFailed(t *testing.T) {
 // or KMS failed at any of them is the run's error.
 func TestChainReadFailed(t *testing.T) {
 	slow := opFailure2641("S3", "GetObject", "SlowDown")
-	denied := opFailure2641("S3", "GetObject", "AccessDenied")
 	gone := fmt.Errorf("failed to download manifest from S3: %w",
 		&smithy.OperationError{ServiceID: "S3", OperationName: "GetObject", Err: &types.NoSuchKey{}})
-	rooted := func(err error) error {
-		return &manifest.RootedReadRefusedError{NotFound: gone, Bucket: "b", Prefix: "p", UploadID: "u", Err: err}
-	}
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -136,7 +132,6 @@ func TestChainReadFailed(t *testing.T) {
 		{"not there", gone, false},
 		{"throttled", fmt.Errorf("fetch ancestor: %w", slow), true},
 		{"not there, and throttled where it may be too", fmt.Errorf("fetch ancestor: %w", errors.Join(gone, slow)), true},
-		{"not there, and denied where a release before v0.44.0 stored it", fmt.Errorf("fetch: %w", rooted(denied)), true},
 		{"not there in either place", errors.Join(gone, gone), false},
 		// As manifest.downloadPlaintextManifestAt and FromJSONCompressed
 		// wrap it.

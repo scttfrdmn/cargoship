@@ -264,9 +264,10 @@ func TestListWriterStatuses_OversizedBodyIsUnparseable(t *testing.T) {
 
 // TestListWriterStatuses_SilentWriterObjects: what a silent writer's objects
 // say about it. Its newest object is its last activity; a final manifest, in
-// any form and in the legacy "//uploads/" location too, is a completed backup,
-// and nothing else is; a listing that fails is reported on the writer, not as
-// an error for the fleet.
+// any form, is a completed backup, and nothing else is, nor one at the
+// location before #1012, "//uploads/", which no release reads now (#3167);
+// a listing that fails is reported on the writer, not as an error for the
+// fleet.
 func TestListWriterStatuses_SilentWriterObjects(t *testing.T) {
 	older, newer := fakeModTime.Add(-time.Hour), fakeModTime.Add(time.Hour)
 	denied := errors.New("api error AccessDenied")
@@ -297,10 +298,11 @@ func TestListWriterStatuses_SilentWriterObjects(t *testing.T) {
 	if s := byID["new"]; s.CompletedBackup || !s.LastActivity.Equal(newer) || s.ListErr != nil {
 		t.Errorf("new = %+v, want no completed backup and its newest object's time", s)
 	}
-	for _, id := range []string{"enc", "legacy"} {
-		if s := byID[id]; !s.CompletedBackup {
-			t.Errorf("%s = %+v, want a completed backup", id, s)
-		}
+	if s := byID["enc"]; !s.CompletedBackup {
+		t.Errorf("enc = %+v, want a completed backup", s)
+	}
+	if s := byID["legacy"]; s.CompletedBackup || s.UnfinishedUploads != 0 {
+		t.Errorf("legacy = %+v, want no completed backup and no upload: //uploads/ isn't read", s)
 	}
 	if s := byID["denied"]; !errors.Is(s.ListErr, denied) || s.CompletedBackup || !s.LastActivity.IsZero() {
 		t.Errorf("denied = %+v, want the list error and nothing else known", s)

@@ -170,7 +170,7 @@ func TestResume_RefusesAParentSnapshotTheFloorRefusesBeforeItsFirstWrite(t *test
 func TestResumedParent_RefusesASnapshotTheFloorRefuses(t *testing.T) {
 	emptyHome(t)
 	id := cleanID()
-	state := &resume.UploadState{UploadID: id, StartTime: time.Now(), Bucket: "b", Prefix: "p/",
+	state := &resume.UploadState{UploadID: id, StartTime: time.Now(), Bucket: "b", Prefix: "p",
 		Settings: &resume.UploadSettings{PreviousUploadID: "parent", TransferMode: resume.TransferModeChunked}}
 	require.NoError(t, resume.SaveState(state))
 	snapPath := savedSnapshot(t, id)

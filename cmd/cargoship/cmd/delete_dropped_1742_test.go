@@ -28,8 +28,6 @@ func TestRemovedBy(t *testing.T) {
 			{Path: "b", S3Key: "uploads/v1/shard-0/chunk-rebalance-1.tar.zst"}}}
 	at := manifest.NewObjectKeys(m, prefix)
 	key := at.Key(m.Files[0].S3Key)
-	twin, ok := manifest.LegacySlashedKey(prefix, key)
-	require.True(t, ok)
 	rebalanced := at.Key(m.Files[1].S3Key)
 	prior, ok := at.PriorObjectKey(rebalanced)
 	require.True(t, ok, "a chunk balance made before #1637 may be at its prior key")
@@ -41,7 +39,6 @@ func TestRemovedBy(t *testing.T) {
 		a, b bool // whether a's, and b's, object is removed
 	}{
 		{"at its key", []string{key, rebalanced}, true, true},
-		{"at its pre-#1012 twin", []string{twin}, true, false},
 		{"at its prior key", []string{prior}, false, true},
 		{"at another object's key", []string{"uploads/uploads/v2/shard-0/chunk-0.tar.zst"}, false, false},
 	} {

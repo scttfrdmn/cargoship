@@ -85,19 +85,10 @@ func (e *CompactionBackupUnknownError) Error() string {
 func (e *CompactionBackupUnknownError) Unwrap() error { return e.Err }
 
 // compactionBackupKeys are the keys a compaction backup of upload id, of
-// manifest m read from readPrefix, may have, beside its manifest: under
-// each of UploadsPrefixes(readPrefix), then, for m recording the prefix
-// "/p" (IsRootedPrefix) and read from p, under "/p/uploads/"
-// (rootedUploadsPrefixOf), or "/p//uploads/" for one that records "/p/"
-// (#2545). A release before v0.44.0 stored an upload to s3://b//p there, and
-// a prune of it, up to v0.43.1, left its backup beside it.
-func compactionBackupKeys(m *Manifest, readPrefix, id string) []string {
-	name := ManifestFileNameGZ + CompactionBackupSuffix
-	keys := uploadKeyCandidates(readPrefix, id, name)
-	if IsRootedPrefix(m.Prefix) && NormalizePrefix(readPrefix) == NormalizePrefix(m.Prefix) {
-		keys = append(keys, rootedUploadsPrefixOf(m.Prefix)+id+"/"+name)
-	}
-	return keys
+// manifest m read from readPrefix, may have, beside its manifest: its one
+// key under readPrefix (#3167).
+func compactionBackupKeys(_ *Manifest, readPrefix, id string) []string {
+	return []string{UploadKey(readPrefix, id, ManifestFileNameGZ+CompactionBackupSuffix)}
 }
 
 // CompactionBackupSuffix is the suffix of the backup a prune stores of a

@@ -149,10 +149,8 @@ Exit Codes:
 				// #1426: a manifest that records another upload ID is refused
 				// unless --allow-relocated; it named the original's objects, so
 				// --deep checked those.
-				// #2132: verify writes nothing, so it reads an upload a release
-				// before v0.44.0 stored for s3://b//p, under /p/.
 				m, src, err := readUploadManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID,
-					manifest.DownloadOptions{AllowRelocated: allowRelocated, RootedLocation: true})
+					manifest.DownloadOptions{AllowRelocated: allowRelocated})
 				if err != nil {
 					return manifestReadError(err) // #2392: once
 				}
@@ -161,7 +159,6 @@ Exit Codes:
 				// #1039: say which form was verified; a plaintext manifest is not authenticated.
 				termsafe.Printf("   Manifest form: %s\n", src)
 				termsafe.Print(relocatedNote(uploadID, src.RelocatedFrom))
-				termsafe.Print(rootedNote(uploadID, src))
 
 				// #554: an incremental upload is a chain of delta manifests linked
 				// by PreviousManifestID, resolved here. #1615: the storage guard
@@ -172,7 +169,7 @@ Exit Codes:
 				if m.PreviousManifestID != "" {
 					fetch := func(ctx context.Context, id string) (*manifest.Manifest, error) {
 						pm, psrc, err := manifest.DownloadFromS3WithOptions(ctx, s3Client, kmsClient, bucket, prefix, id,
-							manifest.DownloadOptions{RootedLocation: true})
+							manifest.DownloadOptions{})
 						if err == nil {
 							srcs[id] = psrc
 						}

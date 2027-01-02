@@ -49,10 +49,6 @@ type ManifestSource struct {
 	// DownloadOptions.ETag, for a caller that rewrites the manifest on
 	// condition that it is unchanged since (IfUnchanged, #1791).
 	ETag string
-	// Rooted is true for a manifest read under "/p/uploads/", where a release
-	// before v0.44.0 stored an upload to s3://b//p (#2132), with
-	// DownloadOptions.RootedLocation.
-	Rooted bool
 	// Stored is when S3 stored the object read, as the response to the read
 	// dated it (LastModified); zero when the read didn't record it. The guard
 	// dates a version's data by it (#2397).
@@ -163,81 +159,6 @@ func checkUploadID(m *Manifest, requested, location string) error {
 	return &UploadIDMismatchError{Requested: requested, Recorded: m.UploadID, Location: location}
 }
 
-// RootedReadRefusedError is a read with DownloadOptions.RootedLocation that
-// found no manifest of upload UploadID at the current or the legacy location
-// under Prefix in Bucket, NotFound, and that S3 then refused under Roots(),
-// where a release before v0.44.0 stored an upload to s3://b//p (#2486), or
-// its sync one to s3://b//p/ (#2545). It is that not-found (Unwrap), as S3
-// refuses the GET of a key outside the caller's policy and of a missing key
-// without s3:ListBucket alike, so nothing says the manifest is there: Err is
-// the first refusal. #2529 review, M1: a refusal of the chain read names the
-// ways out from its fields.
-type RootedReadRefusedError struct {
-	// NotFound is the not-found of the current and the legacy location.
-	NotFound error
-	// Bucket and Prefix are where the manifest was read, and UploadID the
-	// upload it was read as.
-	Bucket, Prefix, UploadID string
-	// Bases are the uploads prefixes S3 refused the read under, of
-	// RootedUploadsPrefixes(Prefix), in the order they were read; nil is
-	// "/p/uploads/" alone.
-	Bases []string
-	// Err is S3's refusal of the read under Root().
-	Err error
-}
-
-// bases returns e.Bases, or "/p/uploads/" when it is nil.
-func (e *RootedReadRefusedError) bases() []string {
-	if len(e.Bases) == 0 {
-		return []string{rootedUploadsPrefix(e.Prefix)}
-	}
-	return e.Bases
-}
-
-// Root is the first root S3 refused the read under: "/p/uploads/<id>/", or
-// "/p//uploads/<id>/" (#2545).
-func (e *RootedReadRefusedError) Root() string {
-	return e.Roots()[0]
-}
-
-// Roots are the roots S3 refused the read under, "/p/uploads/<id>/" or
-// "/p//uploads/<id>/" or both, in the order they were read.
-func (e *RootedReadRefusedError) Roots() []string {
-	var roots []string
-	for _, base := range e.bases() {
-		roots = append(roots, base+e.UploadID+"/")
-	}
-	return roots
-}
-
-func (e *RootedReadRefusedError) Error() string {
-	bases := e.bases()
-	if len(bases) == 1 {
-		return fmt.Sprintf("%v (and S3 refused the read of s3://%s/%s, where it may be, as %s there: %v)", e.NotFound,
-			e.Bucket, e.Root(), RootedStoredBy(e.Bucket, bases[0]), e.Err)
-	}
-	roots := e.Roots()
-	return fmt.Sprintf("%v (and S3 refused the reads of s3://%s/%s and s3://%s/%s, where it may be, as %s at the "+
-		"first, and %s at the second: %v)", e.NotFound, e.Bucket, roots[0], e.Bucket, roots[1],
-		RootedStoredBy(e.Bucket, bases[0]), RootedStoredBy(e.Bucket, bases[1]), e.Err)
-}
-
-// Unwrap returns NotFound: the read is a not-found, as it was before the
-// rooted location was looked at.
-func (e *RootedReadRefusedError) Unwrap() error { return e.NotFound }
-
-// RootedStoredBy says which release stored the uploads of base, one of
-// RootedUploadsPrefixes, in bucket: "a release before v0.44.0 stored an
-// upload to s3://b//p" for "/p/uploads/", and "a sync before v0.44.0 stored
-// one to s3://b//p/" for "/p//uploads/" (#2545).
-func RootedStoredBy(bucket, base string) string {
-	recorded := RootedPrefixStoredUnder(base)
-	if strings.HasSuffix(recorded, "/") {
-		return fmt.Sprintf("a sync before v0.44.0 stored one to s3://%s/%s", bucket, recorded)
-	}
-	return fmt.Sprintf("a release before v0.44.0 stored an upload to s3://%s/%s", bucket, recorded)
-}
-
 // DownloadOptions are the choices a manifest read takes (#1426).
 type DownloadOptions struct {
 	// AllowRelocated reads a manifest that records another upload ID than the
@@ -250,24 +171,6 @@ type DownloadOptions struct {
 	// rewrite of the manifest can be stored only if it is unchanged since this
 	// read (IfUnchanged, #1791).
 	ETag bool
-	// RootedLocation also looks for the manifest under "/p/uploads/<id>/",
-	// where a release before v0.44.0 stored an upload to s3://b//p (#2132):
-	// it kept the slash after the bucket, so it recorded the prefix "/p".
-	// Then under "/p//uploads/<id>/", where its sync stored one to
-	// s3://b//p/, which kept the trailing slash too and recorded "/p/"
-	// (#2545). Those are looked at last, when there is no manifest at the
-	// current or the legacy location, and ManifestSource.Rooted says the
-	// manifest was read there. A refusal there is reported as that not-found,
-	// a *RootedReadRefusedError. It is for the commands that read an upload
-	// by its URL and write nothing of it, and for the chain reads of the
-	// commands that build versions (#2486). Only a manifest that records "/p"
-	// is read under the first, and "/p/" under the second, as that release
-	// stored them (#2529 review, I1): the judgment of a version held rooted
-	// (HeldRootedAt) looks at the prefix the manifest records, not where it
-	// was read, so one that records another prefix, moved or written there by
-	// hand, would be built on, and is refused. A version read there is then held rooted, and the build
-	// commands build none on it (#2141). No lister looks there.
-	RootedLocation bool
 }
 
 // RelocateUploadID makes m, a manifest that records another upload ID, describe
@@ -1380,8 +1283,7 @@ type ReadChain struct {
 	// its former ancestors' objects.
 	foreign map[string][]string
 	// alts maps each data object the chain names that may be at its
-	// PriorObjectKey, or, for a version whose prefix is rooted, at the other
-	// spelling of its key (#2132), resolved, to the other keys a read looks
+	// PriorObjectKey, resolved, to the other keys a read looks
 	// for it at (ObjectKeys.Alternates), and resolved maps each such prior
 	// key back to it (#1665). An object a read finds at one is the same
 	// object.
@@ -1479,8 +1381,6 @@ func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSour
 				if _, taken := rc.resolved[prior]; !taken {
 					rc.resolved[prior] = key
 				}
-			} else if _, rooted := at.rootedTwin(key); rooted {
-				rc.alts[key] = at.Alternates(key) // #2132
 			}
 			// An object under no upload's root is the upload read's, as
 			// versionOf has it, and the data of the newest version that
@@ -1688,16 +1588,12 @@ func namedObjectKeys(m *Manifest) []string {
 	return keys
 }
 
-// uploadOf returns the upload whose root (uploads/<id>/ below prefix, at the
-// current or the legacy location, or where a release before v0.44.0 stored an
-// upload to s3://b//p, #2132, or its sync one to s3://b//p/, #2545) holds
+// uploadOf returns the upload whose root (uploads/<id>/ below prefix) holds
 // key; ok is false for a key under no upload's root.
 func uploadOf(prefix, key string) (id string, ok bool) {
-	for _, base := range append(UploadsPrefixes(prefix), rootedUploadsPrefixes(prefix)...) {
-		if rest, under := strings.CutPrefix(key, base); under {
-			if id, _, found := strings.Cut(rest, "/"); found && id != "" {
-				return id, true
-			}
+	if rest, under := strings.CutPrefix(key, UploadsPrefix(prefix)); under {
+		if id, _, found := strings.Cut(rest, "/"); found && id != "" {
+			return id, true
 		}
 	}
 	return "", false
@@ -1713,8 +1609,8 @@ func uploadOf(prefix, key string) (id string, ok bool) {
 //   - Each plaintext version of the chain the read resolved (Chain), the HEAD
 //     above all, is judged against the data it decides: the first of its own
 //     data objects found (it looks for up to three it names under its own
-//     root, uploads/<id>/, each where a read looks for it, its legacy and
-//     prior keys too, #1105 and #1665, and stops at one S3 refuses the HEAD
+//     root, uploads/<id>/, each where a read looks for it, its prior
+//     key too, #1665, and stops at one S3 refuses the HEAD
 //     of), or, when none
 //     found is under a KMS key, the nearest older version's. Every genuine
 //     version names data of its own except one that records only deletions;
@@ -3440,8 +3336,8 @@ func (g *ManifestStorageGuard) checkObject(ctx context.Context, key string, enc 
 	// own data under the key its manifest is stored under shows only that its
 	// writer could use some KMS key, as the AWS managed aws/s3 key lets anyone
 	// who may write to the bucket.
-	_, rooted := uploadOf(g.prefix, g.resolvedOf(key))
-	sealed := rooted && sm != nil && sm.found && sm.encrypted
+	_, under := uploadOf(g.prefix, g.resolvedOf(key))
+	sealed := under && sm != nil && sm.found && sm.encrypted
 	if sm != nil {
 		judged[sm] = true
 		errs = append(errs, g.verdict(ctx, sm, key, enc, stored))
@@ -4265,17 +4161,11 @@ func (g *ManifestStorageGuard) headDataOnce(ctx context.Context, key string) (at
 }
 
 // alternatesOf returns the other keys data object key may be stored at, in
-// the order a read tries them (ObjectKeys.Alternates): its pre-#1012 twin
-// (#1105), then, for an object the chain names, the key the resolution before
-// #1637 named for it (#1665).
+// the order a read tries them (ObjectKeys.Alternates): for an object the
+// chain names, the key the resolution before #1637 named for it (#1665).
 func (g *ManifestStorageGuard) alternatesOf(key string) []string {
 	if g.chain != nil {
-		if alts, ok := g.chain.alts[key]; ok {
-			return alts
-		}
-	}
-	if legacy, ok := LegacySlashedKey(g.prefix, key); ok {
-		return []string{legacy}
+		return g.chain.alts[key]
 	}
 	return nil
 }
@@ -4300,11 +4190,7 @@ func (g *ManifestStorageGuard) namersOf(key string) []string {
 	if g.chain == nil {
 		return []string{g.uploadID}
 	}
-	key = g.resolvedOf(key)
-	if rest, ok := strings.CutPrefix(key, legacyUploadsPrefix(g.prefix)); ok {
-		key = UploadsPrefix(g.prefix) + rest // the legacy twin of a key the chain names (#1105)
-	}
-	return g.chain.foreign[key]
+	return g.chain.foreign[g.resolvedOf(key)]
 }
 
 // verdict returns sm's refusal for data object key stored as enc, on date
@@ -5332,7 +5218,7 @@ func (g *ManifestStorageGuard) sealedVerdict(ctx context.Context, sm *storedMani
 	}
 	owner, named := g.ownerOf(key), false
 	if owner != sm.uploadID && slices.Contains(g.namersOf(key), sm.uploadID) {
-		if _, rooted := uploadOf(g.prefix, g.resolvedOf(key)); rooted {
+		if _, under := uploadOf(g.prefix, g.resolvedOf(key)); under {
 			named = true
 		} else {
 			// #2300 review 3: before #591 a direct upload stored a file
@@ -5604,37 +5490,29 @@ func (g *ManifestStorageGuard) versionOf(key string) string {
 
 // manifestOf finds upload id's manifest object: the one the read used, when
 // the chain says which; otherwise the way a read finds it, an encrypted one
-// first, then a plaintext one, at the current location before the legacy one
-// (see DownloadFromS3WithSource).
+// first, then a plaintext one (see DownloadFromS3WithSource).
 func (g *ManifestStorageGuard) manifestOf(ctx context.Context, id string) *storedManifest {
 	if sm, ok := g.versions[id]; ok {
 		return sm
 	}
 	sm := &storedManifest{uploadID: id, verdicts: map[ObjectEncryption]error{}}
 	g.versions[id] = sm
-	for _, names := range [][]string{
-		{EncryptedManifestFileNameGZ, EncryptedManifestFileName},
-		{ManifestFileNameGZ, ManifestFileName},
-	} {
-		for _, base := range UploadsPrefixes(g.prefix) {
-			for _, name := range names {
-				key := base + id + "/" + name
-				out, err := g.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(g.bucket), Key: aws.String(key)})
-				if isNotFound(err) {
-					continue
-				}
-				sm.location = "s3://" + g.bucket + "/" + key
-				if err != nil {
-					sm.err = fmt.Errorf("HEAD %s: %w", sm.location, err)
-					return sm
-				}
-				sm.found = true
-				sm.encrypted = names[0] == EncryptedManifestFileNameGZ
-				sm.enc = ObjectEncryption{Algorithm: string(out.ServerSideEncryption), KMSKeyID: aws.ToString(out.SSEKMSKeyId)}
-				sm.written = aws.ToTime(out.LastModified)
-				return sm
-			}
+	for _, name := range []string{EncryptedManifestFileNameGZ, EncryptedManifestFileName, ManifestFileNameGZ, ManifestFileName} {
+		key := UploadKey(g.prefix, id, name)
+		out, err := g.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(g.bucket), Key: aws.String(key)})
+		if isNotFound(err) {
+			continue
 		}
+		sm.location = "s3://" + g.bucket + "/" + key
+		if err != nil {
+			sm.err = fmt.Errorf("HEAD %s: %w", sm.location, err)
+			return sm
+		}
+		sm.found = true
+		sm.encrypted = name == EncryptedManifestFileNameGZ || name == EncryptedManifestFileName
+		sm.enc = ObjectEncryption{Algorithm: string(out.ServerSideEncryption), KMSKeyID: aws.ToString(out.SSEKMSKeyId)}
+		sm.written = aws.ToTime(out.LastModified)
+		return sm
 	}
 	return sm
 }
@@ -5664,32 +5542,29 @@ func DownloadPlaintextWithOptions(ctx context.Context, s3Client *s3.Client, buck
 	if opts.ETag {
 		src.ETag = etag
 	}
-	markMoved(ctx, s3Client, bucket, prefix, m)
+	markRead(ctx, s3Client, bucket, prefix, m)
 	return m, src, nil
 }
 
 // LocateManifest returns upload uploadID's final manifest object of the form
 // given, encrypted or plaintext, as a read of that form finds it: the
-// compressed name before the other, at the current location before the
-// legacy one. It HEADs each name until one is there, so a manifest a lister
+// compressed name before the other. It HEADs each name until one is there, so a manifest a lister
 // already read can be judged without reading it again (#1629).
 func LocateManifest(ctx context.Context, c S3ObjectReader, bucket, prefix, uploadID string, encrypted bool) (ManifestSource, error) {
 	names := []string{ManifestFileNameGZ, ManifestFileName}
 	if encrypted {
 		names = []string{EncryptedManifestFileNameGZ, EncryptedManifestFileName}
 	}
-	for _, base := range UploadsPrefixes(prefix) {
-		for _, name := range names {
-			key := base + uploadID + "/" + name
-			out, err := c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
-			switch {
-			case isNotFound(err):
-				continue
-			case err != nil:
-				return ManifestSource{}, fmt.Errorf("HEAD s3://%s/%s: %w", bucket, key, err)
-			}
-			return ManifestSource{Bucket: bucket, Key: key, Encrypted: encrypted, Stored: aws.ToTime(out.LastModified)}, nil
+	for _, name := range names {
+		key := UploadKey(prefix, uploadID, name)
+		out, err := c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+		switch {
+		case isNotFound(err):
+			continue
+		case err != nil:
+			return ManifestSource{}, fmt.Errorf("HEAD s3://%s/%s: %w", bucket, key, err)
 		}
+		return ManifestSource{Bucket: bucket, Key: key, Encrypted: encrypted, Stored: aws.ToTime(out.LastModified)}, nil
 	}
 	return ManifestSource{}, fmt.Errorf("upload %s has no manifest under s3://%s/%s", uploadID, bucket, prefix)
 }

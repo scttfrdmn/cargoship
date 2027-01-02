@@ -103,23 +103,24 @@ func TestGoneUploads_DeniedIsNotGone(t *testing.T) {
 }
 
 // TestGoneUploads: an upload whose objects the cached dataset reads is gone
-// when no object is under its root in either form (#1643).
+// when no object is under its root (#1643). #3167: one under its root
+// before #1012, <prefix>//uploads/<id>/, is under no root a reader reads.
 func TestGoneUploads(t *testing.T) {
 	const (
 		head    = "20261206-000000000000000d"
 		kept    = "20261206-000000000000000a"
-		legacy  = "20261206-000000000000000b"
+		slashed = "20261206-000000000000000b"
 		deleted = "20261206-000000000000000c"
 	)
 	cached := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: head, Prefix: "p", Bucket: "b"}
-	for _, id := range []string{head, kept, legacy, deleted} {
+	for _, id := range []string{head, kept, slashed, deleted} {
 		cached.Files = append(cached.Files, manifest.FileEntry{Path: id + ".txt", S3Key: "uploads/" + id + "/files/" + id + ".txt"})
 	}
 	cached.Files = append(cached.Files, manifest.FileEntry{Path: "x", S3Key: "uploads/" + deleted + "/files/x"})
-	l := delimitedLister{roots: []string{"p/uploads/" + head + "/", "p/uploads/" + kept + "/", "p//uploads/" + legacy + "/"}}
+	l := delimitedLister{roots: []string{"p/uploads/" + head + "/", "p/uploads/" + kept + "/", "p//uploads/" + slashed + "/"}}
 	gone, _, err := goneUploads(context.Background(), l, "b", "p", cached, manifestcache.Recorded{}, nil)
 	require.NoError(t, err)
-	assert.Equal(t, []string{deleted}, gone, "the head's own root is checked elsewhere; a pre-#1012 root still holds its objects")
+	assert.Equal(t, []string{slashed, deleted}, gone, "the head's own root is checked elsewhere")
 
 	gone, _, err = goneUploads(context.Background(), delimitedLister{}, "b", "p", &manifest.Manifest{UploadID: head, Prefix: "p"},
 		manifestcache.Recorded{}, nil)

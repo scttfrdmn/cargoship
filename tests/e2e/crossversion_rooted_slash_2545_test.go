@@ -15,13 +15,13 @@ import (
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
-// TestCrossVersionRootedSlashSync_IsWhatV0431Stored pins the fixture #2545
+// TestCrossVersionV0431SlashSync_IsWhatItStored pins the fixture #2545
 // rests on: v0.43.1's sync to s3://b//archives/, typed with the trailing
 // slash, recorded the prefix "/archives/" and stored every object of each
 // version under /archives//uploads/<id>/. That sync found none of its own
 // versions there, so each of its three is a full version of a dataset of its
 // own, and none builds on another.
-func TestCrossVersionRootedSlashSync_IsWhatV0431Stored(t *testing.T) {
+func TestCrossVersionV0431SlashSync_IsWhatItStored(t *testing.T) {
 	dir := filepath.Join(archivesDir, "v0.43.1", "rooted-slash-sync")
 	fm := loadFixtureManifest(t, dir)
 	if fm.Prefix != "/archives/" || fm.KeyPrefix != "/archives//" || len(fm.UploadIDs) != 3 {
@@ -45,14 +45,16 @@ func TestCrossVersionRootedSlashSync_IsWhatV0431Stored(t *testing.T) {
 	}
 }
 
-// TestCrossVersionRootedSlashSync_DeleteIsRefused pins the format floor
-// (#3166) on delete, over what v0.43.1's sync stored for s3://b//archives/:
-// three uploads, every object of each under /archives//uploads/<id>/. #2545's
-// delete read such an upload by the URL every release since v0.44.0 prints
-// and by the one typed for the sync. Both are refused now with the one
-// message, and the bucket is left as it was. The bucket is versioned, which
-// the emulator needed before v0.136.0 to keep "/k" and "k" apart (#2142).
-func TestCrossVersionRootedSlashSync_DeleteIsRefused(t *testing.T) {
+// TestCrossVersionV0431SlashSync_DeleteRefusesTheRemovedLayout pins the
+// format floor (#3166) and #3167 on delete, over what v0.43.1's sync stored
+// for s3://b//archives/: three uploads, every object of each under
+// /archives//uploads/<id>/. #2545's delete read such an upload by the URL
+// every release since v0.44.0 prints and by the one typed for the sync. No
+// release since v0.58.0 reads it there: both find it with a LIST of one key
+// of its root in that tree, and refuse it with the one message, naming it,
+// and the bucket is left as it was. The bucket is versioned, which the
+// emulator needed before v0.136.0 to keep "/k" and "k" apart (#2142).
+func TestCrossVersionV0431SlashSync_DeleteRefusesTheRemovedLayout(t *testing.T) {
 	dir := filepath.Join(archivesDir, "v0.43.1", "rooted-slash-sync")
 	fm := loadFixtureManifest(t, dir)
 	for i, url := range []func(bucket, id string) string{
@@ -72,7 +74,8 @@ func TestCrossVersionRootedSlashSync_DeleteIsRefused(t *testing.T) {
 			}
 			restoreObjectTree(t, bucket, dir)
 			before := listKeys(t, bucket, "")
-			runRefused(t, "delete", url(bucket, fm.UploadIDs[i]), "--region", "us-east-1", "--yes")
+			out := runRefused(t, "delete", url(bucket, fm.UploadIDs[i]), "--region", "us-east-1", "--yes")
+			assertRemovedLayoutRefusal(t, out, "s3://"+bucket+"/"+removedRoot("rooted-slash-sync", fm.UploadIDs[i]))
 			if after := listKeys(t, bucket, ""); !slices.Equal(after, before) {
 				t.Errorf("the refused delete changed the bucket:\nbefore %q\nafter  %q", before, after)
 			}

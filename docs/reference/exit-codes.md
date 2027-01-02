@@ -6,8 +6,8 @@ for scripts and CI, and are covered by tests so they don't drift.
 | Code | Meaning | When |
 |------|---------|------|
 | `0` | Success | The command completed. |
-| `1` | Runtime error | The command was invoked correctly but failed — network error, missing S3 object, verification mismatch, permission denied. Since v0.58.0, also the [format floor](/reference/format/#format-floor-since-v0-58-0)'s refusal of anything a release before v0.58.0 wrote: a manifest, local state, a cache file, a heartbeat, or a config file or fleet config without `format_floor: v0.58`. |
-| `2` | Usage error | The invocation itself was wrong — unknown command or flag, missing required flag, bad flag value, wrong number of arguments — or the [config file](/guides/config/files) exists but can't be read or parsed, or (since v0.58.0) sets a key CargoShip doesn't read; one without the format floor's line exits `1`, since v0.58.0. Since v0.58.0, also `LOCALSTACK_ENDPOINT` set without `AWS_ENDPOINT_URL`. |
+| `1` | Runtime error | The command was invoked correctly but failed — network error, missing S3 object, verification mismatch, permission denied. Since v0.58.0, also the [format floor](/reference/format/#format-floor-since-v0-58-0)'s refusal of anything a release before v0.58.0 wrote: a manifest, local state, a cache file, a heartbeat, or a config file or fleet config without `format_floor: v0.58`; and an upload found in a tree where such a release stored uploads and no release since reads one (`p//uploads/`, `/p/uploads/`, `/p//uploads/`, `/uploads/`), or a destructive command's look there that S3 denies ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)). |
+| `2` | Usage error | The invocation itself was wrong — unknown command or flag, missing required flag, bad flag value, wrong number of arguments — or the [config file](/guides/config/files) exists but can't be read or parsed, or (since v0.58.0) sets a key CargoShip doesn't read; one without the format floor's line exits `1`, since v0.58.0. Since v0.58.0, also `LOCALSTACK_ENDPOINT` set without `AWS_ENDPOINT_URL`, and a prefix that isn't canonical given to a command that writes (`upload`, `sync`, `create upload --prefix`, `migrate`, `balance`, `dataset prune`, a fleet base): one with a leading `/`, or an empty, `.` or `..` segment (`s3://b//p`, `s3://b/x//y`), refused before any request with its canonical spelling ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)). |
 | `75` | Pending | A restore requested a Glacier/Deep Archive retrieval that hasn't finished, so nothing is restored yet. Only `restore`, `browse`, `restore jobs download` and `restore jobs check`. |
 | `130` / `143` | Interrupted | `upload` was stopped by `SIGINT` (Ctrl-C) or `SIGTERM`. It saved its resume state first; run the same command with `--resume` to continue (since v0.47.0). `create upload` does the same since v0.52.0; a run of several directories names the one to resume, or, stopped between two, the ones it completed and didn't start. `balance --execute` stopped before its updated manifest was stored (since v0.52.0): it deleted the new chunks it wrote, and the manifest is as it was, unless S3 may still store the write, when the chunks are kept and named. `cargoship resume` (since v0.52.0), `sync` and `migrate` (since v0.54.0) save their resume state too, and name the way on: `cargoship resume <upload-id>` for a resume or a sync; for a migrate, `cargoship resume` with `--keep-temp`, else a new run. `restore` and `download` (since v0.55.0) keep the files they finished, remove the temporary files of those they were writing, and say how to finish: the same command, with `--skip-existing` unless it had `--overwrite` or `--skip-existing`. So do `browse` once its files are chosen (run it again and select them again), `restore jobs download`, which leaves its job ready, and the archive shell's `get`, which then ends the shell (since v0.55.0). The shell's `cat` and `head` end it too, and remove the temporary directory they read the file into. |
 
@@ -296,7 +296,10 @@ names, check that the data it names is genuine, as that row says.
   version held rooted, when the destination holds a downgrade or an unclaimed
   seal on `--prev-manifest`'s line, or a plaintext copy of a manifest it
   records as encrypted, before it uploads anything
-  ([#3053](https://github.com/scttfrdmn/cargoship/issues/3053)).
+  ([#3053](https://github.com/scttfrdmn/cargoship/issues/3053)). Since
+  v0.58.0 no such full version is stored: the upload refuses the chain, exit
+  `1`, in the format floor's terms
+  ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)).
 - `ghostship run --once`, for a writer that lost its manifest cache, on a
   plaintext manifest of the watch path not stored as CargoShip stores one, on a
   check of its prefix that fails, and on `alias/aws/s3` for a writer that can
@@ -635,6 +638,10 @@ unless the item says otherwise:
   ([#2656](https://github.com/scttfrdmn/cargoship/issues/2656),
   [#2713](https://github.com/scttfrdmn/cargoship/issues/2713);
   [Prefixes with doubled slashes or dot segments](/start/upgrading#v0-55-0-prefixes-with-doubled-slashes-or-dot-segments)).
+  Since v0.58.0 each lists one key in each of `p//uploads/`, `/p/uploads/`
+  and `/p//uploads/` instead, and refuses while one holds an object or S3
+  denies that listing
+  ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)).
 - `migrate` of an archive whose extraction would pass 90% of the free space
   at its temp dir, or 90% of the free inodes there on ext2, ext3, ext4 and a
   filesystem type migrate doesn't know that reports some free, and of any
@@ -910,7 +917,9 @@ or with a value it can't use. It now exits `2` before anything runs:
   manifest is only under `/p/uploads/<id>/`. Each stores a full version that
   continues the dataset
   ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141),
-  [#2486](https://github.com/scttfrdmn/cargoship/issues/2486)).
+  [#2486](https://github.com/scttfrdmn/cargoship/issues/2486)). Since v0.58.0
+  each refuses such a chain again, exit `1`, in the format floor's terms
+  ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)).
 - `delete` of an upload stored under `/PREFIX/uploads/<id>/`, which it now
   deletes whole ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141);
   [Prefixes with doubled slashes or dot segments](/start/upgrading#v0-54-0-prefixes-with-doubled-slashes-or-dot-segments)).

@@ -26,6 +26,21 @@
       }
     },
     {
+      "Sid": "WriterListPreFloorTrees",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Resource": "arn:aws:s3:::fleet-bucket",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": [
+            "/writers/w1/*"
+          ]
+        }
+      }
+    },
+    {
       "Sid": "WriterBucketEncryptionRead",
       "Effect": "Allow",
       "Action": [

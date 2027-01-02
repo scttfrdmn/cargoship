@@ -6,50 +6,12 @@ import (
 	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
-
-// TestBalance_ReadsARootedParentAsSyncDoes pins the #2641 review's first
-// point: balance read the chain it judges with DownloadFromS3WithOptions
-// alone, so a parent a release before v0.44.0 stored under /x/uploads/<id>/
-// wasn't found, and balance refused the child as a chain it can't read,
-// though sync reads it there (sourcedFetcher, #2486). It reads the chain as
-// sync does now.
-func TestBalance_ReadsARootedParentAsSyncDoes(t *testing.T) {
-	e := newVersionedUploadEmulator(t)
-	ctx := context.Background()
-	const prefix = "x"
-	src := writeSourceTree(t, map[string]string{"old.txt": "cargoship-test 2614 rooted old\n"})
-	store := func(args ...string) string {
-		t.Helper()
-		known := uploadIDs(e.keys(t, prefix), prefix)
-		out, err := e.upload(t, src, prefix, append([]string{"--direct-upload=false", "--shard-count", "4"}, args...)...)
-		require.NoError(t, err, out)
-		return e.newUploadID(t, prefix, known...)
-	}
-	parent := store()
-	touchFile(t, src, "mid.txt", "cargoship-test 2614 rooted mid\n", time.Now().Add(-time.Hour))
-	child := store("--incremental", "--prev-manifest", e.prevManifestFile(t, prefix, parent))
-	m2, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, child)
-	require.NoError(t, err)
-	require.Equal(t, parent, m2.PreviousManifestID, "the test needs a child built on the parent")
-	e.rootUpload(t, prefix, parent)
-	e.rootObject(t, prefix+"/uploads/"+parent+"/"+manifest.ManifestFileNameGZ)
-	require.Empty(t, e.keys(t, prefix+"/uploads/"+parent), "nothing of the parent is at the current location")
-
-	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + child
-	for _, args := range [][]string{{"--dry-run"}} {
-		out, err := runOut(t, NewBalanceCmd(), slices.Concat([]string{url, "--region", testRegion}, args)...)
-		t.Log(out)
-		require.NoError(t, err, "%v reads the parent where sync reads it:\n%s", args, out)
-		assert.NotContains(t, out, "would be REFUSED", "%v", args)
-	}
-}
 
 // TestBalance_TrustsAChangeOfKeyItIsToldTo pins the review's second point:
 // the guard balance judges by was given --trust-plaintext-manifest alone, so

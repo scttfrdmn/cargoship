@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -185,10 +186,27 @@ func TestPrune_RefusesACompactionUnderAKeyOnlyItsManifestsWriterVouchesFor(t *te
 			require.Contains(t, out, "Compacted upload")
 			assert.Equal(t, writers, e.manifestSSEKey(t, prefix, head.UploadID),
 				"stored under the key the operator vouches for, as v0.54.0 stored it")
-			e.restoresAll2141(t, prefix, head.UploadID, map[string]string{
+			e.restoresAll2697(t, prefix, head.UploadID, map[string]string{
 				"a.txt": "cargoship-test 2697 a\n", "b.txt": "cargoship-test 2697 b\n"})
 		})
 	}
+}
+
+// restoresAll2697 restores upload id under prefix with --all, and checks
+// every file of want, and that verify --deep passes.
+func (e *uploadEmulator) restoresAll2697(t *testing.T, prefix, id string, want map[string]string) {
+	t.Helper()
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
+	dest := t.TempDir()
+	out, err := runOut(t, NewRestoreCmd(), url, dest, "--region", testRegion, "--all")
+	require.NoError(t, err, "restore --all of the compacted version:\n%s", out)
+	for name, body := range want {
+		got, err := os.ReadFile(findRestored(t, dest, path.Base(name)))
+		require.NoError(t, err, name)
+		assert.Equal(t, body, string(got), name)
+	}
+	out, err = runOut(t, NewVerifyCmd(), url, "--region", testRegion, "--deep")
+	require.NoError(t, err, "verify --deep of the compacted version:\n%s", out)
 }
 
 // policyProxy2697 fronts the emulator with a bucket policy that denies a

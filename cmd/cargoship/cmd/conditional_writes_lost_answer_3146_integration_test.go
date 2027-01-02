@@ -233,7 +233,7 @@ func TestPrune_ABackupAnEarlierAttemptStoredGoesOnA501(t *testing.T) {
 // manifest is gone when the store answers the compacted write 501. The read
 // back found nothing, and prune said that reading it failed, and gave advice
 // whose check of a manifest that isn't there never completes. It now says the
-// version is gone, as compactionNotRestored and undoFailed do, keeps the
+// version is gone, as undoFailed does, keeps the
 // backup, and says to delete it once the key is still gone.
 func TestPrune_AVersionDeletedBeforeThe501KeepsItsBackup(t *testing.T) {
 	e := newUploadEmulator(t)

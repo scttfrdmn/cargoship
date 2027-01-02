@@ -33,11 +33,6 @@ any version gives back the whole dataset as it was at that version. A single
 - A version's **source root** is the directory it records as its source. A
   chain whose versions record two is **mixed roots**, which `restore` refuses
   unless `--allow-mixed-roots`.
-- An upload **held rooted** records a prefix starting with `/` (from
-  `s3://b//p` before v0.44.0): it restores, and since v0.54.0 `delete`
-  removes it, and the commands that build versions store a full version
-  instead of building on it (a resume of one refuses), but `dataset prune`
-  refuses it.
 
 The [glossary](/reference/glossary) defines each, with the commands that
 check them.

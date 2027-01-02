@@ -146,18 +146,18 @@ func TestRefusedIncremental_KeptForAnotherRunLeavesTheResumeTheWayOn(t *testing.
 	sameWayOn(t, refused, warn, gated)
 }
 
-// TestRefusedIncremental_FindsAnUncompressedLegacyManifest pins #3155
-// review, round 2, finding 3: the check before refusedIncremental's delete
-// HEADed only the compressed names at the current location. A final
-// manifest stored only uncompressed, at the legacy location (p//uploads/),
-// as a resume's check of a completed upload finds it, was missed, and
-// everything under the upload was deleted.
-func TestRefusedIncremental_FindsAnUncompressedLegacyManifest(t *testing.T) {
-	client, deleted := keptRoot(t, map[string]int{"p//uploads/upload-11/manifest.json": http.StatusOK})
+// TestRefusedIncremental_FindsAnUncompressedManifest pins #3155 review,
+// round 2, finding 3: the check before refusedIncremental's delete HEADed
+// only the compressed names. A final manifest stored only uncompressed, as
+// a resume's check of a completed upload finds it, was missed, and
+// everything under the upload was deleted. (#3167 removed the legacy
+// location, p//uploads/, the finding named too.)
+func TestRefusedIncremental_FindsAnUncompressedManifest(t *testing.T) {
+	client, deleted := keptRoot(t, map[string]int{"p/uploads/upload-11/manifest.json": http.StatusOK})
 	_, _, refused := keptRefusal(t, client, parentRole{resumed: "upload-11"},
 		&resume.UploadState{UploadID: "upload-11", Bucket: "b", Prefix: "p"}, storedRun)
 	assert.Zero(t, deleted.Load(), "nothing may be deleted while a final manifest of the upload is stored")
-	assert.ErrorContains(t, refused, "s3://b/p//uploads/upload-11/manifest.json")
+	assert.ErrorContains(t, refused, "s3://b/p/uploads/upload-11/manifest.json")
 }
 
 // TestRefusedIncremental_ThatCantTellClaimsNoStateItHasnt pins #3155

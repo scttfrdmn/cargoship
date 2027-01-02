@@ -36,8 +36,7 @@ const allowUndatedReplacementFlag = "allow-undated-replacement"
 // allowUndatedReplacementUsage is the usage of allowUndatedReplacementFlag.
 const allowUndatedReplacementUsage = "Delete the upload even though delete can't store again, with the time --as-of " +
 	"counts it from, a full version (sync --force) that counts from the upload's time: one whose manifest is " +
-	"encrypted (--encrypt-manifest), at a key a release before v0.44.0 wrote, changed since delete read it, or whose " +
-	"write S3 refuses. --as-of, and dataset diff with a date, then count that version from its own time, which may " +
+	"encrypted (--encrypt-manifest), changed since delete read it, or whose write S3 refuses. --as-of, and dataset diff with a date, then count that version from its own time, which may " +
 	"be behind, so a date before the upload can take it, or a version built on it (#3053)"
 
 // deleteStamp is a full version, m, that a delete stores again recording at,
@@ -310,9 +309,9 @@ func warnUndated(w io.Writer, uploadID string, u undatedStamp) {
 // version again without reading it, as sources, by upload ID, say it was
 // read, or nil. A manifest that is encrypted (--encrypt-manifest) can't be:
 // a stamp is the JSON as stored with not_before set (manifest.StoreNotBefore),
-// which stores none sealed. Nor can one read where a release before v0.44.0
-// stored it (#2141), which deleteGuard.sources holds no source for: the
-// stamp would be stored at its normalized key, beside it.
+// which stores none sealed. Nor can one delete didn't read where it stores
+// a manifest, which deleteGuard.sources holds no source for: the stamp would
+// be stored there, beside the one read.
 func unsealedStamp(bucket, prefix string, s deleteStamp, sources map[string]manifest.ManifestSource) error {
 	if manifestSealed(s.m, sources) {
 		return &unstampable{why: "its manifest is encrypted (--encrypt-manifest), and delete stores no encrypted " +

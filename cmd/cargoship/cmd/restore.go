@@ -694,10 +694,8 @@ func allFilePaths(m *manifest.Manifest) []string {
 // upload ID is refused without it (see readUploadManifest).
 func resolveEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, actualPrefix, uploadID string,
 	allowRelocated bool) (*manifest.Manifest, effectiveSource, error) {
-	// #2132: these commands write nothing of the upload, so they read one a
-	// release before v0.44.0 stored for s3://b//p, under /p/.
 	m, src, err := readUploadManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID,
-		manifest.DownloadOptions{AllowRelocated: allowRelocated, RootedLocation: true})
+		manifest.DownloadOptions{AllowRelocated: allowRelocated})
 	if err != nil {
 		return nil, effectiveSource{}, fmt.Errorf("failed to load manifest: %w", err)
 	}
@@ -710,7 +708,7 @@ func resolveEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClien
 	}
 	fetch := func(ctx context.Context, prevID string) (*manifest.Manifest, error) {
 		pm, psrc, err := manifest.DownloadFromS3WithOptions(ctx, s3Client, kmsClient, bucket, actualPrefix, prevID,
-			manifest.DownloadOptions{RootedLocation: true})
+			manifest.DownloadOptions{})
 		if err == nil {
 			srcs[prevID] = psrc
 		}
@@ -879,8 +877,7 @@ func (es effectiveSource) readGuard(c manifest.S3ObjectReader, aliases manifest.
 
 // readUploadManifest reads upload uploadID's manifest under bucket and
 // prefix with opts, decrypting it when needed. It is how every command that
-// names an upload by its URL reads it (#1426), and opts.RootedLocation reads
-// one under the location a release before v0.44.0 stored it in (#2132).
+// names an upload by its URL reads it (#1426).
 //
 // The manifest must record uploadID. One that records another upload ID is a
 // copy or a move of that upload, and the keys it names are that upload's:
@@ -888,9 +885,21 @@ func (es effectiveSource) readGuard(c manifest.S3ObjectReader, aliases manifest.
 // removed them. It is refused, with exit 1, unless opts.AllowRelocated
 // (--allow-relocated) is set; then its keys under the recorded upload are
 // re-rooted at uploadID, and src.RelocatedFrom names the recorded ID.
+//
+// #3167: when none of the upload's manifests is at its keys, its roots where
+// a release before v0.58.0 stored uploads no release since reads are looked
+// in (manifest.PreFloorUpload): what is there is refused as the format
+// floor refuses what such a release wrote, and a look S3 denies is no
+// not-found either (*manifest.PreFloorUnreadError), so no command takes the
+// upload for absent on it.
 func readUploadManifest(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string,
 	opts manifest.DownloadOptions) (*manifest.Manifest, manifest.ManifestSource, error) {
 	m, src, err := manifest.DownloadFromS3WithOptions(ctx, s3Client, kmsClient, bucket, prefix, uploadID, opts)
+	if manifest.IsNotFound(err) && s3Client != nil {
+		if perr := manifest.PreFloorUpload(ctx, s3Client, bucket, prefix, uploadID, err); perr != nil {
+			return nil, src, perr
+		}
+	}
 	if errors.Is(err, manifest.ErrUploadIDMismatch) {
 		return nil, src, fmt.Errorf("%w; re-run with --allow-relocated to read it as upload %s, from its own objects under uploads/%s/",
 			err, uploadID, uploadID)
@@ -907,28 +916,6 @@ func relocatedNote(uploadID, from string) string {
 	}
 	return fmt.Sprintf("⚠️  Upload %s's manifest records upload ID %s: it was copied or moved from that upload (--allow-relocated).\n"+
 		"   Its objects are read under uploads/%s/, not upload %s's.\n", uploadID, from, uploadID, from)
-}
-
-// rootedNote says where upload uploadID is stored when its manifest src was
-// read under "/p/uploads/", where a release before v0.44.0 stored an upload to
-// s3://b//p (#2132), or under "/p//uploads/", where its sync stored one to
-// s3://b//p/ (#2545); "" otherwise. Its objects are read there, as that
-// release stored them, though the location named before the read is the
-// current one.
-func rootedNote(uploadID string, src manifest.ManifestSource) string {
-	if !src.Rooted {
-		return ""
-	}
-	// #2139 review L2: cut as stored. path.Dir cleans "//", so a /x//y
-	// upload was said to be under /x/y/.
-	root := src.Key[:max(strings.LastIndex(src.Key, "/"), 0)]
-	prefix := strings.TrimSuffix(root, "/uploads/"+uploadID)
-	kept := "it kept the slash after the bucket (#2132)"
-	if strings.HasSuffix(prefix, "/") {
-		kept = "its sync kept the slash after the bucket, and the one at the end (#2545)"
-	}
-	return fmt.Sprintf("ℹ️  Upload %s is stored under s3://%s/%s/, where a release before v0.44.0 stored an upload to "+
-		"s3://%s/%s: %s. It is read there.\n", uploadID, src.Bucket, root, src.Bucket, prefix, kept)
 }
 
 // addAllowRelocatedFlag adds --allow-relocated, for a command that reads an
@@ -965,7 +952,6 @@ func loadEffectiveManifestTo(ctx context.Context, w io.Writer, s3Client *s3.Clie
 		return nil, es, err
 	}
 	_, _ = fmt.Fprint(w, relocatedNote(uploadID, es.relocatedFrom))
-	_, _ = fmt.Fprint(w, rootedNote(uploadID, es.form))
 	_, _ = fmt.Fprint(w, es.mixedRoots.warning(w, uploadID))
 	if es.chained {
 		_, _ = fmt.Fprintf(w, "🔗 Resolved incremental version chain: %d files across the full dataset\n\n", m.TotalFiles)

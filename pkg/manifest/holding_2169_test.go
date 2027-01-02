@@ -93,16 +93,19 @@ func TestCleanedLeftoverOf_AFileNamedLikeAManifestIsNoManifest(t *testing.T) {
 // caller of Holding: delete, prune, lifecycle and balance ask it of a prior
 // key, and a resume's sweep and reconcile of what a stopped run left. A root
 // holds a manifest when an object directly in it has the name of one of an
-// upload's manifest objects, at the current root and the pre-#1012 one, and
-// not for any other object named "manifest.…".
+// upload's manifest objects, and not for any other object named
+// "manifest.…". #3167: the root before #1012 is no longer asked of.
 func TestStoredUploads_HoldingTakesOnlyAManifestObject(t *testing.T) {
 	for _, name := range manifestObjectNames2169 {
-		for _, root := range []string{"p/uploads/u/", "p//uploads/u/"} {
-			s := NewStoredUploads(listedKeys{keys: []string{root + name}}, "b")
-			got, err := s.Holding(context.Background(), "p/uploads/u/shard-0/chunk-0.tar.zst")
-			require.NoError(t, err)
-			assert.Equal(t, root, got, "%s in %s", name, root)
-		}
+		const root = "p/uploads/u/"
+		s := NewStoredUploads(listedKeys{keys: []string{root + name}}, "b")
+		got, err := s.Holding(context.Background(), "p/uploads/u/shard-0/chunk-0.tar.zst")
+		require.NoError(t, err)
+		assert.Equal(t, root, got, "%s in %s", name, root)
+		s = NewStoredUploads(listedKeys{keys: []string{"p//uploads/u/" + name}}, "b")
+		got, err = s.Holding(context.Background(), "p/uploads/u/shard-0/chunk-0.tar.zst")
+		require.NoError(t, err)
+		assert.Empty(t, got, "%s in the root before #1012, which isn't asked of (#3167)", name)
 	}
 	for _, name := range []string{"manifest.txt", "manifest.yaml", "manifest.xml", "manifest.webmanifest", "manifest.jsonl",
 		"manifest.", "manifest.d/manifest.json.gz", "manifest.json.gz/"} {
@@ -201,7 +204,7 @@ func TestStoredUploads_ListsPastWhatIsNoManifest(t *testing.T) {
 	l = &pagedLister{keys: []string{root + "manifest.a.txt", root + "manifest.txt"}}
 	got, err = NewStoredUploads(l, "b").Holding(context.Background(), root+"shard-0/chunk-0.tar.zst")
 	require.NoError(t, err)
-	assert.Empty(t, got, "no manifest object in the root, nor in its pre-#1012 twin")
+	assert.Empty(t, got, "no manifest object in the root")
 
 	// #2433 review, N1: a page with a token that says nothing of more
 	// following, from a store that breaks S3's contract, is read as more
@@ -245,8 +248,8 @@ func TestStoredUploads_AskedWithADelimiter(t *testing.T) {
 	l := &pagedLister{keys: keys}
 	got, err := NewStoredUploads(l, "b").Holding(context.Background(), root+"shard-0/chunk-0.tar.zst")
 	require.NoError(t, err)
-	assert.Empty(t, got, "no manifest object directly in the root, nor in its pre-#1012 twin")
-	assert.Equal(t, 2, l.requests, "a page for the root's manifest.d/, and one for its pre-#1012 twin")
+	assert.Empty(t, got, "no manifest object directly in the root")
+	assert.Equal(t, 1, l.requests, "a page for the root's manifest.d/")
 	assert.Equal(t, slices.Repeat([]string{"/"}, l.requests), l.delimiters, "each request's delimiter")
 
 	l = &pagedLister{keys: append(keys, root+ManifestFileNameGZ)}

@@ -27,18 +27,12 @@ func TestDeleteDryRun_MarksWhatItLeavesSoTheAdviceStops(t *testing.T) {
 	var lines []string
 	add := func(s string) { lines = append(lines, strings.Split(strings.TrimRight(s, "\n"), "\n")[0]) }
 	var w bytes.Buffer
-	mpuPlaces{bucket: "b", prefix: "x//y", uploadID: "u", skipped: []string{"x/y/uploads/u/"}}.notListed(&w)
-	add(w.String())
-	w.Reset()
 	printKeptOpen(&w, "b", []string{"x/y/uploads/u/"}, []types.MultipartUpload{{Key: aws.String("x/y/uploads/u/files/a"),
 		UploadId: aws.String("m1"), Initiated: aws.Time(time.Now())}})
 	add(w.String())
 	add(cleanedNotLookedAt("b", "x//y", "x/y/uploads/u/", "it can't be listed"))
 	w.Reset()
 	printDeleteKeptRooted(&w, "b", []string{"uploads/v/shard-0/chunk-0.tar.zst"}, func(string) string { return "uploads/v/" })
-	add(w.String())
-	w.Reset()
-	printKeptUnderCleanedRoot(&w, "b", []string{"x/y/uploads/u/files/a"}, "u")
 	add(w.String())
 	for _, l := range lines {
 		assert.True(t, strings.HasPrefix(l, "⚠️ Not "), "unmarked: %q", l)

@@ -66,7 +66,7 @@ func (e *uploadEmulator) pruneNested3166(t *testing.T, prefix string) nested2935
 func (e *uploadEmulator) onlyObject3166(t *testing.T, root, key string, body []byte) {
 	t.Helper()
 	e.deleteKeys(t, keysUnder2877(e.keys(t, strings.TrimSuffix(root, "/")), root)...)
-	e.put2141(t, key, body)
+	e.putBytes(t, key, body)
 	require.Equal(t, []string{key}, keysUnder2877(e.keys(t, strings.TrimSuffix(root, "/")), root))
 }
 
@@ -148,7 +148,7 @@ func TestDelete_ASealedNestedManifestThisReleaseCantOpenIsALaterReleases(t *test
 			n := e.nest2877(t, fmt.Sprintf("r14sealed%d", tc.binding), false)
 			sealed := n.bRoot() + manifest.EncryptedManifestFileNameGZ
 			e.deleteKeys(t, n.bRoot()+manifest.ManifestFileNameGZ)
-			e.put2141(t, sealed, sealedRaw3166(t, tc.algorithm, tc.binding))
+			e.putBytes(t, sealed, sealedRaw3166(t, tc.algorithm, tc.binding))
 			before := e.keys(t, n.prefix)
 
 			for _, args := range append([][]string{{"--dry-run", "--" + allowNestedUploadsFlag}}, deleteFlags3166...) {
@@ -227,7 +227,7 @@ func TestNested_AKeyATerminalActsOnWritesNoLineAndNamesNoGrant(t *testing.T) {
 		n := e.nest2877(t, "r14line", false)
 		root := n.aRoot() + "x\n" + inject + "/uploads/" + id + "/"
 		key := root + manifest.ManifestFileNameGZ
-		e.put2141(t, key, rawGz3166(t, laterRaw3166(id)))
+		e.putBytes(t, key, rawGz3166(t, laterRaw3166(id)))
 		raceProxy(t, &raceStep{every: true, status: http.StatusForbidden, match: isGetOf3166(key)})
 		before := e.keys(t, n.prefix)
 
@@ -251,7 +251,7 @@ func TestNested_AKeyATerminalActsOnWritesNoLineAndNamesNoGrant(t *testing.T) {
 		e := newUploadEmulator(t)
 		n := e.pruneNested3166(t, "r14pruneline")
 		key := n.bRoot() + "manifest.v3\n" + inject + ".json"
-		e.put2141(t, key, []byte("cargoship-test 3166 r14: a later release's manifest"))
+		e.putBytes(t, key, []byte("cargoship-test 3166 r14: a later release's manifest"))
 		before := e.keys(t, n.prefix)
 
 		stdout, stderr, err := e.pruneSplit(t, n.prefix, n.v2.DatasetID, 1, "--"+allowNestedUploadsFlag)

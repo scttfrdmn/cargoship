@@ -4,11 +4,7 @@ package cmd
 
 import (
 	"fmt"
-	"maps"
-	"net/http"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,14 +22,6 @@ import (
 // stopped it, which no retry or grant gets past for an object that isn't a
 // manifest, or for a listing S3 refuses for good.
 
-// deniedListOf3166 is a proxy step that denies each listing of root, as a
-// policy whose s3:ListBucket doesn't cover that prefix does.
-func deniedListOf3166(root string) *raceStep {
-	return &raceStep{every: true, match: isListOf(root), serve: func(w http.ResponseWriter, r *http.Request, _ http.Handler) {
-		denied3166(w, r)
-	}}
-}
-
 // TestDelete_ANestedRootsManifestIsReadAtTheKeyListed pins item 1: a later
 // release's manifest in a nested root, as listed under a rooted root,
 // /p/uploads/A/sub/uploads/B/, and under a pre-#1012 one,
@@ -44,39 +32,14 @@ func deniedListOf3166(root string) *raceStep {
 // It is refused now, exit 1, whatever the flags, and saying to upgrade,
 // once; nothing is deleted.
 func TestDelete_ANestedRootsManifestIsReadAtTheKeyListed(t *testing.T) {
-	t.Run("a rooted root", func(t *testing.T) {
-		e := newVersionedUploadEmulator(t)
-		prefix := "r13rooted"
-		id := e.uploadedIDWith(t, writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3166 r13 a\n"}), prefix,
-			"--direct-upload=false")
-		e.rootUpload(t, prefix, id)
-		const b = "20261227-c3166c3166c3166c"
-		later := "/" + prefix + "/uploads/" + id + "/sub/uploads/" + b + "/" + manifest.ManifestFileNameGZ
-		e.put2141(t, later, rawGz3166(t, laterRaw3166(b)))
-		before := allBucketKeys(t, e)
-
-		for _, args := range deleteFlags3166 {
-			out, err := runOut(t, NewDeleteCmd(), append([]string{"s3://" + e.bucket + "/" + prefix + "/uploads/" + id,
-				"--region", testRegion}, args...)...)
-			t.Log(out, err)
-			require.Error(t, err, "%v: a later release's manifest, read at the key listed, refuses:\n%s", args, out)
-			assert.Equal(t, ExitError, ExitCode(err), out)
-			msg := err.Error()
-			assert.Contains(t, msg, "whose manifest a later release wrote")
-			assert.Contains(t, msg, "s3://"+e.bucket+"/"+later, "it names the key listed")
-			floortest.AssertEachWayOnOnce(t, msg, floor.NewerWayOn)
-			assert.NotContains(t, msg, "--allow-unreadable", "no flag gets past it")
-			assert.Equal(t, before, allBucketKeys(t, e), "%v: nothing is deleted:\n%s", args, out)
-		}
-	})
 	t.Run("a pre-#1012 root", func(t *testing.T) {
 		e := newUploadEmulator(t)
 		n := e.nest2877(t, "r13legacy", false)
 		const c = "20261227-c3166c3166c3166d"
 		below := n.bPrefix + "/uploads/" + c + "/" + manifest.ManifestFileNameGZ
 		later := n.bPrefix + "//uploads/" + c + "/" + manifest.ManifestFileNameGZ
-		e.put2141(t, below, rawGz3166(t, belowRaw3166(c)))
-		e.put2141(t, later, rawGz3166(t, laterRaw3166(c)))
+		e.putBytes(t, below, rawGz3166(t, belowRaw3166(c)))
+		e.putBytes(t, later, rawGz3166(t, laterRaw3166(c)))
 		before := e.keys(t, n.prefix)
 
 		for _, args := range deleteFlags3166 {
@@ -140,37 +103,5 @@ func TestPrune_ADamagedNestedManifestNamesNoDeletionPastIt(t *testing.T) {
 				assert.Equal(t, before, e.keys(t, n.prefix), "%v: nothing is changed", args)
 			}
 		})
-	}
-}
-
-// TestDelete_ADeniedListingOfTheCleanedRootNamesTheGrant pins item 3: a
-// delete whose role's s3:ListBucket covers the prefix as typed, x//y, and
-// not the root under it path.Join cleaned, x/y/uploads/<id>/, is refused by
-// the nested look, whatever the flags, as the unknown authorizes no
-// deletion; but it said to retry once S3 lists it, which S3 never does for
-// that role. It names the grant on that root now, once, and no retry.
-func TestDelete_ADeniedListingOfTheCleanedRootNamesTheGrant(t *testing.T) {
-	e := newUploadEmulator(t)
-	top := fmt.Sprintf("delete-3166-r13-%d", time.Now().UnixNano())
-	prefix := top + "//y"
-	id := e.uploadedIDWith(t, writeSourceTree(t, maps.Clone(files2052)), prefix, "--force-direct-upload")
-	e.asBeforeTheFix2052(t, prefix, id)
-	cleaned := top + "/y/uploads/" + id + "/"
-	require.NotEmpty(t, e.keys(t, strings.TrimSuffix(cleaned, "/")), "its files are under the prefix cleaned")
-	raceProxy(t, deniedListOf3166(cleaned))
-	before := e.keys(t, top)
-
-	for _, args := range [][]string{{"--yes"}, deleteFlags3166[0], deleteFlags3166[1]} {
-		out, err := runOut(t, NewDeleteCmd(), append([]string{"s3://" + e.bucket + "/" + prefix + "/uploads/" + id,
-			"--region", testRegion}, args...)...)
-		t.Log(out, err)
-		require.Error(t, err, "%v:\n%s", args, out)
-		assert.Equal(t, ExitError, ExitCode(err), out)
-		msg := err.Error()
-		grant := fmt.Sprintf("allow s3:ListBucket on bucket %q for the prefix %q, then run it again", e.bucket, cleaned)
-		assert.Contains(t, msg, nestedLookFact+": "+grant, "it names the grant on that root")
-		floortest.AssertEachWayOnOnce(t, msg, grant)
-		assert.NotContains(t, msg, "retry once S3 lists it", "no retry lists it")
-		assert.Equal(t, before, e.keys(t, top), "%v: nothing is deleted:\n%s", args, out)
 	}
 }

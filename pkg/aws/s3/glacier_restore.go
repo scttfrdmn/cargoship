@@ -314,11 +314,9 @@ type GlacierRestorer struct {
 	// AltKeys, when set, names the other locations to look for a key whose
 	// HeadObject is NotFound, in the order to try them. Check reports the key
 	// the object was found at, so RequestRestore, WaitForRestore and a saved
-	// restore job use it too. An archive written before #1012 under a prefix
-	// typed with a trailing slash keeps its chunks at "<p>//uploads/…", not
-	// where the manifest's keys resolve (#1105), and a chunk a balance before
-	// #1637 wrote under a prefix named "uploads" is where that release's
-	// resolution named it; an archive can have both (#1637).
+	// restore job use it too. A chunk a balance before #1637 wrote under a
+	// prefix named "uploads" is where that release's resolution named it
+	// (#1637).
 	AltKeys func(key string) []string
 	// Contract is the user's contract pricing (cost_control.pricing, #1391):
 	// Check prices the retrieval fee net of it. nil is none.
