@@ -66,7 +66,7 @@ func TestReplacedTime(t *testing.T) {
 			replaced: cached, want: "2000-01-02T00:00:00Z"},
 		{name: "a lower bound", replaced: cached, want: "2000-01-02T00:00:00Z",
 			note: []string{"records upload v2's own time, 2000-01-02T00:00:00Z, a lower bound,", "upload v2 continues"}},
-		{name: "an entry at an older schema", replaced: &manifest.Manifest{UploadID: "v2", DatasetID: "d"},
+		{name: "a version that records no time", replaced: &manifest.Manifest{UploadID: "v2", DatasetID: "d"},
 			want: "0001-01-01T00:00:00Z", note: []string{"records no time of upload v2 as the earliest"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -61,32 +61,13 @@ func TestEmptyFullVersion(t *testing.T) {
 		}
 	}
 
-	// #1929 review round 3: an entry at an older schema names the dataset
-	// alone (#1586), with no upload and no files, so whether the dataset
-	// holds files isn't known. It isn't left alone as a dataset of none.
-	older := previousManifestResolution{source: deltaSourceNone, identity: &manifest.Manifest{DatasetID: "ds-1894",
-		VersionOrdinal: 2}, note: "manifestcache: entry schema 3, want 4 (ignoring)"}
-	p := syncRunParams{sourcePath: "/src"}
-	got, err := emptyFullVersion(p, older, expiredCheck{}, false, nil, nil, "a full version's claim")
-	require.NoError(t, err)
-	assert.Equal(t, "this cycle would upload a full version of the dataset since this source's manifest cache entry "+
-		"is at an older schema, so it names only dataset ds-1894, and not its files (manifestcache: entry schema 3, "+
-		"want 4 (ignoring)), but the source holds no files, and a full version of none records nothing, so the cycle "+
-		"writes nothing, and the dataset still holds every file it holds now", got,
-		"without track_deletes, a warning in place of the claim")
-
-	p.trackDeletes = true
-	_, err = emptyFullVersion(p, older, expiredCheck{}, false, nil, nil, "")
-	assert.ErrorContains(t, err, "refusing to upload a full version of /src that continues dataset ds-1894: the "+
-		"source holds no files")
-	assert.ErrorContains(t, err, "is at an older schema, so it names only dataset ds-1894")
-	assert.ErrorContains(t, err, "delete the dataset's versions with `cargoship delete`")
+	p := syncRunParams{sourcePath: "/src", trackDeletes: true}
 
 	// #1929 review: a version the cache builds on that can't be built on is
 	// said as checkCachedParent says it, not as one fixed cause.
 	gone := cached
 	gone.source, gone.gone = deltaSourceCache, "the record of the versions this writer found rewritten can't be used"
-	_, err = emptyFullVersion(p, gone, expiredCheck{}, false, nil, nil, "")
+	_, err := emptyFullVersion(p, gone, expiredCheck{}, false, nil, nil, "")
 	assert.ErrorContains(t, err, "The cycle would upload a full version since the record of the versions this writer "+
 		"found rewritten can't be used. Check")
 	assert.NotContains(t, err.Error(), "was deleted")
@@ -97,7 +78,7 @@ func TestEmptyFullVersion(t *testing.T) {
 	// cycle then builds on the entry: a delete is not the way.
 	expired := cached
 	expiry := expiredCheck{entry: dataset, denied: errors.New("api error AccessDenied: cargoship-test 1929")}
-	got, err = emptyFullVersion(syncRunParams{sourcePath: "/src", bucket: "b", prefix: "p"}, expired, expiry, false,
+	got, err := emptyFullVersion(syncRunParams{sourcePath: "/src", bucket: "b", prefix: "p"}, expired, expiry, false,
 		nil, nil, "")
 	require.NoError(t, err)
 	assert.Contains(t, got, "since the manifest cache entry for this source, as of upload u-1894, had expired, and "+

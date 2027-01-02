@@ -692,10 +692,9 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// is known to be this writer's line: its own last version, as its
 	// manifest cache names it, or, when the cycle read its versions from S3,
 	// the dataset's only head among every manifest listed (as for `sync
-	// --force`), since in a fork it may be another writer's tip. An entry at
-	// an older schema gives only the dataset's identity, and a cycle of a
-	// chain with legacy chunks lists none, so either records none, and the
-	// full version continues nothing.
+	// --force`), since in a fork it may be another writer's tip. A cycle of a
+	// chain with legacy chunks lists none, so it records none, and the full
+	// version continues nothing.
 	// #3053: it records the time a read counts that version from, as
 	// not_before, when it is later than its own: a read counts it from
 	// there only while that version is stored. A cycle that didn't list its
@@ -4667,8 +4666,9 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 	default:
 		res := previousManifestResolution{source: deltaSourceNone, note: err.Error(), unlisted: unlisted}
 		// #1454: an entry refused only for its age still names the dataset, so
-		// the full re-upload continues it instead of starting a new one. So
-		// does an entry at an older schema (#1586).
+		// the full re-upload continues it instead of starting a new one.
+		// #3170: not one at an older schema, which the cache discards, as
+		// #1586 read it for its dataset.
 		id, idErr := p.manifestCache.LoadIdentity(cacheKeyFor(p))
 		if idErr == nil {
 			res.identity, res.own = id, true
@@ -4881,8 +4881,7 @@ func fleetTrustKeyWay(k *manifest.ManifestKeyError, full string) string {
 // --kms-key-id and --encrypt-manifest), and the agent has no --force. It
 // checks the version the cycle builds on, or, when the cache entry expired
 // and couldn't be re-validated, the dataset the entry names, which the cycle's full version continues
-// (#1454). An entry at an older schema names no encryption, so its full
-// version isn't checked. The manifest judged may be a cache entry no guard
+// (#1454). The manifest judged may be a cache entry no guard
 // judged this cycle, so the refusal names no key it records (#2844).
 func refuseFleetEncryptionDowngrade(p syncRunParams, prev previousManifestResolution) error {
 	m, version := prev.manifest, ""
