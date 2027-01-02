@@ -37,12 +37,6 @@ func TestFalseBooleans_2708AskForNothing(t *testing.T) {
 		{"balance --yes=false", []string{"balance", upload, "--yes=false"}, "--yes applies only with --execute"},
 		{"balance --tag-chunks=false", []string{"balance", upload, "--tag-chunks=false"},
 			"--tag-chunks applies only with --execute"},
-		{"balance --accept-unresolved=false", []string{"balance", upload, "--accept-unresolved=false"},
-			"--accept-unresolved goes with --repair, --execute or --dry-run"},
-		{"balance --repair --yes=false", []string{"balance", upload, "--repair", "--yes=false"},
-			"so --yes doesn't apply to it"},
-		{"balance --repair --tag-chunks=false", []string{"balance", upload, "--repair", "--tag-chunks=false"},
-			"so --tag-chunks doesn't apply to it"},
 		{"ghostship run --config F --allow-empty-source=false", []string{"ghostship", "run", "--config", missing,
 			"--allow-empty-source=false"}, "applies only with SOURCE_DIR S3_URL"},
 	} {

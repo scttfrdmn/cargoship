@@ -228,7 +228,7 @@ blocks are:
 - `replaces_manifest_id` — the version a full version continues, when it is known (since v0.52.0; `dataset prune` reads it)
 - `not_before` — the earliest time a read by date counts the version from, which `dataset prune` records when it removes the version a kept one continues, `delete` when it deletes the version a full version replaced, and a writer on a full version it stores (since v0.57.0; see [`not_before`](/reference/format/manifest#not-before-since-v0-57-0))
 - `source_folds_case` — whether the source's filesystem ignores case (since v0.54.0; a merge of the chain reads it, see [Manifest schema](/reference/format/manifest))
-- `rebalance_check`, and per file `rebalanced_from` — the chunk a balance moved a file out of, and the mark of a check of a balance's moves (since v0.52.0; see [`rebalanced_from` and `rebalance_check`](/reference/format/manifest#rebalanced-from-and-rebalance-check-since-v0-52-0))
+- per file `rebalanced_from` — the chunk a balance moved a file out of (since v0.52.0; see [`rebalanced_from`](/reference/format/manifest#rebalanced-from-since-v0-52-0))
 - `compaction` — that `dataset prune` stored the manifest as a compaction of its version (since v0.55.0; `balance` reads it, see [`compaction`](/reference/format/manifest#compaction-since-v0-55-0))
 - `dataset_id`, `version_ordinal` — dataset versioning (2.2; see [dataset versioning](/guides/inspecting))
 - `writer_id` — writer isolation (the `writers` feature; see [Writer segment](/reference/format/archive-layout#writer-segment))

@@ -113,42 +113,6 @@ func TestBalance_AStoreThatGivesNoETagOnAHeadKeepsTheManifest(t *testing.T) {
 	e.assertNothingDeleted3184(t, prefix, before)
 }
 
-// TestBalanceRepair_AStoreThatGivesNoETagOnAHeadKeepsTheManifest pins
-// round 3 of a repair, and of a rerun, on the store of
-// TestBalance_AStoreThatGivesNoETagOnAHeadKeepsTheManifest. The repair
-// stored its manifest, and then deleted it at the pre-#1012 key, as did a
-// rerun of the version it marked. Both keep it now: the repair fails, as it
-// does when it can't remove the copy, and the rerun, which stores nothing,
-// warns, and exits 0.
-func TestBalanceRepair_AStoreThatGivesNoETagOnAHeadKeepsTheManifest(t *testing.T) {
-	e := newUploadEmulator(t)
-	const prefix = "repair-no-etag-on-head-3184"
-	_, kept, _ := misbalancedVersion(t, e, prefix, false, func() (map[string]string, []string, string) {
-		return compactionRaceChain(t, e, prefix, 2)
-	})
-	key := manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ)
-	before := e.keys(t, prefix)
-
-	out, err := e.repairVia(prefix, kept, foldingNoHeadETag3184{}, balanceRepairOptions{execute: true})
-	require.Error(t, err, out)
-	assert.Contains(t, out, "f000.dat REPAIRED: points back at ", "the repair is stored")
-	assert.Contains(t, err.Error(), "a pre-#1012 manifest of "+kept+", which names the chunks the repair moved its "+
-		"files out of, is kept")
-	assert.Contains(t, err.Error(), untold3184)
-	e.requireStored(t, key, "the version has its manifest")
-	require.NotNil(t, e.manifestOf(t, prefix, kept).RebalanceCheck, "the repair is stored, and marks the version")
-	e.assertNothingDeleted3184(t, prefix, before)
-
-	out, err = e.repairVia(prefix, kept, foldingNoHeadETag3184{}, balanceRepairOptions{execute: true})
-	require.NoError(t, err, "the rerun stores nothing: %s", out)
-	assert.Contains(t, out, kept+" was checked for the files a balance before v0.52.0 moved")
-	assert.Contains(t, out, "⚠️  Kept the pre-#1012 manifest s3://"+e.bucket+"/"+prefix+"//uploads/"+kept+"/"+
-		manifest.ManifestFileNameGZ+": the store gave no ETag")
-	assert.NotContains(t, out, "Removed the pre-#1012 manifest")
-	e.requireStored(t, key, "the version has its manifest")
-	e.assertNothingDeleted3184(t, prefix, before)
-}
-
 // TestPrune_AStoreThatGivesNoETagOnAHeadKeepsTheCompaction pins round 3 of
 // a compaction of a version a release before v0.44.0 stored at
 // "<prefix>//uploads/": prune stores the compaction at the normalized key,

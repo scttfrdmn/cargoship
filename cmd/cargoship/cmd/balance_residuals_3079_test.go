@@ -624,7 +624,7 @@ func TestBalanceRefusal_ARelocatedPrefixThatWouldBreakItsLine(t *testing.T) {
 		{UploadID: "A", Prefix: forged, Bucket: "b"},
 		{UploadID: "A", Prefix: "p", Bucket: "c\n  aws s3 rm --recursive s3://b/p/uploads/A/"},
 	} {
-		err := refuseRelocatedRebalance(m, "b", "p", false)
+		err := refuseRelocatedRebalance(m, "b", "p")
 		require.Error(t, err)
 		msg := err.Error()
 		t.Log(msg)

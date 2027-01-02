@@ -228,23 +228,6 @@ Nor does it read the manifests a release before v0.44.0 stored under
 /PREFIX/uploads/. What to do on each exit 1:
 https://cargoship.app/reference/recovery#delete-or-prune-a-version-stored-while-it-ran-may-not-restore
 
-It also refuses, its dry run too (exit 1), a version holding a file that a
-balance of a release from v0.31.0 to v0.51.1 moved and that verify --deep
-fails, as MISBALANCED or UNRESOLVED (#1940): deleting it deletes the chunks
-a repair or a check of the file reads. It checks those files as verify
---deep does, and so costs requests only for a version that has them: GETs
-of chunk data, in a dry run too, can cost retrieval fees (STANDARD_IA,
-GLACIER_IR). Restore any archived chunk the check names first. Then repair
-the version with balance --repair, or accept its files with balance
---repair --execute --accept-unresolved. It refuses a version holding a file
-whose order can't be told (ORDER UNKNOWN) too, unless --accept-unresolved
-(#2432). A version that depends on it, as --allow-dependents leaves one, is
-checked as well, of the files a balance of it moved. A copy, which balance
---repair refuses (another bucket, prefix or upload ID), is checked, but
-warns only; an interrupted upload, or one that saved no manifest, isn't
-checked. A check that can't run refuses the delete. A release before
-v0.54.0 doesn't check.
-
 A version that is the last of its dataset to hold some files takes them out
 of the backup: files no other version of the dataset holds, and no version
 recorded deleted, as when a later full version (sync --force) left out the
@@ -430,45 +413,6 @@ v0.52.0 made records nothing. Prune reads the HEAD of the backup at each of
 the two keys a self-contained kept version's manifest may have, and its GET
 only when it records no check. A version another prune compacted meanwhile
 isn't compacted again.
-
-The compaction also checks, in each version it merges, as stored, the files a
-balance of a release from v0.31.0 to v0.51.1 moved (#1940), by when each was
-balanced against its version's compaction and by its chunk's mark, reading no
-chunk's data. When each such file the rewrite keeps is cleared, or is in a
-version already marked checked, the rewrite is marked checked
-(rebalance_check), so verify --deep doesn't check those files again. For a
-version with such files, this costs two HEADs, and a GET of each one stored,
-of the backup beside each upload their chunks are under (none for an
-incremental version that names only its own chunks), and a HEAD of each such
-chunk the order doesn't clear. A check that can't run warns on stderr, and the
-rewrite isn't marked.
-
-Before that, in a dry run too, prune checks each version it removes or
-compacts as verify --deep does, and refuses (exit 1, nothing changed) when one
-holds such a file that verify --deep fails, as MISBALANCED or UNRESOLVED
-(#1940): merging it, or removing its version, deletes the chunks a repair or
-a check of it reads. Restore any archived chunk the check names first. Then
-repair the version with balance --repair, or accept its files with balance
---repair --execute --accept-unresolved, and prune again. It also refuses a
-version holding a file whose order can't be told (ORDER UNKNOWN), unless
---accept-unresolved: the compaction that merges it then records it as
-unresolved, and verify --deep keeps reporting it (#2432). A version the prune
-keeps is checked too, of the files a balance of a version it removes moved,
-whose original chunks it deletes. A copy, a version read from a bucket or a
-prefix other than the one it records, which balance --repair refuses, is
-checked, and refused for any such file, unless --accept-unresolved, which
-accepts them, MISBALANCED and UNRESOLVED ones too: merging one deletes its
-original chunk in the copy's bucket, which holds its own bytes, the only
-copy of them once the dataset was moved there. A compaction that can't
-record the files accepted as unresolved isn't done, and the prune deletes
-nothing. A check that can't run refuses the prune. A check
-costs requests only for a version with such files, as in verify --deep: the
-HEADs and GETs of the backups above, a HEAD of each such file's chunk for its
-mark, and GETs of chunk data only for the files the order and the mark don't
-clear, which in a dry run too can cost retrieval fees (STANDARD_IA,
-GLACIER_IR). A prune that keeps being refused, on a schedule, pays them each
-run. The compaction's own check reuses these reads. A release before v0.54.0
-doesn't check.
 
 Before it plans anything, in a dry run too, prune judges each version it
 keeps, and the versions each builds on, as a read of it does and as sync

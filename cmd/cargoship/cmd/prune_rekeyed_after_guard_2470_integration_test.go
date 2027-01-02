@@ -52,11 +52,10 @@ func rekey2470(e *uploadEmulator, prefix, id string) error {
 }
 
 // TestPrune_RefusesAVersionABalanceRekeyedAfterItsGuard pins #2470. prune
-// runs #2432's misbalanced guard over each version it removes or compacts,
-// as it listed them, and then compactVersion reads them again to merge
-// them. A balance --execute in between re-keyed an entry of a version the
-// guard had judged, and the compaction was built from, and stored, a
-// manifest state the guard never saw. The compaction now refuses a version
+// judges each version it removes or compacts as it listed them, and then
+// compactVersion reads them again to merge them. A balance --execute in
+// between re-keyed an entry of a version prune had judged, and the
+// compaction was built from, and stored, a manifest state prune never saw. The compaction now refuses a version
 // whose manifest isn't the one prune listed: the prune fails, says to run it
 // again, and stores no compaction and deletes nothing. The #2525 review: the
 // compacted version itself is compared too (T1), and so is a version a

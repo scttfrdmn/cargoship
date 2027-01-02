@@ -152,8 +152,7 @@ The store, or the endpoint in front of it, must also give each manifest's
 `ETag` when it is read: a rewrite of the manifest is stored with `If-Match`
 that ETag. Since v0.58.0, a rewrite whose read got none is refused before
 anything is written, and the command exits `1` with `… the store gave no ETag
-for …`: `balance --execute` that moves files and `balance --repair --execute`
-that changes something, a `dataset prune` that compacts or stamps a version, a
+for …`: `balance --execute` that moves files, a `dataset prune` that compacts or stamps a version, a
 `delete` that stamps one, and the stage annotations of `upload --dvc-auto`. A
 dry run says it would be refused. A run that would store no manifest, as a
 balance of a balanced upload, isn't refused. Before, the rewrite was a plain
@@ -167,10 +166,8 @@ they differ: with none, on a HEAD of either, nothing tells. An ETag of only
 quotes is none, and one ETag quoted in one answer and bare in another is the
 same ETag. So a version's pre-v0.44.0 copy, which on a store that folds `//`
 into `/` is the manifest itself, is kept: `balance` keeps it, and the chunks
-it may name, and exits `1`, `balance --repair` and a `dataset prune` that
-compacts the version keep it and exit `1`, deleting nothing, and a rerun of
-`balance --repair` keeps it with a warning and exits `0`, as it stores
-nothing. A dry run of each says so, and exits as the run does, as far as a
+it may name, and exits `1`, and a `dataset prune` that compacts the version
+keeps it and exits `1`, deleting nothing. A dry run of each says so, and exits as the run does, as far as a
 HEAD shows it before anything is stored. A write that
 puts a manifest back, should a later step take it, is on condition of the ETag
 of the manifest the command stored: when the response to that write gave none,

@@ -138,9 +138,7 @@ type ShardBalance struct {
 
 	// NoGain is set when the shards aren't balanced, but no move of a whole
 	// file lowers the imbalance, so a rebalance moves nothing (#2629): a
-	// one-file upload over four shards, say. balance's misbalanced guard
-	// doesn't check such a version, as a rebalance writes and deletes
-	// nothing (#2658).
+	// one-file upload over four shards, say.
 	NoGain bool
 
 	// UnattributedEntries is how many of the manifest's file and chunk

@@ -54,7 +54,6 @@ func TestExecuteRebalancing_RecordsEachMovedFilesOrigin(t *testing.T) {
 	}
 	assert.Equal(t, version, m.Version)
 	assert.Equal(t, required, m.RequiredFeatures)
-	assert.Nil(t, m.RebalanceCheck, "a balance marks nothing as checked")
 }
 
 // TestExecuteRebalancing_KeepsTheOriginThroughLaterBalances pins that the
