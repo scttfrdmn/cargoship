@@ -859,6 +859,15 @@ identity with your own tooling. That policy is the genuine write-only footprint
   a minted writer, its managed policy `cargoship-writer-<id>`). Its `--write-only` grants
   and KMS grants stay as they are. For a writer at the bucket root, in the aws partition,
   it is `{"Sid": "WriterListPreFloorTrees", "Effect": "Allow", "Action": ["s3:ListBucket"], "Resource": "arn:aws:s3:::BUCKET", "Condition": {"StringLike": {"s3:prefix": ["/writers/<id>/*"]}}}`.
+- Since v0.58.0, `s3:ListBucket` in another statement of its own, `WriterListOtherSpellings`,
+  to the `uploads/` trees under the other spellings of its prefix outside it:
+  `./writers/<id>/uploads/*`, `writers//<id>/uploads/*` and `writers/./<id>/uploads/*`, and two
+  more for each segment of a base. A release before v0.58.0 wrote under whichever
+  spelling of a prefix it was given, so before each new version the agent lists one key
+  of the new version's root in each, with the trees above, to check that its ID is
+  unused ([#3168](https://github.com/scttfrdmn/cargoship/issues/3168)). It is a listing
+  alone. Under a policy without it S3 denies those listings, and the check goes on
+  without a word.
 - Read-only `s3:GetObject` on its config, by exact key: `BASE/fleet/<id>/config.yaml` and
   its signature, `config.yaml.sig`, the two objects an agent pulls
   ([#1610](https://github.com/scttfrdmn/cargoship/issues/1610)). Before v0.52.0 it was

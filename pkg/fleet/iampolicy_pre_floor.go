@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // preFloorListSid is the Sid of the writer policy's statement that lists
@@ -33,6 +35,38 @@ func preFloorList(bucketARN, p string) statement {
 		Action:    []string{"s3:ListBucket"},
 		Resource:  resources{bucketARN},
 		Condition: map[string]condKeys{"StringLike": {"s3:prefix": {twin}}},
+	}
+}
+
+// otherSpellingsListSid is the Sid of the writer policy's statement that
+// lists the uploads/ trees under the other spellings of the writer's
+// subtree (otherSpellingsList).
+const otherSpellingsListSid = "WriterListOtherSpellings"
+
+// otherSpellingsList is the statement of a writer policy that lets the
+// writer list, in bucketARN, the uploads/ tree under each spelling of its
+// subtree p other than p itself (manifest.OtherSpellings) that its own
+// listing of p/* doesn't grant, as ./p/uploads/ or x//y/uploads/ for p
+// x/y (#3251 delta review). A release before v0.58.0 wrote an upload under
+// whichever spelling of its prefix it was given, so the writer's check that
+// a new version's ID is unused lists one key of the ID's root in each
+// (manifest.RefuseUsedUploadID, the one look, manifest.CheckOldLayouts). A
+// policy without it denies those listings, which the check passes without
+// a word, so each cycle makes requests S3 refuses. It is a listing alone:
+// nothing grants a read or a write there. p isn't "".
+func otherSpellingsList(bucketARN, p string) statement {
+	var prefixes []string
+	for _, s := range manifest.OtherSpellings(p) {
+		if tree := manifest.UploadsPrefix(s); !strings.HasPrefix(tree, p+"/") {
+			prefixes = append(prefixes, tree+"*")
+		}
+	}
+	return statement{
+		Sid:       otherSpellingsListSid,
+		Effect:    "Allow",
+		Action:    []string{"s3:ListBucket"},
+		Resource:  resources{bucketARN},
+		Condition: map[string]condKeys{"StringLike": {"s3:prefix": prefixes}},
 	}
 }
 

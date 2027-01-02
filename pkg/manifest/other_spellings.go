@@ -82,8 +82,9 @@ func OtherSpellings(prefix string) []string {
 // delete of an upload whose root holds no manifest (an orphan's, or one that
 // holds nothing), by scuttle once for each upload root it lists that holds
 // no manifest, by ghostship scuttle --purge-data once for the writer's
-// prefix, and by a resume of an upload whose ID nothing of this release
-// proves came from it (pipeline). The other-spelling look has no way in but
+// prefix, by a resume of an upload whose ID nothing of this release proves
+// came from it (pipeline), and by a fresh upload's check that its ID is
+// unused (RefuseUsedUploadID). The other-spelling look has no way in but
 // this one. A nil client looks nowhere.
 func CheckOldLayouts(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, id string) PreFloorCheck {
 	r := CheckPreFloor(ctx, c, bucket, prefix, id)

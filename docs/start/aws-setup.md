@@ -258,6 +258,9 @@ given, and the manifest there may name what the command would delete or
 store over. A role that denies those listings makes the command refuse
 (`delete --allow-unreadable` leaves them unchecked, and says so); to let it
 check, add `s3:ListBucket` with an `s3:prefix` condition for those places.
+A new upload's check that its ID is unused makes the same look, in its ID's
+root, and goes on past a listing S3 denies; the fleet writer policy grants a
+writer those listings for its own prefix (`WriterListOtherSpellings`).
 
 Since v0.58.0 no command but `budget reconcile` takes the files a release
 from v0.31.0 to v0.51.1 stored under a prefix such as `x//y` with its `//`,

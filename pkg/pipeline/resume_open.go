@@ -117,23 +117,26 @@ func (p *Pipeline) resumeBuilder(ctx context.Context, config *PipelineConfig) (*
 // review, finding 1; its delta review: the look skipped the pre-floor trees).
 //
 // The ID's origin decides whether the look is made (the delta review,
-// finding 2: a role whose listing is scoped to the prefix, which resumed with
-// v0.57.0, was refused every resume). This release writes an upload under
-// the canonical prefix alone (refuseConfig) and never in a pre-floor tree; a
-// local state or partial manifest a release before v0.58.0 saved is refused
-// by the format floor (refusedLocalState, loadResumePartial); and a fresh
-// run of a command draws a new ID (NewPipeline, manifest.NewUploadID), so a
-// run holds an ID it didn't draw only past this look. An ID a record of
-// this release proves, the partial manifest it saved at the canonical
-// prefix (which the caller found, and this isn't called) or the local state
-// it saved of this destination (stateProvesOrigin), came from a run of this
-// release here, and no older release stored anything under it: that resume
-// isn't looked for. The one left unproven is an --upload-id typed with no local state of
-// the destination and no saved progress, and it is looked for, refused on
-// what is found, a look S3 denies, naming the grant, and one that fails.
-// Every entry point resolves it so, here: `upload --resume` and `cargoship
-// resume` resume the ID of a local state, a sync or ghostship cycle's
-// included, and `create upload --resume` a typed or detected one.
+// finding 2: a role whose listing is scoped to the prefix, which resumed
+// with v0.57.0, was refused every resume). This release writes an upload
+// under the canonical prefix alone (refuseConfig) and never in a pre-floor
+// tree; a local state or partial manifest a release before v0.58.0 saved is
+// refused by the format floor (refusedLocalState, loadResumePartial); and a
+// fresh run draws a new ID (NewPipeline, manifest.NewUploadID), or is
+// refused the one a library caller gives it while that is in use, in the
+// older layouts too (checkUploadIDUnused, with this look; a role that may
+// not list passes it, #657). So a run holds an ID it didn't draw only past a
+// look. An ID a record of this release proves, the partial manifest it saved
+// at the canonical prefix (which the caller found, and this isn't called) or
+// the local state it saved of this destination (stateProvesOrigin), came
+// from a run of this release here, and no older release stored anything
+// under it: that resume isn't looked for. The one left unproven is an
+// --upload-id typed with no local state of the destination and no saved
+// progress, and it is looked for, refused on what is found, a look S3
+// denies, naming the grant, and one that fails. Every entry point resolves
+// it so, here: `upload --resume` and `cargoship resume` resume the ID of a
+// local state, a sync or ghostship cycle's included, and `create upload
+// --resume` a typed or detected one.
 func refuseUnprovenResume(ctx context.Context, config *PipelineConfig) error {
 	client, ok := config.S3Client.(s3.ListObjectsV2APIClient)
 	if !ok || client == nil || stateProvesOrigin(config) {

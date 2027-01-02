@@ -23,7 +23,10 @@ v0.58.0 may have stored the writer's uploads, which an agent lists one key of to
 refuse such an upload rather than take it for absent (a listing alone, in a
 statement of its own, WriterListPreFloorTrees; a policy made before v0.58.0
 lacks it, and its writer warns every cycle, naming that statement, to add to the
-writer's policy with nothing else in it changed), and
+writer's policy with nothing else in it changed), and to the uploads/ trees under
+the other spellings of that prefix, such as writers//&lt;id&gt;/uploads/ (since v0.58.0,
+a listing alone, WriterListOtherSpellings), which an agent lists one key of the
+new version's root in to check that its ID is unused, and
 GetEncryptionConfiguration on the bucket, which reads its default encryption
 and no object data (PutObjectTagging is used only when the writer opts in to
 lifecycle chunk tags with tag_chunks / --tag-chunks). It is deliberately delete-free and cannot reach

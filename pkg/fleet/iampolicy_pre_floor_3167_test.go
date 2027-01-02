@@ -29,7 +29,8 @@ func (l *listRecorder) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Inpu
 // A writer looks in the trees where a release before v0.58.0 stored the
 // uploads of its prefix (manifest.CheckPreFloor, of the prefix and of an
 // upload's roots there), and in its upload's root before it writes
-// (manifest.RefuseUsedUploadID). A look its policy denies isn't answered,
+// (manifest.RefuseUsedUploadID), there and, #3251 delta review, under the
+// other spellings of its prefix (manifest.CheckOldLayouts). A look its policy denies isn't answered,
 // and the agent warns of it every cycle, so the ListBucket grant must
 // match every prefix they list, as IAM's StringLike matches s3:prefix:
 // "*" matches any run of characters, "/" included.

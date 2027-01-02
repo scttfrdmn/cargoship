@@ -37,9 +37,9 @@ func TestWriterIAMPolicy(t *testing.T) {
 		if doc.Version != "2012-10-17" {
 			t.Errorf("Version=%q, want 2012-10-17", doc.Version)
 		}
-		if len(doc.Statement) != 5 {
-			t.Fatalf("want 5 statements (objects, list, its rooted twin's list, bucket encryption, kms), got %d",
-				len(doc.Statement))
+		if len(doc.Statement) != 6 {
+			t.Fatalf("want 6 statements (objects, list, its rooted twin's list, its other spellings' list, bucket "+
+				"encryption, kms), got %d", len(doc.Statement))
 		}
 		obj := doc.Statement[0]
 		if obj.Effect != "Allow" || obj.Resource != "arn:aws:s3:::my-bucket/backups/writers/lab-nas-1/*" {
@@ -64,10 +64,20 @@ func TestWriterIAMPolicy(t *testing.T) {
 			strings.Join(twin.Condition["StringLike"]["s3:prefix"], " ") != "/backups/writers/lab-nas-1/*" {
 			t.Errorf("rooted twin's list statement = %+v", twin)
 		}
-		if enc := doc.Statement[3]; enc.Resource != "arn:aws:s3:::my-bucket" || strings.Join(enc.Action, ",") != "s3:GetEncryptionConfiguration" {
+		// #3251 delta review: and, in another, the uploads/ trees under its
+		// other spellings outside its own, where its check that a new
+		// version's ID is unused looks (manifest.CheckOldLayouts).
+		if spelled := doc.Statement[3]; spelled.Sid != "WriterListOtherSpellings" ||
+			spelled.Resource != "arn:aws:s3:::my-bucket" || strings.Join(spelled.Action, ",") != "s3:ListBucket" ||
+			strings.Join(spelled.Condition["StringLike"]["s3:prefix"], " ") != "./backups/writers/lab-nas-1/uploads/* "+
+				"backups//writers/lab-nas-1/uploads/* backups/./writers/lab-nas-1/uploads/* "+
+				"backups/writers//lab-nas-1/uploads/* backups/writers/./lab-nas-1/uploads/*" {
+			t.Errorf("other spellings' list statement = %+v", spelled)
+		}
+		if enc := doc.Statement[4]; enc.Resource != "arn:aws:s3:::my-bucket" || strings.Join(enc.Action, ",") != "s3:GetEncryptionConfiguration" {
 			t.Errorf("bucket encryption statement = %+v", enc)
 		}
-		kms := doc.Statement[4]
+		kms := doc.Statement[5]
 		if kms.Resource != "arn:aws:kms:us-west-2:111122223333:key/abcd" {
 			t.Errorf("kms resource = %q", kms.Resource)
 		}
@@ -85,8 +95,9 @@ func TestWriterIAMPolicy(t *testing.T) {
 		if strings.Contains(out, "kms:") {
 			t.Errorf("no-kms policy should not mention kms:\n%s", out)
 		}
-		if n := strings.Count(out, `"Sid"`); n != 4 {
-			t.Errorf("want 4 statements without kms (objects, list, its rooted twin's list, bucket encryption), got %d", n)
+		if n := strings.Count(out, `"Sid"`); n != 5 {
+			t.Errorf("want 5 statements without kms (objects, list, its rooted twin's list, its other spellings' "+
+				"list, bucket encryption), got %d", n)
 		}
 	})
 
