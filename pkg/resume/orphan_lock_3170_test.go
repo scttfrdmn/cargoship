@@ -1,6 +1,7 @@
 package resume
 
 import (
+	"io"
 	"os"
 	"testing"
 	"time"
@@ -40,7 +41,7 @@ func TestCleanupOrphanedLocks_RemovesALockFileNoStateIsLeftFor(t *testing.T) {
 	kept := crashedLock(t, beside)
 	require.NoError(t, SaveState(&UploadState{UploadID: beside, SourceDir: "/src", Bucket: "b", StartTime: time.Now(),
 		Settings: &UploadSettings{}}))
-	t.Cleanup(func() { _ = RemoveStateAsAsked(beside) })
+	t.Cleanup(func() { _ = RemoveStateAsAsked(beside, io.Discard) })
 
 	removed, err := CleanupOrphanedLocks()
 	require.NoError(t, err)

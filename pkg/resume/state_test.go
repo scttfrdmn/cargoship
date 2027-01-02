@@ -73,7 +73,7 @@ func TestSaveAndLoadState(t *testing.T) {
 	}
 
 	// Clean up
-	err = DeleteState("test-upload-123")
+	err = DeleteStateNoting("test-upload-123", NotesTo(io.Discard))
 	if err != nil {
 		t.Errorf("Failed to delete state: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestListStates(t *testing.T) {
 
 	// Clean up
 	for _, state := range states {
-		_ = RemoveStateAsAsked(state.UploadID)
+		_ = RemoveStateAsAsked(state.UploadID, io.Discard)
 	}
 }
 
@@ -195,7 +195,7 @@ func TestMarkCompleted(t *testing.T) {
 			Settings: &UploadSettings{}}); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = RemoveStateAsAsked(id) })
+		t.Cleanup(func() { _ = RemoveStateAsAsked(id, io.Discard) })
 	}
 	if err := MarkCompleted("mark-done"); err != nil {
 		t.Fatalf("MarkCompleted: %v", err)
@@ -269,7 +269,7 @@ func TestCleanupOldStates(t *testing.T) {
 	}
 
 	// Clean up
-	_ = RemoveStateAsAsked("recent-state")
+	_ = RemoveStateAsAsked("recent-state", io.Discard)
 }
 
 func TestFindStateBySource(t *testing.T) {
@@ -314,7 +314,7 @@ func TestFindStateBySource(t *testing.T) {
 	}
 
 	// Clean up
-	_ = RemoveStateAsAsked("source-test")
+	_ = RemoveStateAsAsked("source-test", io.Discard)
 }
 
 func TestStateFileAtomicWrite(t *testing.T) {
@@ -345,7 +345,7 @@ func TestStateFileAtomicWrite(t *testing.T) {
 	}
 
 	// Clean up
-	_ = RemoveStateAsAsked("atomic-test")
+	_ = RemoveStateAsAsked("atomic-test", io.Discard)
 }
 
 // TestUploadState_Age tests the Age method
@@ -407,7 +407,7 @@ func TestStateExists(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to save state: %v", err)
 	}
-	defer func() { _ = RemoveStateAsAsked("test-exists-123") }()
+	defer func() { _ = RemoveStateAsAsked("test-exists-123", io.Discard) }()
 
 	// Test that it exists
 	if !StateExists("test-exists-123") {

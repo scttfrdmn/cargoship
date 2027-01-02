@@ -1,6 +1,7 @@
 package resume
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -58,7 +59,7 @@ func TestMarkFoundCompleted(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := tc.id
-			t.Cleanup(func() { _ = RemoveStateAsAsked(id) })
+			t.Cleanup(func() { _ = RemoveStateAsAsked(id, io.Discard) })
 			tc.setup(t, id)
 
 			note, err := MarkFoundCompleted(id)

@@ -3,8 +3,7 @@ package keep_test
 import (
 	"fmt"
 	"go/ast"
-	"go/parser"
-	"go/token"
+	"go/constant"
 	"go/types"
 	"maps"
 	"slices"
@@ -12,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/internal/keep"
 )
@@ -42,40 +40,33 @@ var cacheKeeps = map[string]string{
 }
 
 // recordTracer traces an expression in an owner's code to the Names of the
-// keep.Records it may be: from the keep.Record literals the owners build,
-// the functions that return them, and the variables made from either.
+// keep.Records it may be, type-checked: from the keep.Record literals the
+// owners build, the functions and methods that return them, by the object
+// each call resolves to, and the variables made from either, by object.
 type recordTracer struct {
-	consts map[string]keep.Name
-	// results holds, by "dir.name" (a method's without its receiver), the
-	// Names each result of a function that returns a keep.Record may be.
+	pkgs []*checked
+	// results holds, by the key of a function or a method that returns a
+	// keep.Record, the Names each of its results may be.
 	results map[string][]map[keep.Name]bool
 }
 
-// traceIn is where an expression is traced: its package's directory, the
-// imports of its file, and the body of the function it is in.
-type traceIn struct {
-	dir  string
-	imp  map[string]string
-	body *ast.BlockStmt
-	seen map[string]bool // the variables being traced, against a cycle
-}
-
-// newRecordTracer learns, from files, the Names each function of the
-// owners that returns a keep.Record may return, to a fixed point, as one
-// that returns another's record learns it once the other is learned.
-func newRecordTracer(files []parsed, consts map[string]keep.Name) *recordTracer {
-	rt := &recordTracer{consts: consts, results: map[string][]map[keep.Name]bool{}}
+// newRecordTracer learns, from pkgs' owners, the Names each function that
+// returns a keep.Record may return, to a fixed point, as one that returns
+// another's record learns it once the other is learned.
+func newRecordTracer(pkgs []*checked) *recordTracer {
+	rt := &recordTracer{pkgs: pkgs, results: map[string][]map[keep.Name]bool{}}
 	for changed := true; changed; {
 		changed = false
-		for _, pf := range files {
-			if !slices.Contains(owners, pf.dir) {
+		for _, c := range pkgs {
+			if !slices.Contains(owners, c.dir) {
 				continue
 			}
-			imp := imports(pf.file)
-			for _, decl := range pf.file.Decls {
-				d, ok := decl.(*ast.FuncDecl)
-				if ok && d.Body != nil && rt.learn(traceIn{dir: pf.dir, imp: imp, body: d.Body}, d) {
-					changed = true
+			for _, cf := range c.files {
+				for _, decl := range cf.file.Decls {
+					d, ok := decl.(*ast.FuncDecl)
+					if ok && d.Body != nil && rt.learn(c, d) {
+						changed = true
+					}
 				}
 			}
 		}
@@ -83,35 +74,32 @@ func newRecordTracer(files []parsed, consts map[string]keep.Name) *recordTracer 
 	return rt
 }
 
-// recordResults returns the indexes of d's results that are a keep.Record.
-func recordResults(d *ast.FuncDecl) []int {
+// recordResults returns the indexes of fn's results that are a keep.Record.
+func recordResults(fn *types.Func) []int {
 	var out []int
-	if d.Type.Results == nil {
-		return nil
-	}
-	i := 0
-	for _, f := range d.Type.Results.List {
-		n := max(len(f.Names), 1)
-		for range n {
-			if isRecordType(f.Type) {
-				out = append(out, i)
-			}
-			i++
+	r := fn.Signature().Results()
+	for i := range r.Len() {
+		if typeKey(r.At(i).Type()) == "internal/keep.Record" {
+			out = append(out, i)
 		}
 	}
 	return out
 }
 
-// learn adds the Names each keep.Record result of d, a function in, may
+// learn adds the Names each keep.Record result of d, a function of c, may
 // be, from its return statements, and reports whether it learned one.
-func (rt *recordTracer) learn(in traceIn, d *ast.FuncDecl) bool {
-	idx := recordResults(d)
+func (rt *recordTracer) learn(c *checked, d *ast.FuncDecl) bool {
+	fn, ok := c.info.Defs[d.Name].(*types.Func)
+	if !ok {
+		return false
+	}
+	idx := recordResults(fn)
 	if len(idx) == 0 {
 		return false
 	}
-	key := in.dir + "." + d.Name.Name
-	for len(rt.results[key]) <= slices.Max(idx) {
-		rt.results[key] = append(rt.results[key], map[keep.Name]bool{})
+	k := key(fn)
+	for len(rt.results[k]) <= slices.Max(idx) {
+		rt.results[k] = append(rt.results[k], map[keep.Name]bool{})
 	}
 	learned := false
 	ast.Inspect(d.Body, func(n ast.Node) bool {
@@ -123,10 +111,9 @@ func (rt *recordTracer) learn(in traceIn, d *ast.FuncDecl) bool {
 				if i >= len(n.Results) {
 					continue
 				}
-				in.seen = map[string]bool{}
-				for name := range rt.of(in, n.Results[i], 0) {
-					if !rt.results[key][i][name] {
-						rt.results[key][i][name], learned = true, true
+				for name := range rt.of(c, n.Results[i], 0, map[types.Object]bool{}) {
+					if !rt.results[k][i][name] {
+						rt.results[k][i][name], learned = true, true
 					}
 				}
 			}
@@ -136,17 +123,15 @@ func (rt *recordTracer) learn(in traceIn, d *ast.FuncDecl) bool {
 	return learned
 }
 
-// of returns the Names e, in in, may be: of its result i, for a call.
-func (rt *recordTracer) of(in traceIn, e ast.Expr, i int) map[keep.Name]bool {
+// of returns the Names e, in c, may be: of its result i, for a call.
+func (rt *recordTracer) of(c *checked, e ast.Expr, i int, seen map[types.Object]bool) map[keep.Name]bool {
 	out := map[keep.Name]bool{}
-	switch e := e.(type) {
-	case *ast.ParenExpr:
-		return rt.of(in, e.X, i)
+	switch e := ast.Unparen(e).(type) {
 	case *ast.IndexExpr:
-		return rt.of(in, e.X, 0)
+		return rt.of(c, e.X, 0, seen)
 	case *ast.CompositeLit:
-		if isRecordType(e.Type) {
-			if n, ok := rt.litName(e); ok {
+		if typeKey(c.info.Types[e].Type) == "internal/keep.Record" {
+			if n, ok := litName(c.info, e); ok {
 				out[n] = true
 			}
 			return out
@@ -155,159 +140,137 @@ func (rt *recordTracer) of(in traceIn, e ast.Expr, i int) map[keep.Name]bool {
 			if kv, ok := el.(*ast.KeyValueExpr); ok {
 				el = kv.Value
 			}
-			maps.Copy(out, rt.of(in, el, 0))
+			maps.Copy(out, rt.of(c, el, 0, seen))
 		}
 	case *ast.CallExpr:
-		if rs := rt.results[rt.callKey(in, e)]; i < len(rs) {
-			maps.Copy(out, rs[i])
+		if fn := calleeOf(c.info, e); fn != nil {
+			if rs := rt.results[key(fn)]; i < len(rs) {
+				maps.Copy(out, rs[i])
+			}
 		}
 	case *ast.Ident:
-		if in.seen[e.Name] {
+		obj := c.info.Uses[e]
+		if obj == nil || seen[obj] {
 			return out
 		}
-		in.seen[e.Name] = true
-		defer delete(in.seen, e.Name)
-		maps.Copy(out, rt.defs(in, e.Name))
+		seen[obj] = true
+		defer delete(seen, obj)
+		maps.Copy(out, rt.defs(c, obj, seen))
 	}
 	return out
 }
 
-// defs returns the Names a variable named name, in in's body, may be, by
-// each assignment to it, its declarations, and each range over records
-// whose value it is.
-func (rt *recordTracer) defs(in traceIn, name string) map[keep.Name]bool {
+// defs returns the Names obj, a variable of c, may be, by each assignment
+// to it, its declaration, and each range over records whose value it is.
+func (rt *recordTracer) defs(c *checked, obj types.Object, seen map[types.Object]bool) map[keep.Name]bool {
 	out := map[keep.Name]bool{}
-	assigned := func(lhs []*ast.Ident, rhs []ast.Expr) {
-		for i, id := range lhs {
+	is := func(e ast.Expr) bool {
+		id, ok := e.(*ast.Ident)
+		return ok && (c.info.Defs[id] == obj || c.info.Uses[id] == obj)
+	}
+	assigned := func(lhs, rhs []ast.Expr) {
+		for i, l := range lhs {
 			switch {
-			case id.Name != name:
+			case !is(l):
 			case len(rhs) == 1:
-				maps.Copy(out, rt.of(in, rhs[0], i)) // a, b := f(), or a := b
+				maps.Copy(out, rt.of(c, rhs[0], i, seen)) // a, b := f(), or a := b
 			case i < len(rhs):
-				maps.Copy(out, rt.of(in, rhs[i], 0))
+				maps.Copy(out, rt.of(c, rhs[i], 0, seen))
 			}
 		}
 	}
-	ast.Inspect(in.body, func(n ast.Node) bool {
-		switch n := n.(type) {
-		case *ast.AssignStmt:
-			var lhs []*ast.Ident
-			for _, l := range n.Lhs {
-				id, _ := l.(*ast.Ident)
-				if id == nil {
-					id = &ast.Ident{Name: "_"}
+	for _, cf := range c.files {
+		ast.Inspect(cf.file, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.AssignStmt:
+				assigned(n.Lhs, n.Rhs)
+			case *ast.ValueSpec:
+				lhs := make([]ast.Expr, len(n.Names))
+				for i, id := range n.Names {
+					lhs[i] = id
 				}
-				lhs = append(lhs, id)
+				assigned(lhs, n.Values)
+			case *ast.RangeStmt:
+				if n.Value != nil && is(n.Value) {
+					maps.Copy(out, rt.of(c, n.X, 0, seen))
+				}
 			}
-			assigned(lhs, n.Rhs)
-		case *ast.ValueSpec:
-			assigned(n.Names, n.Values)
-		case *ast.RangeStmt:
-			if id, ok := n.Value.(*ast.Ident); ok && id.Name == name {
-				maps.Copy(out, rt.of(in, n.X, 0))
-			}
-		}
-		return true
-	})
+			return true
+		})
+	}
 	return out
 }
 
-// callKey is the "dir.name" of the function call, in in, calls.
-func (rt *recordTracer) callKey(in traceIn, call *ast.CallExpr) string {
-	switch fun := call.Fun.(type) {
-	case *ast.Ident:
-		return in.dir + "." + fun.Name
-	case *ast.SelectorExpr:
-		if x, ok := fun.X.(*ast.Ident); ok && in.imp[x.Name] != "" {
-			return in.imp[x.Name] + "." + fun.Sel.Name
-		}
-		return in.dir + "." + fun.Sel.Name
-	}
-	return ""
-}
-
-// litName is the Name lit, a keep.Record literal, is built with.
-func (rt *recordTracer) litName(lit *ast.CompositeLit) (keep.Name, bool) {
+// litName is the Name lit, a keep.Record literal, is built with: the
+// keep constant its Name resolves to.
+func litName(info *types.Info, lit *ast.CompositeLit) (keep.Name, bool) {
 	for _, e := range lit.Elts {
 		kv, ok := e.(*ast.KeyValueExpr)
-		if k, isIdent := kvKey(kv); !ok || !isIdent || k != "Name" {
+		if !ok {
 			continue
 		}
-		sel, ok := kv.Value.(*ast.SelectorExpr)
-		if !ok {
+		if k, ok := kv.Key.(*ast.Ident); !ok || k.Name != "Name" {
+			continue
+		}
+		id := nameOf(kv.Value)
+		if id == nil {
 			return "", false
 		}
-		n, ok := rt.consts[sel.Sel.Name]
-		return n, ok
+		cst, ok := info.Uses[id].(*types.Const)
+		if !ok || cst.Pkg() == nil || cst.Pkg().Path() != keepPath || cst.Val().Kind() != constant.String {
+			return "", false
+		}
+		return keep.Name(constant.StringVal(cst.Val())), true
 	}
 	return "", false
-}
-
-// kvKey is kv's key, when it is an identifier.
-func kvKey(kv *ast.KeyValueExpr) (string, bool) {
-	if kv == nil {
-		return "", false
-	}
-	id, ok := kv.Key.(*ast.Ident)
-	if !ok {
-		return "", false
-	}
-	return id.Name, true
 }
 
 // plainMethods are keep.Record's writes and removals that aren't a sound
 // replacement, which keep a record of keep.KindCache a read finds this
 // release's own older form or damaged.
-var plainMethods = []string{"Replace", "Remove"}
+var plainMethods = []string{"internal/keep.Record.Replace", "internal/keep.Record.Remove"}
 
-// cacheKept finds, in the owners' files of files, each call of a
-// keep.Record's plain Replace or Remove on a record that may be of
+// cacheKept finds, in pkgs' owners, each call of a keep.Record's plain
+// Replace or Remove, as go/types resolves it, on a record that may be of
 // keep.KindCache, outside the functions cacheKeeps names, and each whose
 // receiver the guard can't trace to a Name. hit holds each cacheKeeps
 // function that calls one; checked counts the calls traced.
-func cacheKept(files []parsed, consts map[string]keep.Name) (found []string, hit map[string]bool, checked int) {
-	rt := newRecordTracer(files, consts)
+func cacheKept(m *module, pkgs []*checked) (found []string, hit map[string]bool, checked int) {
+	rt := newRecordTracer(pkgs)
 	hit = map[string]bool{}
-	for _, pf := range files {
-		if !slices.Contains(owners, pf.dir) {
+	for _, c := range pkgs {
+		if !slices.Contains(owners, c.dir) {
 			continue
 		}
-		imp := imports(pf.file)
-		for _, decl := range pf.file.Decls {
-			d, ok := decl.(*ast.FuncDecl)
-			if !ok || d.Body == nil {
-				continue
-			}
-			key := funcKey(pf.dir, d)
-			ast.Inspect(d.Body, func(n ast.Node) bool {
+		for _, cf := range c.files {
+			scopes := declScopes(c, cf.file)
+			ast.Inspect(cf.file, func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
-				sel, isSel := selectorOf(call)
-				if !ok || !isSel || !slices.Contains(plainMethods, sel.Sel.Name) || len(call.Args) != 1 {
+				if !ok {
 					return true
 				}
-				if x, ok := sel.X.(*ast.Ident); ok && imp[x.Name] != "" {
-					return true // a package's function, as strings.Replace
-				}
-				recv := types.ExprString(sel.X)
-				if _, ok := notRecords[key+" "+recv]; ok {
+				fn := calleeOf(c.info, call)
+				sel, isSel := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+				if fn == nil || !isSel || !slices.Contains(plainMethods, key(fn)) {
 					return true
 				}
 				checked++
-				names := rt.of(traceIn{dir: pf.dir, imp: imp, body: d.Body, seen: map[string]bool{}}, sel.X, 0)
-				at := pf.fset.Position(call.Pos())
+				in := enclosing(scopes, call.Pos())
+				names := rt.of(c, sel.X, 0, map[types.Object]bool{})
+				recv := types.ExprString(sel.X)
+				at := m.fset.Position(call.Pos())
 				switch {
 				case len(names) == 0:
 					found = append(found, fmt.Sprintf("%s: %s calls %s.%s, which the guard can't trace to a "+
-						"keep.Record's Name, so of no kind it knows", at, key, recv, sel.Sel.Name))
+						"keep.Record's Name, so of no kind it knows", at, in, recv, sel.Sel.Name))
 				case !cacheName(names):
-				case cacheKeeps[key] != "":
-					hit[key] = true
+				case cacheKeeps[in] != "":
+					hit[in] = true
 				default:
 					found = append(found, fmt.Sprintf("%s: %s calls keep.Record.%s of %s (%s), a record of "+
 						"keep.KindCache, which keeps this release's own older form of it and a damaged one: a sound "+
 						"replacement is %sSound, with what makes it sound in soundReplacements, and one that isn't "+
-						"says why it keeps in cacheKeeps", at, key, sel.Sel.Name, recv, nameList(names),
-						sel.Sel.Name))
+						"says why it keeps in cacheKeeps", at, in, sel.Sel.Name, recv, nameList(names), sel.Sel.Name))
 				}
 				return true
 			})
@@ -315,16 +278,6 @@ func cacheKept(files []parsed, consts map[string]keep.Name) (found []string, hit
 	}
 	slices.Sort(found)
 	return found, hit, checked
-}
-
-// selectorOf is call's function, when it is a selector; false for a nil
-// call.
-func selectorOf(call *ast.CallExpr) (*ast.SelectorExpr, bool) {
-	if call == nil {
-		return nil, false
-	}
-	sel, ok := call.Fun.(*ast.SelectorExpr)
-	return sel, ok
 }
 
 // cacheName reports whether one of names is of keep.KindCache.
@@ -355,7 +308,8 @@ func nameList(names map[keep.Name]bool) string {
 // owner was gone, as DeleteParentSnapshot did, with no resume state left
 // for the snapshot.
 func TestCacheRecordsKeepOnlyWhereTheGuardSaysWhy(t *testing.T) {
-	found, hit, checked := cacheKept(moduleFiles(t), keepNames(t))
+	m := moduleOf(t)
+	found, hit, checked := cacheKept(m, m.pkgs)
 	assert.Empty(t, found, "a plain write over, or removal of, a cache record:\n%s", strings.Join(found, "\n"))
 	assert.GreaterOrEqual(t, checked, 8, "the guard traced next to no keep.Record's Replace or Remove")
 	for key := range cacheKeeps {
@@ -371,10 +325,15 @@ func TestCacheRecordsKeepOnlyWhereTheGuardSaysWhy(t *testing.T) {
 // removal aren't.
 func TestGuard_FindsAPlainRemovalOfACacheRecord(t *testing.T) {
 	const src = `package resume
+
 import "github.com/scttfrdmn/cargoship/internal/keep"
+
 func snapshotRecord(id string) keep.Record { return keep.Record{Name: keep.ParentSnapshot, What: id} }
+
 func stateRecord(id string) keep.Record { return keep.Record{Name: keep.ResumeState, What: id} }
+
 func stateRecords(id string) (keep.Record, keep.Record, error) { return stateRecord(id), snapshotRecord(id), nil }
+
 func f(id string, given keep.Record) error {
 	if err := snapshotRecord(id).Remove(nil); err != nil {
 		return err
@@ -395,17 +354,17 @@ func f(id string, given keep.Record) error {
 		return err
 	}
 	return given.Remove(nil)
-}`
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "p.go", src, 0)
-	require.NoError(t, err)
-	found, _, checked := cacheKept([]parsed{{dir: "pkg/resume", path: "p.go", file: f, fset: fset}}, keepNames(t))
+}
+`
+	m := moduleOf(t)
+	p := m.plant(t, "pkg/resume", "plant.go", src)
+	found, _, checked := cacheKept(m, []*checked{p})
 	var lines []string
 	for _, l := range found {
-		_, at, _ := strings.Cut(l, "p.go:")
+		_, at, _ := strings.Cut(l, "plant.go:")
 		lines = append(lines, at[:strings.Index(at, ":")])
 	}
-	assert.Equal(t, []string{"14", "18", "25", "7"}, lines, "the snapshot's plain Remove, its Replace, the "+
+	assert.Equal(t, []string{"12", "19", "23", "30"}, lines, "the snapshot's plain Remove, its Replace, the "+
 		"range's Remove, and the untraced one, and not the state's:\n%s", strings.Join(found, "\n"))
 	assert.Equal(t, 5, checked)
 }

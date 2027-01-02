@@ -359,6 +359,15 @@ the file system won't read, is in the heartbeat too, with its file and the
 way on: while it is there each cycle is a cache miss, and a writer that
 can't read its manifests uploads a full version each cycle.
 
+A removal of a resume state says two kinds of line, each under its own
+label: the note of a parent snapshot it replaced, and a warning, in the
+CLI's form (`⚠️  Warning: `), of a snapshot it couldn't remove once the
+state was gone, or of a state it couldn't remove or mark completed. In a
+cycle both are in the heartbeat's warning. The agent logs the notes as
+the `manifest cache` record's `replaced`, and the warnings as the
+`local resume state` record's `warning`; a retire logs each as a
+`failed cycle state` record's `note` or `warning`.
+
 `cargoship resume clean <id>` is the way on for a resume state: it removes
 the state and the parent snapshot beside it as asked, whatever a read of
 either finds, but keeps both when either is a later release's.

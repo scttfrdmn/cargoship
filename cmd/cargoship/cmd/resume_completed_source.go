@@ -511,7 +511,7 @@ func supersedeCompleted(warn io.Writer, done *pipeline.CompletedUploadError, abs
 			"upload.\n", done.UploadID, absPath, change)
 		return nil
 	}
-	if err := resume.DeleteState(done.UploadID); err != nil {
+	if err := resume.DeleteStateNoting(done.UploadID, resume.NotesTo(warn)); err != nil {
 		return fmt.Errorf("upload %s already completed, and %s changed since (%s), but its local resume state couldn't "+
 			"be removed to start a new upload: %w. Run the command without --resume to start one", done.UploadID, absPath,
 			change, err)

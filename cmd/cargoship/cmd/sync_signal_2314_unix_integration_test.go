@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -82,7 +83,7 @@ func (e *uploadEmulator) signalledSync(t *testing.T, src, prefix, stored string,
 	var id string
 	require.Eventually(t, func() bool { id = stateUnder(e.bucket, stored); return hold.heldRequests() > 0 && id != "" },
 		60*time.Second, 20*time.Millisecond, "the sync must store its first chunk, and save its state, with a second chunk to hold")
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 
 	require.NoError(t, syscall.Kill(syscall.Getpid(), sig))
 	var r signalledRun
@@ -209,7 +210,7 @@ func TestGhostshipCycle_StopsOnASignal(t *testing.T) {
 	var id string
 	require.Eventually(t, func() bool { id = stateUnder(e.bucket, p.prefix); return hold.heldRequests() > 0 && id != "" },
 		60*time.Second, 20*time.Millisecond, "the cycle must store its first chunk, and save its state, with a second chunk to hold")
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 	require.NoError(t, syscall.Kill(syscall.Getpid(), syscall.SIGTERM))
 	var err error
 	select {
@@ -301,7 +302,7 @@ func TestSync_ASignalBeforeItsFirstWrite_2314(t *testing.T) {
 	assert.Equal(t, ExitTerminated, ExitCode(r.err), "%v", r.err)
 	var stopped *InterruptedError
 	require.True(t, errors.As(r.err, &stopped), "%v", r.err)
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(stopped.UploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(stopped.UploadID, io.Discard) })
 	assert.ErrorContains(t, r.err, "sync upload "+stopped.UploadID+" interrupted by SIGTERM before it stored anything: "+
 		"nothing is kept and no resume state was saved, so running the sync again is all it takes")
 	assert.NotContains(t, r.err.Error(), "cargoship resume", "there is nothing to resume")

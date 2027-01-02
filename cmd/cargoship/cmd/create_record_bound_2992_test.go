@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -50,7 +51,7 @@ func TestRecordCompletedBounded(t *testing.T) {
 			if tc.state {
 				require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StorageClass: "STANDARD",
 					TotalBytes: 1 << 20, Settings: &resume.UploadSettings{ProjectID: "p"}}))
-				t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+				t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 			}
 			if tc.corrupt {
 				require.NoError(t, os.WriteFile(store, []byte("{not json"), 0o600))

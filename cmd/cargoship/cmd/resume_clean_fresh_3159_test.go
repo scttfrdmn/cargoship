@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"testing"
 	"time"
@@ -52,7 +53,7 @@ func completed3159(t *testing.T) func(id string) {
 
 // removed3159 is a run's, or another clean's, removal of the state.
 func removed3159(t *testing.T) func(id string) {
-	return func(id string) { require.NoError(t, resume.DeleteState(id)) }
+	return func(id string) { require.NoError(t, resume.DeleteStateNoting(id, resume.NotesTo(io.Discard))) }
 }
 
 // cleanForm3159 is a form of `resume clean` with lock: the count it says it
@@ -157,6 +158,13 @@ func TestResumeClean_KeepsAStateThatNoLongerQualifiesOnTheFreshRead(t *testing.T
 			assert.Equal(t, 0, n, "%s\n%v", warn, err)
 			assert.Equal(t, !tc.gone, resume.StateExists(id), "%s\n%v", warn, err)
 			assert.False(t, markedOf(t, store, id), "no reservation is marked:\n%s\n%v", warn, err)
+			if tc.gone {
+				// #3170 review, round 7: the clean's take made the lock file,
+				// and a state confirmed gone under the lock lets it go, as a
+				// state the clean removed does.
+				assert.NoFileExists(t, lockFile3159(t, id), "the lock file goes with a state confirmed gone:\n%s\n%v",
+					warn, err)
+			}
 		})
 	}
 }

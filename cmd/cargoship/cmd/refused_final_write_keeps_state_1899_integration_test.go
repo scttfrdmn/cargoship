@@ -76,11 +76,11 @@ func TestResume_ARefusedFinalManifestWriteKeepsTheState(t *testing.T) {
 	}
 	prefix := fmt.Sprintf("refused-final-write-1899-%d", time.Now().UnixNano())
 	id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 
 	// What the savers stored, should one have beaten haltSavers.
 	dropSaved := func() {
-		_ = resume.RemoveStateAsAsked(id)
+		_ = resume.RemoveStateAsAsked(id, io.Discard)
 		_, err := e.s3.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(e.bucket),
 			Key: aws.String(manifest.UploadKey(prefix, id, manifest.PartialManifestFileNameGZ))})
 		assert.NoError(t, err)

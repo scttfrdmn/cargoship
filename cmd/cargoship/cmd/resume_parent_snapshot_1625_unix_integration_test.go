@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -105,7 +106,7 @@ func (e *uploadEmulator) interruptedUploadCmdVia(t *testing.T, upstream, src, pr
 	releaseAll()
 	var interrupted *InterruptedError
 	require.True(t, errors.As(r.err, &interrupted), "want an interrupted upload: %v\n%s", r.err, r.out)
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(interrupted.UploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(interrupted.UploadID, io.Discard) })
 
 	t.Setenv("AWS_ENDPOINT_URL", substrateURL)
 	cargoconfig.ClearGlobalCache()

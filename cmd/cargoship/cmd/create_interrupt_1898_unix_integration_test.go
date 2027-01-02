@@ -281,7 +281,7 @@ func TestCreateUpload_StoppedBeforeItRecordsAChunkResumes(t *testing.T) {
 	require.True(t, errors.As(err, &stopped), "%v", err)
 	id := stopped.UploadID
 	require.NotEmpty(t, id)
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 	_, perr := manifest.DownloadPartialManifestFromS3(context.Background(), e.s3, e.bucket, prefix, id)
 	require.True(t, manifest.IsNotFound(perr), "the run stored no partial manifest: %v", perr)
 	_, lerr := resume.LoadState(id)

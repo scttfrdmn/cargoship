@@ -5,6 +5,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -33,7 +34,7 @@ func TestRetireCycleStates_TakesTheLockOfTheStatesRuns(t *testing.T) {
 		require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: time.Now(),
 			SourceDir: p.sourcePath, Bucket: p.bucket, Prefix: p.prefix, Settings: &resume.UploadSettings{
 				Cycle: resume.CycleGhostship, WriterID: p.writerID}}))
-		t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id); _ = os.Remove(lockFile3159(t, id)) })
+		t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard); _ = os.Remove(lockFile3159(t, id)) })
 		ageStates1924(t, id) // saved more than retireQuietPeriod ago
 		return id
 	}
@@ -44,7 +45,7 @@ func TestRetireCycleStates_TakesTheLockOfTheStatesRuns(t *testing.T) {
 		u, _, err := loadUnfinishedUploadsAt(filepath.Join(t.TempDir(), "unfinished-uploads.json"))
 		require.NoError(t, err)
 		_, errs := retireCycleStates(context.Background(), cycleRun{p: p, completed: true}, states, u, time.Now(),
-			resume.DeleteState)
+			func(id string) error { return resume.DeleteStateNoting(id, resume.NotesTo(io.Discard)) })
 		return errs
 	}
 

@@ -843,32 +843,50 @@ func loadStateSummary(stateDir, uploadID string) (StateSummary, error) {
 	return s.StateSummary, nil
 }
 
-// DeleteState removes a state file from disk, and the parent snapshot beside
-// it. #3166 review round 5: the two are one unit. #3170 review, round 3:
-// each is read first, and when a read refuses either (keep.MustKeep), both
-// are kept as they are, and the error names each kept, with the way on. A
-// removal judged the state file by its floor alone, which each caller
-// judged, or none did, first, and removed the snapshot unread: a retire of
-// a failed cycle removed a state it couldn't read at all.
-// `cargoship resume clean <id>` removes them as asked (RemoveStateAsAsked).
-// Round 4, finding 4: but the snapshot is a cache's record
-// (keep.KindCache), whose state, its owner, is going, so one that is this
-// release's own older form, or damaged, is removed with the state
-// (keep.RemoveSound), and the note of that said on stderr. Round 3 kept the
-// state beside it, and `resume clean --completed` failed on a completed
-// state until the snapshot was removed by hand. A later release's
-// snapshot, one it can't read, and one a release before v0.58.0 saved keep
-// both still.
-func DeleteState(uploadID string) error {
-	return DeleteStateNoting(uploadID, termsafe.Stderr())
+// Notes is where a removal of local state says what it did beside the
+// removal, a line each in the CLI's warning form (#1936), by kind (#3170
+// review, round 7): Replaced, the note of a cache record it removed with
+// the state as a sound replacement of it, as a parent snapshot that was
+// damaged, or this release's own older form; and Warnings, what it
+// couldn't remove. A command says both on the stderr it writes to
+// (NotesTo); a cycle keeps each for its heartbeat, and logs each under its
+// own label. Neither may be nil: no removal says a thing on a stderr its
+// caller didn't give it.
+type Notes struct {
+	Replaced io.Writer
+	Warnings io.Writer
 }
 
-// DeleteStateNoting is DeleteState, saying its warning and its note on
-// warn, as `resume clean --completed` and RemoveStates do on theirs, and a
-// cycle in its notes. #3170 review, round 6: each is a line in the CLI's
-// warning form (#1936), "⚠️  " and the text, as the note of a snapshot
-// replaced by a fresh one is; a cycle's heartbeat carries the text.
-func DeleteStateNoting(uploadID string, warn io.Writer) error {
+// NotesTo is Notes that says both kinds on w.
+func NotesTo(w io.Writer) Notes { return Notes{Replaced: w, Warnings: w} }
+
+// DeleteStateNoting removes upload uploadID's state file from disk, and
+// the parent snapshot beside it, saying on say what it did beside the
+// removal. #3166 review round 5: the two are one unit. #3170 review, round
+// 3: each is read first, and when a read refuses either (keep.MustKeep),
+// both are kept as they are, and the error names each kept, with the way
+// on. A removal judged the state file by its floor alone, which each caller
+// judged, or none did, first, and removed the snapshot unread: a retire of
+// a failed cycle removed a state it couldn't read at all. `cargoship
+// resume clean <id>` removes them as asked (RemoveStateAsAsked). Round 4,
+// finding 4: but the snapshot is a cache's record (keep.KindCache), whose
+// state, its owner, is going, so one that is this release's own older form,
+// or damaged, is removed with the state (keep.RemoveSound), and the note of
+// that said on say.Replaced. Round 3 kept the state beside it, and `resume
+// clean --completed` failed on a completed state until the snapshot was
+// removed by hand. A later release's snapshot, one it can't read, and one a
+// release before v0.58.0 saved keep both still. A snapshot it couldn't
+// remove once the state is gone is a line on say.Warnings.
+//
+// Round 7: there is no form that says them on stderr unasked (DeleteState
+// was one), so a cycle's removal can't lose them there.
+func DeleteStateNoting(uploadID string, say Notes) error {
+	return deleteStateNoting(uploadID, say, nil)
+}
+
+// deleteStateNoting is DeleteStateNoting, removing the snapshot with
+// rmSnap, os.Remove when it is nil: a test's failure of that removal.
+func deleteStateNoting(uploadID string, say Notes, rmSnap func(path string) error) error {
 	state, snap, err := stateRecords(uploadID)
 	if err != nil {
 		return err
@@ -886,27 +904,28 @@ func DeleteStateNoting(uploadID string, warn io.Writer) error {
 	// #1625: and the snapshot the upload saved beside it, if any. The state
 	// is gone, so one left behind is a warning, and `resume clean` removes it
 	// later (CleanupOrphanedParentSnapshots).
-	replaced, err := snap.RemoveSound(nil)
+	replaced, err := snap.RemoveSound(rmSnap)
 	switch {
 	case err != nil:
-		_, _ = fmt.Fprintf(warn, "⚠️  Warning: the state of upload %s was deleted, but not its parent snapshot: %v\n",
-			uploadID, err)
+		_, _ = fmt.Fprintf(say.Warnings, "⚠️  Warning: the state of upload %s was deleted, but not its parent "+
+			"snapshot: %s\n", uploadID, termsafe.Line(err.Error()))
 	case replaced != "" && orphan:
-		_, _ = fmt.Fprintf(warn, "⚠️  %s, which no resume state is left for\n", termsafe.Line(replaced))
+		_, _ = fmt.Fprintf(say.Replaced, "⚠️  %s, which no resume state is left for\n", termsafe.Line(replaced))
 	case replaced != "":
-		_, _ = fmt.Fprintf(warn, "⚠️  %s, with the resume state of upload %s it was saved beside, which is removed\n",
-			termsafe.Line(replaced), uploadID)
+		_, _ = fmt.Fprintf(say.Replaced, "⚠️  %s, with the resume state of upload %s it was saved beside, which is "+
+			"removed\n", termsafe.Line(replaced), uploadID)
 	}
 	return nil
 }
 
-// RemoveStateAsAsked is DeleteState of a state its user named to remove,
-// `cargoship resume clean <id>`, which is the way on from one a read
-// refuses (#3170 review, round 3): it removes the state and the snapshot
-// beside it whatever a read of either finds, but keeps both when either is
-// a later release's (floor.ErrNewer), which that release reads, and that
-// is the error.
-func RemoveStateAsAsked(uploadID string) error {
+// RemoveStateAsAsked removes upload uploadID's state and the snapshot
+// beside it as its user asked, `cargoship resume clean <id>`, which is the
+// way on from one a read refuses (#3170 review, round 3): whatever a read
+// of either finds, but it keeps both when either is a later release's
+// (floor.ErrNewer), which that release reads, and that is the error. A
+// snapshot it couldn't remove once the state is gone is a warning line on
+// warn (round 7: it was on stderr, unasked).
+func RemoveStateAsAsked(uploadID string, warn io.Writer) error {
 	state, snap, err := stateRecords(uploadID)
 	if err != nil {
 		return err
@@ -920,7 +939,8 @@ func RemoveStateAsAsked(uploadID string) error {
 		return fmt.Errorf("failed to delete state file: %w", err)
 	}
 	if err := snap.RemoveAsAsked(nil); err != nil {
-		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Warning: the state of upload %s was deleted, but not its parent snapshot: %v\n", uploadID, err)
+		_, _ = fmt.Fprintf(warn, "⚠️  Warning: the state of upload %s was deleted, but not its parent snapshot: %s\n",
+			uploadID, termsafe.Line(err.Error()))
 	}
 	return nil
 }
@@ -928,7 +948,7 @@ func RemoveStateAsAsked(uploadID string) error {
 // KeptState is the error of op, a removal of upload uploadID's local resume
 // state or a write over it, as "removed", that err, a read of it, keeps
 // (keep.MustKeep, #3170 review, round 3): it names the state and its file,
-// and the way on, once, as DeleteState's and SaveState's do. It is for a
+// and the way on, once, as DeleteStateNoting's and SaveState's do. It is for a
 // caller that reads the state first, as a ghostship agent's retire of a
 // failed cycle does, and a run that resumes an upload.
 func KeptState(uploadID, op string, err error) error {
@@ -1075,7 +1095,7 @@ func RemoveStates(ids []string, maxAge time.Duration, warn io.Writer) ([]string,
 	var refused []error
 	failed := 0
 	for _, id := range ids {
-		if err := DeleteStateNoting(id, warn); err != nil {
+		if err := DeleteStateNoting(id, NotesTo(warn)); err != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  Warning: failed to delete old state %s: %v\n", id, err)
 			failed++
 			continue
@@ -1128,7 +1148,7 @@ func NotRemovedError(n int) error {
 // CleanupOrphanedParentSnapshots removes the parent snapshots that no state
 // file is left for, last written more than olderThan ago, and returns how many
 // it removed (#1625). A snapshot outlives its state when the upload was killed
-// before its first save, or when DeleteState couldn't remove it. A recent one
+// before its first save, or when DeleteStateNoting couldn't remove it. A recent one
 // may be a running upload's, which saves its state only once its first chunk
 // is stored, so it is kept.
 //
@@ -1256,7 +1276,7 @@ func ValidateUploadID(uploadID string) error {
 // statePath returns the state file for uploadID inside stateDir, refusing an
 // ID that would place it elsewhere (#921). The ID comes from user input or from
 // the JSON of a state file found on disk, and was joined unchecked, so a crafted
-// ID like "../x" made DeleteState remove a file outside the state directory.
+// ID like "../x" made a removal of a state remove a file outside the state directory.
 func statePath(stateDir, uploadID string) (string, error) {
 	if err := ValidateUploadID(uploadID); err != nil {
 		return "", err

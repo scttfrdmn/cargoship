@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -120,7 +121,7 @@ func TestRunOneSync_ACompletedCycleWhoseStateCantBeRemovedNorMarkedNamesNoResume
 	t.Cleanup(func() {
 		if id != "" {
 			_ = os.Chmod(dir, 0o700)
-			_ = resume.RemoveStateAsAsked(id)
+			_ = resume.RemoveStateAsAsked(id, io.Discard)
 		}
 	})
 	// #3098: the lock comes after the state's save.
@@ -175,7 +176,7 @@ func TestRunOneSync_ASnapshotBesideAStateMarkedCompletedIsRemoved(t *testing.T) 
 	t.Cleanup(func() {
 		if id != "" {
 			_ = os.Chmod(dir, 0o700)
-			_ = resume.RemoveStateAsAsked(id)
+			_ = resume.RemoveStateAsAsked(id, io.Discard)
 		}
 	})
 	// #3098: the lock comes after the state's save.

@@ -2,6 +2,7 @@ package resume
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"testing"
 
@@ -40,7 +41,7 @@ func TestDeleteParentSnapshot_RemovesADamagedSnapshotOfARunThatIsOver(t *testing
 	for _, d := range ds {
 		t.Run(d.name, func(t *testing.T) {
 			id, statePath, snapPath := keptState(t)
-			t.Cleanup(func() { _ = os.Chmod(snapPath, 0o600); _ = os.Remove(snapPath); _ = RemoveStateAsAsked(id) })
+			t.Cleanup(func() { _ = os.Chmod(snapPath, 0o600); _ = os.Remove(snapPath); _ = RemoveStateAsAsked(id, io.Discard) })
 			require.NoError(t, os.Remove(statePath)) // the run is over, and left none
 			d.do(t, snapPath)
 			snap := snapshotOf(t, snapPath)
@@ -74,13 +75,14 @@ func TestDeleteParentSnapshot_RemovesADamagedSnapshotOfARunThatIsOver(t *testing
 // it now, as the removal of an orphan does.
 func TestDeleteState_SaysNoStateWasThereBesideASnapshotWithNone(t *testing.T) {
 	id, statePath, snapPath := keptState(t)
-	t.Cleanup(func() { _ = os.Remove(snapPath); _ = RemoveStateAsAsked(id) })
+	t.Cleanup(func() { _ = os.Remove(snapPath); _ = RemoveStateAsAsked(id, io.Discard) })
 	require.NoError(t, os.Remove(statePath))
 	require.NoError(t, os.WriteFile(snapPath, []byte("{"), 0o600))
 
-	var warn bytes.Buffer
-	require.NoError(t, DeleteStateNoting(id, &warn))
+	var warn, warnings bytes.Buffer
+	require.NoError(t, DeleteStateNoting(id, Notes{Replaced: &warn, Warnings: &warnings}))
 	said := warn.String()
+	assert.Empty(t, warnings.String(), "a removal it made is a note, not a warning")
 	assert.NoFileExists(t, snapPath)
 	assert.Contains(t, said, "⚠️  removed the parent snapshot of upload "+id+", "+snapPath+", which was damaged: ")
 	assert.Contains(t, said, ", which no resume state is left for\n")

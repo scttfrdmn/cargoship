@@ -5,6 +5,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"testing"
@@ -51,7 +52,7 @@ func TestUpload_InterruptedStateRecordsTotals(t *testing.T) {
 	writePrefixedFiles(t, src, "t", files, size)
 	prefix := fmt.Sprintf("resume-totals-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 
 	p, err := NewPipeline(&PipelineConfig{
 		ScannerWorkers: 2, ArchiverWorkers: 2, UploaderWorkers: 2,

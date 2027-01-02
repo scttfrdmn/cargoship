@@ -5,6 +5,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -190,7 +191,7 @@ func TestResume_KeepsChunkedMode(t *testing.T) {
 	writePrefixedFiles(t, src, "a", 200, 40*1024) // small: automatic mode picks direct
 	prefix := fmt.Sprintf("resume-mode-chunked-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 	base := PipelineConfig{
 		ScannerWorkers: 2, ArchiverWorkers: 2, UploaderWorkers: 2,
 		S3Bucket: f.bucket, S3Prefix: prefix, S3Region: f.region,
@@ -233,7 +234,7 @@ func TestResume_KeepsDirectMode(t *testing.T) {
 	writePrefixedFiles(t, src, "b", 4, 6<<20) // 6 MiB average: automatic mode packs
 	prefix := fmt.Sprintf("resume-mode-direct-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 	base := PipelineConfig{
 		ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
 		S3Bucket: f.bucket, S3Prefix: prefix, S3Region: f.region,

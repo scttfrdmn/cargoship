@@ -20,7 +20,7 @@ import (
 // TestRunOneSync_ASettledVersionsStateRemovalSaysWhatItDidInTheCycle pins
 // #3170 review, round 6: a cycle that settles the version the last one
 // couldn't confirm it stored removes that version's local resume state,
-// and the parent snapshot beside it, which DeleteState removes with the
+// and the parent snapshot beside it, which the removal removes with the
 // state when it is damaged (round 4, finding 4). It said so on stderr, raw,
 // which is neither the heartbeat nor the agent's log. The note is the
 // cycle's now: in its CacheReplaced, its heartbeat's warning, and the

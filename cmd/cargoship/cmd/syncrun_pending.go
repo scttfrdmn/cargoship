@@ -311,7 +311,7 @@ func settlePendingVersion(ctx context.Context, p syncRunParams, prev previousMan
 		note = err.Error()
 	}
 	// #3170 review, round 6: what the removal says, in the cycle's notes.
-	if err := resume.DeleteStateNoting(m.UploadID, p.stateNotes.sink()); err != nil {
+	if err := resume.DeleteStateNoting(m.UploadID, p.stateNotes.notes()); err != nil {
 		note = joinWarnings(note, fmt.Sprintf("the local resume state of upload %s couldn't be removed (%v), but it is "+
 			"stored, so don't resume it", m.UploadID, err))
 	}

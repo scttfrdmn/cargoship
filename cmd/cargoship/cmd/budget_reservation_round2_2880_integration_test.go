@@ -170,7 +170,7 @@ func TestCreateUploadResume_WithNoLocalStateReplacesItsOwnLeftReservation(t *tes
 			prefix := fmt.Sprintf("resv-nostate-%d", time.Now().UnixNano())
 			id := fmt.Sprintf("20261227-%016x", time.Now().UnixNano())
 			e.interruptedPipelineUpload(t, src, prefix, id, "resv")
-			require.NoError(t, resume.DeleteState(id), "this host has no state of it: the partial manifest in S3 is all")
+			require.NoError(t, resume.DeleteStateNoting(id, resume.NotesTo(io.Discard)), "this host has no state of it: the partial manifest in S3 is all")
 			location := ""
 			if tc.located {
 				location = cost.UploadLocation(e.bucket, prefix)

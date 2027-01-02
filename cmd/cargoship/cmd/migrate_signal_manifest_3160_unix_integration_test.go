@@ -117,7 +117,7 @@ func TestMigrate_ASignalAsTheFinalManifestIsWritten(t *testing.T) {
 			require.True(t, errors.As(err, &stopped), "%v", err)
 			id := stopped.UploadID
 			require.NotEmpty(t, id, "the signal stopped the upload")
-			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 			assert.Equal(t, ExitInterrupted, ExitCode(err), "%v", err)
 
 			assert.ErrorContains(t, err, "as it wrote the final manifest of upload "+id+", which S3 may yet store")

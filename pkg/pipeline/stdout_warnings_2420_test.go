@@ -190,7 +190,8 @@ func TestPipelineWarnings_OnStderr(t *testing.T) {
 			p.periodicSave(context.Background())
 		}},
 		{"a completed upload's local state",
-			[]string{"Failed to delete local state for 20261215-u2420", "Failed to mark local state for 20261215-u2420 completed"},
+			[]string{"⚠️  Warning: the local resume state of upload 20261215-u2420 couldn't be removed: ",
+				"⚠️  Warning: the local resume state of upload 20261215-u2420 couldn't be marked completed either: "},
 			func(p *Pipeline) { p.deleteLocalState() }},
 		{"a completed upload's partial manifest", []string{"Failed to delete partial manifest"}, func(p *Pipeline) {
 			p.config.EnablePartialManifest, p.config.UseRealS3, p.config.S3Client = true, true, refusing

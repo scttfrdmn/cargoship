@@ -257,18 +257,18 @@ func (r Record) Remove(rm func(path string) error) error {
 // RemoveSound is Remove of r's record once what holds it in its place is
 // stored, as the full version a store confirmed stored in place of the
 // versions a cycle found rewritten (rule C), or once the record it is kept
-// for, its owner, is removed, as DeleteState removes the parent snapshot
-// beside the resume state it removes (#3170 review, round 4, finding 4;
-// CheckSound), or is gone, as CleanupOrphanedParentSnapshots removes one no
-// state is left for, DeleteParentSnapshotNoting one of a run that is over,
-// and the manifest cache's Delete the records of a source no cycle runs
-// for. Of a record of KindCache it removes one Read finds this release's
-// own older form or Damaged too, and returns replaced, the note of that; it
-// keeps one Newer or Unreadable, and one a release before v0.58.0 wrote
-// (floor.ErrBelow, heals). Of one of KindState it is Remove. Remove, a
-// plain removal, keeps a record of KindCache this release's own older form
-// or Damaged: the guard lets it only where cacheKeeps says why (#3170
-// review, round 6, finding 5).
+// for, its owner, is removed, as resume.DeleteStateNoting removes the
+// parent snapshot beside the resume state it removes (#3170 review, round
+// 4, finding 4; CheckSound), or is gone, as CleanupOrphanedParentSnapshots
+// removes one no state is left for, DeleteParentSnapshotNoting one of a run
+// that is over, and the manifest cache's Delete the records of a source no
+// cycle runs for. Of a record of KindCache it removes one Read finds this
+// release's own older form or Damaged too, and returns replaced, the note
+// of that; it keeps one Newer or Unreadable, and one a release before
+// v0.58.0 wrote (floor.ErrBelow, heals). Of one of KindState it is Remove.
+// Remove, a plain removal, keeps a record of KindCache this release's own
+// older form or Damaged: the guard lets it only where cacheKeeps says why
+// (#3170 review, round 6, finding 5).
 func (r Record) RemoveSound(rm func(path string) error) (replaced string, err error) {
 	rerr := r.Read()
 	switch {

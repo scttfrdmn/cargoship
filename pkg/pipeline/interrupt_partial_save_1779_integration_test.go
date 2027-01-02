@@ -152,7 +152,7 @@ func TestInterrupt_ThePartialManifestIsTheLastSnapshot(t *testing.T) {
 	writePrefixedFiles(t, src, "r", files, 4*1024)
 	prefix := fmt.Sprintf("interrupt-last-snapshot-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 	slow := newSlowFirstPartialSave(http.DefaultTransport)
 	gate := &directPutGate{next: slow, allow: n}
 	p, err := NewPipeline(&PipelineConfig{

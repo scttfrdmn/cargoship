@@ -102,8 +102,8 @@ func TestDeleteLocalState_KeepsTheStateWithASnapshotAReadRefuses(t *testing.T) {
 
 	p := &Pipeline{config: &PipelineConfig{UploadID: id, ResumeUploadID: id}}
 	warned := captureStderr(t, p.deleteLocalState)
-	assert.Contains(t, warned, "Warning: Failed to delete local state for "+id+": kept the parent snapshot of upload "+
-		id+", "+snap+", as it is, not removed")
+	assert.Contains(t, warned, "⚠️  Warning: the local resume state of upload "+id+" couldn't be removed: kept the "+
+		"parent snapshot of upload "+id+", "+snap+", as it is, not removed")
 	assert.Contains(t, warned, "upgrade cargoship to read it")
 	assert.NotContains(t, warned, "Failed to mark")
 	st, err := resume.LoadState(id)

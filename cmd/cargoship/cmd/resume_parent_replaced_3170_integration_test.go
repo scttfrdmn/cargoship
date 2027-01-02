@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -49,7 +50,7 @@ func TestResumedParent_ReplacesASnapshotThatCantBeUsed(t *testing.T) {
 	state := &resume.UploadState{UploadID: id, Bucket: e.bucket, Prefix: prefix, StartTime: time.Now(), TotalFiles: 1,
 		Settings: &resume.UploadSettings{PreviousUploadID: parent, AllowMixedRoots: &mixed}}
 	require.NoError(t, resume.SaveState(state))
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 
 	// The snapshot, as this release's own older form: without "objects".
 	path := filepath.Join(stateDir3170(t), id+resume.ParentSnapshotExtension)

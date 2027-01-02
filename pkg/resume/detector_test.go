@@ -1,6 +1,7 @@
 package resume
 
 import (
+	"io"
 	"testing"
 	"time"
 
@@ -24,7 +25,7 @@ func TestDetectInterruptedUpload(t *testing.T) {
 	// Save the test state
 	err := SaveState(testState)
 	require.NoError(t, err)
-	defer func() { _ = RemoveStateAsAsked("test-detect-123") }()
+	defer func() { _ = RemoveStateAsAsked("test-detect-123", io.Discard) }()
 
 	tests := []struct {
 		name      string

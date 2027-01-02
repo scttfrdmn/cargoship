@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"errors"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -85,7 +86,7 @@ func TestUpload_ASignalBeforeItsFirstWrite_2392(t *testing.T) {
 			var stopped *InterruptedError
 			require.True(t, errors.As(r.err, &stopped), "%v", r.err)
 			require.NotEmpty(t, stopped.UploadID)
-			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(stopped.UploadID) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(stopped.UploadID, io.Discard) })
 			assert.ErrorContains(t, r.err, tc.want(stopped.UploadID, src))
 			// "Not started (upload without --resume): …" names the other directory.
 			assert.NotContains(t, r.err.Error(), "with --resume", "there is nothing to resume")

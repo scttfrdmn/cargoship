@@ -24,14 +24,16 @@ import (
 // holds it.
 // No run of an upload starts while the clean holds its lock.
 //
-// #3170 review, round 6: the lock file goes only with a state the clean
-// removed (removed, once the removal returned), and every other lock it
-// took is unlocked with its file kept (unlockAll, and fresh for a state it
-// skips). Rounds 4 and 5 released by default and kept by case (a later
-// release's state, one DeleteState kept, a failed mark, a held
-// reservation), so a case not listed, a state the read under the lock
-// found below the floor, incomplete, damaged or unreadable, or one that no
-// longer qualified, lost its lock file.
+// #3170 review, round 6: the lock file goes only with a state confirmed
+// gone: one the clean removed (removed, once the removal returned), and,
+// round 7, one the read under the lock finds isn't there, of which the
+// clean's take made the file. Every other lock it took is unlocked with
+// its file kept (unlockAll, and fresh for a state it skips). Rounds 4 and
+// 5 released by default and kept by case (a later release's state, one
+// the removal kept, a failed mark, a held reservation), so a case not
+// listed, a state the read under the lock found below the floor,
+// incomplete, damaged or unreadable, or one that no longer qualified, lost
+// its lock file.
 type cleanLocks struct {
 	lock    cleanLocker
 	held    map[string]*resume.UploadLock
@@ -78,6 +80,8 @@ func (c *cleanLocks) take(warn io.Writer, id string) bool {
 // listing's refusal of one names it, so the clean fails: it said so on warn
 // alone, and the clean could exit 0. #3170 review, round 6: each it skips
 // it unlocks, with its lock file kept (unlock), whatever the read found.
+// Round 7: but one the read under the lock confirms gone it releases, with
+// its lock file (removed), which its take made: nothing else removed it.
 func (c *cleanLocks) fresh(warn io.Writer, id string, qualifies func(*resume.UploadState) bool) *resume.UploadState {
 	if !c.take(warn, id) {
 		return nil
@@ -86,9 +90,12 @@ func (c *cleanLocks) fresh(warn io.Writer, id string, qualifies func(*resume.Upl
 	switch {
 	case err == nil && qualifies(s):
 		return s
+	case errors.Is(err, resume.ErrStateNotFound):
+		c.removed(id) // #3170 review, round 7: confirmed gone, under the lock
+		return nil
 	case floor.Refused(err):
 		c.refused = append(c.refused, resume.FloorRefusal(id, err))
-	case err != nil && !errors.Is(err, resume.ErrStateNotFound):
+	case err != nil:
 		_, _ = fmt.Fprintf(warn, "⚠️  Kept the resume state of upload %s: it can't be read again under the lock of its "+
 			"runs: %s\n", termsafe.Line(id), termsafe.Line(err.Error()))
 	}
@@ -106,9 +113,10 @@ func (c *cleanLocks) unlock(id string) {
 }
 
 // removed releases the lock of upload id's runs that c holds, which removes
-// its lock file, for a state the clean removed: it is called only once the
-// state's removal returned (#3170 review, round 6). It is the one place a
-// clean of states lets a lock file go.
+// its lock file, for a state confirmed gone: the clean removed it, and the
+// removal returned (#3170 review, round 6), or the read under the lock
+// found none (round 7). It is the one place a clean of states lets a lock
+// file go.
 func (c *cleanLocks) removed(id string) {
 	if l, ok := c.held[id]; ok {
 		_ = l.Release()

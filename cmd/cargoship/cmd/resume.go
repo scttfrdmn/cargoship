@@ -576,14 +576,16 @@ func cleanUploadState(ctx context.Context, w, warn io.Writer, hostname func() (s
 	if err != nil {
 		return fmt.Errorf("kept the resume state of upload %s: %w", id, err)
 	}
-	// #3170 review, round 6: the lock file goes only with the state, once its
-	// removal returned (Release, below); every other way out keeps it
+	// #3170 review, round 6: the lock file goes only with a state confirmed
+	// gone, once its removal returned (Release, below), or, round 7, when
+	// the read under the lock finds none; every other way out keeps it
 	// (Unlock), whatever kept the state.
 	release := l.Unlock
 	defer func() { _ = release() }()
 	state, err := resume.LoadState(id)
 	if err != nil {
 		if errors.Is(err, resume.ErrStateNotFound) {
+			release = l.Release // #3170 review, round 7: confirmed gone, and the take made the file
 			return fmt.Errorf("remove the resume state of upload %s: it was removed meanwhile: %w", id, err)
 		}
 		if err := keptNewerState(id, err); err != nil {
@@ -606,7 +608,7 @@ func cleanUploadState(ctx context.Context, w, warn io.Writer, hostname func() (s
 	}
 	// #3170 review, round 3: as asked, the way on from a state a read
 	// refuses; a later release's snapshot beside it keeps both.
-	if err := resume.RemoveStateAsAsked(id); err != nil {
+	if err := resume.RemoveStateAsAsked(id, warn); err != nil {
 		err = fmt.Errorf("remove the resume state of upload %s: %w", id, err)
 		return errors.Join(err, marks.settle(warn, nil))
 	}
@@ -1111,7 +1113,7 @@ func abandonResume(err error, state *resume.UploadState) error {
 	// refused resume leaves names it, which tells an upload another run
 	// completed (refusedDeleteWay).
 	del := "to delete what it stored, " + refusedDeleteWay(state.Bucket, state.Prefix, state.UploadID)
-	if derr := resume.DeleteState(state.UploadID); derr != nil {
+	if derr := resume.DeleteStateNoting(state.UploadID, resume.NotesTo(termsafe.Stderr())); derr != nil {
 		return fmt.Errorf("%w. Upload %s can't be resumed, and its local resume state couldn't be removed (%w); %s",
 			err, state.UploadID, derr, del)
 	}
@@ -2476,7 +2478,7 @@ func cleanCompletedStates(warn io.Writer, lock cleanLocker) (int, error) {
 	defer locks.unlockAll() // #3170 review, round 6: each it didn't remove keeps its lock file
 	for _, state := range states {
 		if state.IsComplete() && locks.fresh(warn, state.UploadID, (*resume.UploadState).IsComplete) != nil {
-			if err := resume.DeleteStateNoting(state.UploadID, warn); err != nil {
+			if err := resume.DeleteStateNoting(state.UploadID, resume.NotesTo(warn)); err != nil {
 				_, _ = fmt.Fprintf(warn, "⚠️  Warning: Failed to delete state %s: %v\n", state.UploadID, err)
 				failed++
 				continue

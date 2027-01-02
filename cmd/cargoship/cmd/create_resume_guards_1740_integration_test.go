@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -98,7 +99,7 @@ func TestCreateUploadResume_ChecksTheVersionAnIncrementalBuildsOn(t *testing.T) 
 	t.Run("a version with no local resume state", func(t *testing.T) {
 		e := newUploadEmulator(t)
 		u := newInterruptedIncremental(t, e, "create-resume-1740-nostate")
-		require.NoError(t, resume.DeleteState(u.id), "another host has no local state")
+		require.NoError(t, resume.DeleteStateNoting(u.id, resume.NotesTo(io.Discard)), "another host has no local state")
 		before := e.keys(t, u.prefix+"/uploads/"+u.id)
 
 		out, err := e.createUpload(t, u.src, "--prefix", u.prefix, "--resume", "--upload-id", u.id)

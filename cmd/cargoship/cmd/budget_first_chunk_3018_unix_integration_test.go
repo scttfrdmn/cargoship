@@ -122,7 +122,7 @@ func TestUpload_StoppedInItsFirstChunk_SaysItMayHaveStoredData(t *testing.T) {
 			require.True(t, errors.As(r.err, &interrupted), "want an interrupted upload: %v\n%s", r.err, r.out)
 			assert.Equal(t, ExitInterrupted, ExitCode(r.err))
 			id := interrupted.UploadID
-			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 			require.Empty(t, e.keys(t, prefix+"/uploads/"+id), "S3 stores nothing of the run")
 
 			t.Run("its reservation names its location from the start", func(t *testing.T) {

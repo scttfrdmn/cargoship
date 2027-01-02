@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"runtime"
@@ -88,7 +89,7 @@ func saveState3154(t *testing.T, id string) {
 	t.Helper()
 	require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Bucket: "b", SourceDir: "/src",
 		Settings: &resume.UploadSettings{}}))
-	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id, io.Discard) })
 }
 
 // assertAdvice3154 asserts the #3154 review, round 6, rules of the advice
@@ -356,7 +357,7 @@ func TestStoredWhileResuming_TheCycleIsTheOneTheRunStartedWith(t *testing.T) {
 			}
 			// #3170 review, round 3: as asked, as one that records no
 			// settings is kept by a removal of it.
-			t.Cleanup(func() { _ = resume.RemoveStateAsAsked("u") })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked("u", io.Discard) })
 			cfg := &PipelineConfig{S3Bucket: "b", S3Prefix: "p", UploadID: "u", ResumeUploadID: "u",
 				ResumeMode: !tc.over, SourcePath: "/src", SyncCycle: tc.run}
 			p := &Pipeline{config: cfg}
@@ -367,7 +368,7 @@ func TestStoredWhileResuming_TheCycleIsTheOneTheRunStartedWith(t *testing.T) {
 				require.NoError(t, resume.SaveState(st), "as the run's savers save it")
 			}
 			if tc.gone {
-				require.NoError(t, resume.DeleteState("u"))
+				require.NoError(t, resume.DeleteStateNoting("u", resume.NotesTo(io.Discard)))
 			}
 			var e *ManifestStoredWhileResumingError
 			require.ErrorAs(t, p.storedWhileResuming("final manifest", manifest.ErrManifestExists), &e)

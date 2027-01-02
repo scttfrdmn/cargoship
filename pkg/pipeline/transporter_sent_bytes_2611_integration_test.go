@@ -5,6 +5,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,7 +94,7 @@ func TestRun_AStreamedChunkReportsTheBytesItSent(t *testing.T) {
 			}
 			prefix := fmt.Sprintf("transporter-sent-2611-%s-%d", typ, time.Now().UnixNano())
 			uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID, io.Discard) })
 			p, err := NewPipeline(&PipelineConfig{
 				ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
 				S3Bucket: bucket, S3Prefix: prefix, S3Region: region,

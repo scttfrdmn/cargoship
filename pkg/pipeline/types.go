@@ -577,12 +577,14 @@ type PipelineConfig struct {
 	SourceRoot *sourcefs.Root
 
 	// StateNotes is where the run's removal of its local resume state once
-	// the upload completes says what it did beside the removal, as a parent
-	// snapshot it removed with the state, or couldn't remove, and its
-	// warnings of a state it couldn't remove (resume.DeleteStateNoting):
-	// a ghostship or sync cycle's notes, which its heartbeat carries (#3170
-	// review, round 6). nil is stderr.
-	StateNotes io.Writer
+	// the upload completes says what it did beside the removal, by kind
+	// (resume.Notes, #3170 review, round 7): Replaced, the note of a parent
+	// snapshot it removed with the state as a sound replacement, and
+	// Warnings, a snapshot it couldn't remove, and a state it couldn't
+	// remove or mark completed. A ghostship cycle's are its notes, which
+	// its heartbeat carries and the agent logs, each kind under its own
+	// label (#3170 review, round 6). A nil field is stderr, an upload's.
+	StateNotes resume.Notes
 
 	// ProbeSourceCase, when set, answers in place of
 	// manifest.ProbeSourceFoldsCase whether the source ignores case (#2297
