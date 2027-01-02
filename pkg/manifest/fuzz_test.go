@@ -258,6 +258,13 @@ func FuzzResolveObjectKey(f *testing.F) {
 	f.Add("", "uploads", "uploads/x/files/a.txt")
 	f.Add("x/..", "b", "uploads/u/files/a.txt")
 	f.Add("a/b/..", "b", "a/uploads/v/shard-0/chunk-0.tar.zst")
+	// #3168: the keys a manifest read admits, under the prefix "uploads",
+	// whose relative chunk keys start with it, and one it refuses there,
+	// which the fuzzer found resolves to a relative chunk key's shape.
+	f.Add("uploads", "b", "uploads/20261201-0000000000000001/shard-0/chunk-0.tar.zst")
+	f.Add("uploads", "b", "uploads/uploads/20261201-0000000000000001/shard-0/chunk-0.tar.zst")
+	f.Add("uploads", "b", "uploads/uploads/20261201-0000000000000001/files/a.txt")
+	f.Add("uploads", "0", "0/shard-0/chunk-0")
 
 	f.Fuzz(func(t *testing.T, prefix, bucket, s3Key string) {
 		// A manifest Prefix is an S3 key prefix, never a URL. #3168: nor is a
@@ -310,10 +317,16 @@ func FuzzResolveObjectKey(f *testing.F) {
 
 		// Resolution is idempotent: feeding an already-resolved key back in must
 		// be a no-op, or a key could pick up the prefix twice as it passes
-		// through layers (verify -> restore) that each resolve.
-		if again := ResolveObjectKey(prefix, bucket, got); again != got {
-			t.Fatalf("not idempotent: prefix=%q bucket=%q s3Key=%q -> %q -> %q",
-				prefix, bucket, s3Key, got, again)
+		// through layers (verify -> restore) that each resolve. #3168: for a
+		// key a manifest read admits (recordedChunkKey, recordedDirectKey),
+		// the only keys resolved. One it refuses, as "x/shard-0/chunk-0" under
+		// the prefix "uploads", can resolve to a relative chunk key's shape.
+		canon, ok := CanonicalPrefix(prefix)
+		if ok && (recordedChunkKey(canon, s3Key) || recordedDirectKey(canon, s3Key)) {
+			if again := ResolveObjectKey(prefix, bucket, got); again != got {
+				t.Fatalf("not idempotent: prefix=%q bucket=%q s3Key=%q -> %q -> %q",
+					prefix, bucket, s3Key, got, again)
+			}
 		}
 	})
 }
