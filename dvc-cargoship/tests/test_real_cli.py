@@ -164,7 +164,7 @@ def test_later_push_adds_to_the_remote(cargoship, tmp_path):
     fs.put_file(str(tmp_path / "cache" / second), _url(fs, second))
     assert fs.exists(_url(fs, first))
     assert fs.exists(_url(fs, second))
-    assert sorted(fs.list_cache_paths()) == sorted(objects)
+    assert sorted(fs.ls(_url(fs, ""), detail=False)) == sorted(_url(fs, k) for k in objects)
 
 
 def test_close_flushes_a_pending_batch(cargoship, tmp_path):
