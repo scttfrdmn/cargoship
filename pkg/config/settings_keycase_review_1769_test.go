@@ -62,22 +62,22 @@ func TestReadFileSettings_MergedKeyInAnotherCase(t *testing.T) {
 // TestReadFileSettings_KeyInTwoCasesNothingReads pins the #1769 review: the
 // refusal of a key set twice in two cases fired where nothing reads the key,
 // and stopped every command with exit 2, where main reported both keys as
-// unread. A key nothing reads is left as the file spells it.
+// unread. A key nothing reads is left as the file spells it, and, since
+// #3171, refused as a key nothing reads: each is named.
 func TestReadFileSettings_KeyInTwoCasesNothingReads(t *testing.T) {
 	for _, tc := range []struct{ name, text, want string }{
 		{"an unread section", "x-defaults:\n  Foo: 1\n  foo: 2\n", "x-defaults.Foo,x-defaults.foo"},
 		// #3063: in aws, since storage refuses a key it doesn't know.
 		{"an unread key in a read section", "aws:\n  Bogus: 1\n  bogus: 2\n  region: us-east-1\n", "aws.Bogus,aws.bogus"},
 		{"an unread section, twice", "X-Defaults:\n  a: 1\nx-defaults:\n  b: 2\n", "X-Defaults.a,x-defaults.b"},
-		{"merged in", "x-base: &b\n  Foo: 1\nx-defaults:\n  <<: *b\n  foo: 2\n", "x-base.foo,x-defaults.foo"},
+		// #3171: x-base is a template x-defaults merges; its keys are checked there.
+		{"merged in", "x-base: &b\n  Foo: 1\nx-defaults:\n  <<: *b\n  foo: 2\n", "x-defaults.foo"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, err := readSettingsFromText(t, tc.text)
-			if err != nil {
-				t.Fatalf("ReadFileSettings: %v", err)
-			}
-			if got := strings.Join(s.Unread, ","); got != tc.want {
-				t.Errorf("Unread = %q, want %q", got, tc.want)
+			_, err := readSettingsFromText(t, tc.text)
+			assertRefusedKeys(t, err, strings.Split(tc.want, ",")...)
+			if err != nil && strings.Contains(err.Error(), "twice") {
+				t.Errorf("refused as a key set twice, which nothing reads: %v", err)
 			}
 		})
 	}
@@ -87,18 +87,18 @@ func TestReadFileSettings_KeyInTwoCasesNothingReads(t *testing.T) {
 // WriteConfigKeys matched an existing key with strings.EqualFold, which takes
 // the long s (ſ, U+017F) for an s, while viper and ReadFileSettings fold case
 // with strings.ToLower, which doesn't. So setup wrote storage.kms_key_id into
-// an ſtorage: section, and neither reader saw it.
+// an ſtorage: section, and neither reader saw it. (Since #3171 ſtorage's
+// key is refused, as one CargoShip doesn't read.)
 func TestWriteConfigKeys_MatchesKeysAsTheyAreRead(t *testing.T) {
 	p := writeSettingsFile(t, "ſtorage:\n  kms_key_id: alias/old\n")
 	if _, err := WriteConfigKeys(p, map[string]string{"storage.kms_key_id": "alias/new"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	s, err := ReadFileSettings(p)
-	if err != nil {
-		t.Fatalf("ReadFileSettings: %v", err)
-	}
-	if s.KMSKeyID != "alias/new" {
-		t.Errorf("KMSKeyID = %q, want alias/new", s.KMSKeyID)
+	_, err := ReadFileSettings(p)
+	assertRefusedKeys(t, err, "ſtorage.kms_key_id")
+	if err != nil && strings.Contains(err.Error(), "storage.kms_key_id (line") &&
+		!strings.Contains(err.Error(), "ſtorage.kms_key_id (line") {
+		t.Errorf("the refusal names the storage.kms_key_id setup wrote: %v", err)
 	}
 	if got := viperString(t, p, "storage.kms_key_id"); got != "alias/new" {
 		t.Errorf("viper reads storage.kms_key_id as %q, want alias/new", got)
@@ -115,14 +115,16 @@ func TestReadFileSettings_NameKeyedAnchorAliasedWhereKeysAreRead(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("error %v, want one containing %q", err, want)
 	}
-	// Keys in lower case read the same either way, and an alias where
-	// nothing reads the keys is left alone.
+	// Keys in lower case read the same either way. Since #3171 object_tagging
+	// is refused, as a key CargoShip doesn't read, not for its case.
 	for _, text := range []string{
 		"storage:\n  object_tagging: &t\n    region: us-west-2\naws: *t\n",
 		"storage:\n  object_tagging: &t\n    Project: genome\nx-tags: *t\n",
 	} {
-		if _, err := readSettingsFromText(t, text); err != nil {
-			t.Errorf("ReadFileSettings(%q): %v", text, err)
+		_, err := readSettingsFromText(t, text)
+		assertRefusedKeys(t, err, "storage.object_tagging")
+		if err != nil && strings.Contains(err.Error(), want) {
+			t.Errorf("ReadFileSettings(%q) refused it for its case: %v", text, err)
 		}
 	}
 }

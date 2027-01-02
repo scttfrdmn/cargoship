@@ -88,13 +88,12 @@ func mergeFanIn(n, k int) string {
 // the short suite at 154. The search the bug made doubles with each level: 24
 // levels of it took 0.33 s at that load, so 30 take some 20 s.
 func TestCheckConfigFile_MergeChainDoesNotHang(t *testing.T) {
-	chain := mergeChain(30)
-	// #3022: the settings refuse a key cost_control.pricing doesn't read,
-	// before viper's read of the file refuses the aliasing. So there the
-	// chain's one key is one the section takes (pricingUnreadKeys).
-	pricingChain := strings.Replace(chain, "{z: 1}", "{currency: 1}", 1)
-	// #3048: and one cost_control doesn't read, before the aliasing too.
-	costChain := strings.Replace(chain, "{z: 1}", "{auto_optimize: 1}", 1)
+	// #3171: the settings refuse a key CargoShip doesn't read before viper's
+	// read of the file refuses the aliasing, so each chain's one key is one
+	// read where the chain is merged.
+	chain := strings.Replace(mergeChain(30), "{z: 1}", "{aws: {region: us-east-1}}", 1)
+	pricingChain := strings.Replace(chain, "{aws: {region: us-east-1}}", "{discounts: []}", 1)
+	costChain := strings.Replace(chain, "{aws: {region: us-east-1}}", "{budget_store_location: /b.json}", 1)
 	for _, tc := range []struct{ name, chain, use string }{
 		{"merged at the top level", chain, "<<: *m1\n"},
 		{"merged into cost_control", costChain, "cost_control:\n  <<: *m1\n"},

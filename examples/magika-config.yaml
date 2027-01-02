@@ -6,7 +6,8 @@
 # actually holds: code in a .bin file, or a file with no extension at all.
 #
 # Every key below is one CargoShip reads. A key under magika: that isn't one of
-# these has no effect, and each run names it on stderr as an unread key.
+# these stops every command with exit 2, naming it, as any key CargoShip
+# doesn't read does.
 #
 # Guide: https://cargoship.app/guides/features/magika
 

@@ -298,10 +298,8 @@ func initConfig() {
 		return
 	}
 	_, _ = fmt.Fprintln(termsafe.Stderr(), "Using config file:", cf.Path)
-	// #989: say which keys in the file have no effect, once per run.
-	if s, err := cf.Settings(); err == nil {
-		warnUnreadConfigKeys(termsafe.Stderr(), s)
-	}
+	// #3171: no run warns of keys that have no effect: a file that sets one
+	// is refused (refuseUnreadableConfig), as a file that can't be read is.
 }
 
 // #2709 review round 4: the config file initConfig pins is the run's alone.
@@ -403,7 +401,9 @@ func uint64ToInt64(u uint64) (int64, error) {
 // means defaults.
 //
 // The config command is let through, since its --validate and --edit are how
-// the file gets fixed, and so are help and shell completion.
+// the file gets fixed, and so are help and shell completion. #3171: a file
+// that sets a key CargoShip doesn't read is refused too (ParseFileSettings),
+// and so is a LOCALSTACK_ENDPOINT it no longer reads.
 func refuseUnreadableConfig(cmd *cobra.Command) error {
 	top := cmd
 	for top.HasParent() && top.Parent().HasParent() {
@@ -416,9 +416,15 @@ func refuseUnreadableConfig(cmd *cobra.Command) error {
 	if !top.HasParent() { // the bare root, which prints help
 		return nil
 	}
+	if err := refuseLocalstackEndpoint(); err != nil {
+		return err
+	}
 	if err := config.CheckConfigFile(cfgFile); err != nil {
 		if floor.Refused(err) {
 			return fmt.Errorf("refusing to run: %w", err) // #3166: exit 1, the format floor's refusal alone
+		}
+		if errors.Is(err, config.ErrUnreadKeys) { // #3171: the refusal says the way on
+			return fmt.Errorf("%w: refusing to run: %w", ErrUsage, err)
 		}
 		return fmt.Errorf("%w: refusing to run: %w. Every setting in it would be ignored, security.require_encryption "+
 			"and the budget store included; fix it ('cargoship config --validate' shows the problem, 'config --edit' opens it) "+
@@ -471,6 +477,19 @@ func refuseProfileAliasWord(cmd *cobra.Command, line []string) error {
 			ErrUsage, word, cmd.CommandPath(), word, word, word)
 	}
 	return nil
+}
+
+// refuseLocalstackEndpoint refuses a run with LOCALSTACK_ENDPOINT set and
+// AWS_ENDPOINT_URL unset (#3171). CargoShip took LOCALSTACK_ENDPOINT for the
+// endpoint then, for backward compatibility, and no longer reads it: ignored,
+// it would send every request to AWS rather than to the emulator it names.
+func refuseLocalstackEndpoint() error {
+	if os.Getenv("LOCALSTACK_ENDPOINT") == "" || os.Getenv("AWS_ENDPOINT_URL") != "" {
+		return nil
+	}
+	return fmt.Errorf("%w: refusing to run: LOCALSTACK_ENDPOINT is set, and CargoShip no longer reads it (#3171), "+
+		"so every request would go to AWS rather than to that endpoint: set AWS_ENDPOINT_URL to it instead, "+
+		"or unset LOCALSTACK_ENDPOINT", ErrUsage)
 }
 
 // refuseIdleObservabilityFlags refuses, as usage errors, the root's

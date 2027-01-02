@@ -10,14 +10,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
-	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
@@ -26,7 +22,6 @@ import (
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/config"
-	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
 var (
@@ -47,8 +42,10 @@ func NewConfigCmd() *cobra.Command {
 		Long: `Manage CargoShip configuration files and settings.
 		
 CargoShip uses YAML configuration files to store settings for AWS, storage,
-upload optimization, metrics, logging, and security. A setting comes from, in
-order of precedence:
+security, Magika file-type detection and cost control. A file that sets a key
+CargoShip doesn't read stops every command with exit 2, naming the key;
+--generate prints every key it reads. A setting comes from, in order of
+precedence:
 
 1. Command line flags (highest priority)
 2. Configuration file
@@ -115,7 +112,7 @@ Examples:
 	cmd.Flags().BoolVar(&configGenerate, "generate", false, "Generate example configuration file")
 	cmd.Flags().BoolVar(&configEdit, "edit", false, "Edit configuration file with default editor")
 	cmd.Flags().BoolVar(&configValidate, "validate", false, "Validate configuration file")
-	cmd.Flags().BoolVar(&configValidateDetailed, "validate-detailed", false, "Validate configuration with AWS connectivity and bucket access checks")
+	cmd.Flags().BoolVar(&configValidateDetailed, "validate-detailed", false, "Validate configuration, and check the AWS credentials")
 	cmd.Flags().BoolVar(&configShow, "show", false, "Show current configuration")
 	cmd.Flags().StringVar(&configFormat, "format", "yaml", "Output format (yaml, json)")
 
@@ -384,23 +381,6 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 
 	// Validate Storage Configuration
 	termsafe.Println("Storage Configuration:")
-	if cfg.Storage.DefaultBucket != "" {
-		// #1464: not ✅, since no command reads the key (the key report below
-		// lists it as unread). Only the access test here uses it.
-		termsafe.Printf("  ℹ️  Default Bucket: %s (no command reads it; --validate-detailed tests access to it)\n", cfg.Storage.DefaultBucket)
-
-		// Detailed validation: check bucket access
-		if detailed {
-			termsafe.Print("  Testing bucket access... ")
-			if err := verifyS3BucketAccess(settings.Region, settings.Profile, cfg.Storage.DefaultBucket); err != nil {
-				errors = append(errors, fmt.Sprintf("S3 bucket access validation failed: %v", err))
-				termsafe.Println("❌")
-			} else {
-				termsafe.Println("✅")
-			}
-		}
-	}
-
 	// #1651: the class as the writers read it (validateStorageClassFlag).
 	// This had its own list, with REDUCED_REDUNDANCY, which every writer
 	// refuses. #2616: and one they refuse is refused here, exit 2, as they
@@ -427,214 +407,19 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	termsafe.Printf("  ✅ SSE Encryption: %t\n", !settings.SSEDisabled)
 	termsafe.Println()
 
-	// Validate Upload Configuration. #1630: no command reads the upload,
-	// metrics, logging or cargohold keys, so their lines are ℹ️ "(not read)",
-	// not ✅, though their values are still checked. #2217: and each is
-	// listed only when the file sets it. Every one was listed, defaults the
-	// file never set included, each "(not read)". #2616: a value that isn't
-	// valid is a warning, ⚠️, not an error: no command reads it, so none
-	// refuses it.
-	sets := func(key string) bool { return slices.Contains(settings.Unread, key) }
-	unreadInvalid := func(key, msg string) {
-		warnings = append(warnings, msg+" ("+key+" is not read, so it has no effect)")
-	}
-	var lines []string
-	line := func(format string, a ...any) { lines = append(lines, fmt.Sprintf(format, a...)) }
-	section := func(title string) {
-		termsafe.Println(title)
-		if len(lines) == 0 {
-			termsafe.Println("  ℹ️  None set (no command reads these keys)")
-		}
-		for _, l := range lines {
-			termsafe.Println(l)
-		}
-		termsafe.Println()
-		lines = nil
-	}
-
-	if sets("upload.max_concurrency") {
-		switch mc := cfg.Upload.MaxConcurrency; {
-		case mc <= 0:
-			unreadInvalid("upload.max_concurrency", "Max concurrency must be positive")
-			line("  ⚠️  Max Concurrency: %d (invalid, not read)", mc)
-		case mc > 100:
-			warnings = append(warnings, fmt.Sprintf("Max concurrency is very high (%d), may cause resource issues", mc))
-			line("  ⚠️  Max Concurrency: %d (high)", mc)
-		default:
-			line("  ℹ️  Max Concurrency: %d (not read)", mc)
-		}
-	}
-
-	// Validate chunk size
-	if chunkSize := cfg.Upload.ChunkSize; sets("upload.chunk_size") {
-		if chunkSize != "" {
-			bytes, err := humanize.ParseBytes(chunkSize)
-			if err != nil {
-				unreadInvalid("upload.chunk_size", fmt.Sprintf("Invalid chunk size: %s", chunkSize))
-				line("  ⚠️  Chunk Size: %s (invalid, not read)", chunkSize)
-			} else if bytes < 5*1024*1024 {
-				warnings = append(warnings, "Chunk size below S3 minimum (5MB) for multipart uploads")
-				line("  ⚠️  Chunk Size: %s (below 5MB minimum)", chunkSize)
-			} else {
-				line("  ℹ️  Chunk Size: %s (not read)", chunkSize)
-			}
-		} else {
-			// #1449: a note, not a warning; it was printed as ⚠️ and not counted,
-			// so the summary said "Warnings: 0" under it.
-			line("  ℹ️  Chunk Size: Not set (will use default)")
-		}
-	}
-
-	if cfg.Upload.CompressionType != "" && sets("upload.compression_type") {
-		validCompressions := []string{"gzip", "zstd", "none", "lz4", "brotli"}
-		if !slices.Contains(validCompressions, cfg.Upload.CompressionType) {
-			unreadInvalid("upload.compression_type", fmt.Sprintf("Invalid compression type: %s", cfg.Upload.CompressionType))
-			line("  ⚠️  Compression: %s (invalid, not read)", cfg.Upload.CompressionType)
-		} else {
-			line("  ℹ️  Compression: %s (not read)", cfg.Upload.CompressionType)
-		}
-	}
-
-	if sets("upload.enable_adaptive_sizing") {
-		line("  ℹ️  Adaptive Sizing: %t (not read)", cfg.Upload.EnableAdaptiveSizing)
-	}
-	section("Upload Configuration:")
-
-	// Validate Metrics Configuration
-	if sets("metrics.enabled") {
-		line("  ℹ️  Enabled: %t (not read)", cfg.Metrics.Enabled)
-	}
-	if cfg.Metrics.Enabled {
-		if cfg.Metrics.Namespace == "" {
-			warnings = append(warnings, "Metrics enabled but namespace not set")
-			line("  ⚠️  Namespace: Not set")
-		} else if sets("metrics.namespace") {
-			line("  ℹ️  Namespace: %s (not read)", cfg.Metrics.Namespace)
-		}
-	}
-	section("Metrics Configuration:")
-
-	// Validate Logging Configuration
-	if level := cfg.Logging.Level; sets("logging.level") {
-		validLogLevels := []string{"debug", "info", "warn", "error"}
-		switch {
-		case level == "":
-			line("  ℹ️  Level: Not set (will use default)")
-		case !slices.Contains(validLogLevels, level):
-			unreadInvalid("logging.level", fmt.Sprintf("Invalid log level: %s", level))
-			line("  ⚠️  Level: %s (invalid, not read)", level)
-		default:
-			line("  ℹ️  Level: %s (not read)", level)
-		}
-	}
-	section("Logging Configuration:")
-
-	// Validate the sharding configuration, the cargohold: section (Issue #101)
-	if sets("cargohold.enable") {
-		line("  ℹ️  Enabled: %t (not read)", cfg.CargoHold.Enable)
-	}
-
-	if sets("cargohold.shard_count") {
-		if cfg.CargoHold.ShardCount < 1 || cfg.CargoHold.ShardCount > 100 {
-			unreadInvalid("cargohold.shard_count", fmt.Sprintf("Invalid shard count: %d (must be 1-100)", cfg.CargoHold.ShardCount))
-			line("  ⚠️  Shard Count: %d (invalid, not read)", cfg.CargoHold.ShardCount)
-		} else {
-			line("  ℹ️  Shard Count: %d (not read)", cfg.CargoHold.ShardCount)
-		}
-	}
-
-	// #316: single source of truth for the valid set, shared with the
-	// --shard-strategy flag on upload and sync.
-	if sets("cargohold.shard_strategy") {
-		if pipeline.ValidateShardStrategy(cfg.CargoHold.ShardStrategy) != nil {
-			unreadInvalid("cargohold.shard_strategy", fmt.Sprintf("Invalid shard strategy: %s", cfg.CargoHold.ShardStrategy))
-			line("  ⚠️  Shard Strategy: %s (invalid, not read)", cfg.CargoHold.ShardStrategy)
-		} else {
-			line("  ℹ️  Shard Strategy: %s (not read)", cfg.CargoHold.ShardStrategy)
-		}
-	}
-
-	if sets("cargohold.compression_level") {
-		if cfg.CargoHold.CompressionLevel < 1 || cfg.CargoHold.CompressionLevel > 22 {
-			unreadInvalid("cargohold.compression_level", fmt.Sprintf("Invalid compression level: %d (must be 1-22)", cfg.CargoHold.CompressionLevel))
-			line("  ⚠️  Compression Level: %d (invalid, not read)", cfg.CargoHold.CompressionLevel)
-		} else {
-			line("  ℹ️  Compression Level: %d (not read)", cfg.CargoHold.CompressionLevel)
-		}
-	}
-	section("Sharding Configuration (cargohold:):")
-
-	// #989: which keys in the file are read. Unread ones are listed, not
-	// refused: refusing them would break configs that worked before.
-	// #1460: a value the other commands refuse (a boolean key that isn't
-	// true or false, a bad contract price) is an error here too; it used to
-	// be dropped, so the file validated while every command refused it.
-	// #2330: a key every writer refuses, a budget (#1694) or a security policy
-	// nothing enforces (#2318), is an error, exit 2. Each was a warning, and
-	// the file validated.
+	// #3171: every key the file sets is read: CheckConfigFile, above, refused
+	// one CargoShip doesn't read, as every command does. It listed them, a
+	// warning each, and showed the upload, metrics, logging and cargohold
+	// sections "(not read)"; only a budget or a security policy was an error.
+	// #2318 review: the settings it passed that the writers refuse with exit
+	// 2, each with the writers' own message: require_encryption beside
+	// sse_encryption: false (requireEncryption), and a budget_store_location
+	// that isn't absolute, ~/path or s3:// (gateBudgetStore, which every
+	// budget-checked command resolves unless given --ignore-budget), unless
+	// CARGOSHIP_BUDGET_STORE overrides it.
 	{
-		printConfigKeyReport(termsafe.Stdout(), settings)
-		budgets, policies := fileBudgetKeys(settings), filePolicyKeys(settings)
-		refused += len(budgets) + len(policies)
-		// #1630: each one is a warning, counted in the summary. They were
-		// listed, then summed up as "Warnings: 0".
-		noted := map[string]bool{} // #3048 review: each merged-in key once
-		for _, k := range settings.Unread {
-			note := mergedInNote(settings, k)
-			switch {
-			case note != "":
-				if !noted[note] {
-					warnings = append(warnings, note)
-				}
-				noted[note] = true
-			case slices.Contains(policies, k):
-				errors = append(errors, k+" sets a security policy CargoShip doesn't enforce, so "+writerCommands+
-					" refuse to run with it: remove it from the file")
-			case k == oldSetupPolicyKey && settings.OldDefaultStorageClasses: // #2318 review: warned, not refused
-				warnings = append(warnings, oldDefaultStorageClassesNote(settings.Path))
-			case slices.Contains(settings.InertPolicyKeys, k): // #2318 review: and a value that restricts nothing
-				warnings = append(warnings, inertPolicyNote(settings.Path, []string{k}))
-			default:
-				warnings = append(warnings, k+" is set, but CargoShip doesn't read it (no effect)")
-			}
-		}
-		for _, k := range settings.CostControl {
-			if note := mergedInNote(settings, k); note != "" && !slices.Contains(budgets, k) {
-				if !noted[note] {
-					warnings = append(warnings, note)
-				}
-				noted[note] = true
-				continue
-			}
-			if slices.Contains(budgets, k) {
-				errors = append(errors, k+" sets a budget, which CargoShip doesn't read from the config file, so "+writerCommands+
-					" refuse to run with it unless given --ignore-budget: set it in the budget store with 'cargoship budget set', "+
-					"then remove it from the file")
-				continue
-			}
-			warnings = append(warnings, k+" is set, but CargoShip doesn't read it (budgets live in the budget store)")
-		}
-		// #2318 review: and the two settings it passed that the writers
-		// refuse with exit 2, each with the writers' own message:
-		// require_encryption beside sse_encryption: false (requireEncryption),
-		// and a budget_store_location that isn't absolute, ~/path or s3://
-		// (gateBudgetStore, which every budget-checked command resolves
-		// unless given --ignore-budget), unless CARGOSHIP_BUDGET_STORE
-		// overrides it.
 		if msg := encryptionConflict(settings); msg != "" {
 			errors = append(errors, msg)
-			refused++
-		}
-		// #2318 review round 3: the six-class default an older setup wrote
-		// is a warning, which names GLACIER_IR (oldDefaultStorageClassesNote);
-		// a storage.default_storage_class of GLACIER_IR beside it is an error,
-		// since each writer that stores in it refuses (refuseOldDefaultClass).
-		if sc := cargoconfig.NormalizeStorageClass(settings.StorageClass); settings.OldDefaultStorageClasses &&
-			cargoconfig.IsValidStorageClass(sc) && !config.OldSetupListsClass(string(sc)) {
-			errors = append(errors, fmt.Sprintf("storage.default_storage_class is %s, which %s, the six-class default an "+
-				"older cargoship setup wrote, doesn't list, so upload, sync, create upload, migrate and ghostship run "+
-				"refuse to store in it, unless given another --storage-class: remove %s from the file",
-				sc, oldSetupPolicyKey, oldSetupPolicyKey))
 			refused++
 		}
 		if settings.BudgetStore != "" {
@@ -757,28 +542,6 @@ func verifyAWSConfig(region, profile string) error {
 	return nil
 }
 
-func verifyS3BucketAccess(region, profile, bucket string) error {
-	ctx := context.Background()
-
-	slog.Debug("Verifying S3 bucket access", "bucket", bucket, "region", region)
-
-	cfg, err := loadAWSConfigForProfile(ctx, profile, region, bucket)
-	if err != nil {
-		return fmt.Errorf("failed to load AWS config: %w", err)
-	}
-
-	// Try to head the bucket
-	s3Client := newS3Client(cfg)
-	_, err = s3Client.HeadBucket(ctx, &s3.HeadBucketInput{
-		Bucket: aws.String(bucket),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to access bucket: %w", err)
-	}
-
-	return nil
-}
-
 // refusedBy says which commands refuse to run with file, a config file
 // CheckConfigFile refused: every command but config --edit, for the file
 // their search finds (file "", or file names it); config alone, for a
@@ -818,6 +581,9 @@ func readShownConfig(manager *config.Manager) (shownConfig, error) {
 		}
 		if floor.Refused(err) { // #3166: exit 1, as every command's refusal of the file
 			return shownConfig{}, fmt.Errorf("%w; %s", err, refusedBy(configFile))
+		}
+		if errors.Is(err, config.ErrUnreadKeys) { // #3171: the refusal says the way on
+			return shownConfig{}, fmt.Errorf("%w: %w; %s", ErrUsage, err, refusedBy(configFile))
 		}
 		return shownConfig{}, fmt.Errorf("%w: %w; %s: fix it ('%s' opens it), and see '%s'", ErrUsage, err,
 			refusedBy(configFile), edit, validate)

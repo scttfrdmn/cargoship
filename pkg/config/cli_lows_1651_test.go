@@ -47,25 +47,26 @@ func TestLoadConfig_StorageClassAsTheWritersRead(t *testing.T) {
 // applied. The key report matched it exact-case and called it unread. A key
 // viper doesn't read under any case is still reported. Since the #1614 nits
 // follow-up every key is read whatever its case, as viper reads it, so
-// aws.Region is read too, and the unread key is named in lower case.
+// aws.Region is read too, and the unread key is named in lower case. Since
+// #3171 that key is refused.
 func TestReadFileSettings_MagikaKeysAnyCase(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "c.yaml")
-	text := "Magika:\n  Enabled: true\n  Batch_Size: 10\n  TIMEOUT: 5s\n  Typo: 1\n" +
-		"aws:\n  Region: eu-west-1\n"
-	if err := os.WriteFile(p, []byte(floored(text)), 0o600); err != nil {
-		t.Fatal(err)
+	read := func(text string) (*FileSettings, error) {
+		p := filepath.Join(t.TempDir(), "c.yaml")
+		if err := os.WriteFile(p, []byte(floored(text)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return ReadFileSettings(p)
 	}
-	s, err := ReadFileSettings(p)
+	text := "Magika:\n  Enabled: true\n  Batch_Size: 10\n  TIMEOUT: 5s\n" + "aws:\n  Region: eu-west-1\n"
+	s, err := read(text)
 	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"magika.typo"}
-	if strings.Join(s.Unread, ",") != strings.Join(want, ",") {
-		t.Errorf("Unread = %v, want %v: viper reads every key in any case", s.Unread, want)
+		t.Fatalf("viper reads every key in any case: %v", err)
 	}
 	if s.Region != "eu-west-1" {
 		t.Errorf("Region = %q, want eu-west-1: aws.Region is aws.region", s.Region)
 	}
+	_, err = read("Magika:\n  Enabled: true\n  Typo: 1\nMagika_x: 1\n")
+	assertRefusedKeys(t, err, "magika.typo", "magika_x")
 }
 
 // TestExampleConfig_NamesEveryCommandThatReadsAKey pins #1651 item 4: the

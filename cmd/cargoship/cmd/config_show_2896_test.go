@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -18,29 +17,23 @@ import (
 )
 
 // showReadKeysConfig sets read keys of every section, cost_control's among
-// them, and keys nothing reads.
+// them. It set keys nothing reads too, until #3171 made config --show refuse
+// them (TestUnreadConfigKeys_RefusedByTheConfigReaders_3171).
 const showReadKeysConfig = `aws:
   region: eu-west-2
-  secret_access_key: cargoshipTestSecret
 storage:
   default_storage_class: standard-ia
   kms_key_id: alias/show
   sse_encryption: true
-  default_bucket: unread-bucket
 security:
   require_encryption: true
 magika:
   enabled: true
   batch_size: 7
-upload:
-  max_concurrency: 10
-metrics:
-  enabled: true
 cost_control:
   budget_store_location: /var/lib/cargoship/budgets
   require_live_pricing: true
   upload_history_location: true
-  max_budget: 10
   pricing:
     discounts:
       - name: EDP
@@ -52,8 +45,8 @@ cost_control:
 // (budget_store_location, require_live_pricing, upload_history_location,
 // pricing), 27 keys nothing reads, and, with --format json, Go's field
 // names (AWS, DefaultStorageClass) for the file's. It shows each key the
-// commands read now, under the file's own name, with the value they take,
-// and no key that nothing reads.
+// commands read now, under the file's own name, with the value they take;
+// a file with a key nothing reads it refuses (#3171).
 func TestConfigShow_ShowsWhatTheCommandsRead(t *testing.T) {
 	configHome(t, showReadKeysConfig)
 
@@ -88,11 +81,8 @@ func TestConfigShow_ShowsWhatTheCommandsRead(t *testing.T) {
 			require.True(t, ok, "cost_control.pricing is shown:\n%s", body)
 			assert.Len(t, pricing["discounts"], 1, body)
 
-			// The sections nothing reads (upload, metrics, logging, cargohold)
-			// aren't among the sections above.
-			for _, unread := range []string{"max_concurrency", "default_bucket", "unread-bucket", "max_budget",
-				"secret_access_key", "cargoshipTestSecret", "AWS", "DefaultStorageClass"} {
-				assert.NotContains(t, body, unread, "a key nothing reads, or a Go field name, is shown")
+			for _, field := range []string{"AWS", "DefaultStorageClass"} {
+				assert.NotContains(t, body, field, "a Go field name is shown")
 			}
 		})
 	}
@@ -144,17 +134,4 @@ func TestConfigShow_ShowsAnUploadHistoryPath(t *testing.T) {
 	var got map[string]map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &got), out)
 	assert.Equal(t, "/var/log/cargoship-history.jsonl", got["cost_control"]["upload_history_location"])
-}
-
-// TestCostControlNote_NamesEachKeyRead: the warning for a file with
-// cost_control keys nothing reads said cost_control isn't read "except
-// budget_store_location, require_live_pricing and the contract pricing". It
-// left out upload_history_location, read since v0.51.0 (#1464), as --show
-// did (#2896).
-func TestCostControlNote_NamesEachKeyRead(t *testing.T) {
-	for _, k := range config.ReadKeys() {
-		if key, ok := strings.CutPrefix(k, "cost_control."); ok {
-			assert.Contains(t, costControlNote, key)
-		}
-	}
 }

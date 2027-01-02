@@ -17,21 +17,20 @@ list, with what each key does and which commands read it, is
 [Which keys are read](/reference/configuration#which-keys-are-read) in the
 configuration reference.
 
-Every other key is accepted, and `config --validate` checks its value (a value
-that isn't valid is a warning, since no command refuses it), but it has
-**no effect**: no command reads it. So that a setting you rely on isn't silently
-ignored, each run names the file's unread keys on stderr, and
-`cargoship config --validate` lists them all and counts each as a warning (it
-still exits 0, so an existing config keeps working). The exceptions are the
-settings the commands below refuse: a budget, a `security` policy key nothing
-enforces, `security.require_encryption` beside `storage.sse_encryption: false`,
-a `cost_control.budget_store_location` that isn't an absolute path, `~/path` or
+Every other key is refused. A file that sets a key CargoShip doesn't read stops
+every command with exit `2` before it does anything, naming the key, its line and
+the file: remove the key, or rename it to the key you meant. That covers a
+misspelling anywhere, a key an older release wrote or documented
+(`upload.max_concurrency`, `storage.default_bucket`, `logging.level`), a budget,
+and a `security` policy key nothing enforces (below). Before v0.58.0 most such
+keys were accepted, named on stderr on each run as having no effect, and listed
+by `config --validate` as warnings
+([#3171](https://github.com/scttfrdmn/cargoship/issues/3171)). `config --validate`
+also reports, as errors, exit `2`, the settings the commands refuse:
+`security.require_encryption` beside `storage.sse_encryption: false`, and a
+`cost_control.budget_store_location` that isn't an absolute path, `~/path` or
 `s3://bucket/prefix` (unless `CARGOSHIP_BUDGET_STORE` overrides it, when it is a
-warning), and a `storage.default_storage_class` of `GLACIER_IR` beside the
-six-class list an older setup wrote (see below). `config --validate` reports each
-as an error and exits `2`, as the commands do. Before v0.54.0 it passed such a
-file, with a warning or none
-([#2330](https://github.com/scttfrdmn/cargoship/issues/2330)).
+warning).
 
 `config --validate` reads the file as the other commands read it, so it refuses,
 exit `2`, exactly the files one of them refuses to run with, and passes the rest.
@@ -44,8 +43,7 @@ checks `cost_control.upload_history_location` as `cost history` does: a relative
 path is an error.
 
 `config --show` and `config --edit` agree with it. `--show` prints the keys the
-commands read from a file every command can read (a value of a key no command
-reads that doesn't decode is warned of on stderr). It refuses a file the
+commands read from a file every command can read. It refuses a file the
 commands can't read, exit `2`, as `--validate` does. `--edit` opens the
 editor on any file, one that doesn't load included, and checks the result as the
 commands do. Before v0.55.0 both loaded the file with checks of their own first
@@ -59,56 +57,23 @@ the editor.
 The rest of `cost_control` is not read either. Budgets live in the budget store: set them with
 `cargoship budget set <project> --cost USD --volume GB`, or `budget set --global`
 for the org-wide ceiling. See [Budgets & volume quotas](/guides/cost/budgets).
-
-A file that sets a budget is refused by the commands that check budgets
-(`upload`, `create upload`, `sync`, `resume`, `migrate` and `ghostship run`),
-with exit `2`. A budget there would never be enforced. The keys are
-`cost_control.project_budgets`, `global_budget`, `budget_periods`,
-`max_monthly_budget` and `alert_threshold`, and the global budget this page
-showed through v0.45.0: `enabled`, `max_budget`, `max_volume_gb`,
-`volume_alert_threshold`, `period_type`, `period_start`, `period_end`,
-`grant_name` and `enable_rollover` (refused since v0.57.0). The error names the
-keys the file sets. Set each budget with `cargoship budget set`, which still runs, then
-remove the keys from the file. Or pass `--ignore-budget` to run without the
-budget check. Every other command only warns about the keys.
-
-The command refuses before it prints or checks anything else, so a run with
-nothing to upload is refused too. A `sync --dry-run` or `migrate --dry-run`
-writes nothing, and isn't refused.
+A budget in the file (`cost_control.project_budgets`, `global_budget`,
+`max_monthly_budget`, or the `enabled`, `max_budget` and `max_volume_gb` this page
+showed through v0.45.0) is refused by every command, as any key CargoShip doesn't
+read is, `--ignore-budget` or not. Set each budget with `cargoship budget set`,
+then remove the keys from the file. Before v0.58.0 only the commands that check
+budgets refused it, and the others warned.
 
 The `security` keys `allowed_regions`, `allowed_storage_classes`,
 `blocked_extensions` and `max_file_size` read as policy, but nothing enforces
 them: no file is left out for its extension or size, and no region or storage
-class is refused. A file that sets any of them is refused, exit `2`, by those
-same commands, with `--ignore-budget` too, since they aren't budgets
-([#2318](https://github.com/scttfrdmn/cargoship/issues/2318)). Remove them from
-the file; `security.require_encryption` is enforced and can stay. Every run's
-warning names them as policies the writers refuse, not among the keys with no
-effect (before v0.55.0 it said they had none,
-[#2628](https://github.com/scttfrdmn/cargoship/issues/2628)). Every other
-command only warns about them, a dry run included, and so do `balance --execute`
-and `dataset prune`, which repack or rewrite what is already stored. A key set to
-a value that restricts nothing (no value, an empty list, or a `max_file_size` of
-`0`) isn't refused either: every command only warns about it. Before v0.46.0,
-`config --edit` wrote an example into a new file, and `config --generate`
-printed it to be saved as the config file; it set `allowed_regions`,
-`max_file_size` and `blocked_extensions`, and a file that came from it is
-refused until they are removed.
-
-The six-class `allowed_storage_classes` list that `cargoship setup` wrote before
-v0.42.0 (and `config --show` before v0.41.1) is CargoShip's default, not a
-policy, so it is only warned about, and can be removed. It doesn't list
-`GLACIER_IR`, so while it is in the file a write to `GLACIER_IR` is refused,
-exit `2`, wherever the class comes from; remove the list and the write proceeds.
-`ghostship run --config-url` refuses a pulled config that stores in
-`GLACIER_IR` and runs the last config the writer adopted, with the refusal in
-its heartbeat; it exits `2` only with no config to fall back to.
-See [Configuration](/reference/configuration#security).
-
-::: warning Changed in v0.52.0
-Before v0.52.0 these commands only warned about a budget in the config file,
-then ran with no budget enforced.
-:::
+class is refused. So they are refused too, whatever their value, by every
+command ([#2318](https://github.com/scttfrdmn/cargoship/issues/2318),
+[#3171](https://github.com/scttfrdmn/cargoship/issues/3171)). That includes the
+six-class `allowed_storage_classes` list that `cargoship setup` wrote before
+v0.42.0, and a key set to a value that restricts nothing, which were only warned
+about before v0.58.0. Remove them from the file; `security.require_encryption` is
+enforced and can stay.
 
 ## File locations
 
@@ -263,9 +228,9 @@ default budget store. `upload_history_location` is `false`, `true` (the default
 history file) or the history file's path. Default output is YAML; `--format
 json` for machine parsing, with the same key names.
 
-Keys that nothing reads aren't shown, so no credential is: no command reads
-`aws.secret_access_key` or `aws.session_token` from the file. To see which keys
-of the file take no effect, run `cargoship config --validate`. It shows the
+Only the keys CargoShip reads are shown, so no credential is: a file that sets
+`aws.secret_access_key` or `aws.session_token` is refused, as any key CargoShip
+doesn't read is. It shows the
 file, not what a command will end up using: it doesn't apply flags or
 environment variables such as `AWS_REGION` or `CARGOSHIP_BUDGET_STORE`.
 
@@ -285,19 +250,12 @@ cargoship config --validate-detailed
 ```
 
 `--validate` checks the file as the other commands do, refusing (exit `2`) what
-they refuse, and lists which of its keys CargoShip reads and which have no effect. `--validate-detailed` does the
-same and also tests your AWS credentials (before v0.51.0 it didn't read the
-file on its own, so it reported a region the file sets as not set). It tests
-bucket access only for a `storage.default_bucket` in the file, a key nothing
-else reads; use `cargoship access-check s3://BUCKET/PREFIX` to check a bucket you
-actually use. A key no command reads (`storage.default_bucket`, and every
-`upload`, `metrics`, `logging` and `cargohold` key, defaults included) is shown
-with ℹ️ rather than ✅, and says it isn't read; its value is still checked, and
-one that isn't valid is a ⚠️ warning (before v0.55.0, an error, exit `1`). The summary's warning count
-is the ⚠️ check lines above it plus each key listed as set and not read. Before
-v0.52.0 it left those keys out, so a file whose keys were all unread could report
-`Warnings: 0` under the list of them, and it ticked ✅ beside defaults nothing reads
-([#1630](https://github.com/scttfrdmn/cargoship/issues/1630)). Each config file
+they refuse. `--validate-detailed` does the same and also tests your AWS
+credentials (before v0.51.0 it didn't read the file on its own, so it reported a
+region the file sets as not set); use `cargoship access-check s3://BUCKET/PREFIX`
+to check a bucket. Before v0.58.0 it also tested access to a
+`storage.default_bucket`, and showed the keys no command reads with ℹ️, each a
+warning. Each config file
 the search found and didn't read is a counted warning too, named with why: a
 `./.cargoship.yaml` it skipped, or one in another format. When it skipped the
 file it would have read, the report ends with that, not "Configuration is
@@ -386,9 +344,9 @@ files only in directories you control
 - **Keep machine-wide defaults in `~/.cargoship.yaml`**, per-project overrides in
   `./.cargoship.yaml`.
 - **Keep credentials out of the file**: use the AWS credential chain (`AWS_PROFILE`,
-  `aws configure`, an instance role). CargoShip doesn't read `aws.access_key_id`.
-- **Run `--validate` when a setting seems ignored** — it lists the keys that have
-  no effect.
+  `aws configure`, an instance role). A file with `aws.access_key_id` is refused.
+- **Run `--validate` after an edit**: it refuses, naming it, a key CargoShip
+  doesn't read, as every command does.
 - **Run `--validate-detailed` after edits** and before big jobs to catch bad
   credentials early.
 :::

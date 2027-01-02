@@ -583,9 +583,6 @@ func (c *AWSConfig) Validate() error {
 // Matches any localhost or 127.0.0.1 endpoint regardless of port.
 func isEmulatorEndpoint() bool {
 	endpointURL := os.Getenv("AWS_ENDPOINT_URL")
-	if endpointURL == "" {
-		endpointURL = os.Getenv("LOCALSTACK_ENDPOINT") // backward compat
-	}
 	return strings.Contains(endpointURL, "localhost:") ||
 		strings.Contains(endpointURL, "127.0.0.1:")
 }
@@ -616,18 +613,17 @@ func LoadAWSConfig(ctx context.Context, profile, region string) (aws.Config, err
 		cfg.BaseEndpoint = aws.String(getEmulatorEndpoint())
 
 		// Note: S3 UsePathStyle must be configured on the S3 client options.
-		// See: IsEmulatorConfig() / IsLocalStackConfig() functions.
+		// See: IsEmulatorConfig().
 	}
 
 	return cfg, nil
 }
 
-// getEmulatorEndpoint returns the local AWS emulator endpoint URL.
+// getEmulatorEndpoint returns the local AWS emulator endpoint URL:
+// AWS_ENDPOINT_URL. #3171: LOCALSTACK_ENDPOINT, which it fell back to, is no
+// longer read; the CLI refuses a run that sets it alone.
 func getEmulatorEndpoint() string {
 	endpointURL := os.Getenv("AWS_ENDPOINT_URL")
-	if endpointURL == "" {
-		endpointURL = os.Getenv("LOCALSTACK_ENDPOINT") // backward compat
-	}
 	if endpointURL == "" {
 		endpointURL = "http://localhost:4566" // default (docker-compose Substrate)
 	}
@@ -638,11 +634,6 @@ func getEmulatorEndpoint() string {
 // (Substrate, LocalStack, or any other emulator reachable on localhost).
 func IsEmulatorConfig() bool {
 	return isEmulatorEndpoint()
-}
-
-// IsLocalStackConfig is a deprecated alias for IsEmulatorConfig. Use IsEmulatorConfig instead.
-func IsLocalStackConfig() bool {
-	return IsEmulatorConfig()
 }
 
 // GetPeriodBounds returns the start and end dates for the budget period

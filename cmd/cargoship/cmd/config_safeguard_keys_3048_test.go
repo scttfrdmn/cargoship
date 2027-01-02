@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -47,50 +46,59 @@ func TestUnknownSafeguardKey_StopsEveryCommand_3048(t *testing.T) {
 	}
 }
 
-// TestSharedAnchor_IsWarnedOfAndRuns_3048 pins #3048's review: a mapping
-// merged into aws and security brings security the key region, which aws
-// reads. #3048 as first written refused it, so every command stopped on a
-// file with no typo. It is named as merged in and ignored there, by each
-// run and by config --validate, which passes the file.
-func TestSharedAnchor_IsWarnedOfAndRuns_3048(t *testing.T) {
-	configHome(t, "common: &c\n  region: us-east-1\n  require_encryption: true\naws:\n  <<: *c\nsecurity:\n  <<: *c\n")
-	out, err := runRootAll(t, "config", "--validate")
-	require.NoError(t, err, out)
-	note := "security.region (line 2, through the alias at line 7) is ignored here: it is a key of aws and metrics. " +
-		"Merge into security only its own keys to quiet this"
-	assert.Equal(t, 2, strings.Count(out, note), "the run's warning and the report each say so:\n%s", out)
-	assert.Contains(t, out, "aws.require_encryption (line 3, through the alias at line 5) is ignored here: "+
-		"it is a key of security. Merge into aws only its own keys to quiet this")
+// refusedByValidateAndList runs config --validate and list on text, and
+// asserts each refuses, exit 2, naming every key in want, with no request
+// made.
+func refusedByValidateAndList(t *testing.T, text string, want ...string) {
+	t.Helper()
+	for _, args := range [][]string{{"config", "--validate"}, {"list", "s3://b/p"}} {
+		fake := configHome(t, text)
+		out, err := runRootAll(t, args...)
+		require.Error(t, err, "%v ran with %s:\n%s", args, text, out)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v: %v", args, err)
+		for _, w := range want {
+			assert.Contains(t, err.Error(), w, "%v", args)
+		}
+		assert.Empty(t, fake.seen(), "a refused %v made a request", args)
+	}
 }
 
-// TestDefaultsBlock_IsWarnedOfAndRuns_3048 pins #3048's fifth review round
-// on the reviewer's file: a defaults block merged into security that also
-// sets region, with aws writing its own, is warned of, and every command
-// runs, as in v0.56.0. Round 4 stopped every command on it.
-func TestDefaultsBlock_IsWarnedOfAndRuns_3048(t *testing.T) {
-	configHome(t, "defaults: &d\n  region: us-east-1\n  require_encryption: true\nsecurity:\n  <<: *d\naws:\n  region: us-east-1\n")
-	out, err := runRootAll(t, "config", "--validate")
-	require.NoError(t, err, out)
-	assert.Contains(t, out, "security.region (line 2, through the alias at line 5) is ignored here: it is a key of aws")
+// TestSharedAnchor_StopsEveryCommand_3048 pins #3048's review as #3171
+// left it: a mapping merged into aws and security brings security the key
+// region, which only aws reads, and aws require_encryption, which only
+// security reads. It was warned of as merged in and ignored there, and every
+// command ran. Since #3171 each is refused, with the alias that brought it;
+// the keys each section reads, and the block, are not named.
+func TestSharedAnchor_StopsEveryCommand_3048(t *testing.T) {
+	text := "common: &c\n  region: us-east-1\n  require_encryption: true\naws:\n  <<: *c\nsecurity:\n  <<: *c\n"
+	refusedByValidateAndList(t, text,
+		"aws.require_encryption (line 3, through the alias at line 5) and "+
+			"security.region (line 2, through the alias at line 7) are not keys CargoShip reads")
 }
 
-// TestUnreadKeyOfTheOtherSafeguard_Runs_3048 pins #3048's sixth review
-// round: a budget merged into security, or a policy into cost_control, is
-// warned of and every command runs, as in v0.56.0. Round 5 refused each,
-// saying to set it under the other section, where the writers refuse it.
-func TestUnreadKeyOfTheOtherSafeguard_Runs_3048(t *testing.T) {
+// TestDefaultsBlock_StopsEveryCommand_3048 pins #3048's fifth review round
+// on the reviewer's file, as #3171 left it: a defaults block merged into
+// security that also sets region, with aws writing its own, was warned of,
+// and every command ran. Since #3171 security.region is refused.
+func TestDefaultsBlock_StopsEveryCommand_3048(t *testing.T) {
+	refusedByValidateAndList(t,
+		"defaults: &d\n  region: us-east-1\n  require_encryption: true\nsecurity:\n  <<: *d\naws:\n  region: us-east-1\n",
+		"security.region (line 2, through the alias at line 5) is not a key CargoShip reads")
+}
+
+// TestUnreadKeyOfTheOtherSafeguard_StopsEveryCommand_3048 pins #3048's
+// sixth review round, as #3171 left it: a budget merged into security, or a
+// policy into cost_control, was warned of, and every command ran. Since
+// #3171 each is refused, as every unread key is.
+func TestUnreadKeyOfTheOtherSafeguard_StopsEveryCommand_3048(t *testing.T) {
 	for _, tc := range []struct{ name, text, want string }{
 		{"a budget into security", "d: &d\n  max_budget: 100\n  require_encryption: true\nsecurity:\n  <<: *d\n",
-			"security.max_budget (line 2, through the alias at line 5) is ignored here: it is a key of cost_control"},
+			"security.max_budget (line 2, through the alias at line 5) is not a key CargoShip reads"},
 		{"a policy into cost_control", "d: &d\n  allowed_regions: [us-east-1]\n  budget_store_location: ~/b.json\n" +
-			"cost_control:\n  <<: *d\n", "cost_control.allowed_regions (line 2, through the alias at line 5) is ignored here: " +
-			"it is a key of security"},
+			"cost_control:\n  <<: *d\n", "cost_control.allowed_regions (line 2, through the alias at line 5) is not a key CargoShip reads"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			configHome(t, tc.text)
-			out, err := runRootAll(t, "config", "--validate")
-			require.NoError(t, err, out)
-			assert.Contains(t, out, tc.want)
+			refusedByValidateAndList(t, tc.text, tc.want)
 		})
 	}
 }

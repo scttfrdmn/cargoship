@@ -67,25 +67,27 @@ func TestGhostshipRun_ASameVersionConfigDoesntReplaceTheSavedOne(t *testing.T) {
 	// refresh that reloads it keeps running version 1, and judges the next
 	// pull against version 1 again.
 	t.Run("after a refused reloaded baseline", func(t *testing.T) {
-		path := unparseableConfigHome(t, "")
+		unparseableConfigHome(t, "")
 		f := newFleetPull(t)
-		require.NoError(t, os.WriteFile(path, []byte(floored(oldSetupFile(oldSetupClasses...))), 0o600))
 		src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2408\n"})
 		f.publish(t, "w1", "w1", f.config("w1", 1, "", src))
 
 		allowShortIntervals(t)
-		log, stop := f.startAgent(t, "w1", "--interval", "200ms", "--min-interval", "100ms")
+		log, stop := f.startAgent(t, "w1", "--interval", "200ms", "--min-interval", "100ms", "--strict")
 		f.waitForStatus(t, log, "w1")
 
-		// 1. Another process saves version 3, which stores in GLACIER_IR,
-		// which the old setup's list in the config file refuses.
-		v3 := []byte(strings.Replace(f.config("w1", 3, "", src), "s3_config:\n", "s3_config:\n  storage_class: GLACIER_IR\n", 1))
+		// 1. Another process saves version 3, which sets a key the agent,
+		// under --strict, refuses. (It stored in GLACIER_IR, which the old
+		// setup's class list in the config file refused, until #3171 refused
+		// that list itself.)
+		v3 := []byte(f.config("w1", 3, "track_deletes: true\n", src))
 		f.saveBaselineAsAnotherProcess(t, "w1", 3, v3)
-		// 2. Version 2's save finds it; the next refresh reloads it,
-		// refuses it, and keeps running version 1.
+		// 2. Version 2's save finds it; the next refresh reloads it, finds
+		// it can't run, and keeps running version 1.
 		f.publish(t, "w1", "w1", f.config("w1", 2, "", src))
 		waitFor(t, log, "refused the reloaded baseline", func(s string) bool {
-			return strings.Contains(s, "the reloaded baseline (version 3) can't run either")
+			return strings.Contains(s, "(version 3, saved in") && strings.Contains(s, "track_deletes") &&
+				strings.Contains(s, "It can't run, so it isn't a fallback")
 		})
 		// 3. The control prefix then holds another version 3, which can run.
 		v3b := f.config("w1", 3, "# cargoship-test 2408: another config under version 3\n", src)

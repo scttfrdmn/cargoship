@@ -95,33 +95,17 @@ func TestReadFileSettings_AliasesAndMergeKeys(t *testing.T) {
 			if !tc.check(s) {
 				t.Errorf("settings = %+v, want %s", s, tc.want)
 			}
-			for _, k := range append(append([]string(nil), s.Unread...), s.CostControl...) {
-				if strings.Contains(k, "<<") || isReadKey(k) {
-					t.Errorf("%q is reported unread", k)
-				}
-			}
 		})
 	}
 }
 
 // TestReadFileSettings_UnreadKeysThroughAliases: a key nothing reads, reached
 // through an alias or a merge key, is still reported, under the path it is
-// read at (#1644).
+// read at (#1644), and refused (#3171).
 func TestReadFileSettings_UnreadKeysThroughAliases(t *testing.T) {
-	s, err := readSettingsFromText(t, "x: &sec\n  require_encryption: true\n  allowed_regions: [eu-north-1]\n"+
+	_, err := readSettingsFromText(t, "x: &sec\n  require_encryption: true\n  allowed_regions: [eu-north-1]\n"+
 		"base: &b\n  max_retries: 5\nsecurity: *sec\naws:\n  <<: *b\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"security.allowed_regions", "aws.max_retries"} {
-		found := false
-		for _, k := range s.Unread {
-			found = found || k == want
-		}
-		if !found {
-			t.Errorf("Unread = %v, want it to name %s", s.Unread, want)
-		}
-	}
+	assertRefusedKeys(t, err, "security.allowed_regions", "aws.max_retries")
 }
 
 // TestReadFileSettings_NonScalarUnderAReadKey pins #1644's other half: a
@@ -197,6 +181,8 @@ func TestReadPricing_BadMerge(t *testing.T) {
 // TestReadFileSettings_EmptySectionsStillRead: a bare or empty section, and an
 // empty value under a string key, are unset, not refused (#1644 keeps #989's
 // reading of them). A "~" is an empty value too: it read as the region "~".
+// An empty anchor a section aliases is a template, not refused (#3171); one
+// nothing aliases is.
 func TestReadFileSettings_EmptySectionsStillRead(t *testing.T) {
 	for _, text := range []string{
 		"aws:\n", "security: {}\n", "storage:\n  kms_key_id:\n", "aws:\n  region: ~\n", "e: &e {}\nsecurity: *e\n",
@@ -209,10 +195,7 @@ func TestReadFileSettings_EmptySectionsStillRead(t *testing.T) {
 		if s.Region != "" || s.KMSKeyID != "" || s.RequireEncryption {
 			t.Errorf("%q: settings = %+v, want nothing set", text, s)
 		}
-		for _, k := range s.Unread {
-			if k != "e" { // the anchor's own key is unread
-				t.Errorf("%q: %s reported unread", text, k)
-			}
-		}
 	}
+	_, err := readSettingsFromText(t, "e: &e {}\n")
+	assertRefusedKeys(t, err, "e")
 }

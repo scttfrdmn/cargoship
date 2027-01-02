@@ -25,7 +25,7 @@ These are consumed by the AWS SDK, not read directly:
 | `AWS_ACCESS_KEY_ID` | Access key (when not using a profile or role). |
 | `AWS_SECRET_ACCESS_KEY` | Secret key. |
 | `AWS_SESSION_TOKEN` | Session token for temporary credentials. |
-| `AWS_ENDPOINT_URL` | S3-compatible endpoint override (Wasabi, B2, MinIO), or a local emulator. `LOCALSTACK_ENDPOINT` is read when it is unset, for backward compatibility. The endpoint must support S3's conditional writes (`If-None-Match`, `If-Match`); since v0.58.0 a manifest write it answers `NotImplemented` fails ([S3-compatible stores](/reference/limits#s3-compatible-stores)). |
+| `AWS_ENDPOINT_URL` | S3-compatible endpoint override (Wasabi, B2, MinIO), or a local emulator. `LOCALSTACK_ENDPOINT` is no longer read: set alone, without `AWS_ENDPOINT_URL`, it stops every command with exit `2`, saying to set `AWS_ENDPOINT_URL` instead, since the requests would go to AWS. Before v0.58.0 it was read when `AWS_ENDPOINT_URL` was unset ([#3171](https://github.com/scttfrdmn/cargoship/issues/3171)). The endpoint must support S3's conditional writes (`If-None-Match`, `If-Match`); since v0.58.0 a manifest write it answers `NotImplemented` fails ([S3-compatible stores](/reference/limits#s3-compatible-stores)). |
 
 CargoShip also honors a few standard tool/runtime variables:
 
