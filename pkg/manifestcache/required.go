@@ -19,6 +19,22 @@ import (
 // says, and never as what the zero would mean.
 var ErrIncomplete = errors.New("manifestcache: a record lacks a key every one this release writes records")
 
+// PendingSchema, LastScanSchema and RewritesSchema are the schema versions
+// of the keys every pending version, last scan and record of the versions
+// found rewritten this release writes records, as SchemaVersion is an
+// entry's, which the golden files under testdata/required pin (#3170
+// review, finding 2). A read takes a record without one of them for one it
+// can't use, and a pending version lost so is a version the cycle stored
+// and no longer knows of, so a change to them steps the version, with a
+// decision, made then, about the records at the old one; a field that may
+// be missing is optional, with its default stated where it is read. See the
+// jsonkeys package doc.
+const (
+	PendingSchema  = 1
+	LastScanSchema = 1
+	RewritesSchema = 1
+)
+
 // incompleteError is a refusal that wraps ErrIncomplete.
 type incompleteError struct{ text string }
 

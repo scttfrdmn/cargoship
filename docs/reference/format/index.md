@@ -224,8 +224,22 @@ every field whose tag has no `omitempty`, `false`, `0` and `""` included.
 So every key of such a field is required, at every depth, in every record
 below: a reader checks the document's own keys against its type, and a
 record that lacks one is refused as damaged, never read as `false` or `0`.
-A field a later release adds without `omitempty` is required the same way.
-The table lists what else each requires.
+A key whose value is `null` counts as missing, unless its field can hold
+`null` (a pointer, list, map or raw value): `encoding/json` reads `null`
+into any other field as no value at all, so `"encrypt_manifest": null`
+would read as `false`. The table lists what else each requires.
+
+Each record type's required keys are pinned to a schema version, a
+constant of its package (`resume.StateSchema`, `resume.SnapshotSchema`,
+`restore.JobSchema`, `manifestcache.SchemaVersion` and the cache's
+`PendingSchema`, `LastScanSchema` and `RewritesSchema`), in a golden file
+a test checks. A field a later release adds is optional, with its
+default stated where it is read, unless that release steps the schema
+version and decides, then, what becomes of the records written at the old
+one. A required key added without that step would have every record an
+earlier release wrote refused at once, and the ways on, `resume clean`
+and running a restore again, lose an upload's progress and bill a second
+retrieval.
 
 | What | Required, beyond every key its type always writes | The way on |
 |------|----------|------------|

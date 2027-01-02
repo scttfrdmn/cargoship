@@ -114,10 +114,71 @@ func TestCut(t *testing.T) {
 	assert.Error(t, err, "a key the document doesn't hold")
 }
 
+// TestNull pins the guard's null edit (#3170 review, finding 1): the key's
+// value, and only it, becomes null.
+func TestNull(t *testing.T) {
+	for _, tc := range []struct {
+		doc  string
+		key  keyAt
+		want string
+	}{
+		{`{"a":1,"b":"two","c":3}`, keyAt{key: "b"}, `{"a":1,"b":null,"c":3}`},
+		{`{"l":[{"x":"}\"","y":{"z":[1]}}]}`, keyAt{path: []step{{key: "l"}, {index: 0}}, key: "y"},
+			`{"l":[{"x":"}\"","y":null}]}`},
+		{"{\n  \"a\": true\n}", keyAt{key: "a"}, "{\n  \"a\": null\n}"},
+	} {
+		got, err := tc.key.null([]byte(tc.doc))
+		require.NoError(t, err, tc.doc)
+		assert.Equal(t, tc.want, string(got), tc.doc)
+	}
+	_, err := keyAt{key: "z"}.null([]byte(`{"a":1}`))
+	assert.Error(t, err, "a key the document doesn't hold")
+}
+
 // TestOtherCheck pins the lookup of a key another check refuses.
 func TestOtherCheck(t *testing.T) {
 	refused := func(error) bool { return true }
 	assert.NotNil(t, otherCheck([]Elsewhere{{Key: "mark", Refused: refused}}, "mark"))
 	assert.Nil(t, otherCheck([]Elsewhere{{Key: "mark", Refused: refused}}, "name"))
 	assert.Nil(t, otherCheck(nil, "mark"))
+}
+
+// pinnedV1 is a record type at schema 1, and pinnedPlanted the same type
+// with a field added without omitempty, as a later release might add it.
+type pinnedV1 struct {
+	ID   string `json:"id"`
+	Note string `json:"note,omitempty"`
+}
+
+type pinnedPlanted struct {
+	ID    string `json:"id"`
+	Note  string `json:"note,omitempty"`
+	Added int    `json:"added"`
+}
+
+// TestRequiredSetPinned pins the guard of #3170 review, finding 2: a record
+// type's required set changes only with a step of its schema version.
+func TestRequiredSetPinned(t *testing.T) {
+	golden := []byte(renderPinned(&pinnedV1{}, "testSchema", 1, []string{"id"}))
+	assert.Empty(t, pinnedProblem(&pinnedV1{}, "testSchema", 1, "v1.golden", golden), "the set as pinned")
+
+	problem := pinnedProblem(&pinnedPlanted{}, "testSchema", 1, "v1.golden", golden)
+	assert.Contains(t, problem, "added [added], removed []", "a field added without omitempty, at the same schema")
+	assert.Contains(t, problem, "testSchema is still 1")
+	assert.Contains(t, problem, "make the field optional (omitempty), with its default stated where it is read, "+
+		"or step testSchema and decide what becomes of the records at 1")
+	assert.Contains(t, problem, "schema 1\nadded\nid\n", "and what to write, once decided")
+
+	problem = pinnedProblem(&pinnedPlanted{}, "testSchema", 2, "v1.golden", golden)
+	assert.Contains(t, problem, "testSchema is 2, and v1.golden pins the required set of 1: write it anew, for 2")
+	assert.NotContains(t, problem, "is still", "a stepped schema is the way a set changes")
+
+	removed := []byte(renderPinned(&pinnedPlanted{}, "testSchema", 1, []string{"added", "id"}))
+	assert.Contains(t, pinnedProblem(&pinnedV1{}, "testSchema", 1, "v1.golden", removed), "added [], removed [added]",
+		"a field that gains omitempty changes the set too")
+
+	assert.Contains(t, pinnedProblem(&pinnedV1{}, "testSchema", 1, "none.golden", nil), "none.golden pins no required set")
+	assert.Contains(t, pinnedProblem(&pinnedV1{}, "testSchema", 1, "bad.golden", []byte("id\n")), `holds no "schema N" line`)
+	assert.Contains(t, pinnedProblem(&pinnedV1{}, "testSchema", 1, "bad.golden", []byte("schema x\nid\n")),
+		`holds no "schema N" line`)
 }

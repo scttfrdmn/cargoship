@@ -534,6 +534,16 @@ func incompleteJob(job *Job) string {
 	return ""
 }
 
+// JobSchema is the schema version of the keys every restore job this
+// release saves records (jsonkeys.Required of Job), which
+// testdata/required/job.golden pins (#3170 review, finding 2). Load and List
+// refuse a job without one of them, and the way on, running the restore
+// again, bills another retrieval, so a change to them steps it, with a
+// decision, made then, about the jobs saved at the old one; a field that
+// may be missing is optional, with its default stated where it is read.
+// See the jsonkeys package doc.
+const JobSchema = 1
+
 // ErrIncompleteJob is the error, wrapped, of a restore job Load and List
 // refuse for a field missing or out of range that every job NewJob saves
 // records (#3170).

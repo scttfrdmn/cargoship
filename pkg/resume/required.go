@@ -14,6 +14,20 @@ import (
 // records --frame-size, which is 0 (no frame index) or at least this.
 const MinFrameSize int64 = 64 << 10
 
+// StateSchema and SnapshotSchema are the schema versions of the keys every
+// resume state (UploadState) and every parent snapshot (ParentSnapshot)
+// this release saves records, which the golden files under
+// testdata/required pin (#3170 review, finding 2). A reader refuses a
+// state without one of them, so a change to them, a field added without
+// omitempty or one that loses it, steps its version, with a decision, made
+// then, about the records saved at the old one; a field that may be
+// missing is optional, with its default stated where it is read. See the
+// jsonkeys package doc.
+const (
+	StateSchema    = 1
+	SnapshotSchema = 1
+)
+
 // ErrIncomplete is the error, wrapped, of a state LoadState and the reads
 // of the state summaries refuse for a field missing or out of range that
 // every state this release saves records (#3170).

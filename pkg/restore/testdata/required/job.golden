@@ -1,0 +1,15 @@
+# The keys every *restore.Job records (jsonkeys.Required), pinned to restore.JobSchema (#3170).
+# A change to them comes with a step of restore.JobSchema: see the jsonkeys package doc.
+schema 1
+bucket
+chunk_keys
+created_at
+format_floor
+id
+output_dir
+region
+restore_days
+s3_url
+selection
+status
+tier

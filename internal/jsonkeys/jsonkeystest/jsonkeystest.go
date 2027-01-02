@@ -5,9 +5,14 @@ package jsonkeystest
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"reflect"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -22,13 +27,15 @@ import (
 // It fails when doc lacks a required key, when doc records no value of a
 // required key at some depth jsonkeys.Required reaches, so nothing checks
 // that key (the test's value must fill each nested struct), when read
-// refuses doc, and, for each required key doc records, deleted in turn, when
-// read doesn't refuse the document without it, or its error doesn't name
-// the key. A field added later without omitempty is then checked too, or
-// the test fails until its value records it. A key of elsewhere is one whose
-// absence another check refuses first, as the format floor refuses a
-// document without format_floor: the document without it must be refused as
-// its Refused says.
+// refuses doc, and, for each required key doc records, deleted in turn, and
+// then, unless its type can hold null (jsonkeys.Nullable), set to null,
+// when read doesn't refuse the document, or its error doesn't name the key.
+// A field added later without omitempty is then checked too, or the test
+// fails until its value records it; RequiredSetPinned fails too, until its
+// schema version is stepped. A key of elsewhere is one whose absence
+// another check refuses first, as the format floor refuses a document
+// without format_floor: the document without it, or with null for it, must
+// be refused as its Refused says.
 func EachRequiredKeyRefused(t *testing.T, doc []byte, v any, read func(doc []byte) error, refused func(error) bool,
 	elsewhere ...Elsewhere) {
 	t.Helper()
@@ -56,8 +63,8 @@ func EachRequiredKeyRefused(t *testing.T, doc []byte, v any, read func(doc []byt
 	}
 	for _, k := range present {
 		name := k.String()
-		t.Run(name, func(t *testing.T) {
-			data, err := k.cut(doc)
+		check := func(t *testing.T, edit func([]byte) ([]byte, error), how string) {
+			data, err := edit(doc)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -65,18 +72,116 @@ func EachRequiredKeyRefused(t *testing.T, doc []byte, v any, read func(doc []byt
 			other := otherCheck(elsewhere, name)
 			switch {
 			case err == nil:
-				t.Errorf("a document without %s is read", name)
+				t.Errorf("a document %s %s is read", how, name)
 			case other != nil:
 				if !other(err) {
-					t.Errorf("a document without %s isn't refused as the check that refuses it first does: %v", name, err)
+					t.Errorf("a document %s %s isn't refused as the check that refuses it first does: %v", how, name, err)
 				}
 			case !refused(err):
-				t.Errorf("a document without %s is refused, but not as one that lacks a required key: %v", name, err)
+				t.Errorf("a document %s %s is refused, but not as one that lacks a required key: %v", how, name, err)
 			case !strings.Contains(err.Error(), name):
 				t.Errorf("the refusal doesn't name %s: %v", name, err)
 			}
-		})
+		}
+		t.Run(name, func(t *testing.T) { check(t, k.cut, "without") })
+		if !k.nullable {
+			// #3170 review, finding 1: encoding/json reads null into it as
+			// no value at all, the zero value a missing key decodes to.
+			t.Run(name+"=null", func(t *testing.T) { check(t, k.null, "with null for") })
+		}
 	}
+}
+
+// RequiredSetPinned is the guard of a record type's required set (#3170
+// review, finding 2): the keys every encode of v's type writes
+// (jsonkeys.Required) are those the golden file pins to the schema version
+// schema, the value of the constant named schemaName. It fails when they
+// differ and the golden file pins the same version: a field added without
+// omitempty, or that lost it, makes every record an earlier release wrote
+// lack its key, and the reader refuse each one at once. Such a field is
+// either optional, with its default stated where it is read, or comes with
+// a step of the constant and a decision about the records at the old
+// version. It fails too when the constant was stepped, until the golden
+// file is written anew, and it prints the file's content either way.
+func RequiredSetPinned(t *testing.T, v any, schemaName string, schema int, golden string) {
+	t.Helper()
+	data, err := os.ReadFile(golden) // #nosec G304 -- a test's own golden file
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if problem := pinnedProblem(v, schemaName, schema, golden, data); problem != "" {
+		t.Fatal(problem)
+	}
+}
+
+// pinnedProblem is what RequiredSetPinned fails with, "" when the golden
+// file, golden's content data (nil when there is none), pins v's required
+// set at schema.
+func pinnedProblem(v any, schemaName string, schema int, golden string, data []byte) string {
+	got := jsonkeys.Required(v)
+	rendered := renderPinned(v, schemaName, schema, got)
+	if data == nil {
+		return fmt.Sprintf("%s pins no required set: write it as\n%s", golden, rendered)
+	}
+	pinned, keys, ok := parsePinned(data)
+	switch {
+	case !ok:
+		return fmt.Sprintf("%s holds no \"schema N\" line: write it as\n%s", golden, rendered)
+	case pinned != schema:
+		return fmt.Sprintf("%s is %d, and %s pins the required set of %d: write it anew, for %d, as\n%s",
+			schemaName, schema, golden, pinned, schema, rendered)
+	case slices.Equal(keys, got):
+		return ""
+	}
+	added, removed := diff(keys, got), diff(got, keys)
+	return fmt.Sprintf("the keys every %T records changed (added %v, removed %v), and %s is still %d. Every "+
+		"record an earlier release wrote lacks an added key, and is refused as damaged: make the field optional "+
+		"(omitempty), with its default stated where it is read, or step %s and decide what becomes of the "+
+		"records at %d, then write %s as\n%s", v, added, removed, schemaName, schema, schemaName, schema, golden, rendered)
+}
+
+// renderPinned is the golden file of v's required set, keys, at schema.
+func renderPinned(v any, schemaName string, schema int, keys []string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# The keys every %T records (jsonkeys.Required), pinned to %s (#3170).\n", v, schemaName)
+	fmt.Fprintf(&b, "# A change to them comes with a step of %s: see the jsonkeys package doc.\n", schemaName)
+	fmt.Fprintf(&b, "schema %d\n", schema)
+	for _, k := range keys {
+		b.WriteString(k + "\n")
+	}
+	return b.String()
+}
+
+// parsePinned reads a golden file of a required set: its schema version and
+// its keys, sorted.
+func parsePinned(data []byte) (schema int, keys []string, ok bool) {
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "" || strings.HasPrefix(line, "#"):
+		case strings.HasPrefix(line, "schema "):
+			n, err := strconv.Atoi(strings.TrimPrefix(line, "schema "))
+			if err != nil {
+				return 0, nil, false
+			}
+			schema, ok = n, true
+		default:
+			keys = append(keys, line)
+		}
+	}
+	sort.Strings(keys)
+	return schema, keys, ok
+}
+
+// diff is the keys of b that a lacks.
+func diff(a, b []string) []string {
+	var out []string
+	for _, k := range b {
+		if !slices.Contains(a, k) {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // Elsewhere is a required key, a path as jsonkeys.Missing writes it, whose
@@ -105,11 +210,12 @@ type step struct {
 	isMap bool
 }
 
-// keyAt is a required key a document records: the path to its object, and
-// the key.
+// keyAt is a required key a document records: the path to its object, the
+// key, and whether its type can hold null (jsonkeys.Nullable).
 type keyAt struct {
-	path []step
-	key  string
+	path     []step
+	key      string
+	nullable bool
 }
 
 // String is the path as jsonkeys.Missing writes it.
@@ -163,6 +269,33 @@ func (k keyAt) general() string {
 // entry's manifest_sha256 of its manifest, still matches: the document
 // lacks the key, and nothing else tells it from a valid one.
 func (k keyAt) cut(doc []byte) ([]byte, error) {
+	m, err := k.member(doc)
+	if err != nil {
+		return nil, err
+	}
+	from, to := m.start, m.end
+	if after := skipSpace(doc, to); after < len(doc) && doc[after] == ',' {
+		to = after + 1 // the comma after it
+	} else if m.comma >= 0 {
+		from = m.comma // the last member: the comma before it
+	}
+	out := append([]byte(nil), doc[:from]...)
+	return append(out, doc[to:]...), nil
+}
+
+// null returns doc, a valid JSON document, with null for the key's value,
+// and every other byte as it was, as cut keeps them.
+func (k keyAt) null(doc []byte) ([]byte, error) {
+	m, err := k.member(doc)
+	if err != nil {
+		return nil, err
+	}
+	out := append(append([]byte(nil), doc[:m.value]...), "null"...)
+	return append(out, doc[m.end:]...), nil
+}
+
+// member is where the key is in doc, a valid JSON document.
+func (k keyAt) member(doc []byte) (member, error) {
 	start := skipSpace(doc, 0) // the value at the path so far
 	for _, s := range k.path {
 		var ok bool
@@ -174,21 +307,14 @@ func (k keyAt) cut(doc []byte) ([]byte, error) {
 			start = m.value
 		}
 		if !ok {
-			return nil, fmt.Errorf("the document has no %s", k)
+			return member{}, fmt.Errorf("the document has no %s", k)
 		}
 	}
 	m, ok := memberOf(doc, start, k.key)
 	if !ok {
-		return nil, fmt.Errorf("the document has no %s", k)
+		return member{}, fmt.Errorf("the document has no %s", k)
 	}
-	from, to := m.start, m.end
-	if after := skipSpace(doc, to); after < len(doc) && doc[after] == ',' {
-		to = after + 1 // the comma after it
-	} else if m.comma >= 0 {
-		from = m.comma // the last member: the comma before it
-	}
-	out := append([]byte(nil), doc[:from]...)
-	return append(out, doc[to:]...), nil
+	return m, nil
 }
 
 // member is where a member of an object is in a document: from its key to
@@ -340,7 +466,7 @@ func walk(node any, t reflect.Type, path []step, out *[]keyAt) {
 			continue
 		}
 		if f.Required {
-			*out = append(*out, keyAt{path: slicesClone(path), key: f.Name})
+			*out = append(*out, keyAt{path: slicesClone(path), key: f.Name, nullable: jsonkeys.Nullable(f.Type)})
 		}
 		walk(val, f.Type, append(slicesClone(path), step{key: f.Name}), out)
 	}

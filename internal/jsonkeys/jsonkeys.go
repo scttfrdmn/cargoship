@@ -2,13 +2,23 @@
 // of a Go type, encoded with encoding/json, records (#3170).
 //
 // A field whose json tag has neither omitempty nor omitzero is written on
-// every encode, false, 0, "" and null included, so a document this release
-// wrote always holds its key. Decoded, an absent key and a zero value look
-// the same: a reader that judges the decoded value takes a missing
-// encrypt_manifest for false, and a missing frame_size for 0. Missing reads
-// the document's keys themselves, so the required set is the type's own,
-// and a field added later without omitempty is required with nothing more
-// to do.
+// every encode, false, 0 and "" included, so a document this release wrote
+// always holds its key; it holds null there only for a field that can hold
+// null, a pointer, slice, map or interface. Decoded, an absent key, or a
+// null one, and a zero value look the same: a reader that judges the
+// decoded value takes a missing encrypt_manifest, or "encrypt_manifest":
+// null, for false, and a missing frame_size for 0. Missing reads the
+// document's keys themselves.
+//
+// The required set is the type's own, so it changes when a field without
+// omitempty is added, or a field loses it: every record an earlier release
+// wrote then lacks the key, and its reader refuses each one at once. So
+// each record type's required set is pinned to a schema version its
+// package names, in a golden file its guard test checks
+// (jsonkeystest.RequiredSetPinned). A field added later is either optional,
+// with its default stated where it is read, or comes with a step of that
+// schema version and a decision, made then, about the records written at
+// the old one.
 package jsonkeys
 
 import (
@@ -41,12 +51,18 @@ type Field struct {
 // value is not read. The keys of nested objects are checked by their own
 // types: a struct, a pointer to one, and the elements of a slice, array or
 // map of them. A type that decodes itself (json.Unmarshaler,
-// encoding.TextUnmarshaler, as time.Time) is a leaf. A key whose value is
-// null names no object, and is checked no deeper. It returns an error when
-// data, or a nested value its type reads as an object, isn't one.
+// encoding.TextUnmarshaler, as time.Time) is a leaf. A required key whose
+// value is null is missing, as is a null item of a list or map, unless its
+// type can hold null (Nullable); one that can names no object, and is
+// checked no deeper. A document that is null is read as {}. It returns an
+// error when data, or a nested value its type reads as an object, isn't
+// one.
 func Missing(data []byte, v any) ([]string, error) {
 	if !json.Valid(data) {
 		return nil, errors.New("the document isn't valid JSON")
+	}
+	if isNull(data) {
+		data = []byte("{}") // encoding/json decodes null into a struct as nothing at all
 	}
 	t := reflect.TypeOf(v)
 	var missing []string
@@ -108,31 +124,52 @@ func missingIn(data []byte, t reflect.Type, at string, missing *[]string) error 
 			return nil
 		}
 		return elements(data, at, func(i int, item []byte) error {
-			return missingIn(item, t.Elem(), fmt.Sprintf("%s[%d]", at, i), missing)
+			return missingInItem(item, t.Elem(), fmt.Sprintf("%s[%d]", at, i), missing)
 		})
 	case reflect.Map:
 		if !nests(t.Elem()) {
 			return nil
 		}
-		items := map[string][]byte{}
-		if err := members(data, at, func(k string, v []byte) { items[k] = v }); err != nil {
-			return err
-		}
-		keys := make([]string, 0, len(items))
-		for k := range items {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			if err := missingIn(items[k], t.Elem(), fmt.Sprintf("%s[%q]", at, k), missing); err != nil {
-				return err
-			}
-		}
-		return nil
+		return missingInMap(data, t.Elem(), at, missing)
 	case reflect.Struct:
-	default:
+		return missingInStruct(data, t, at, missing)
+	}
+	return nil
+}
+
+// missingInItem is missingIn for item, an element of a list or a value of a
+// map of type t, at p: a null one is missing, unless t can hold null.
+func missingInItem(item []byte, t reflect.Type, p string, missing *[]string) error {
+	if isNull(item) && !Nullable(t) {
+		*missing = append(*missing, p)
 		return nil
 	}
+	return missingIn(item, t, p, missing)
+}
+
+// missingInMap is missingIn for data, a map whose values are of type elem.
+func missingInMap(data []byte, elem reflect.Type, at string, missing *[]string) error {
+	items := map[string][]byte{}
+	if err := members(data, at, func(k string, v []byte) { items[k] = v }); err != nil {
+		return err
+	}
+	keys := make([]string, 0, len(items))
+	for k := range items {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if err := missingInItem(items[k], elem, fmt.Sprintf("%s[%q]", at, k), missing); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// missingInStruct is missingIn for data, an object of struct type t. A
+// required key whose value is null is missing, unless its field can hold
+// null (#3170 review, finding 1).
+func missingInStruct(data []byte, t reflect.Type, at string, missing *[]string) error {
 	obj := map[string][]byte{}
 	if err := members(data, at, func(k string, v []byte) { obj[k] = v }); err != nil {
 		return err
@@ -140,7 +177,7 @@ func missingIn(data []byte, t reflect.Type, at string, missing *[]string) error 
 	for _, f := range Fields(t) {
 		p := join(at, f.Name)
 		raw, ok := lookup(obj, f.Name)
-		if !ok {
+		if !ok || isNull(raw) && !Nullable(f.Type) {
 			if f.Required {
 				*missing = append(*missing, p)
 			}
@@ -345,6 +382,18 @@ func hasOpt(opts, opt string) bool {
 		if o == opt {
 			return true
 		}
+	}
+	return false
+}
+
+// Nullable reports whether a field of type t can hold JSON's null: a
+// pointer, slice, map or interface, which encoding/json writes as null when
+// it is nil and reads null into as nil. Any other type reads null as no
+// value at all, so a document that records null for it records nothing.
+func Nullable(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Interface:
+		return true
 	}
 	return false
 }

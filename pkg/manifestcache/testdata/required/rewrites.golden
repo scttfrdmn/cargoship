@@ -1,0 +1,14 @@
+# The keys every *manifestcache.rewritesFile records (jsonkeys.Required), pinned to manifestcache.RewritesSchema (#3170).
+# A change to them comes with a step of manifestcache.RewritesSchema: see the jsonkeys package doc.
+schema 1
+format_floor
+key
+key.bucket
+key.prefix
+key.source_path
+key.writer_id
+rewrites
+rewrites[].at
+rewrites[].objects
+rewrites[].upload_id
+

@@ -77,7 +77,24 @@ func TestMissing(t *testing.T) {
 		{name: "a map's values", edit: func(m map[string]any) {
 			delete(m["by_name"].(map[string]any)["a"].(map[string]any), "id")
 		}, want: []string{`by_name["a"].id`}},
-		{name: "null names no object", edit: func(m map[string]any) { m["inner"] = nil; m["ptr"] = nil }},
+		// #3170 review, finding 1: encoding/json reads null into a field
+		// that can't hold it as no value at all.
+		{name: "null of a field that can hold it names no object", edit: func(m map[string]any) {
+			m["ptr"], m["raw"], m["strings"], m["labels"] = nil, nil, nil, nil
+		}},
+		{name: "null of a struct is missing", edit: func(m map[string]any) { m["inner"] = nil },
+			want: []string{"inner"}},
+		{name: "null of a leaf, a number or a string is missing", edit: func(m map[string]any) {
+			m["when"], m["count"], m["name"] = nil, nil, nil
+		}, want: []string{"count", "name", "when"}},
+		{name: "null of a nested key is missing", edit: func(m map[string]any) {
+			m["inner"].(map[string]any)["id"] = nil
+		}, want: []string{"inner.id"}},
+		{name: "a null item of a list or a map of structs is missing", edit: func(m map[string]any) {
+			m["list"].([]any)[0] = nil
+			m["by_name"].(map[string]any)["a"] = nil
+		}, want: []string{`by_name["a"]`, "list[0]"}},
+		{name: "null of a key that isn't required is nothing", edit: func(m map[string]any) { m["flag"] = nil }},
 		{name: "a leaf's own keys are its own", edit: func(m map[string]any) { m["raw"] = map[string]any{} }},
 		{name: "sorted", edit: func(m map[string]any) { delete(m, "when"); delete(m, "count"); delete(m, "raw") },
 			want: []string{"count", "raw", "when"}},
@@ -118,7 +135,8 @@ func TestMissing_NotAnObject(t *testing.T) {
 	}
 	got, err := Missing([]byte(`null`), &doc{})
 	require.NoError(t, err)
-	assert.Empty(t, got, "null names no object")
+	assert.Equal(t, []string{"Untag", "count", "inner", "labels", "name", "raw", "shared", "strings", "when"}, got,
+		"null, which encoding/json decodes into a struct as nothing at all, lacks every key (#3170 review, finding 1)")
 }
 
 // TestMissing_ReadsTheDocumentAsWritten pins the in-place read: keys with
