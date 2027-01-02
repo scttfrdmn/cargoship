@@ -60,14 +60,20 @@ const podmanSocket = "/run/podman/podman.sock"
 // Nor is there a way around it through root, a container runtime or a
 // resolver daemon. On Linux, inside, sudo -n true fails (setpriv
 // --no-new-privs), the docker socket can't be reached (/dev/null is bound
-// over it, in the namespace's own mounts) and DOCKER_HOST is unset; on the
-// host, as the control shows, sudo -n true succeeds and the socket answers.
-// Each container runtime's socket that exists, and each path the script
-// says it hid, is /dev/null inside (checkHidden). On macOS, inside, the
-// docker socket and mDNSResponder's can't be reached, nor, on macOS 27 and
-// later, can port 53 on loopback, where a local resolver would forward a
-// lookup; DOCKER_HOST is unset, while a Unix socket under the temp
-// directory, as a test makes, still answers. Unset, the test skips.
+// over it, in the namespace's own mounts), and no process outside the
+// namespaces is visible (checkPIDNamespace), so no /proc/<pid>/root leads
+// back to the host's sockets; on the host, as the control shows, sudo -n
+// true succeeds and the socket answers. Each container runtime's socket
+// that exists, and each path the script says it hid, is /dev/null inside
+// (checkHidden). On macOS, inside, the docker socket and mDNSResponder's
+// can't be reached, nor, on macOS 27 and later, can port 53 on loopback,
+// where a local resolver would forward a lookup; a Unix socket under the
+// temp directory, as a test makes, still answers. On both, DOCKER_HOST and
+// CONTAINER_HOST are unset inside.
+//
+// Unset, the test skips, unless the script ran it
+// (CARGOSHIP_NETNS_SCRIPT=1): then it fails, since the sandbox's
+// environment didn't reach it and nothing would be checked.
 func TestNoNetworkButLoopback(t *testing.T) {
 	var inside bool
 	switch os.Getenv("CARGOSHIP_CI_NETNS") {
@@ -75,6 +81,9 @@ func TestNoNetworkButLoopback(t *testing.T) {
 		inside = true
 	case "outside":
 	default:
+		if os.Getenv("CARGOSHIP_NETNS_SCRIPT") == "1" {
+			t.Fatal("scripts/ci/without-network.sh ran this check, but CARGOSHIP_CI_NETNS isn't 1: the sandbox's environment didn't reach the test, so nothing would be checked")
+		}
 		t.Skip("CARGOSHIP_CI_NETNS isn't set: not scripts/ci/without-network.sh's sandbox or CI's control")
 	}
 
@@ -159,35 +168,50 @@ func TestNoNetworkButLoopback(t *testing.T) {
 			t.Errorf("connect to %s: %v; want it to answer on the host, as on GitHub's runners", sock, sockErr)
 		}
 	}
-	if _, ok := os.LookupEnv("DOCKER_HOST"); inside && ok {
-		t.Error("DOCKER_HOST is set; want it unset in the sandbox")
+	for _, name := range []string{"DOCKER_HOST", "CONTAINER_HOST"} {
+		if _, ok := os.LookupEnv(name); inside && ok {
+			t.Errorf("%s is set; want it unset in the sandbox", name)
+		}
+	}
+	if runtime.GOOS == "linux" {
+		checkPIDNamespace(t, inside)
 	}
 	if inside && runtime.GOOS == "linux" {
 		checkHidden(t)
 	}
-	if inside && runtime.GOOS == "darwin" && macOSMajor(t) < 27 {
-		t.Log("port 53 on loopback isn't checked: on macOS 26 the sandbox's loopback allow wins over its deny of port 53 (#3249); the lookup above still fails if the system's resolver is on loopback")
-	} else if inside && runtime.GOOS == "darwin" {
-		for _, addr := range []string{"127.0.0.1:53", "[::1]:53"} {
-			for _, network := range []string{"tcp", "udp"} {
-				dc, dnsErr := d.Dial(network, addr)
-				if dnsErr == nil {
-					_ = dc.Close()
-				}
-				if !errors.Is(dnsErr, syscall.EPERM) {
-					t.Errorf("dial %s %s: %v; want operation not permitted, so no resolver on loopback can forward a lookup", network, addr, dnsErr)
-				}
-			}
-		}
+	if inside && runtime.GOOS == "darwin" {
+		checkLoopbackDNS(t, &d)
 	}
 	if runtime.GOOS == "darwin" {
 		checkTempSocket(t)
 	}
 }
 
-// macOSMajor returns the running macOS's major version (26 for 26.7.3),
-// from sw_vers.
-func macOSMajor(t *testing.T) int {
+// checkLoopbackDNS fails t unless a dial to port 53 on loopback, over tcp
+// and udp, gets EPERM, so no resolver there can forward a lookup. macOS 26's
+// sandbox can't deny it (#3249), so there it logs the gap instead.
+func checkLoopbackDNS(t *testing.T, d *net.Dialer) {
+	t.Helper()
+	if version, major := macOSVersion(t); major < 27 {
+		t.Logf("port 53 on loopback isn't checked: on macOS %s the sandbox's loopback allow wins over its deny of port 53 (#3249); the lookup above still fails if the system's resolver is on loopback", version)
+		return
+	}
+	for _, addr := range []string{"127.0.0.1:53", "[::1]:53"} {
+		for _, network := range []string{"tcp", "udp"} {
+			c, err := d.Dial(network, addr)
+			if err == nil {
+				_ = c.Close()
+			}
+			if !errors.Is(err, syscall.EPERM) {
+				t.Errorf("dial %s %s: %v; want operation not permitted, so no resolver on loopback can forward a lookup", network, addr, err)
+			}
+		}
+	}
+}
+
+// macOSVersion returns the running macOS's version and its major number
+// (26.7.3 and 26), from sw_vers.
+func macOSVersion(t *testing.T) (string, int) {
 	t.Helper()
 	out, err := exec.Command("sw_vers", "-productVersion").Output()
 	if err != nil {
@@ -198,16 +222,69 @@ func macOSMajor(t *testing.T) int {
 	if err != nil {
 		t.Fatalf("macOS version %q: %v", v, err)
 	}
-	return major
+	return v, major
+}
+
+// checkPIDNamespace fails t unless, inside, the process can see no process
+// outside its namespaces (#3249). One it could see, of the caller's own,
+// would lead back to the host through /proc/<pid>/root, where the hidden
+// sockets are not hidden. So /proc/1 must be the script, the namespace's
+// init, and no process in /proc may be in a mount namespace other than
+// this one, as far as the process can read. Outside, in CI's control,
+// /proc/1 must be the host's init, not the script.
+func checkPIDNamespace(t *testing.T, inside bool) {
+	t.Helper()
+	cmdline, err := os.ReadFile("/proc/1/cmdline")
+	if err != nil {
+		t.Fatalf("read /proc/1/cmdline: %v", err)
+	}
+	init1 := strings.ReplaceAll(strings.TrimRight(string(cmdline), "\x00"), "\x00", " ")
+	isScript := strings.Contains(init1, "without-network.sh")
+	switch {
+	case inside && !isScript:
+		t.Errorf("/proc/1 is %q, not scripts/ci/without-network.sh: the host's processes are visible, so is /proc/<pid>/root of each", init1)
+	case !inside && isScript:
+		t.Errorf("/proc/1 is the script (%q) on the host; want the host's init", init1)
+	}
+	if !inside {
+		return
+	}
+	own, err := os.Readlink("/proc/self/ns/mnt")
+	if err != nil {
+		t.Fatalf("read /proc/self/ns/mnt: %v", err)
+	}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		t.Fatalf("read /proc: %v", err)
+	}
+	var outside []string
+	for _, e := range entries {
+		if _, err := strconv.Atoi(e.Name()); err != nil {
+			continue
+		}
+		mnt, err := os.Readlink(filepath.Join("/proc", e.Name(), "ns", "mnt"))
+		if err != nil || mnt == own {
+			continue // gone, or not ours to read, or in this namespace
+		}
+		outside = append(outside, e.Name())
+	}
+	if len(outside) > 0 {
+		t.Errorf("processes %v are in another mount namespace and visible here; through /proc/%s/root the host's sockets can be reached", outside, outside[0])
+	}
 }
 
 // containerSockets are where the sockets of container runtimes that can
 // start a container with the host's network are, on Linux: rootful
 // docker's and podman's, and rootless docker's and podman's under
-// XDG_RUNTIME_DIR.
+// XDG_RUNTIME_DIR and under /run/user/<uid>, where they are when
+// XDG_RUNTIME_DIR is unset or elsewhere.
 func containerSockets() []string {
 	socks := []string{dockerSocket, podmanSocket}
+	dirs := []string{filepath.Join("/run/user", strconv.Itoa(os.Getuid()))}
 	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
+		dirs = append(dirs, dir)
+	}
+	for _, dir := range dirs {
 		socks = append(socks, filepath.Join(dir, "docker.sock"), filepath.Join(dir, "podman", "podman.sock"))
 	}
 	return socks
@@ -228,7 +305,9 @@ func checkHidden(t *testing.T) {
 	}
 	var paths []string
 	for _, p := range containerSockets() {
-		if _, err := os.Lstat(p); err == nil {
+		// Stat, as the script's test -e: a link to no socket (podman-docker's
+		// /var/run/docker.sock when podman's socket is off) isn't one.
+		if _, err := os.Stat(p); err == nil {
 			paths = append(paths, p)
 		}
 	}
