@@ -234,10 +234,14 @@ linux_way() {
 }
 
 # darwin_profile is the sandbox-exec profile: no outbound connection but to
-# loopback, less its port 53, and to Unix sockets under tmp. A sandbox
-# strips the setuid and setgid bits from a chmod unless file-write-setugid
-# is allowed, which the tests of the manifest's mode bits need; a
-# set-user-ID file of the caller's own gains nothing over the caller.
+# loopback, less port 53, and to Unix sockets under tmp. Port 53 is denied
+# both before and after loopback is allowed: macOS 27 keeps the last rule
+# that matches, and on macOS 26 (GitHub's runner) a deny after the allow
+# was seen to leave port 53 open, so the profile doesn't lean on either
+# order. A sandbox strips the setuid and setgid bits from a chmod unless
+# file-write-setugid is allowed, which the tests of the manifest's mode
+# bits need; a set-user-ID file of the caller's own gains nothing over the
+# caller.
 darwin_profile() {
   local tmp=$1
   cat <<EOF
@@ -245,8 +249,9 @@ darwin_profile() {
 (allow default)
 (allow file-write-setugid)
 (deny network-outbound)
+(deny network-outbound (remote ip "*:53"))
 (allow network-outbound (remote ip "localhost:*"))
-(deny network-outbound (remote ip "localhost:53"))
+(deny network-outbound (remote ip "*:53"))
 (allow network-outbound (remote unix-socket (subpath "$tmp")))
 (deny network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
 EOF
