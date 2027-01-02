@@ -2832,10 +2832,10 @@ func compactionNotRestored(id, bucket, key, bakKey string, cause error) error {
 		"the backup is kept, and nothing is deleted. Check the version with `cargoship verify %s --deep`. If it "+
 		"passes: %s. Then run prune again: until then a prune keeps the versions the "+
 		"backup builds on, and none deletes anything while a kept version names an object that isn't stored. If it "+
-		"reports a file CORRUPTED or a chunk missing, keep the backup, and don't run `dataset prune` on the dataset or "+
-		"`delete` the version until it is repaired: a balance of a release before v0.52.0 of a compacted version may "+
-		"have stored another version's bytes as a file (https://github.com/scttfrdmn/cargoship/issues/1930); see "+
-		"https://github.com/scttfrdmn/cargoship/issues/1940: %w", id, state, bucket, bakKey,
+		"reports a file CORRUPTED or a chunk missing, the version's data there isn't what was stored: keep the backup, "+
+		"and don't run `dataset prune` on the dataset or `delete` a version of it, which may hold the good copy, "+
+		"until you know why. Then restore the files from a version `verify --deep` passes, or upload them again "+
+		"from their source: %w", id, state, bucket, bakKey,
 		shellArg("s3://"+bucket+"/"+strings.TrimSuffix(key, "/"+manifest.ManifestFileNameGZ)),
 		backupRule(bucket, key, bakKey, ""), cause)
 }
@@ -2954,9 +2954,10 @@ func undoFailed(id, run, rewritten, bucket, bakKey string, sent *manifest.SentOb
 			"since, so don't store the backup s3://%s/%s over it: that command may have deleted objects the backup "+
 			"names. Check the version with `cargoship verify %s --deep`. If it passes: %s. Then run prune "+
 			"again: until then a prune keeps the versions it builds on. If it "+
-			"reports a file CORRUPTED or a chunk missing, keep the backup, and don't run `dataset prune` on the "+
-			"dataset or `delete` the version until it is repaired; see "+
-			"https://github.com/scttfrdmn/cargoship/issues/1940: %w", failed, id, bucket, key, bucket, bakKey,
+			"reports a file CORRUPTED or a chunk missing, the version's data there isn't what was stored: keep the "+
+			"backup, and don't run `dataset prune` on the dataset or `delete` a version of it, which may hold the good "+
+			"copy, until you know why. Then restore the files from a version `verify --deep` passes, or upload them "+
+			"again from their source: %w", failed, id, bucket, key, bucket, bakKey,
 			shellArg("s3://"+bucket+"/"+strings.TrimSuffix(key, "/"+manifest.ManifestFileNameGZ)),
 			backupRule(bucket, key, bakKey, ""), cause)
 	case errors.Is(cause, manifest.ErrConditionNotApplicable):

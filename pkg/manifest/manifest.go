@@ -2328,12 +2328,7 @@ func ParseS3URL(s3URL string) (bucket, prefix string, err error) {
 // upload can't be told (UnattributedEntries), whose object this counts in no
 // shard.
 func (m *Manifest) RecomputeShardStats() {
-	m.recomputeShardStats(NewEntryOwners(m))
-}
-
-// recomputeShardStats is RecomputeShardStats, each entry's owner told by
-// owners.
-func (m *Manifest) recomputeShardStats(owners *EntryOwners) {
+	owners := NewEntryOwners(m)
 	ownFile := make([]bool, len(m.Files))
 	for i := range m.Files {
 		ownFile[i] = owners.Own(m.Files[i].S3Key)

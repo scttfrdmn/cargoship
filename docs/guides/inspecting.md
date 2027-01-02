@@ -353,8 +353,9 @@ that keeps both keys in one file, but only while the compaction is still
 there, so the balance's manifest stands. Prune then deletes nothing, keeps
 the `.pre-compact.bak`, and exits `1`. The error says not to store the backup
 over the balance's manifest, to check the version with `verify --deep`, and,
-if that fails, not to prune the dataset or delete the version until it is
-repaired ([#1940](https://github.com/scttfrdmn/cargoship/issues/1940)). It
+if that fails, not to prune the dataset or delete a version of it, which may
+hold the good copy, until you know why, and then to restore the files from a
+version `verify --deep` passes or upload them again from their source. It
 says the same when storing the compaction again fails for another reason, as
 what is there then can't be told. A balance does the same with its own
 manifest: it stores it again after removing the legacy original only while
@@ -681,9 +682,7 @@ that records it, so another writer stored this one
 ([#2463](https://github.com/scttfrdmn/cargoship/issues/2463)). Before, a dry run
 planned it, and `--execute` wrote its new chunks, failed at the manifest's
 write, and deleted them. `--tag-chunks` tags the chunks it writes for lifecycle
-templates. Since v0.52.0 a chunk it writes also carries the user metadata
-`cargoship-rebalance: by-key` when each file it moves into it records its
-origin, with no permission beyond `s3:PutObject`: see
+templates. Each file it moves records the chunk it came from: see
 [`rebalanced_from`](/reference/format/manifest#rebalanced-from-since-v0-52-0).
 `balance` also supports `--format json` for scripting.
 :::

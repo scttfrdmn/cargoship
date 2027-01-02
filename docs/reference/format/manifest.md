@@ -476,30 +476,13 @@ The field is additive and omitted when not recorded, so it is not a required
 feature. A release before v0.52.0 that rewrites the manifest (its `balance
 --execute`, or a compaction by its `dataset prune`) drops it.
 
-Since v0.52.0 a chunk a balance stores also carries the S3 user metadata
-`cargoship-rebalance: by-key` (the header `x-amz-meta-cargoship-rebalance`)
-when every file the balance moved into it records where its bytes came from:
-its entry records `rebalanced_from` already, or it was moved out of a chunk
-that isn't a balance's. The mark says that the balance read each of those
-files from the chunk the file's entry named
-([#1938](https://github.com/scttfrdmn/cargoship/issues/1938)) and recorded its
-origin. It is on the chunk object, which no compaction rewrites, so it stays
-where a compaction by an earlier release drops `rebalanced_from`. A chunk that
-holds a file moved out of an earlier balance's chunk with no recorded origin
-is stored without it: that file may hold another version's bytes
-([#1930](https://github.com/scttfrdmn/cargoship/issues/1930)). The mark is sent with the chunk's PutObject, so
-it needs no permission beyond `s3:PutObject` and no request of its own. An
-upload's own chunks never carry it.
-
-The mark survives a copy in place that is a single CopyObject under the
-default `COPY` metadata directive, such as a change of storage class, and a
-lifecycle transition. A multipart copy keeps it only if the tool copies the
-metadata: AWS CLI v2 does by default, unless `--metadata-directive` is set;
-v1 doesn't. A copy that drops it is safe: since v0.58.0 no command reads the
-mark ([#3169](https://github.com/scttfrdmn/cargoship/issues/3169)). On an
-S3-compatible store, one that rejects the header fails the balance before its
-manifest is written, and the new chunks are removed; one that drops it changes
-nothing.
+From v0.52.0 to v0.57.0 a chunk a balance stored also carried the S3 user
+metadata `cargoship-rebalance: by-key` (the header
+`x-amz-meta-cargoship-rebalance`) when every file the balance moved into it
+recorded its origin, for the check of the files an older balance moved. That
+check is gone, so since v0.58.0 a balance stores no mark, and nothing reads
+one an earlier release stored
+([#3169](https://github.com/scttfrdmn/cargoship/issues/3169)).
 
 ### `compaction` (since v0.55.0)
 

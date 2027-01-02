@@ -206,7 +206,7 @@ pkg/pipeline/pipeline.go:Pipeline.uploadManifest - 5 - -
 pkg/pipeline/pipeline.go:Pipeline.waitForCompletion - - - 75
 pkg/pipeline/rebalance.go:RebalanceShards - - 125 70
 pkg/pipeline/rebalance.go:createRebalancePlan 46 - 127 73
-pkg/pipeline/rebalance.go:executeRebalancing 76 8 153 103
+pkg/pipeline/rebalance.go:executeRebalancing 71 8 145 98
 pkg/pipeline/resume_recheck.go:Pipeline.recheckStored 41 - - -
 pkg/pipeline/resume_sweep.go:Pipeline.sweepUploads 54 - 128 93
 pkg/pipeline/resume_sweep.go:Pipeline.unnamedObjects 35 - - -

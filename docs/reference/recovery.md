@@ -1435,9 +1435,11 @@ beside it. Since v0.52.0 the error says which case it is.
    version before it, as it then marks nothing and stops every later prune
    from compacting the version (since v0.55.0,
    [#2659](https://github.com/scttfrdmn/cargoship/issues/2659)).
-3. **Run `verify --deep` on the version.** If it fails, don't prune the dataset
-   or delete the version until it is repaired
-   ([A chunk fails verification](#a-chunk-fails-verification-looks-damaged)).
+3. **Run `verify --deep` on the version.** If it fails, the version's data
+   isn't what was stored: don't prune the dataset or delete a version of it,
+   which may hold the good copy, until you know why. Then restore the files
+   from a version `verify --deep` passes, or upload them again from their
+   source ([A chunk fails verification](#a-chunk-fails-verification-looks-damaged)).
 
 See [Datasets and versions](/guides/inspecting#datasets-and-versions) for how
 `dataset prune` checks a compaction.

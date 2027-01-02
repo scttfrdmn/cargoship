@@ -30,8 +30,8 @@ import (
 // keys, chunks under the root of a version the compaction merged (#2659): a
 // chunk-rebalance chunk under id's root, in the class of the chunk it comes
 // from, holding those files with their tar headers; their entries naming
-// it, with the origin a balance since v0.52.0 records (#1940) and the mark
-// on the chunk when each does (#1995); and the vacated chunk gone from the
+// it, with the origin a balance since v0.52.0 records (#1940); and the
+// vacated chunk gone from the
 // manifest and deleted, as that balance deleted the chunks it vacated. Since
 // v0.55.0 a balance moves only a version's own files, and leaves this no
 // more, but the state is still in buckets: delete, prune, sync and the
@@ -95,9 +95,6 @@ func (e *uploadEmulator) mergedBalance(t *testing.T, prefix, id string, keys ...
 		rKey := fmt.Sprintf("uploads/%s/shard-%d/chunk-rebalance-%d%s", m.UploadID, shard, cid, ext)
 		put := &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(manifest.ResolveObjectKey(m.Prefix,
 			m.Bucket, rKey)), Body: bytes.NewReader(body), StorageClass: head.StorageClass}
-		if origin {
-			put.Metadata = map[string]string{manifest.RebalanceChunkMetaKey: manifest.RebalanceChunkByKey}
-		}
 		_, err = e.s3.PutObject(ctx, put)
 		require.NoError(t, err)
 
