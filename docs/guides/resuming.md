@@ -939,10 +939,18 @@ field every state records is required
 lacks one isn't read as an older release's: it is refused. That is a state
 that records:
 
+- no key that every state records, at any depth: one whose field has no
+  `omitempty` in the state's JSON, such as `encrypt_manifest`,
+  `settings.file_checksums`, `settings.frame_size` or a shard's `shard_id`.
+  Read as `false` or `0`, a missing `encrypt_manifest` resumed an
+  `--encrypt-manifest` upload with a plaintext manifest;
 - no `settings`;
 - a `settings.cycle` other than `sync` or `ghostship`;
 - files deleted since the version it builds on (`settings.deleted_paths`),
   and no `settings.cycle`: only a sync or an agent's cycle records them;
+- a `settings.cycle` and no `settings.track_deletes`, which every cycle
+  records: a resume took such a state for one that tracks deletes when it
+  recorded a deletion, and for one that doesn't otherwise;
 - a version it builds on (`settings.previous_upload_id`), and neither
   `settings.cycle` nor `settings.allow_mixed_roots`, which
   `upload --incremental` records;
@@ -962,9 +970,14 @@ A run that only looks for a state to resume, such as `upload` without
 `--resume`, warns of it and passes over it. Nothing deletes or writes over
 the file. `cargoship resume clean <upload-id>` removes it, with its parent
 snapshot; what the upload stored stays in S3 until you
-[delete it](#deleting-an-interrupted-upload). A parent snapshot that holds a
-final manifest it records no ETag of, and nothing else of it, is refused the
-same way, and `resume clean <upload-id>` removes it with its state.
+[delete it](#deleting-an-interrupted-upload).
+
+A parent snapshot that lacks a key every snapshot records, or that holds a
+final manifest it records no ETag of and nothing else of, isn't refused:
+`resume clean` would remove the upload's progress with it. The resume warns,
+naming its file and what it lacks, and takes the snapshot anew, as it does
+for one it can't read ([below](#what-a-resume-keeps)), so it can't see a
+rewrite of the version it builds on made before then.
 
 ### What a resume keeps
 
@@ -1504,8 +1517,11 @@ too. The resume checks the version:
   ghostship cycle. One that recorded none may be an upload's too, so the
   warning names all three: `upload --incremental`, `cargoship sync` and a
   ghostship cycle
-  ([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)). A snapshot that can't be read, or
-  that is of another version, counts as none. For those the resume takes a
+  ([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)). A snapshot that can't be read,
+  that lacks a key every snapshot records, that holds a final manifest it
+  records no ETag of and nothing else of
+  ([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)), or that is of
+  another version, counts as none. For those the resume takes a
   snapshot when it starts, saves it for a resume after this one, and warns
   that it can't see a rewrite made before then. A later resume that compares
   with that snapshot repeats the warning. It still sees a version whose

@@ -115,6 +115,14 @@ type syncRunParams struct {
 	// cycle re-uploads the whole source. nil disables the cache entirely.
 	manifestCache       *manifestcache.Store
 	manifestCacheMaxAge time.Duration // 0 = manifestcache.DefaultMaxAge
+	// cacheKeyAsWritten is the source path an agent before v0.52.0 keyed the
+	// watch path's manifest cache entry by, when it isn't sourcePath: the
+	// path as written, for one given relative (#1939). "" otherwise. #3170:
+	// the cycle no longer moves that entry to its own key, but it still
+	// looks for it: one there is refused with the format floor's way on
+	// (refusedCacheRecords), as it was before the move, since a write-only
+	// writer that passed over it would fork a new dataset of the path.
+	cacheKeyAsWritten string
 
 	// rootCheck checks that sourcePath is still the directory the ghostship
 	// cycle's check of its watch path found (#2206, rootPin.check), just
@@ -4700,22 +4708,34 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 // refused, before it uploads or writes anything. --force too, which reads
 // the last scan, and writes over the other two.
 //
-// Round 3: the entry too. It was refused only where S3 denied the cycle its
-// manifests, and the cache stood in for them (refusedCacheEntry); on any
-// other cycle, --force too, the cycle stored a version and wrote its entry
-// over the refused one, and exited 0. #3170: an entry of a newer schema is
-// a later release's too, refused here, and never written over.
+// Round 3: the entry too, and the entry an agent before v0.52.0 kept under
+// the watch path as written (p.cacheKeyAsWritten, #1939). The entry was
+// refused only where S3 denied the cycle its manifests, and the cache stood
+// in for them (refusedCacheEntry); on any other cycle, --force too, the
+// cycle stored a version and wrote its entry over the refused one, and
+// exited 0. #3170: an entry of a newer schema is a later release's too,
+// refused here, and never written over. The entry as written is no longer
+// moved to the absolute path's key, which only that agent's release could
+// read it for, but it is still looked for: every one is a release's before
+// v0.58.0, and a write-only writer that passed over it would start a new
+// dataset of the path, which it names, without a word.
 func refusedCacheRecords(p syncRunParams) error {
 	if p.manifestCache == nil {
 		return nil
 	}
 	k := cacheKeyFor(p)
 	_, entry := p.manifestCache.LoadIdentity(k)
+	var asWritten error
+	if p.cacheKeyAsWritten != "" {
+		from := k
+		from.SourcePath = p.cacheKeyAsWritten
+		_, asWritten = p.manifestCache.LoadIdentity(from)
+	}
 	_, _, _, pending := p.manifestCache.LoadPending(k)
 	_, _, scan := p.manifestCache.LoadLastScan(k)
 	_, rewrites := p.manifestCache.LoadRewrites(k)
 	var refused []error
-	for _, err := range []error{entry, pending, scan, rewrites} {
+	for _, err := range []error{entry, asWritten, pending, scan, rewrites} {
 		if floor.Refused(err) {
 			refused = append(refused, err)
 		}

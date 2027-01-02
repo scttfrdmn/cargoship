@@ -167,14 +167,7 @@ func TestDeletionsOverCapError(t *testing.T) {
 	msg = e.Error()
 	assert.Contains(t, msg, "run a `cargoship ghostship run` cycle again with a higher --max-delete-percent "+
 		"(max_delete_percent in a watch path's config)")
-
-	// A state saved before v0.52.0 records no cap: the default applies,
-	// whatever cap the sync ran with (approval nit).
-	e.cycle, e.unsaved = resume.CycleSync, true
-	msg = e.Error()
-	assert.Contains(t, msg, "deleted (54%, over the default 50% cap; a resume state saved before v0.52.0 doesn't "+
-		"record the cap the sync ran with). A source")
-	assert.NotContains(t, msg, "over the 50% cap the sync ran with")
+	assert.NotContains(t, msg, "over the default", "#3170 review, finding 3: every cycle's state records its cap")
 }
 
 // TestNothingToResume_SaysWhatTheSourceHas pins #1959 review round 3: an
@@ -220,12 +213,14 @@ func TestIncrementalWay_Again(t *testing.T) {
 }
 
 // TestTracksDeletes pins which states a resume works deletions out again
-// for (#1959 review round 2): a sync's with --track-deletes, and one saved
-// before v0.52.0, which records no TrackDeletes, that records deletions.
+// for (#1959 review round 2): a sync's with --track-deletes. #3170 review,
+// finding 3: only one that records it; a state that records deletions and
+// no track_deletes was taken for one, as a release before v0.52.0 saved
+// it, and resume.LoadState refuses it now.
 func TestTracksDeletes(t *testing.T) {
 	assert.True(t, tracksDeletes(&resume.UploadSettings{TrackDeletes: new(true)}))
 	assert.False(t, tracksDeletes(&resume.UploadSettings{TrackDeletes: new(false), DeletedPaths: []string{"/a"}}))
-	assert.True(t, tracksDeletes(&resume.UploadSettings{DeletedPaths: []string{"/a"}}), "saved before v0.52.0")
+	assert.False(t, tracksDeletes(&resume.UploadSettings{DeletedPaths: []string{"/a"}}), "records none")
 	assert.False(t, tracksDeletes(&resume.UploadSettings{}))
 }
 

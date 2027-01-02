@@ -320,6 +320,52 @@ func firstLink(path string, lstat func(string) (fs.FileInfo, error)) rootLink {
 	return rootLink{}
 }
 
+// cacheKeyPathAsWritten is the source path an agent before v0.52.0 keyed the
+// manifest cache entry of watch path path by, given dir, the directory
+// watchRoot gives for it now (#1939). It was the directory watchRoot gave
+// then: path as written, or for a link it followed, what EvalSymlinks gives
+// for path, which is relative for a relative path through relative links.
+// dir when that can't be read. #3170: an entry under it is refused, not
+// moved (refusedCacheRecords).
+func cacheKeyPathAsWritten(path, dir string) string {
+	if dir == path {
+		return dir
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return dir
+}
+
+// otherCacheKey is asWritten, the key path an agent before v0.52.0 kept the
+// watch path's manifest cache entry under (cacheKeyPathAsWritten), when it
+// isn't dir, the absolute path the cycle backs up; "" when it is.
+func otherCacheKey(asWritten, dir string) string {
+	if asWritten == dir {
+		return ""
+	}
+	return asWritten
+}
+
+// absWatchDir is dir, the directory watchRoot gave for a watch path, made
+// absolute, as a ghostship cycle backs it up (#1642 item 3): cleaned only
+// when it can be read, since cleaning a ".." after a link could name a
+// directory that exists (#1614); as written, joined to the working
+// directory, otherwise. dir when it can't be made absolute.
+func absWatchDir(dir string) string {
+	if filepath.IsAbs(dir) {
+		return dir
+	}
+	abs, err := absAsWritten(dir)
+	if _, lErr := os.Lstat(dir); lErr == nil {
+		abs, err = filepath.Abs(dir)
+	}
+	if err != nil {
+		return dir
+	}
+	return abs
+}
+
 // absAsWritten makes path absolute without cleaning it, which would take a
 // ".." after a link as text (#1614). A relative path is joined to the working
 // directory. On Windows a path can also be relative to a drive: \data is on

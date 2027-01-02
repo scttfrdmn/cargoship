@@ -52,6 +52,7 @@ func newRestoreJobsListCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			warnStrandedJobs() // #3170
 			// #3006: a job file it can't read is listed, and fails the
 			// list. It was dropped without a word, with exit 0.
 			jobs, err := store.List()
@@ -97,6 +98,17 @@ func newRestoreJobsListCmd() *cobra.Command {
 			}
 			return unreadable.On(termsafe.Stderr())
 		},
+	}
+}
+
+// warnStrandedJobs warns on stderr of the restore jobs a release before
+// v0.47.0 saved in $XDG_DATA_HOME/restore-jobs, outside the job store, which
+// no command reads there (restore.StrandedJobsWarning, #3170). Each `restore
+// jobs` command warns of them, and goes on: it acts on none of them.
+func warnStrandedJobs() {
+	w := termsafe.Stderr()
+	if msg := restore.StrandedJobsWarning(func(s string) string { return termsafe.LineFor(w, s) }); msg != "" {
+		_, _ = fmt.Fprintf(w, "Warning: %s\n", msg)
 	}
 }
 
@@ -173,6 +185,7 @@ or its download would be refused.`,
 			if err != nil {
 				return err
 			}
+			warnStrandedJobs() // #3170
 
 			var jobs []*restore.Job
 			// #3006: a job file it can't read may be a pending job's, so
@@ -1167,6 +1180,7 @@ again once the destination can be written, or to another destination with
 			if store, err = restore.NewDefaultStore(); err != nil {
 				return err
 			}
+			warnStrandedJobs() // #3170
 			if job, err = store.Load(jobID); err != nil {
 				return onStderr(err)
 			}
@@ -1425,6 +1439,7 @@ func newRestoreJobsCleanCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			warnStrandedJobs() // #3170
 			// #3006: a job file it can't read is left, and fails the clean.
 			removed, err := store.CleanCompleted(age)
 			var unreadable *restore.UnreadableJobsError

@@ -215,14 +215,40 @@ no marker would stop it: don't read data of v0.58.0 or later with one.
 Local state has one schema, the one v0.58.0 writes
 ([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)). A field every
 release since then writes is required, and a missing one isn't read as an
-older release's default. Each refusal exits 1, names the file and the
-field, deletes and writes over nothing, and gives the way on once.
+older release's default. Each refusal of a resume state or a restore job
+exits 1, names the file and the field, deletes and writes over nothing, and
+gives the way on once.
 
-| What | Required | The way on |
+Each record is written from its Go type by `encoding/json`, which writes
+every field whose tag has no `omitempty`, `false`, `0` and `""` included.
+So every key of such a field is required, at every depth, in every record
+below: a reader checks the document's own keys against its type, and a
+record that lacks one is refused as damaged, never read as `false` or `0`.
+A field a later release adds without `omitempty` is required the same way.
+The table lists what else each requires.
+
+| What | Required, beyond every key its type always writes | The way on |
 |------|----------|------------|
-| Resume state | `settings`. In it, `cycle`, when there, is `sync` or `ghostship`; a state that records `deleted_paths` records `cycle`; one that records `previous_upload_id` records `cycle` or `allow_mixed_roots`; `frame_size` is `0` or at least 64 KiB. `chunk_size_mb` is the fixed chunk size, `0` for adaptive | `cargoship resume clean <id>` removes it |
-| Parent snapshot | A final manifest it holds with no ETag is in `unlisted` | `cargoship resume clean <id>` removes it with its state |
+| Resume state | `settings`. In it, `cycle`, when there, is `sync` or `ghostship`; a state that records `deleted_paths` records `cycle`; one that records `cycle` records `track_deletes`; one that records `previous_upload_id` records `cycle` or `allow_mixed_roots`; `frame_size` is `0` or at least 64 KiB. `chunk_size_mb` is the fixed chunk size, `0` for adaptive | `cargoship resume clean <id>` removes it |
+| Parent snapshot | A final manifest it holds with no ETag is in `unlisted` | None needed: a resume warns, and takes the snapshot anew, as one it can't read |
 | Restore job | `upload_id`, with `prefix`, the upload's location; and an absolute `output_dir` | Run the restore again, which saves a new job, then remove the file |
+| Manifest cache entry, pending version, last scan, versions found rewritten | Nothing more | None needed: each is read as a record it can't use, as a corrupt one is, which the cycle says |
+
+A form a release before v0.58.0 wrote keeps its detection, though it is no
+longer read ([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)):
+
+- A restore job a release before v0.47.0 saved in
+  `$XDG_DATA_HOME/restore-jobs` ([#1245](https://github.com/scttfrdmn/cargoship/issues/1245)),
+  which releases up to v0.57.0 moved into the job store, isn't moved. Each
+  `restore jobs` command warns of it, naming the file, with the floor's way
+  on: finish its restore with that release's signed binary, or remove the
+  file.
+- A manifest cache entry an agent before v0.52.0 kept under a relative watch
+  path as written ([#1939](https://github.com/scttfrdmn/cargoship/issues/1939)),
+  which releases up to v0.57.0 moved to the absolute path's key, isn't
+  moved. A cycle refuses it as the floor refuses a record of the cache,
+  naming it, so a writer that can't read its manifests doesn't start a new
+  dataset beside the one it names.
 
 The manifest cache is a cache. An entry of an older `schema_version`, as
 a later release that raises it finds one v0.58.0 wrote, is a miss: the

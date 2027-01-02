@@ -22,7 +22,7 @@ func TestKeepResumedState_RefusesAStateRemovedSince(t *testing.T) {
 	id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
 	old := time.Now().Add(-time.Hour)
 	st := &resume.UploadState{UploadID: id, StartTime: old, SourceDir: t.TempDir(), Bucket: "b", Prefix: "writers/w1",
-		Settings: &resume.UploadSettings{Cycle: resume.CycleGhostship, WriterID: "w1"}}
+		Settings: &resume.UploadSettings{Cycle: resume.CycleGhostship, WriterID: "w1", TrackDeletes: new(true)}}
 	require.NoError(t, resume.SaveState(st))
 	t.Cleanup(func() { _ = resume.DeleteState(id) })
 

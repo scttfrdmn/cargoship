@@ -834,6 +834,11 @@ func (s *Store) entry(k Key) (Entry, error) {
 		return Entry{}, fmt.Errorf("manifestcache: entry is not valid JSON: %w", err)
 	case e.SchemaVersion > SchemaVersion: // #3170: a later release's, as load refuses it
 		return Entry{}, newerEntry(e, path, newerSchema(e.SchemaVersion))
+	}
+	if err := refuseIncomplete("the entry "+path, data, &e); err != nil { // #3170, as load checks it
+		return Entry{}, err
+	}
+	switch {
 	case e.SchemaVersion != SchemaVersion:
 		return Entry{}, fmt.Errorf("manifestcache: entry schema %d, want %d", e.SchemaVersion, SchemaVersion)
 	case e.Key != k:
@@ -906,6 +911,13 @@ func (s *Store) load(k Key, maxAge time.Duration, mode loadMode) (*manifest.Mani
 	// as no reason to refuse the cycle, and written over by the next Save.
 	if e.SchemaVersion > SchemaVersion {
 		return nil, Entry{}, newerEntry(e, path, newerSchema(e.SchemaVersion))
+	}
+	// #3170 review, finding 1: every key an entry this release writes
+	// records, as the entry's type says (ErrIncomplete). A later release's
+	// was refused as that first; an older schema's without one is refused
+	// as this, and written over by the next Save, as it is for its schema.
+	if err := refuseIncomplete("the entry "+path, data, &e); err != nil {
+		return nil, Entry{}, fmt.Errorf("%w (ignoring)", err)
 	}
 	if e.SchemaVersion != SchemaVersion {
 		return nil, Entry{}, fmt.Errorf("manifestcache: entry schema %d, want %d (ignoring)", e.SchemaVersion,

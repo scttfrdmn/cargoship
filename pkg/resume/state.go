@@ -13,6 +13,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/fsync"
+	"github.com/scttfrdmn/cargoship/internal/jsonkeys"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 )
@@ -276,6 +277,14 @@ func LoadParentSnapshot(uploadID string) (*ParentSnapshot, error) {
 	if err := floor.Check(what, snap.Floor); err != nil {
 		return nil, floorRefusalAt(uploadID, err, path, snapshotWith)
 	}
+	// #3170: the keys every snapshot records, as the state's. The review,
+	// finding 2: a fact, which a resume takes anew, not a refusal.
+	switch missing, err := jsonkeys.Missing(data, &snap); {
+	case err != nil:
+		return nil, fmt.Errorf("failed to parse parent snapshot (may be corrupted): %w", err)
+	case len(missing) > 0:
+		return nil, IncompleteSnapshot(uploadID, "records no "+jsonkeys.List(missing))
+	}
 	return &snap, nil
 }
 
@@ -359,13 +368,18 @@ func LoadState(uploadID string) (*UploadState, error) {
 		return nil, floorRefusalAt(uploadID, err, stateFile, "")
 	}
 
+	// #3170: the fields every state this release saves records, upload_id
+	// among them, before any is read.
+	f, err := requiredOf(data, &state)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse state file (may be corrupted): %w", err)
+	}
+	if err := refuseIncomplete(uploadID, stateFile, f); err != nil {
+		return nil, err
+	}
 	// Validate basic fields
 	if state.UploadID != uploadID {
 		return nil, fmt.Errorf("upload ID mismatch: file says %s, expected %s", state.UploadID, uploadID)
-	}
-	// #3170: and the fields every state this release saves records.
-	if err := refuseIncomplete(uploadID, stateFile, requiredOf(&state)); err != nil {
-		return nil, err
 	}
 
 	return &state, nil
@@ -625,6 +639,7 @@ func loadStateSummary(stateDir, uploadID string) (StateSummary, error) {
 			FrameSize        int64        `json:"frame_size"`
 			PreviousUploadID string       `json:"previous_upload_id,omitempty"`
 			DeletedPaths     nonEmptyList `json:"deleted_paths,omitempty"`
+			TrackDeletes     *bool        `json:"track_deletes,omitempty"`
 			AllowMixedRoots  *bool        `json:"allow_mixed_roots,omitempty"`
 		} `json:"settings,omitempty"`
 	}
@@ -638,17 +653,23 @@ func loadStateSummary(stateDir, uploadID string) (StateSummary, error) {
 	if err := floor.Check(what, s.Floor); err != nil {
 		return StateSummary{}, floorRefusalAt(uploadID, err, path, "")
 	}
-	if s.UploadID != uploadID {
-		return StateSummary{}, fmt.Errorf("upload ID mismatch: file says %s, expected %s", s.UploadID, uploadID)
+	// #3170 review, finding 1: the keys, as LoadState reads them, of the
+	// whole state this summary reads a part of.
+	missing, err := jsonkeys.Missing(data, &UploadState{})
+	if err != nil {
+		return StateSummary{}, fmt.Errorf("failed to parse state file (may be corrupted): %w", err)
 	}
-	var f requiredFields
+	f := requiredFields{missing: missing}
 	if c := s.Settings; c != nil {
 		s.Cycle, s.WriterID = c.Cycle, c.WriterID
-		f = requiredFields{settings: true, frameSize: c.FrameSize, previous: c.PreviousUploadID, cycle: c.Cycle,
-			deletions: bool(c.DeletedPaths), mixedRoots: c.AllowMixedRoots != nil}
+		f.settings, f.frameSize, f.previous, f.cycle = true, c.FrameSize, c.PreviousUploadID, c.Cycle
+		f.deletions, f.track, f.mixedRoots = bool(c.DeletedPaths), c.TrackDeletes != nil, c.AllowMixedRoots != nil
 	}
 	if err := refuseIncomplete(uploadID, path, f); err != nil {
 		return StateSummary{}, err
+	}
+	if s.UploadID != uploadID {
+		return StateSummary{}, fmt.Errorf("upload ID mismatch: file says %s, expected %s", s.UploadID, uploadID)
 	}
 	return s.StateSummary, nil
 }

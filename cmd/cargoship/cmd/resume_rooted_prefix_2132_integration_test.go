@@ -52,8 +52,15 @@ type stateV0431 struct {
 	// Floor is the format floor (#3166), and Settings the settings every
 	// state records (#3170), which v0.43.1 never wrote: stoppedV0431 sets
 	// them, so what is refused is the prefix.
-	Floor    string    `json:"format_floor,omitempty"`
-	Settings *struct{} `json:"settings,omitempty"`
+	Floor    string         `json:"format_floor,omitempty"`
+	Settings *settingsV0431 `json:"settings,omitempty"`
+}
+
+// settingsV0431 is what every state's settings record (#3170 review,
+// finding 1: each key whose field has no omitempty), for stoppedV0431.
+type settingsV0431 struct {
+	FileChecksums bool  `json:"file_checksums"`
+	FrameSize     int64 `json:"frame_size"`
 }
 
 // shardStateV0431 is v0.43.1's ShardState.
@@ -88,7 +95,7 @@ func saveStateV0431(t *testing.T, st stateV0431) string {
 func (e *uploadEmulator) stoppedV0431(t *testing.T, src, prefix, id string) string {
 	t.Helper()
 	st := e.stateV0431Of(src, prefix, id)
-	st.Floor, st.Settings = floor.Mark, &struct{}{}
+	st.Floor, st.Settings = floor.Mark, &settingsV0431{FileChecksums: true}
 	return saveStateV0431(t, st)
 }
 

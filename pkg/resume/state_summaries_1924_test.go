@@ -25,7 +25,8 @@ func TestListStateSummaries(t *testing.T) {
 	tag := fmt.Sprintf("%x", time.Now().UnixNano())
 	start := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	older := &UploadState{UploadID: "summary-old-" + tag, StartTime: start, SourceDir: "/data", Bucket: "b",
-		Prefix: "base/writers/w1", Settings: &UploadSettings{Cycle: CycleGhostship, WriterID: "w1"}}
+		Prefix: "base/writers/w1", Settings: &UploadSettings{Cycle: CycleGhostship, WriterID: "w1",
+			TrackDeletes: new(true)}}
 	newer := &UploadState{UploadID: "summary-new-" + tag, StartTime: start.Add(time.Hour), SourceDir: "/other",
 		Bucket: "b2", Prefix: "p", Completed: true, Settings: &UploadSettings{}}
 	for _, s := range []*UploadState{older, newer} {

@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
@@ -160,4 +161,53 @@ func TestGhostshipRun_AReadingWriterWithARelativeWatchPathKeepsItsDataset(t *tes
 	require.Len(t, vs, 2, out)
 	assert.Equal(t, v1.DatasetID, vs[1].DatasetID, "the cycle continues the dataset")
 	assert.Equal(t, v1.VersionOrdinal+1, vs[1].VersionOrdinal)
+}
+
+// TestGhostshipRun_RefusesTheEntryOfARelativeWatchPath pins #3170's review,
+// finding 5, through the agent: an agent before v0.52.0 keyed the manifest
+// cache entry of watch path "src" by the path as written, and #1939 moved it
+// to the absolute path's key. #3170 removed the move, and the agent stopped
+// looking under that key, so a writer that can't read its manifests found no
+// entry, and its cycle stored a full version in a new dataset, beside the one
+// the entry names, with every file uploaded again. The agent still looks
+// there, and refuses the cycle, exit 1, naming the entry, with the floor's way
+// on; it uploads nothing, and leaves the entry where it was, as it was.
+func TestGhostshipRun_RefusesTheEntryOfARelativeWatchPath(t *testing.T) {
+	for _, writeOnly := range []bool{true, false} {
+		name := "a reading writer"
+		if writeOnly {
+			name = "a write-only writer"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			cache := t.TempDir()
+			src, prefix, _, legacy := relativeDataset1939(t, e, cache)
+			store, err := manifestcache.NewStore(cache)
+			require.NoError(t, err)
+			path := store.EntryPath(legacy)
+			before := string(asFloorFile(t, path, "")) // as v0.51.1 wrote it, with no floor
+			touchFile(t, src, "d.txt", "cargoship-test 3170 d, v2\n", time.Now().Add(-time.Hour))
+			if writeOnly {
+				writeOnlyEndpoint(t, prefix)
+			}
+			stored := e.keys(t, prefix+"/")
+
+			out, err := runGhostship(t, "run", "src", "s3://"+e.bucket+"/ro", "--writer-id", "w1", "--once",
+				"--ignore-budget", "--region", testRegion, "--manifest-cache-dir", cache)
+			t.Log(out)
+			require.Error(t, err, "the cycle went on past the entry as written: %s", out)
+			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+			assert.ErrorIs(t, err, floor.ErrBelow)
+			assert.Contains(t, err.Error(), path+": "+floor.Message, "the refusal names the entry")
+			assert.Contains(t, err.Error(), "move each file named here out of the manifest cache directory")
+			assert.Equal(t, 1, strings.Count(err.Error(), "move each file named here"), "the way on, once")
+			assert.Equal(t, stored, e.keys(t, prefix+"/"), "nothing is uploaded")
+			after, rErr := os.ReadFile(path) // #nosec G304 -- the test's own file
+			require.NoError(t, rErr, "the entry is where it was")
+			assert.Equal(t, before, string(after), "and as it was")
+			abs := legacy
+			abs.SourcePath = src
+			assert.NoFileExists(t, store.EntryPath(abs), "nothing is written under the absolute path's key")
+		})
+	}
 }

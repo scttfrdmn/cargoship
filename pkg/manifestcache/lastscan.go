@@ -181,6 +181,9 @@ func (s *Store) LoadLastScan(k Key) (LastScan, bool, error) {
 	if err := json.Unmarshal(data, &f); err != nil {
 		return LastScan{}, false, fmt.Errorf("manifestcache: last scan %s is corrupt: %w", path, err)
 	}
+	if err := refuseIncomplete("last scan "+path, data, &f); err != nil { // #3170
+		return LastScan{}, false, err
+	}
 	switch {
 	case f.Key != k:
 		return LastScan{}, false, fmt.Errorf("manifestcache: last scan %s doesn't record this source's count", path)

@@ -144,6 +144,11 @@ func (s *Store) LoadPending(k Key) (p Pending, m *manifest.Manifest, ok bool, er
 	switch err := json.Unmarshal(data, &f); {
 	case err != nil:
 		return Pending{}, nil, false, fmt.Errorf("manifestcache: pending %s is corrupt: %w", path, err)
+	}
+	if err := refuseIncomplete("pending "+path, data, &f); err != nil { // #3170
+		return Pending{}, nil, false, err
+	}
+	switch {
 	case f.Key != k:
 		return Pending{}, nil, false, fmt.Errorf("manifestcache: pending %s doesn't record this source's version", path)
 	case f.Pending.Sent.Key == "":

@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
+	"github.com/scttfrdmn/cargoship/internal/jsonkeys"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 )
 
@@ -27,25 +28,32 @@ func (e *incompleteError) Error() string { return e.text }
 func (e *incompleteError) Is(target error) bool { return target == ErrIncomplete }
 
 // requiredFields is what the required-field check reads of a state: the
-// fields whose absence a release before v0.58.0 could leave, and a resume
-// took for what such a release meant by it (#3170).
+// keys it lacks that every state records (missing, jsonkeys.Missing of
+// UploadState), and the fields whose absence a release before v0.58.0 could
+// leave, and a resume took for what such a release meant by it (#3170).
 type requiredFields struct {
-	settings   bool   // it records its settings (#1011)
-	frameSize  int64  // settings.frame_size
-	previous   string // settings.previous_upload_id
-	cycle      string // settings.cycle
-	deletions  bool   // settings.deleted_paths holds a path
-	mixedRoots bool   // settings.allow_mixed_roots is recorded
+	missing    []string // the keys every state records that it doesn't
+	settings   bool     // it records its settings (#1011)
+	frameSize  int64    // settings.frame_size
+	previous   string   // settings.previous_upload_id
+	cycle      string   // settings.cycle
+	deletions  bool     // settings.deleted_paths holds a path
+	track      bool     // settings.track_deletes is recorded
+	mixedRoots bool     // settings.allow_mixed_roots is recorded
 }
 
-// requiredOf returns the fields of state the check reads.
-func requiredOf(state *UploadState) requiredFields {
-	s := state.Settings
-	if s == nil {
-		return requiredFields{}
+// requiredOf returns the fields of state, decoded from data, the check reads.
+func requiredOf(data []byte, state *UploadState) (requiredFields, error) {
+	missing, err := jsonkeys.Missing(data, state)
+	if err != nil {
+		return requiredFields{}, err
 	}
-	return requiredFields{settings: true, frameSize: s.FrameSize, previous: s.PreviousUploadID, cycle: s.Cycle,
-		deletions: len(s.DeletedPaths) > 0, mixedRoots: s.AllowMixedRoots != nil}
+	f := requiredFields{missing: missing}
+	if s := state.Settings; s != nil {
+		f.settings, f.frameSize, f.previous, f.cycle = true, s.FrameSize, s.PreviousUploadID, s.Cycle
+		f.deletions, f.track, f.mixedRoots = len(s.DeletedPaths) > 0, s.TrackDeletes != nil, s.AllowMixedRoots != nil
+	}
+	return f, nil
 }
 
 // refuseIncomplete returns the refusal of the resume state of upload
@@ -54,10 +62,16 @@ func requiredOf(state *UploadState) requiredFields {
 // all. Every state is saved by pipeline.NewUploadState's, or a resume of
 // one:
 //
+//   - every one records each key whose field has no omitempty: encoding/json
+//     writes it, false, 0 and "" too (jsonkeys.Missing). Read as zero, a
+//     missing encrypt_manifest resumed an --encrypt-manifest upload with a
+//     plaintext manifest, and a missing frame_size framed none;
 //   - every one records its settings;
 //   - only a `cargoship sync` or ghostship cycle records deletions, and
 //     every cycle records itself (settings.cycle, CycleSync or
-//     CycleGhostship);
+//     CycleGhostship) and whether it tracks deletes (settings.track_deletes):
+//     a resume of a cycle works its deletions out again only when it does,
+//     and took a state without it for one that did when it recorded any;
 //   - one that builds on a version and isn't a cycle's is `upload
 //     --incremental`'s, which records --allow-mixed-roots;
 //   - --frame-size is 0 or at least MinFrameSize.
@@ -70,6 +84,8 @@ func requiredOf(state *UploadState) requiredFields {
 func refuseIncomplete(uploadID, file string, f requiredFields) error {
 	var why string
 	switch {
+	case len(f.missing) > 0:
+		why = "records no " + jsonkeys.List(f.missing)
 	case !f.settings:
 		why = "records no settings"
 	case f.cycle != "" && f.cycle != CycleSync && f.cycle != CycleGhostship:
@@ -77,6 +93,8 @@ func refuseIncomplete(uploadID, file string, f requiredFields) error {
 	case f.deletions && f.cycle == "":
 		why = "records settings.deleted_paths and no settings.cycle: only a cycle records deletions, and every cycle " +
 			"records settings.cycle"
+	case f.cycle != "" && !f.track:
+		why = "records settings.cycle and no settings.track_deletes, which every cycle records"
 	case f.previous != "" && f.cycle == "" && !f.mixedRoots:
 		why = "records settings.previous_upload_id and neither settings.cycle nor settings.allow_mixed_roots: every " +
 			"upload that builds on a version records one of them"
@@ -108,11 +126,13 @@ func (l *nonEmptyList) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// IncompleteSnapshot is the refusal of the parent snapshot beside upload
+// IncompleteSnapshot is the fact of the parent snapshot beside upload
 // uploadID's local resume state that lacks what every snapshot this release
-// saves records (#3170), why saying what, with its file and the way on,
-// `cargoship resume clean <id>`, which removes it with the state. Nothing
-// is removed or written.
+// saves records (#3170), why saying what, with its file. It wraps
+// ErrIncomplete, and gives no way on: #3170 review, finding 2, a resume
+// takes a snapshot it can't use anew, with a warning, as one it can't read,
+// and `resume clean <id>` would remove the upload's progress with it.
+// Nothing is removed or written.
 func IncompleteSnapshot(uploadID, why string) error {
 	file := uploadID + ParentSnapshotExtension
 	if dir, err := GetStateDir(); err == nil {
@@ -120,6 +140,6 @@ func IncompleteSnapshot(uploadID, why string) error {
 			file = p
 		}
 	}
-	return floor.WithWay(&incompleteError{text: fmt.Sprintf("the parent snapshot of upload %s can't be used: its "+
-		"file, %s, %s", uploadID, file, why)}, CleanWayOn(uploadID)+snapshotWith)
+	return &incompleteError{text: fmt.Sprintf("the parent snapshot of upload %s can't be used: its file, %s, %s",
+		uploadID, file, why)}
 }

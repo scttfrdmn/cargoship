@@ -1508,10 +1508,18 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 		local = nil
 	}
 	saved, err := resume.LoadParentSnapshot(state.UploadID)
+	if err == nil && saved != nil && saved.UploadID == id {
+		err = unrecordedUnlisted(state.UploadID, saved, state.Prefix, id)
+	}
 	var why string
 	switch {
 	case floor.Refused(err): // #3166 review round 4: a refusal, as keepResumedState's, not one to take anew
 		return nil, fmt.Errorf("can't resume upload %s: %w", state.UploadID, resume.ParentSnapshotFloorRefusal(state.UploadID, err))
+	case errors.Is(err, resume.ErrIncomplete):
+		// #3170 review, finding 2: taken anew, as one that can't be read.
+		// `resume clean <id>` would remove the upload's progress with it.
+		why = fmt.Sprintf("upload %s's snapshot of the version it builds on (upload %s), as it was when the upload "+
+			"started, can't be used (%v)", state.UploadID, id, err)
 	case err != nil:
 		// #1625 review: it failed every resume of the upload the same way.
 		why = fmt.Sprintf("upload %s's snapshot of the version it builds on (upload %s), as it was when the upload "+
@@ -1564,9 +1572,7 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 	}
 	p := &syncParent{client: client, bucket: state.Bucket, prefix: state.Prefix, uploadID: id, objects: saved.Objects,
 		warn: warn, version: role.version(id)}
-	if err := p.restoreUnlisted(state.UploadID, saved); err != nil {
-		return nil, fmt.Errorf("can't resume upload %s: %w", state.UploadID, err)
-	}
+	p.restoreUnlisted(saved)
 	now, modified, sizes, err := uploadRootListingSized(ctx, client, state.Bucket, state.Prefix, id)
 	switch {
 	case isAccessDenied(err):
@@ -1636,20 +1642,14 @@ func (p *syncParent) parentSnapshot() *resume.ParentSnapshot {
 // resume and at the write, as heads; or else why there is none, as
 // headless, and the size and the time listed, which sizeHeadless and
 // modifiedHeadless compare a listing with (#2101 review). #3170: every
-// snapshot records each of them (parentSnapshot), so one that holds a final
-// manifest with "" and records nothing else of it, as an earlier v0.52.0
-// build saved it, is refused (resume.IncompleteSnapshot), resumed being the
-// upload whose snapshot saved is.
-func (p *syncParent) restoreUnlisted(resumed string, saved *resume.ParentSnapshot) error {
+// snapshot records each of them (parentSnapshot); resumedParent takes one
+// that doesn't anew (unrecordedUnlisted).
+func (p *syncParent) restoreUnlisted(saved *resume.ParentSnapshot) {
 	for _, k := range manifest.ManifestReadOrder(p.prefix, p.uploadID) {
 		if listed, ok := p.objects[k]; !ok || listed != "" {
 			continue
 		}
-		u, recorded := saved.Unlisted[k]
-		if !recorded {
-			return resume.IncompleteSnapshot(resumed, fmt.Sprintf("holds the final manifest %s with no ETag, and "+
-				"records nothing else of it (unlisted)", k))
-		}
+		u := saved.Unlisted[k]
 		if u.Size != nil {
 			if p.sizes == nil {
 				p.sizes = make(map[string]int64)
@@ -1677,6 +1677,26 @@ func (p *syncParent) restoreUnlisted(resumed string, saved *resume.ParentSnapsho
 			p.headless = make(map[string]string)
 		}
 		p.headless[k] = why
+	}
+}
+
+// unrecordedUnlisted is the fact (resume.IncompleteSnapshot) of saved, the
+// parent snapshot of upload resumed, of version id under prefix, when it
+// holds a final manifest of id with no ETag and records nothing else of it
+// (#2081, unlisted), which every snapshot this release saves records
+// (#3170), as an earlier v0.52.0 build saved it; nil otherwise. The review,
+// finding 2: resumedParent takes such a snapshot anew, with a warning, as
+// one it can't read; it was refused, and the way on, `resume clean <id>`,
+// removed the upload's progress.
+func unrecordedUnlisted(resumed string, saved *resume.ParentSnapshot, prefix, id string) error {
+	for _, k := range manifest.ManifestReadOrder(prefix, id) {
+		if listed, ok := saved.Objects[k]; !ok || listed != "" {
+			continue
+		}
+		if _, recorded := saved.Unlisted[k]; !recorded {
+			return resume.IncompleteSnapshot(resumed, fmt.Sprintf("holds the final manifest %s with no ETag, and "+
+				"records nothing else of it (unlisted)", k))
+		}
 	}
 	return nil
 }

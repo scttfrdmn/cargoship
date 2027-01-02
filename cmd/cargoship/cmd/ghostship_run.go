@@ -925,6 +925,7 @@ Examples:
 						}
 					}
 				}
+				asWritten := cacheKeyPathAsWritten(p.sourcePath, dir) // #1939
 				if dir != p.sourcePath {
 					// Followed: the manifest records the watch path as source_link
 					// and the directory as source_path, as sync does.
@@ -944,17 +945,10 @@ Examples:
 				// names the parent the OS takes. One that can't be read is left
 				// as written for the scan to name, since cleaning a ".." after
 				// a link could name a directory that exists (#1614).
-				if !filepath.IsAbs(dir) {
-					abs, aErr := absAsWritten(dir)
-					if _, lErr := os.Lstat(dir); lErr == nil {
-						abs, aErr = filepath.Abs(dir)
-					}
-					if aErr == nil {
-						dir = abs
-					}
-				}
+				dir = absWatchDir(dir)
 				watch := p.sourcePath
 				p.sourcePath = dir
+				p.cacheKeyAsWritten = otherCacheKey(asWritten, dir) // an entry there is refused (#3170: not moved)
 				// #2206: the cycle checks again, before and after its scan and
 				// before its upload, that it reads the directory checked here.
 				// #2273: it reads through one handle on it, opened here, to

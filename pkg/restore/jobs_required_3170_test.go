@@ -12,6 +12,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/floor/floortest"
+	"github.com/scttfrdmn/cargoship/internal/jsonkeys/jsonkeystest"
 )
 
 // TestStore_RefusesAnIncompleteJob pins #3170 for restore jobs: every job
@@ -116,4 +117,44 @@ func TestNewDefaultStore_LeavesTheOldXDGDirectory(t *testing.T) {
 	assert.Empty(t, jobs)
 	_, err = os.Stat(filepath.Join(xdg, "restore-jobs", job.ID+".json"))
 	assert.NoError(t, err, "the file is left where it is")
+}
+
+// TestStore_RefusesAJobWithoutAnyKeyItAlwaysRecords pins #3170's review,
+// finding 1, for restore jobs: every key a job records because its field's
+// tag has no omitempty is required, as the type says (jsonkeys.Missing), as
+// well as upload_id, which NewJob requires. Load and List refuse a job
+// without any one of them, naming it, with the way on (ErrIncompleteJob). A
+// field added later without omitempty is checked too, or this fails until
+// the job records it.
+func TestStore_RefusesAJobWithoutAnyKeyItAlwaysRecords(t *testing.T) {
+	s := newTestStore(t)
+	job, err := s.NewJob("s3://b/p/uploads/u", t.TempDir(), "us-west-2", "bulk", 3, "b", []string{"k"},
+		SelectionCriteria{FilePaths: []string{"a.txt"}}, 0.5, func(j *Job) { j.Prefix, j.UploadID = "p", "u" })
+	require.NoError(t, err)
+	path := s.jobPath(job.ID)
+	doc, err := os.ReadFile(path) // #nosec G304 -- the test's own job file
+	require.NoError(t, err)
+	fileErr := func(err error) error {
+		var u *UnreadableJobsError
+		if errors.As(err, &u) && len(u.Files) == 1 {
+			return u.Files[0].Err
+		}
+		return nil
+	}
+	for name, load := range map[string]func() error{
+		"Load": func() error { _, err := s.Load(job.ID); return err },
+		"List": func() error { _, err := s.List(); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			jsonkeystest.EachRequiredKeyRefused(t, doc, &Job{}, func(data []byte) error {
+				if err := os.WriteFile(path, data, 0o600); err != nil {
+					return err
+				}
+				return load()
+			}, func(err error) bool { return errors.Is(fileErr(err), ErrIncompleteJob) },
+				jsonkeystest.Elsewhere{Key: floor.Key, Refused: func(err error) bool {
+					return errors.Is(fileErr(err), floor.ErrBelow)
+				}})
+		})
+	}
 }

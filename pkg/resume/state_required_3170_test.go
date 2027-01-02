@@ -33,6 +33,12 @@ func TestLoadState_RefusesAnIncompleteState(t *testing.T) {
 		{"a parent and neither a cycle nor allow_mixed_roots", &UploadSettings{FileChecksums: true,
 			PreviousUploadID: "parent"}, "records settings.previous_upload_id and neither settings.cycle nor " +
 			"settings.allow_mixed_roots"},
+		// #3170 review, finding 3: a resume of such a cycle took it for one
+		// that tracks deletes when it recorded a deletion, and for one that
+		// doesn't otherwise.
+		{"a cycle and no track_deletes", &UploadSettings{PreviousUploadID: "parent", Cycle: CycleSync,
+			DeletedPaths: []string{"gone.txt"}}, "records settings.cycle and no settings.track_deletes, which every " +
+			"cycle records"},
 		{"an unknown cycle", &UploadSettings{PreviousUploadID: "parent", Cycle: "unknown"},
 			`records a settings.cycle of "unknown", which is neither "sync" nor "ghostship"`},
 		{"a frame size below the minimum", &UploadSettings{FrameSize: 16},
@@ -106,8 +112,8 @@ func TestLoadState_ReadsEachStateThisReleaseSaves(t *testing.T) {
 		"an upload's":                          {FileChecksums: true, FrameSize: 16 << 20},
 		"an upload's that builds on a version": {PreviousUploadID: "parent", AllowMixedRoots: &yes},
 		"a sync cycle's with deletions": {PreviousUploadID: "parent", DeletedPaths: []string{"gone.txt"},
-			Cycle: CycleSync},
-		"a ghostship cycle's":   {PreviousUploadID: "parent", Cycle: CycleGhostship},
+			Cycle: CycleSync, TrackDeletes: &yes},
+		"a ghostship cycle's":   {PreviousUploadID: "parent", Cycle: CycleGhostship, TrackDeletes: &yes},
 		"no frame index":        {FrameSize: 0},
 		"frames at the minimum": {FrameSize: MinFrameSize},
 	} {

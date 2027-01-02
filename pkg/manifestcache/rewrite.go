@@ -135,6 +135,9 @@ func (s *Store) LoadRewrites(k Key) ([]Rewrite, error) {
 	if err := json.Unmarshal(data, &f); err != nil {
 		return nil, fmt.Errorf("manifestcache: rewrites %s is corrupt: %w", path, err)
 	}
+	if err := refuseIncomplete("rewrites "+path, data, &f); err != nil { // #3170
+		return nil, err
+	}
 	if f.Key != k {
 		return nil, fmt.Errorf("manifestcache: rewrites %s doesn't record this source's versions", path)
 	}
