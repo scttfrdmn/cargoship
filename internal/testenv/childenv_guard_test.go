@@ -2,18 +2,34 @@ package testenv
 
 import (
 	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"go/ast"
+	"go/build/constraint"
+	"go/importer"
 	"go/parser"
 	"go/token"
+	"go/types"
+	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
+
+// testenvPath is this package's import path: a call of any of its functions
+// is a child environment that keeps the network block.
+const testenvPath = "github.com/scttfrdmn/cargoship/internal/testenv"
 
 // TestChildEnvsComeFromTheEnvironment fails on each child process that test
 // code starts with an environment that doesn't come from os.Environ() or a
@@ -25,31 +41,84 @@ import (
 // internal/testenv, which builds the environments the others use, isn't
 // looked at.
 //
-// Flagged: an exec.Cmd's Env (cmd.Env = …, or Env: in an exec.Cmd or
-// os.ProcAttr literal) that isn't os.Environ(), a testenv call, an append to
-// one of those, nil, or a variable or same-package function that only ever
-// yields one; a call of os.Clearenv; testenv.UseFetchToolEnv given a command
-// that isn't exec.Command's or exec.CommandContext's of "go" or "gh", and the
-// Env of a command given it, read for another; and a string that names a
-// proxy variable, which an environment derived from os.Environ() can still
-// set. A child's environment that drops a variable takes it from
-// testenv.Environ, which never drops the network block's. The proxy-name
-// check in scripts/ci/check-test-home-isolation.sh covers each _test.go line;
-// this one reaches the test-helper packages, which a grep can't find.
+// The guard type-checks that code (go/types, on export data from go list),
+// so a name means what the compiler says it does: a local function that
+// shares a name with a helper elsewhere isn't taken for it. It walks each
+// whole file, function literals and package-level declarations included. A
+// file that no build it tries type-checks is a failure, not a skip.
+//
+// Flagged:
+//   - an Env of an exec.Cmd, os.ProcAttr or syscall.ProcAttr (an assignment,
+//     or a literal's Env field) that isn't os.Environ(), a testenv call, an
+//     append to one, a function literal or a function of the same package
+//     that only returns one, or a variable or field that is only ever given
+//     one; nil counts for exec.Cmd and os.ProcAttr, whose nil Env is the
+//     parent's, and not for syscall.ProcAttr, whose nil Env is empty;
+//   - the environment given syscall.Exec, and the attributes given
+//     os.StartProcess, syscall.ForkExec and syscall.StartProcess, in a
+//     literal or a variable, on the same terms; any of those, or
+//     os.Clearenv, taken as a value;
+//   - a call of os.Clearenv;
+//   - testenv.UseFetchToolEnv given a command that isn't exec.Command's or
+//     exec.CommandContext's of go build, go list, go mod download,
+//     go version, go env or gh release download, with those words literal,
+//     or one with a literal -exec or -toolexec, or a literal extra it
+//     refuses; and the Env of a command given it, read for another;
+//   - a string that names a proxy variable, which an environment derived
+//     from os.Environ() can still set.
+//
+// A child's environment that drops a variable takes it from testenv.Environ,
+// which never drops the network block's. The proxy-name check in
+// scripts/ci/check-test-home-isolation.sh covers each _test.go line; this
+// one reaches the test-helper packages, which a grep can't find.
 func TestChildEnvsComeFromTheEnvironment(t *testing.T) {
+	skipTypedGuardOnWindows(t)
+	if testing.Short() {
+		// go list -export builds every dependency of the packages it
+		// type-checks, minutes on a cold cache. CI runs it once, in
+		// scripts/ci/check-test-home-isolation.sh, without -short.
+		t.Skip("the source guard runs without -short, as check-test-home-isolation.sh runs it")
+	}
 	root := moduleRoot(t)
 	files := testCodeFiles(t, root)
 	if len(files) < 100 {
 		t.Fatalf("found only %d files of test code under %s; the walk is broken", len(files), root)
 	}
-	var found []string
-	for _, rel := range files {
-		found = append(found, envBypasses(t, filepath.Join(root, rel), rel)...)
+	abs := make([]string, len(files))
+	for i, rel := range files {
+		abs[i] = filepath.Join(root, filepath.FromSlash(rel))
+	}
+	checked := typeCheck(t, root, abs)
+	var found, unread []string
+	for i, rel := range files {
+		f := checked[abs[i]]
+		if f == nil {
+			unread = append(unread, rel)
+			continue
+		}
+		if f.pkg != nil {
+			found = append(found, f.pkg.bypasses(f.file, rel)...)
+		}
+	}
+	if len(unread) > 0 {
+		t.Errorf("no build the guard tries type-checks these files, so it can't read them (#3235); add their build to buildConfigs:\n  %s",
+			strings.Join(unread, "\n  "))
 	}
 	if len(found) > 0 {
 		t.Fatalf("test code starts a child process with an environment that can run outside the network block (#3235); "+
 			"build it from os.Environ() or a testenv helper (testenv.Environ drops variables, and keeps the block):\n  %s",
 			strings.Join(found, "\n  "))
+	}
+}
+
+// skipTypedGuardOnWindows skips t on Windows. The guard reads the source,
+// which is the same on every platform, and its type-checking of the unix
+// files there would cross-compile their dependencies; the Linux lanes, the
+// macOS smoke lane and the check script run it.
+func skipTypedGuardOnWindows(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the source guard runs on Linux and macOS")
 	}
 }
 
@@ -133,155 +202,794 @@ func modulePath(t *testing.T, root string) string {
 	return ""
 }
 
-// envBypasses returns where the file at path, rel to the root, starts a child
-// process outside the network block's reach.
-func envBypasses(t *testing.T, p, rel string) []string {
-	t.Helper()
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, p, nil, parser.SkipObjectResolution)
-	if err != nil {
-		t.Fatalf("parse %s: %v", rel, err)
-	}
-	c := &envCheck{
-		osName:      importName(f, "os"),
-		execName:    importName(f, "os/exec"),
-		syscallName: importName(f, "syscall"),
-		testenvName: importName(f, "github.com/scttfrdmn/cargoship/internal/testenv"),
-		funcs:       packageFuncs(t, filepath.Dir(p)),
-	}
-	var found []string
-	flag := func(n ast.Node, what string) {
-		found = append(found, rel+":"+strconv.Itoa(fset.Position(n.Pos()).Line)+": "+what)
-	}
-	ast.Inspect(f, func(n ast.Node) bool {
-		if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
-			if v, err := strconv.Unquote(lit.Value); err == nil && proxyName.MatchString(v) {
-				flag(lit, "a string that names a proxy variable, which can lift the network block")
-			}
+// checkedFile is a file of test code and the type-checked package it is in.
+type checkedFile struct {
+	pkg  *pkgInfo
+	file *ast.File
+}
+
+// listed is a package as go list -json reports it.
+type listed struct {
+	ImportPath string
+	Dir        string
+	GoFiles    []string
+	CgoFiles   []string
+	Export     string
+	ForTest    string
+	Standard   bool
+	ImportMap  map[string]string
+	Module     *struct{ Path, Dir string }
+	Error      *struct{ Err string }
+}
+
+// buildConfig is a build the guard type-checks test code under.
+type buildConfig struct {
+	goos string
+	tags bool // every custom tag test code uses, or none
+}
+
+// buildConfigs are the builds the guard tries, in order, each only on the
+// packages whose files no build before it type-checked: this machine's
+// GOOS with every tag test code uses and with none (for !integration and
+// the like), then Linux, macOS and Windows.
+func buildConfigs() []buildConfig {
+	configs := []buildConfig{{runtime.GOOS, true}, {runtime.GOOS, false}}
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		if goos != runtime.GOOS {
+			configs = append(configs, buildConfig{goos, true}, buildConfig{goos, false})
 		}
-		return true
-	})
-	for _, decl := range f.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Body == nil {
+	}
+	return configs
+}
+
+// typeCheck type-checks the packages that hold files, under the builds of
+// buildConfigs, and returns each file it type-checked. A file is in the
+// module of the nearest go.mod above it, up to root.
+func typeCheck(t *testing.T, root string, files []string) map[string]*checkedFile {
+	t.Helper()
+	tags := customTags(t, files)
+	names := triggerNames(t, root)
+	// go list reports paths with symbolic links resolved, so files are
+	// matched by theirs.
+	real := func(p string) string {
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return r
+		}
+		return p
+	}
+	root = real(root)
+	given := map[string]string{}
+	byModule := map[string]map[string]bool{}
+	found := map[string]*checkedFile{}
+	for _, f := range files {
+		r := real(f)
+		given[r] = f
+		if !needsTypes(t, r, names) {
+			found[r] = nil // nothing in it that the guard reads
 			continue
 		}
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
+		dir := filepath.Dir(r)
+		for dir != root && !isModule(dir) {
+			dir = filepath.Dir(dir)
+		}
+		if byModule[dir] == nil {
+			byModule[dir] = map[string]bool{}
+		}
+		byModule[dir][r] = true
+	}
+	for mod, pending := range byModule {
+		for _, cfg := range buildConfigs() {
+			if len(pending) == 0 {
+				break
+			}
+			var cfgTags []string
+			if cfg.tags {
+				cfgTags = tags
+			}
+			typeCheckModule(t, mod, cfg.goos, cfgTags, pending, found)
+		}
+	}
+	checked := map[string]*checkedFile{}
+	for r, f := range found {
+		if f == nil {
+			f = &checkedFile{}
+		}
+		checked[given[r]] = f
+	}
+	return checked
+}
+
+// triggers are the names every form the guard flags has to spell: an Env
+// field, a process type (for a literal without field names), a function
+// that starts a process on an environment or empties it, and the fetch-tool
+// exemption.
+var triggers = []string{"Env", "Cmd", "ProcAttr", "Clearenv", "StartProcess", "ForkExec", "Exec", "UseFetchToolEnv"}
+
+// triggerNames returns triggers and the name of each type declared under
+// root whose declaration names one of them, or such a type, in turn: an
+// alias of os.ProcAttr, or a struct that embeds one, is spelt by its own
+// name in a literal without field names.
+func triggerNames(t *testing.T, root string) map[string]bool {
+	t.Helper()
+	names := map[string]bool{}
+	for _, n := range triggers {
+		names[n] = true
+	}
+	type spec struct {
+		name string
+		uses []string
+	}
+	var specs []spec
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if n := d.Name(); p != root && (strings.HasPrefix(n, ".") || n == "vendor" || n == "testdata" || n == "node_modules") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, ".go") {
+			return nil
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), p, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return fmt.Errorf("parse %s: %w", p, err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			ts, ok := n.(*ast.TypeSpec)
+			if !ok {
+				return true
+			}
+			s := spec{name: ts.Name.Name}
+			ast.Inspect(ts.Type, func(m ast.Node) bool {
+				if id, ok := m.(*ast.Ident); ok {
+					s.uses = append(s.uses, id.Name)
+				}
+				return true
+			})
+			specs = append(specs, s)
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for grown := true; grown; {
+		grown = false
+		for _, s := range specs {
+			if !names[s.name] && slices.ContainsFunc(s.uses, func(u string) bool { return names[u] }) {
+				names[s.name], grown = true, true
+			}
+		}
+	}
+	return names
+}
+
+// needsTypes reports whether the file at p has a name of names or a string
+// that names a proxy variable. One with neither has nothing the guard
+// flags, so it isn't type-checked: that spares the builds for other
+// platforms all but the files they are needed for.
+func needsTypes(t *testing.T, p string, names map[string]bool) bool {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), p, nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("parse %s: %v", p, err)
+	}
+	needs := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.Ident:
+			needs = needs || names[n.Name]
+		case *ast.BasicLit:
+			if v, err := strconv.Unquote(n.Value); n.Kind == token.STRING && err == nil && proxyName.MatchString(v) {
+				needs = true
+			}
+		}
+		return !needs
+	})
+	return needs
+}
+
+// typeCheckModule type-checks, under GOOS goos and tags, each package of the
+// module at mod that holds a pending file, and moves each file it
+// type-checks from pending to checked. A package's test build, which has
+// its files and its tests', is taken before its own.
+func typeCheckModule(t *testing.T, mod, goos string, tags []string, pending map[string]bool, checked map[string]*checkedFile) {
+	t.Helper()
+	dirs := map[string]bool{}
+	for f := range pending {
+		dirs[filepath.Dir(f)] = true
+	}
+	var patterns []string
+	for dir := range dirs {
+		rel, err := filepath.Rel(mod, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		patterns = append(patterns, "./"+filepath.ToSlash(rel))
+	}
+	slices.Sort(patterns)
+	start := time.Now()
+	pkgs := goList(t, mod, goos, tags, patterns)
+	t.Logf("go list in %s, GOOS=%s, tags %v: %d patterns, %d packages, %s", mod, goos, tags, len(patterns), len(pkgs), time.Since(start).Round(time.Millisecond))
+	byPath := map[string]*listed{}
+	for _, p := range pkgs {
+		byPath[p.ImportPath] = p
+	}
+	slices.SortStableFunc(pkgs, func(a, b *listed) int {
+		return boolOrder(a.ForTest == "") - boolOrder(b.ForTest == "")
+	})
+	for _, p := range pkgs {
+		if p.Standard || p.Module == nil || filepath.Clean(p.Module.Dir) != filepath.Clean(mod) || strings.HasSuffix(p.ImportPath, ".test") {
+			continue
+		}
+		var files []string
+		for _, name := range slices.Concat(p.GoFiles, p.CgoFiles) {
+			files = append(files, filepath.Join(p.Dir, name))
+		}
+		if !slices.ContainsFunc(files, func(f string) bool { return pending[f] }) {
+			continue
+		}
+		if p.Error != nil {
+			t.Errorf("go list %s (GOOS=%s, tags %v): %s", p.ImportPath, goos, tags, p.Error.Err)
+			continue
+		}
+		info, err := checkPackage(p, byPath, files)
+		if err != nil {
+			t.Errorf("type-check %s (GOOS=%s, tags %v): %v", p.ImportPath, goos, tags, err)
+			continue
+		}
+		for i, f := range files {
+			if pending[f] {
+				checked[f] = &checkedFile{info, info.files[i]}
+				delete(pending, f)
+			}
+		}
+	}
+}
+
+// boolOrder is 1 for true and 0 for false, to sort by.
+func boolOrder(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// goList runs go list -export -deps -test on patterns in the module at mod,
+// with the environment's GOOS set to goos, and returns what it lists.
+// Packages that the build's constraints leave without files are dropped.
+func goList(t *testing.T, mod, goos string, tags, patterns []string) []*listed {
+	t.Helper()
+	args := []string{"list", "-e", "-export", "-deps", "-test",
+		"-json=ImportPath,Dir,GoFiles,CgoFiles,Export,ForTest,Standard,ImportMap,Module,Error"}
+	if len(tags) > 0 {
+		args = append(args, "-tags="+strings.Join(tags, ","))
+	}
+	cmd := exec.Command("go", append(args, patterns...)...)
+	cmd.Dir = mod
+	if err := UseFetchToolEnv(cmd, "GOOS="+goos); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list in %s (GOOS=%s): %v\n%s", mod, goos, err, stderr.Bytes())
+	}
+	var pkgs []*listed
+	for dec := json.NewDecoder(bytes.NewReader(out)); ; {
+		p := new(listed)
+		if err := dec.Decode(p); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatalf("go list in %s: %v", mod, err)
+		}
+		if p.Error != nil && strings.Contains(p.Error.Err, "build constraints exclude all Go files") {
+			continue
+		}
+		pkgs = append(pkgs, p)
+	}
+	return pkgs
+}
+
+// checkPackage parses and type-checks p's files, importing its dependencies
+// from the export data go list built.
+func checkPackage(p *listed, byPath map[string]*listed, files []string) (*pkgInfo, error) {
+	fset := token.NewFileSet()
+	var parsed []*ast.File
+	for _, f := range files {
+		af, err := parser.ParseFile(fset, f, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, err
+		}
+		parsed = append(parsed, af)
+	}
+	// A test build's dependencies that are rebuilt for it are listed as
+	// "path [pkg.test]"; a reference to one, in p's own imports or in a
+	// dependency's export data, is to that build.
+	suffix := ""
+	if i := strings.Index(p.ImportPath, " ["); i >= 0 {
+		suffix = p.ImportPath[i:]
+	}
+	lookup := func(importPath string) (io.ReadCloser, error) {
+		id := importPath
+		if m, ok := p.ImportMap[importPath]; ok {
+			id = m
+		} else if _, ok := byPath[importPath+suffix]; ok && suffix != "" {
+			id = importPath + suffix
+		}
+		dep := byPath[id]
+		if dep == nil || dep.Export == "" {
+			return nil, fmt.Errorf("no export data for %s", id)
+		}
+		return os.Open(dep.Export)
+	}
+	var errs []error
+	conf := types.Config{
+		Importer:    importer.ForCompiler(fset, "gc", lookup),
+		FakeImportC: true,
+		Error:       func(err error) { errs = append(errs, err) },
+	}
+	info := &types.Info{
+		Types:      map[ast.Expr]types.TypeAndValue{},
+		Defs:       map[*ast.Ident]types.Object{},
+		Uses:       map[*ast.Ident]types.Object{},
+		Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	name := p.ImportPath
+	if i := strings.Index(name, " ["); i >= 0 {
+		name = name[:i]
+	}
+	pkg, _ := conf.Check(name, fset, parsed, info)
+	if len(errs) > 0 {
+		return nil, errors.Join(errs[:min(len(errs), 5)]...)
+	}
+	return newPkgInfo(fset, parsed, info, pkg), nil
+}
+
+// customTags returns the build tags the //go:build lines of files name,
+// other than a GOOS, a GOARCH and the tags the toolchain sets itself.
+func customTags(t *testing.T, files []string) []string {
+	t.Helper()
+	out, err := exec.Command("go", "tool", "dist", "list").Output()
+	if err != nil {
+		t.Fatalf("go tool dist list: %v", err)
+	}
+	platform := map[string]bool{"unix": true, "cgo": true, "gc": true, "gccgo": true, "ignore": true}
+	for _, line := range strings.Fields(string(out)) {
+		goos, goarch, _ := strings.Cut(line, "/")
+		platform[goos], platform[goarch] = true, true
+	}
+	seen := map[string]bool{}
+	for _, f := range files {
+		expr := buildExpr(t, f)
+		if expr == nil {
+			continue
+		}
+		expr.Eval(func(tag string) bool {
+			if !platform[tag] && !strings.HasPrefix(tag, "go1.") && !strings.HasPrefix(tag, "goexperiment.") {
+				seen[tag] = true
+			}
+			return true
+		})
+	}
+	tags := make([]string, 0, len(seen))
+	for tag := range seen {
+		tags = append(tags, tag)
+	}
+	slices.Sort(tags)
+	return tags
+}
+
+// buildExpr is the //go:build constraint of the file at p, nil if it has
+// none.
+func buildExpr(t *testing.T, p string) constraint.Expr {
+	t.Helper()
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	s := bufio.NewScanner(f)
+	for s.Scan() {
+		line := strings.TrimSpace(s.Text())
+		if strings.HasPrefix(line, "package ") {
+			return nil
+		}
+		if constraint.IsGoBuild(line) {
+			expr, err := constraint.Parse(line)
+			if err != nil {
+				t.Fatalf("%s: %v", p, err)
+			}
+			return expr
+		}
+	}
+	return nil
+}
+
+// assignKey names a variable, or a field of one ("cmd", "Env").
+type assignKey struct {
+	v     *types.Var
+	field string
+}
+
+// unknownValue stands for a value the guard can't see: a variable declared
+// with none (its zero value), or one a range loop sets.
+var unknownValue ast.Expr = &ast.BadExpr{}
+
+// pkgInfo is a type-checked package and what the guard reads of it: every
+// value each variable and variable's field is given, anywhere in the
+// package, the declaration of each of its functions, and the variables
+// given to testenv.UseFetchToolEnv.
+type pkgInfo struct {
+	fset    *token.FileSet
+	files   []*ast.File
+	info    *types.Info
+	pkg     *types.Package
+	assigns map[assignKey][]ast.Expr
+	decls   map[*types.Func]*ast.FuncDecl
+	fetched map[*types.Var]bool
+}
+
+// newPkgInfo indexes the package's files.
+func newPkgInfo(fset *token.FileSet, files []*ast.File, info *types.Info, pkg *types.Package) *pkgInfo {
+	p := &pkgInfo{fset: fset, files: files, info: info, pkg: pkg,
+		assigns: map[assignKey][]ast.Expr{}, decls: map[*types.Func]*ast.FuncDecl{}, fetched: map[*types.Var]bool{}}
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
 			switch n := n.(type) {
+			case *ast.FuncDecl:
+				if fn, ok := info.Defs[n.Name].(*types.Func); ok {
+					p.decls[fn] = n
+				}
 			case *ast.AssignStmt:
 				for i, l := range n.Lhs {
-					if s, ok := l.(*ast.SelectorExpr); ok && s.Sel.Name == "Env" {
-						if v := rhsFor(n, i); v != nil && !c.derived(v, fn.Body, 0, map[string]bool{}) {
-							flag(n, "an Env that doesn't come from os.Environ() or a testenv helper")
-						}
+					p.record(l, rhsFor(n, i))
+				}
+			case *ast.ValueSpec:
+				for i, id := range n.Names {
+					var v ast.Expr
+					switch {
+					case len(n.Values) == len(n.Names):
+						v = n.Values[i]
+					case len(n.Values) == 1:
+						v = n.Values[0]
 					}
+					p.record(id, v)
 				}
-			case *ast.CompositeLit:
-				if !c.isProcType(n.Type) {
-					return true
-				}
-				for _, e := range n.Elts {
-					kv, ok := e.(*ast.KeyValueExpr)
-					if k, isIdent := kv.Key.(*ast.Ident); ok && isIdent && k.Name == "Env" &&
-						!c.derived(kv.Value, fn.Body, 0, map[string]bool{}) {
-						flag(kv, "an Env that doesn't come from os.Environ() or a testenv helper")
+			case *ast.RangeStmt:
+				for _, e := range []ast.Expr{n.Key, n.Value} {
+					if e != nil {
+						p.record(e, nil)
 					}
 				}
 			case *ast.CallExpr:
-				if isSel(n.Fun, c.osName, "Clearenv") {
-					flag(n, "os.Clearenv, which empties the network block's variables")
-				}
-				if c.testenvName != "" && isSel(n.Fun, c.testenvName, "UseFetchToolEnv") &&
-					(len(n.Args) == 0 || !c.fetchToolCommand(n.Args[0], fn.Body)) {
-					flag(n, "testenv.UseFetchToolEnv given a command other than exec.Command's of \"go\" or \"gh\"")
+				if p.isFunc(p.callee(n), testenvPath, "UseFetchToolEnv") && len(n.Args) > 0 {
+					if v := p.varOf(n.Args[0]); v != nil {
+						p.fetched[v] = true
+					}
 				}
 			}
 			return true
 		})
 	}
+	return p
+}
+
+// record notes that lhs, a variable or a variable's field, is given v (nil
+// for a value the guard can't see). A keyed literal's fields are given
+// their values too.
+func (p *pkgInfo) record(lhs, v ast.Expr) {
+	if v == nil {
+		v = unknownValue
+	}
+	switch l := ast.Unparen(lhs).(type) {
+	case *ast.Ident:
+		obj := p.varOf(l)
+		if obj == nil {
+			return
+		}
+		p.assigns[assignKey{obj, ""}] = append(p.assigns[assignKey{obj, ""}], v)
+		if lit := compositeOf(v); lit != nil {
+			for _, e := range lit.Elts {
+				if kv, ok := e.(*ast.KeyValueExpr); ok {
+					if k, ok := kv.Key.(*ast.Ident); ok {
+						p.assigns[assignKey{obj, k.Name}] = append(p.assigns[assignKey{obj, k.Name}], kv.Value)
+					}
+				}
+			}
+		}
+	case *ast.SelectorExpr:
+		if obj := p.varOf(l.X); obj != nil {
+			p.assigns[assignKey{obj, l.Sel.Name}] = append(p.assigns[assignKey{obj, l.Sel.Name}], v)
+		}
+	}
+}
+
+// compositeOf is e as a composite literal, or the one e takes the address of;
+// nil if it is neither.
+func compositeOf(e ast.Expr) *ast.CompositeLit {
+	e = ast.Unparen(e)
+	if u, ok := e.(*ast.UnaryExpr); ok && u.Op == token.AND {
+		e = ast.Unparen(u.X)
+	}
+	lit, _ := e.(*ast.CompositeLit)
+	return lit
+}
+
+// varOf is the variable e names, nil if e isn't an identifier of one.
+func (p *pkgInfo) varOf(e ast.Expr) *types.Var {
+	id, ok := ast.Unparen(e).(*ast.Ident)
+	if !ok || id.Name == "_" {
+		return nil
+	}
+	obj := p.info.Defs[id]
+	if obj == nil {
+		obj = p.info.Uses[id]
+	}
+	v, _ := obj.(*types.Var)
+	return v
+}
+
+// callee is what call calls: a function, a method, a builtin, or nil for a
+// function value the guard can't follow.
+func (p *pkgInfo) callee(call *ast.CallExpr) types.Object {
+	fun := ast.Unparen(call.Fun)
+	switch f := fun.(type) {
+	case *ast.IndexExpr:
+		fun = ast.Unparen(f.X)
+	case *ast.IndexListExpr:
+		fun = ast.Unparen(f.X)
+	}
+	return p.referent(fun)
+}
+
+// referent is the object an identifier or selector names.
+func (p *pkgInfo) referent(e ast.Expr) types.Object {
+	switch e := e.(type) {
+	case *ast.Ident:
+		return p.info.Uses[e]
+	case *ast.SelectorExpr:
+		if sel, ok := p.info.Selections[e]; ok {
+			return sel.Obj()
+		}
+		return p.info.Uses[e.Sel]
+	}
+	return nil
+}
+
+// isFunc reports whether obj is the package-level function name of the
+// package at pkgPath.
+func (p *pkgInfo) isFunc(obj types.Object, pkgPath, name string) bool {
+	fn, ok := obj.(*types.Func)
+	if !ok || fn.Pkg() == nil || fn.Pkg().Path() != pkgPath || fn.Name() != name {
+		return false
+	}
+	sig, ok := fn.Type().(*types.Signature)
+	return ok && sig.Recv() == nil
+}
+
+// procKind is which of the process types an Env belongs to.
+type procKind int
+
+const (
+	notProc     procKind = iota
+	execProc             // exec.Cmd, os.ProcAttr: a nil Env is the parent's
+	syscallProc          // syscall.ProcAttr: a nil Env is empty
+)
+
+// envFieldKind is which process type's Env obj is: the Env field of
+// exec.Cmd or os.ProcAttr, or of syscall.ProcAttr, however the struct is
+// named, aliased or embedded; notProc for anything else.
+func envFieldKind(obj types.Object) procKind {
+	v, ok := obj.(*types.Var)
+	if !ok || !v.IsField() || v.Name() != "Env" || v.Pkg() == nil {
+		return notProc
+	}
+	switch v.Pkg().Path() {
+	case "os/exec", "os":
+		return execProc
+	case "syscall":
+		return syscallProc
+	}
+	return notProc
+}
+
+// procStruct is which process type's fields t, a literal's type, has.
+func procStruct(t types.Type) procKind {
+	if t == nil {
+		return notProc
+	}
+	st, ok := t.Underlying().(*types.Struct)
+	if !ok {
+		return notProc
+	}
+	for i := range st.NumFields() {
+		if k := envFieldKind(st.Field(i)); k != notProc {
+			return k
+		}
+	}
+	return notProc
+}
+
+// envWhat describes an Env the guard flags.
+const envWhat = "an Env that doesn't come from os.Environ() or a testenv helper"
+
+// starters are the functions that start a process on an environment or
+// attributes given as an argument, or empty the environment, which the
+// guard follows only in a call.
+var starters = [][2]string{
+	{"os", "Clearenv"}, {"os", "StartProcess"}, {"syscall", "Exec"}, {"syscall", "ForkExec"},
+	{"syscall", "StartProcess"}, {"golang.org/x/sys/unix", "Exec"}, {testenvPath, "UseFetchToolEnv"},
+}
+
+// bypasses returns where f, rel to the root, starts a child process outside
+// the network block's reach.
+func (p *pkgInfo) bypasses(f *ast.File, rel string) []string {
+	var found []string
+	flag := func(n ast.Node, what string) {
+		found = append(found, rel+":"+strconv.Itoa(p.fset.Position(n.Pos()).Line)+": "+what)
+	}
+	called := map[ast.Expr]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			called[ast.Unparen(call.Fun)] = true
+		}
+		return true
+	})
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.BasicLit:
+			if v, err := strconv.Unquote(n.Value); n.Kind == token.STRING && err == nil && proxyName.MatchString(v) {
+				flag(n, "a string that names a proxy variable, which can lift the network block")
+			}
+		case *ast.Ident, *ast.SelectorExpr:
+			e := n.(ast.Expr)
+			if _, isSel := n.(*ast.SelectorExpr); !isSel && p.info.Uses[n.(*ast.Ident)] == nil {
+				return true
+			}
+			for _, s := range starters {
+				if p.isFunc(p.referent(e), s[0], s[1]) && !called[e] {
+					flag(n, s[0]+"."+s[1]+" taken as a value, so the guard can't read what it is given")
+				}
+			}
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				return p.info.Selections[sel] != nil // a qualified name's parts name nothing more
+			}
+		case *ast.AssignStmt:
+			for i, l := range n.Lhs {
+				sel, ok := ast.Unparen(l).(*ast.SelectorExpr)
+				if !ok || p.info.Selections[sel] == nil {
+					continue
+				}
+				kind := envFieldKind(p.info.Selections[sel].Obj())
+				if kind == notProc {
+					continue
+				}
+				if v := rhsFor(n, i); v == nil || !p.derived(v, kind == execProc, nil, 0) {
+					flag(n, envWhat)
+				}
+			}
+		case *ast.CompositeLit:
+			if procStruct(p.info.TypeOf(n)) == notProc {
+				return true
+			}
+			for _, e := range n.Elts {
+				kv, ok := e.(*ast.KeyValueExpr)
+				if !ok {
+					flag(n, "a process's attributes without field names, whose Env the guard can't read")
+					break
+				}
+				k, _ := kv.Key.(*ast.Ident)
+				if k == nil {
+					continue
+				}
+				if kind := envFieldKind(p.info.Uses[k]); kind != notProc && !p.derived(kv.Value, kind == execProc, nil, 0) {
+					flag(kv, envWhat)
+				}
+			}
+		case *ast.CallExpr:
+			p.checkCall(n, flag)
+		}
+		return true
+	})
 	return found
 }
 
-// envCheck decides where a child's environment comes from, in one file.
-type envCheck struct {
-	osName, execName, syscallName, testenvName string
-	funcs                                      map[string][]*ast.FuncDecl
+// checkCall flags call if it starts a process on an environment outside the
+// block, empties the environment, or gives the fetch-tool exemption to a
+// command it isn't for.
+func (p *pkgInfo) checkCall(call *ast.CallExpr, flag func(ast.Node, string)) {
+	obj := p.callee(call)
+	arg := func(i int) ast.Expr {
+		if i < len(call.Args) {
+			return call.Args[i]
+		}
+		return nil
+	}
+	switch {
+	case p.isFunc(obj, "os", "Clearenv"):
+		flag(call, "os.Clearenv, which empties the network block's variables")
+	case p.isFunc(obj, "syscall", "Exec"), p.isFunc(obj, "golang.org/x/sys/unix", "Exec"):
+		if e := arg(2); e == nil || !p.derived(e, false, nil, 0) {
+			flag(call, "an exec whose environment doesn't come from os.Environ() or a testenv helper")
+		}
+	case p.isFunc(obj, "os", "StartProcess"):
+		if e := arg(2); e == nil || !p.procAttrOK(e, execProc) {
+			flag(call, "os.StartProcess given attributes the guard can't read, or none")
+		}
+	case p.isFunc(obj, "syscall", "ForkExec"), p.isFunc(obj, "syscall", "StartProcess"):
+		if e := arg(2); e == nil || !p.procAttrOK(e, syscallProc) {
+			flag(call, "a fork whose attributes have no Env from os.Environ() or a testenv helper (a nil one is empty)")
+		}
+	case p.isFunc(obj, testenvPath, "UseFetchToolEnv"):
+		if e := arg(0); e == nil || !p.fetchToolCommand(e) || !literalExtrasOK(call.Args[1:]) {
+			flag(call, "testenv.UseFetchToolEnv given a command other than exec.Command's of "+fetchCommandNames()+
+				", with those words literal and no -exec or -toolexec, or an extra it refuses")
+		}
+	}
 }
 
-// isProcType reports whether e is exec.Cmd, os.ProcAttr or syscall.ProcAttr.
-func (c *envCheck) isProcType(e ast.Expr) bool {
-	return isSel(e, c.execName, "Cmd") || isSel(e, c.osName, "ProcAttr") || isSel(e, c.syscallName, "ProcAttr")
-}
-
-// derived reports whether e, in body, is an environment that comes from
-// os.Environ() or a testenv helper. seen holds the variables being decided,
-// so an append to one counts on its other assignments.
-func (c *envCheck) derived(e ast.Expr, body *ast.BlockStmt, depth int, seen map[string]bool) bool {
-	if depth > 4 {
+// derived reports whether e is an environment that comes from os.Environ()
+// or a testenv helper. nilOK is whether nil does, as for exec.Cmd. assumed
+// holds the variables being decided, so an append to one counts on its
+// other values.
+func (p *pkgInfo) derived(e ast.Expr, nilOK bool, assumed map[assignKey]bool, depth int) bool {
+	if depth > 8 || e == unknownValue {
 		return false
 	}
+	e = ast.Unparen(e)
+	if tv, ok := p.info.Types[e]; ok && tv.IsNil() {
+		return nilOK
+	}
 	switch e := e.(type) {
-	case *ast.ParenExpr:
-		return c.derived(e.X, body, depth, seen)
 	case *ast.Ident:
-		if e.Name == "nil" { // a nil Env is os.Environ()
-			return true
-		}
-		return c.assignedDerived(e.Name, body, depth, seen)
+		v := p.varOf(e)
+		return v != nil && p.assignedDerived(assignKey{v, ""}, nilOK, assumed, depth)
 	case *ast.SelectorExpr:
-		if e.Sel.Name != "Env" {
+		sel, ok := p.info.Selections[e]
+		v := p.varOf(e.X)
+		if !ok || sel.Kind() != types.FieldVal || v == nil || p.fetched[v] {
 			return false
 		}
-		if x, ok := e.X.(*ast.Ident); ok && !c.givenFetchToolEnv(x.Name, body) {
-			return c.assignedDerived(x.Name+".Env", body, depth, seen)
-		}
-		return false
+		return p.assignedDerived(assignKey{v, e.Sel.Name}, nilOK, assumed, depth)
 	case *ast.CallExpr:
-		switch {
-		case isSel(e.Fun, c.osName, "Environ"):
-			return true
-		case c.testenvName != "" && isSelOf(e.Fun, c.testenvName):
-			return true
-		case isIdent(e.Fun, "append"):
-			return len(e.Args) > 0 && c.derived(e.Args[0], body, depth, seen)
+		if lit, ok := ast.Unparen(e.Fun).(*ast.FuncLit); ok {
+			return p.returnsDerived(lit.Body, nilOK, depth+1)
 		}
-		var name string
-		switch fun := e.Fun.(type) {
-		case *ast.Ident:
-			name = fun.Name
-		case *ast.SelectorExpr: // a method of the package's own
-			if x, ok := fun.X.(*ast.Ident); ok && x.Name != c.osName && x.Name != c.execName {
-				name = fun.Sel.Name
+		switch obj := p.callee(e).(type) {
+		case *types.Builtin:
+			return obj.Name() == "append" && len(e.Args) > 0 && p.derived(e.Args[0], true, assumed, depth+1)
+		case *types.Func:
+			switch {
+			case p.isFunc(obj, "os", "Environ"):
+				return true
+			case obj.Pkg() != nil && obj.Pkg().Path() == testenvPath:
+				return true
+			case obj.Pkg() == p.pkg:
+				d := p.decls[obj.Origin()]
+				return d != nil && d.Body != nil && p.returnsDerived(d.Body, nilOK, depth+1)
 			}
 		}
-		decls := c.funcs[name]
-		if name == "" || len(decls) == 0 {
-			return false
-		}
-		for _, d := range decls {
-			if !c.returnsDerived(d, depth+1) {
-				return false
-			}
-		}
-		return true
 	}
 	return false
 }
 
-// returnsDerived reports whether every return of d yields a derived
-// environment as its first result.
-func (c *envCheck) returnsDerived(d *ast.FuncDecl, depth int) bool {
-	if d.Body == nil {
-		return false
-	}
+// returnsDerived reports whether body returns, at each of its returns and
+// at least once, an environment derived gives. A bare return doesn't count.
+func (p *pkgInfo) returnsDerived(body *ast.BlockStmt, nilOK bool, depth int) bool {
 	ok, any := true, false
-	ast.Inspect(d.Body, func(n ast.Node) bool {
-		if _, lit := n.(*ast.FuncLit); lit {
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
 			return false
-		}
-		if r, isRet := n.(*ast.ReturnStmt); isRet && len(r.Results) > 0 {
+		case *ast.ReturnStmt:
 			any = true
-			if !c.derived(r.Results[0], d.Body, depth, map[string]bool{}) {
+			if len(n.Results) == 0 || !p.derived(n.Results[0], nilOK, nil, depth) {
 				ok = false
 			}
 		}
@@ -290,115 +998,168 @@ func (c *envCheck) returnsDerived(d *ast.FuncDecl, depth int) bool {
 	return ok && any
 }
 
-// assignedDerived reports whether name (a variable, or x.Env) is assigned in
-// body, only ever a derived environment, and at least once one that is
-// derived without counting on name itself: cmd.Env = append(cmd.Env, …)
-// alone builds on a nil Env, an environment from nothing. seen gives what a
-// name being decided counts as.
-func (c *envCheck) assignedDerived(name string, body *ast.BlockStmt, depth int, seen map[string]bool) bool {
-	if v, ok := seen[name]; ok {
+// assignedDerived reports whether k, a variable or a variable's field, is
+// given a value somewhere in the package, only ever a derived environment,
+// and at least once one that is derived without counting on k itself:
+// cmd.Env = append(cmd.Env, …) alone builds on a nil Env, from nothing.
+func (p *pkgInfo) assignedDerived(k assignKey, nilOK bool, assumed map[assignKey]bool, depth int) bool {
+	if v, ok := assumed[k]; ok {
 		return v
 	}
-	vals := assignments(name, body)
+	vals := p.assigns[k]
 	if len(vals) == 0 {
 		return false
 	}
-	defer delete(seen, name)
-	seen[name] = true
+	if assumed == nil {
+		assumed = map[assignKey]bool{}
+	}
+	defer delete(assumed, k)
+	assumed[k] = true
 	for _, v := range vals {
-		if v == nil || !c.derived(v, body, depth, seen) {
+		if !p.derived(v, nilOK, assumed, depth+1) {
 			return false
 		}
 	}
-	seen[name] = false
+	assumed[k] = false
 	for _, v := range vals {
-		if c.derived(v, body, depth, seen) {
+		if p.derived(v, nilOK, assumed, depth+1) {
 			return true
 		}
 	}
 	return false
 }
 
-// assignments returns every value body gives name (a variable, or x.Env),
-// with nil for a var declared with none.
-func assignments(name string, body *ast.BlockStmt) []ast.Expr {
-	var vals []ast.Expr
-	ast.Inspect(body, func(n ast.Node) bool {
-		switch n := n.(type) {
-		case *ast.AssignStmt:
-			for i, l := range n.Lhs {
-				if exprName(l) == name {
-					vals = append(vals, rhsFor(n, i))
-				}
-			}
-		case *ast.ValueSpec:
-			for i, id := range n.Names {
-				if id.Name != name {
-					continue
-				}
-				if i < len(n.Values) {
-					vals = append(vals, n.Values[i])
-				} else {
-					vals = append(vals, nil) // var env []string: an environment built from nothing
-				}
-			}
-		}
-		return true
-	})
-	return vals
-}
-
-// fetchToolCommand reports whether arg is a variable body assigns only
-// exec.Command's or exec.CommandContext's of "go" or "gh".
-func (c *envCheck) fetchToolCommand(arg ast.Expr, body *ast.BlockStmt) bool {
-	id, ok := arg.(*ast.Ident)
-	if !ok {
+// procAttrOK reports whether e, attributes of kind given to a process start,
+// has an Env the guard accepts: a literal or a variable whose Env values are
+// each checked where they are given, with none needed for os.ProcAttr, whose
+// nil Env is the parent's, and at least one for syscall.ProcAttr.
+func (p *pkgInfo) procAttrOK(e ast.Expr, kind procKind) bool {
+	if lit := compositeOf(e); lit != nil {
+		return kind == execProc || hasKey(lit, "Env")
+	}
+	v := p.varOf(ast.Unparen(e))
+	if u, ok := ast.Unparen(e).(*ast.UnaryExpr); ok && u.Op == token.AND {
+		v = p.varOf(u.X)
+	}
+	if v == nil || len(p.assigns[assignKey{v, ""}]) == 0 {
 		return false
 	}
-	ok, any := true, false
-	ast.Inspect(body, func(n ast.Node) bool {
-		a, isAssign := n.(*ast.AssignStmt)
-		if !isAssign {
-			return true
+	envSet := len(p.assigns[assignKey{v, "Env"}]) > 0
+	for _, val := range p.assigns[assignKey{v, ""}] {
+		lit := compositeOf(val)
+		if val != unknownValue && lit == nil {
+			return false
 		}
-		for i, l := range a.Lhs {
-			if exprName(l) != id.Name {
-				continue
-			}
-			any = true
-			call, isCall := rhsFor(a, i).(*ast.CallExpr)
-			var name ast.Expr
-			switch {
-			case !isCall:
-			case isSel(call.Fun, c.execName, "Command") && len(call.Args) > 0:
-				name = call.Args[0]
-			case isSel(call.Fun, c.execName, "CommandContext") && len(call.Args) > 1:
-				name = call.Args[1]
-			}
-			lit, isLit := name.(*ast.BasicLit)
-			if !isLit || (lit.Value != `"go"` && lit.Value != `"gh"`) {
-				ok = false
-			}
+		if kind == syscallProc && !envSet && (lit == nil || !hasKey(lit, "Env")) {
+			return false
 		}
-		return true
-	})
-	return ok && any
+	}
+	return true
 }
 
-// givenFetchToolEnv reports whether body passes the variable name to
-// testenv.UseFetchToolEnv, which makes its Env the exemption's, for that
-// command alone.
-func (c *envCheck) givenFetchToolEnv(name string, body *ast.BlockStmt) bool {
-	given := false
-	ast.Inspect(body, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if ok && c.testenvName != "" && isSel(call.Fun, c.testenvName, "UseFetchToolEnv") &&
-			len(call.Args) > 0 && isIdent(call.Args[0], name) {
-			given = true
-		}
-		return !given
+// hasKey reports whether lit sets the field name.
+func hasKey(lit *ast.CompositeLit, name string) bool {
+	return slices.ContainsFunc(lit.Elts, func(e ast.Expr) bool {
+		kv, ok := e.(*ast.KeyValueExpr)
+		k, isIdent := kv.Key.(*ast.Ident)
+		return ok && isIdent && k.Name == name
 	})
-	return given
+}
+
+// fetchToolCommand reports whether arg is a variable the package gives only
+// exec.Command's or exec.CommandContext's of one of fetchCommands, with the
+// tool and its subcommand literal and no literal argument that has go run a
+// program.
+func (p *pkgInfo) fetchToolCommand(arg ast.Expr) bool {
+	v := p.varOf(arg)
+	if v == nil || len(p.assigns[assignKey{v, ""}]) == 0 {
+		return false
+	}
+	for _, val := range p.assigns[assignKey{v, ""}] {
+		call, ok := ast.Unparen(val).(*ast.CallExpr)
+		if !ok || val == unknownValue {
+			return false
+		}
+		obj := p.callee(call)
+		args := call.Args
+		switch {
+		case p.isFunc(obj, "os/exec", "Command"):
+		case p.isFunc(obj, "os/exec", "CommandContext") && len(args) > 0:
+			args = args[1:]
+		default:
+			return false
+		}
+		if call.Ellipsis.IsValid() && len(args) > 0 {
+			args = args[:len(args)-1] // the spread slice: go checks it when it runs
+		}
+		if !literalFetchCommand(args) {
+			return false
+		}
+		for _, a := range call.Args {
+			if mentionsProgramFlag(a) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// literalFetchCommand reports whether args open with a tool and one of its
+// fetchCommands, all as string literals.
+func literalFetchCommand(args []ast.Expr) bool {
+	var words []string
+	for _, a := range args {
+		lit, ok := a.(*ast.BasicLit)
+		if !ok || lit.Kind != token.STRING {
+			break
+		}
+		w, err := strconv.Unquote(lit.Value)
+		if err != nil {
+			break
+		}
+		words = append(words, w)
+	}
+	if len(words) == 0 {
+		return false
+	}
+	return slices.ContainsFunc(fetchCommands[words[0]], func(sub []string) bool {
+		return len(words) > len(sub) && slices.Equal(words[1:1+len(sub)], sub)
+	})
+}
+
+// mentionsProgramFlag reports whether e holds a string literal that is go's
+// -exec or -toolexec.
+func mentionsProgramFlag(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+			if w, err := strconv.Unquote(lit.Value); err == nil && runsAProgram(w) {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// literalExtrasOK reports whether each literal extra given UseFetchToolEnv
+// is one it takes; it checks the others when it runs.
+func literalExtrasOK(extras []ast.Expr) bool {
+	for _, e := range extras {
+		lit, ok := e.(*ast.BasicLit)
+		if !ok || lit.Kind != token.STRING {
+			continue
+		}
+		kv, err := strconv.Unquote(lit.Value)
+		if err != nil {
+			return false
+		}
+		name, value, _ := strings.Cut(kv, "=")
+		if !slices.Contains(fetchExtras, name) || (name == "GOFLAGS" && slices.ContainsFunc(strings.Fields(value), runsAProgram)) {
+			return false
+		}
+	}
+	return true
 }
 
 // proxyName matches a proxy variable's name, in any case.
@@ -416,118 +1177,168 @@ func rhsFor(a *ast.AssignStmt, i int) ast.Expr {
 	return nil
 }
 
-// exprName is e's name as a variable ("env") or a variable's Env ("cmd.Env");
-// "" for anything else.
-func exprName(e ast.Expr) string {
-	switch e := e.(type) {
-	case *ast.Ident:
-		return e.Name
-	case *ast.SelectorExpr:
-		if x, ok := e.X.(*ast.Ident); ok && e.Sel.Name == "Env" {
-			return x.Name + ".Env"
-		}
-	}
-	return ""
-}
-
-// isIdent reports whether e is the identifier name.
-func isIdent(e ast.Expr, name string) bool {
-	id, ok := e.(*ast.Ident)
-	return ok && id.Name == name
-}
-
-// isSelOf reports whether e is pkg.Something.
-func isSelOf(e ast.Expr, pkg string) bool {
-	s, ok := e.(*ast.SelectorExpr)
-	if !ok {
-		return false
-	}
-	id, ok := s.X.(*ast.Ident)
-	return ok && id.Name == pkg
-}
-
-// packageFuncs returns the functions and methods declared in dir's Go files,
-// by name, parsed once per directory.
-func packageFuncs(t *testing.T, dir string) map[string][]*ast.FuncDecl {
-	t.Helper()
-	if m, ok := funcsByDir[dir]; ok {
-		return m
-	}
-	m := map[string][]*ast.FuncDecl{}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fset := token.NewFileSet()
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
-			continue
-		}
-		f, err := parser.ParseFile(fset, filepath.Join(dir, e.Name()), nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatalf("parse %s: %v", filepath.Join(dir, e.Name()), err)
-		}
-		for _, d := range f.Decls {
-			if fn, ok := d.(*ast.FuncDecl); ok {
-				m[fn.Name.Name] = append(m[fn.Name.Name], fn)
-			}
-		}
-	}
-	funcsByDir[dir] = m
-	return m
-}
-
-// funcsByDir caches packageFuncs. Tests in this file don't run in parallel.
-var funcsByDir = map[string]map[string][]*ast.FuncDecl{}
-
 // TestEnvBypasses pins what the guard above takes as a child's environment
-// outside the network block, and what it lets through.
+// outside the network block, and what it lets through. Each case is a
+// package of a module of the test's own, type-checked as the guard
+// type-checks the repository's: its path is cargoship's, with a stand-in
+// internal/testenv of the same names and an internal/otherpkg whose Env
+// builds an environment from nothing.
 func TestEnvBypasses(t *testing.T) {
-	const head = "package p\n\nimport (\n\t\"context\"\n\t\"os\"\n\t\"os/exec\"\n\t\"slices\"\n\t\"strings\"\n\n" +
-		"\t\"github.com/scttfrdmn/cargoship/internal/testenv\"\n)\n\n" +
-		"var _, _, _, _ = context.Background, slices.Clone[[]string], strings.Cut, testenv.Isolate\n\n" +
-		"func helperEnv() []string { return append(os.Environ(), \"A=1\") }\n\n" +
-		"func scratchEnv() []string { return []string{\"PATH=/usr/bin\"} }\n\n" +
-		"func f() {\n%s\n}\n"
-	for _, tc := range []struct {
+	skipTypedGuardOnWindows(t)
+	const head = `package p
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"syscall"
+
+	"github.com/scttfrdmn/cargoship/internal/otherpkg"
+	"github.com/scttfrdmn/cargoship/internal/testenv"
+)
+
+var _, _, _, _ = context.Background, slices.Contains[[]string, string], strings.Cut, syscall.Getpid
+var _, _, _, _ = os.Getpid, exec.LookPath, testenv.Isolate, otherpkg.Env
+
+// Env shares its name with otherpkg.Env, and builds on os.Environ().
+func Env() []string { return os.Environ() }
+
+func helperEnv() []string { return append(os.Environ(), "A=1") }
+
+func scratchEnv() []string { return []string{"PATH=/usr/bin"} }
+
+`
+	type bypassCase struct {
 		name, body string
 		flagged    bool
-	}{
-		{"os.Environ()", "cmd := exec.Command(\"x\")\ncmd.Env = os.Environ()", false},
-		{"an append to os.Environ()", "cmd := exec.Command(\"x\")\ncmd.Env = append(os.Environ(), \"A=1\")", false},
-		{"a testenv helper", "cmd := exec.Command(\"x\")\ncmd.Env = testenv.Environ(nil, \"A=1\")", false},
-		{"nil", "cmd := exec.Command(\"x\")\ncmd.Env = nil", false},
-		{"a variable from os.Environ()", "env := os.Environ()\nenv = append(env, \"A=1\")\ncmd := exec.Command(\"x\")\ncmd.Env = env", false},
-		{"an append to an Env set before", "cmd := exec.Command(\"x\")\ncmd.Env = os.Environ()\ncmd.Env = append(cmd.Env, \"A=1\")", false},
-		{"a function of the package's own", "cmd := exec.Command(\"x\")\ncmd.Env = helperEnv()", false},
-		{"UseFetchToolEnv on go", "cmd := exec.Command(\"go\", \"build\")\n_ = testenv.UseFetchToolEnv(cmd)", false},
-		{"UseFetchToolEnv on gh", "cmd := exec.CommandContext(context.Background(), \"gh\", \"release\")\n_ = testenv.UseFetchToolEnv(cmd)", false},
+		top        string
+	}
+	cases := []bypassCase{
+		{"os.Environ()", "cmd := exec.Command(\"x\")\ncmd.Env = os.Environ()", false, ""},
+		{"an append to os.Environ()", "cmd := exec.Command(\"x\")\ncmd.Env = append(os.Environ(), \"A=1\")", false, ""},
+		{"a testenv helper", "cmd := exec.Command(\"x\")\ncmd.Env = testenv.Environ(nil, \"A=1\")", false, ""},
+		{"nil", "cmd := exec.Command(\"x\")\ncmd.Env = nil", false, ""},
+		{"a variable from os.Environ()", "env := os.Environ()\nenv = append(env, \"A=1\")\ncmd := exec.Command(\"x\")\ncmd.Env = env", false, ""},
+		{"an append to an Env set before", "cmd := exec.Command(\"x\")\ncmd.Env = os.Environ()\ncmd.Env = append(cmd.Env, \"A=1\")", false, ""},
+		{"a function of the package's own", "cmd := exec.Command(\"x\")\ncmd.Env = helperEnv()", false, ""},
+		{"a method of the package's own", "cmd := exec.Command(\"x\")\ncmd.Env = runner{}.env()", false,
+			"type runner struct{}\n\nfunc (runner) env() []string { return testenv.Environ(nil) }"},
+		{"a function literal called at once", "cmd := exec.Command(\"x\")\ncmd.Env = func() []string { return os.Environ() }()", false, ""},
+		{"a package-level variable from os.Environ()", "cmd := exec.Command(\"x\")\ncmd.Env = baseEnv", false, "var baseEnv = os.Environ()"},
+		{"a testenv helper with an error", "env, err := testenv.SealedEnv(\"d\", \"e\", \"t\")\n_ = err\ncmd := exec.Command(\"x\")\ncmd.Env = env", false, ""},
+		{"UseFetchToolEnv on go build", "cmd := exec.Command(\"go\", \"build\", \"-o\", \"bin\", \".\")\n_ = testenv.UseFetchToolEnv(cmd, \"CGO_ENABLED=0\")", false, ""},
+		{"UseFetchToolEnv on go mod download", "cmd := exec.Command(\"go\", \"mod\", \"download\")\n_ = testenv.UseFetchToolEnv(cmd)", false, ""},
+		{"UseFetchToolEnv on gh release download", "cmd := exec.CommandContext(context.Background(), \"gh\", \"release\", \"download\", \"v1\")\n_ = testenv.UseFetchToolEnv(cmd)", false, ""},
+		{"syscall.Exec with os.Environ()", "_ = syscall.Exec(\"/bin/sh\", []string{\"sh\"}, os.Environ())", false, ""},
+		{"syscall.ForkExec with an Env set on the variable", "var attr syscall.ProcAttr\nattr.Env = os.Environ()\n_, _ = syscall.ForkExec(\"/bin/sh\", nil, &attr)", false, ""},
+		{"syscall.ForkExec with an Env in the literal", "_, _ = syscall.ForkExec(\"/bin/sh\", nil, &syscall.ProcAttr{Env: testenv.Environ(nil)})", false, ""},
+		{"os.StartProcess with no Env", "_, _ = os.StartProcess(\"/bin/sh\", nil, &os.ProcAttr{})", false, ""},
 
-		{"a literal", "cmd := exec.Command(\"x\")\ncmd.Env = []string{\"PATH=/usr/bin\"}", true},
-		{"a variable built from nothing", "var env []string\nfor _, kv := range os.Environ() {\n\tenv = append(env, kv)\n}\ncmd := exec.Command(\"x\")\ncmd.Env = env", true},
-		{"an append to an Env never set", "cmd := exec.Command(\"x\")\ncmd.Env = append(cmd.Env, \"A=1\")", true},
-		{"a filter of os.Environ()", "cmd := exec.Command(\"x\")\ncmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, \"HTTP\") })", true},
-		{"a function that builds one from nothing", "cmd := exec.Command(\"x\")\ncmd.Env = scratchEnv()", true},
-		{"an exec.Cmd literal", "_ = &exec.Cmd{Path: \"x\", Env: []string{\"PATH=/usr/bin\"}}", true},
-		{"an os.ProcAttr literal", "_ = &os.ProcAttr{Env: []string{}}", true},
-		{"os.Clearenv", "os.Clearenv()", true},
-		{"the fetch-tool env copied", "g := exec.Command(\"go\")\n_ = testenv.UseFetchToolEnv(g)\ncmd := exec.Command(\"sh\")\ncmd.Env = g.Env", true},
-		{"the fetch-tool env copied from a command whose Env was set", "g := exec.Command(\"go\")\ng.Env = os.Environ()\n_ = testenv.UseFetchToolEnv(g)\ncmd := exec.Command(\"sh\")\ncmd.Env = append(g.Env, \"A=1\")", true},
-		{"a proxy variable set in an environment from os.Environ()", "cmd := exec.Command(\"x\")\ncmd.Env = append(os.Environ(), \"HTTPS_PROXY=http://proxy.example.com:3128\")", true},
-		{"a proxy variable set in the process", "_ = os.Setenv(\"no_proxy\", \"*\")", true},
-		{"UseFetchToolEnv on another command", "cmd := exec.Command(\"sh\", \"-c\", \"go build\")\n_ = testenv.UseFetchToolEnv(cmd)", true},
-		{"UseFetchToolEnv on a name it can't read", "name := \"go\"\ncmd := exec.Command(name)\n_ = testenv.UseFetchToolEnv(cmd)", true},
-	} {
+		{"a literal", "cmd := exec.Command(\"x\")\ncmd.Env = []string{\"PATH=/usr/bin\"}", true, ""},
+		{"a variable built from nothing", "var env []string\nfor _, kv := range os.Environ() {\n\tenv = append(env, kv)\n}\ncmd := exec.Command(\"x\")\ncmd.Env = env", true, ""},
+		{"an append to an Env never set", "cmd := exec.Command(\"x\")\ncmd.Env = append(cmd.Env, \"A=1\")", true, ""},
+		{"a filter of os.Environ()", "cmd := exec.Command(\"x\")\ncmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, \"HTTP\") })", true, ""},
+		{"a function that builds one from nothing", "cmd := exec.Command(\"x\")\ncmd.Env = scratchEnv()", true, ""},
+		{"a method that builds one from nothing", "cmd := exec.Command(\"x\")\ncmd.Env = builder{}.Env()", true,
+			"type builder struct{}\n\nfunc (builder) Env() []string { return []string{} }"},
+		{"an exec.Cmd literal", "_ = &exec.Cmd{Path: \"x\", Env: []string{\"PATH=/usr/bin\"}}", true, ""},
+		{"an os.ProcAttr literal", "_ = &os.ProcAttr{Env: []string{}}", true, ""},
+		{"an os.ProcAttr without field names", "_ = os.ProcAttr{\"\", nil, nil, nil}", true, ""},
+		{"os.Clearenv", "os.Clearenv()", true, ""},
+		{"the fetch-tool env copied", "g := exec.Command(\"go\", \"build\")\n_ = testenv.UseFetchToolEnv(g)\ncmd := exec.Command(\"sh\")\ncmd.Env = g.Env", true, ""},
+		{"the fetch-tool env copied from a command whose Env was set", "g := exec.Command(\"go\", \"build\")\ng.Env = os.Environ()\n_ = testenv.UseFetchToolEnv(g)\ncmd := exec.Command(\"sh\")\ncmd.Env = append(g.Env, \"A=1\")", true, ""},
+		{"a proxy variable set in an environment from os.Environ()", "cmd := exec.Command(\"x\")\ncmd.Env = append(os.Environ(), \"HTTPS_PROXY=http://proxy.example.com:3128\")", true, ""},
+		{"a proxy variable set in the process", "_ = os.Setenv(\"no_proxy\", \"*\")", true, ""},
+		{"UseFetchToolEnv on another command", "cmd := exec.Command(\"sh\", \"-c\", \"go build\")\n_ = testenv.UseFetchToolEnv(cmd)", true, ""},
+		{"UseFetchToolEnv on a name it can't read", "name := \"go\"\ncmd := exec.Command(name, \"build\")\n_ = testenv.UseFetchToolEnv(cmd)", true, ""},
+		{"UseFetchToolEnv with a CC extra", "cmd := exec.Command(\"go\", \"build\")\n_ = testenv.UseFetchToolEnv(cmd, \"CC=/tmp/x\")", true, ""},
+
+		// #3249 round 2.
+		{"UseFetchToolEnv on go run", "cmd := exec.Command(\"go\", \"run\", \"./cmd/cargoship\", \"upload\")\n_ = testenv.UseFetchToolEnv(cmd)", true, ""},
+		{"UseFetchToolEnv on go test -exec", "cmd := exec.Command(\"go\", \"test\", \"-exec\", \"x\", \"./...\")\n_ = testenv.UseFetchToolEnv(cmd)", true, ""},
+		{"UseFetchToolEnv on go build -toolexec", "cmd := exec.Command(\"go\", \"build\", \"-toolexec=x\", \".\")\n_ = testenv.UseFetchToolEnv(cmd)", true, ""},
+		{"UseFetchToolEnv on gh api", "cmd := exec.Command(\"gh\", \"api\", \"repos/o/r\")\n_ = testenv.UseFetchToolEnv(cmd)", true, ""},
+		{"UseFetchToolEnv on a spread subcommand", "args := []string{\"run\", \".\"}\ncmd := exec.Command(\"go\", args...)\n_ = testenv.UseFetchToolEnv(cmd)", true, ""},
+		{"an Env in a package-level func literal", "", true, "var run = func() {\n\tcmd := exec.Command(\"x\")\n\tcmd.Env = []string{\"PATH=/usr/bin\"}\n\t_ = cmd.Run()\n}"},
+		{"an exec.Cmd literal in a package-level var", "", true, "var c = &exec.Cmd{Path: \"x\", Env: []string{}}"},
+		{"syscall.Exec with an env built from nothing", "_ = syscall.Exec(\"/bin/sh\", []string{\"sh\"}, []string{\"PATH=/usr/bin\"})", true, ""},
+		{"syscall.Exec with a nil env", "_ = syscall.Exec(\"/bin/sh\", []string{\"sh\"}, nil)", true, ""},
+		{"syscall.Exec taken as a value", "exec := syscall.Exec\n_ = exec(\"/bin/sh\", nil, os.Environ())", true, ""},
+		{"syscall.ForkExec with a ProcAttr in a variable", "var attr syscall.ProcAttr\n_, _ = syscall.ForkExec(\"/bin/sh\", nil, &attr)", true, ""},
+		{"syscall.ForkExec with no ProcAttr", "_, _ = syscall.ForkExec(\"/bin/sh\", nil, nil)", true, ""},
+		{"syscall.ForkExec with a nil Env", "_, _ = syscall.ForkExec(\"/bin/sh\", nil, &syscall.ProcAttr{Env: nil})", true, ""},
+		{"os.StartProcess with an Env from nothing on the variable", "attr := &os.ProcAttr{}\nattr.Env = []string{}\n_, _ = os.StartProcess(\"/bin/sh\", nil, attr)", true, ""},
+		{"os.StartProcess with attributes from a function", "_, _ = os.StartProcess(\"/bin/sh\", nil, attrs())", true,
+			"func attrs() *os.ProcAttr { return new(os.ProcAttr) }"},
+		{"a same-named local function", "cmd := exec.Command(\"x\")\ncmd.Env = otherpkg.Env()", true, ""},
+		{"an alias of os.ProcAttr without field names", "_ = attr{\"\", []string{}, nil, nil}", true, "type attr = os.ProcAttr"},
+		{"an Env of an embedded exec.Cmd", "w := wrap{exec.Command(\"x\")}\nw.Env = []string{}", true, "type wrap struct{ *exec.Cmd }"},
+		{"an Env of a type defined as exec.Cmd", "_ = myCmd{Path: \"x\", Env: []string{}}", true, "type myCmd exec.Cmd"},
+		{"UseFetchToolEnv taken as a value", "use := testenv.UseFetchToolEnv\n_ = use(exec.Command(\"go\", \"build\"))", true, ""},
+	}
+	mod := t.TempDir()
+	write := func(rel, src string) {
+		t.Helper()
+		p := filepath.Join(mod, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module github.com/scttfrdmn/cargoship\n\ngo 1.27.0\n")
+	write("internal/testenv/testenv.go", "package testenv\n\nimport \"os/exec\"\n\n"+
+		"func Isolate() {}\n\n"+
+		"func Environ(drop func(string) bool, add ...string) []string { return nil }\n\n"+
+		"func UseFetchToolEnv(cmd *exec.Cmd, extra ...string) error { return nil }\n\n"+
+		"func SealedEnv(dir, endpoint, trapURL string) ([]string, error) { return nil, nil }\n")
+	write("internal/otherpkg/otherpkg.go", "package otherpkg\n\nfunc Env() []string { return []string{\"PATH=/usr/bin\"} }\n")
+	files := make([]string, len(cases))
+	for i, tc := range cases {
+		rel := fmt.Sprintf("internal/cases/c%02d/x.go", i)
+		files[i] = filepath.Join(mod, filepath.FromSlash(rel))
+		write(rel, head+tc.top+"\n\nfunc f() {\n"+tc.body+"\n}\n")
+	}
+	checked := typeCheck(t, mod, files)
+	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			p := filepath.Join(dir, "x_test.go")
-			src := strings.Replace(head, "%s", tc.body, 1)
-			if err := os.WriteFile(p, []byte(src), 0o600); err != nil {
-				t.Fatal(err)
+			f := checked[files[i]]
+			if f == nil {
+				t.Fatalf("not type-checked: %s", files[i])
 			}
-			if got := envBypasses(t, p, "x_test.go"); (len(got) > 0) != tc.flagged {
-				t.Fatalf("flagged %q, want flagged %v, in:\n%s", got, tc.flagged, src)
+			if got := f.pkg.bypasses(f.file, "x.go"); (len(got) > 0) != tc.flagged {
+				t.Fatalf("flagged %q, want flagged %v, in:\n%s", got, tc.flagged, tc.top+"\n"+tc.body)
 			}
 		})
+	}
+}
+
+// TestNeedsTypesSeesAliases pins the guard's shortcut: a file is left
+// untyped only when it spells none of triggers, nor a type declared from
+// one, here an alias of os.ProcAttr that another file declares and this one
+// fills without field names.
+func TestNeedsTypesSeesAliases(t *testing.T) {
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"a.go": "package p\n\nimport \"os\"\n\ntype attr = os.ProcAttr\n\ntype outer struct{ attr }\n",
+		"b.go": "package p\n\nvar x = outer{attr{\"\", nil, nil, nil}}\n",
+		"c.go": "package p\n\nvar y = 1\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := triggerNames(t, dir)
+	if !names["attr"] || !names["outer"] {
+		t.Errorf("triggerNames = %v, want attr and outer in it", names)
+	}
+	if !needsTypes(t, filepath.Join(dir, "b.go"), names) {
+		t.Error("needsTypes(b.go) = false for a literal of an alias of os.ProcAttr")
+	}
+	if needsTypes(t, filepath.Join(dir, "c.go"), names) {
+		t.Error("needsTypes(c.go) = true for a file with no process in it")
 	}
 }
