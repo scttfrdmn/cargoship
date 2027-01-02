@@ -27,12 +27,10 @@ JSON output (--json):
   (empty with auto_tier), skipped {symlinks, special}, and previous_upload_id
   for an incremental run. sync adds dataset_id and version, and deleted with
   --track-deletes. sync and upload --incremental add sync_type (full or
-  incremental) when they have changes, and full_version_reason when they
-  store a full version in place of one built on what is stored (upload's,
-  in place of a chain with a version held rooted). When there is nothing to
-  upload, upload_id is empty,
-  unchanged is true, and direct is how the version it follows stores its
-  files. When the upload --resume would resume already completed,
+  incremental) when they have changes, and sync adds full_version_reason
+  when it stores a full version in place of one built on what is stored.
+  When there is nothing to upload, upload_id is empty, unchanged is true,
+  and direct is how the version it follows stores its files. When the upload --resume would resume already completed,
   already_completed is true, upload_id and manifest_key are that upload's, and
   files, bytes and chunks are 0: nothing was uploaded. A sync --dry-run sets
   dry_run, with or without changes; files and bytes are the changes it would
@@ -97,10 +95,8 @@ type uploadResult struct {
 	SyncType string `json:"sync_type,omitempty"`
 	// FullVersionReason says why a sync stored a full version though a
 	// version of its source was stored: "--force", or the warning it printed
-	// on stderr, as for a chain with a version held rooted (#2141) or with
-	// chunks it doesn't build on (#1012). For upload --incremental, the
-	// warning it printed for the full version it stores in place of a chain
-	// with a version held rooted. Empty for any other run.
+	// on stderr, as for a chain of two source roots (#1870). Empty for any
+	// other run.
 	FullVersionReason string `json:"full_version_reason,omitempty"`
 	// Deleted counts the deletions a sync recorded (with --track-deletes).
 	Deleted int `json:"deleted,omitempty"`

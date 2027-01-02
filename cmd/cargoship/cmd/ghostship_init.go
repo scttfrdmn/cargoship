@@ -21,21 +21,8 @@ import (
 // one reference resolves on both Intel and ARM NAS hardware.
 var defaultFleetImage = "ghcr.io/scttfrdmn/cargoship:" + versionpkg.Version
 
-func newGhostshipInitCmd() *cobra.Command {
-	var (
-		writerID  string
-		kmsKeyARN string
-		publicKey string
-		outDir    string
-		image     string
-		region    string
-		profile   string
-		mint      bool
-	)
-	cmd := &cobra.Command{
-		Use:   "init S3_URL",
-		Short: "Scaffold a deployable, write-only fleet-writer bundle (#613)",
-		Long: `Generate everything needed to deploy one ghostship writer against
+// ghostshipInitLong is ghostship init's help.
+const ghostshipInitLong = `Generate everything needed to deploy one ghostship writer against
 s3://BUCKET/BASE: a strict write-only IAM policy, a config skeleton, a compose file
 that wires credentials via a mounted file (not env), and the operator's config-signing
 public key baked in.
@@ -45,8 +32,9 @@ IAM identity yourself (or use your own tooling), then fill in and sign the confi
 writer runs in signed config-over-S3 (pull) mode.
 
 The emitted IAM policy is write-only and delete-free: PutObject and PutObjectTagging
-(used only with tag_chunks) on the writer's own prefix, ListBucket scoped to it,
-GetObject on its own manifests only, read-only on its config,
+(used only with tag_chunks) on the writer's own prefix, ListBucket scoped to it
+and to its rooted twin (see 'ghostship iam-policy'), GetObject on its own
+manifests only, read-only on its config,
 GetEncryptionConfiguration on the bucket (its default encryption, which holds no
 object data) and, with --kms-key-arn, kms:GenerateDataKey plus kms:Decrypt only
 through S3 (SSE-KMS multipart uploads need it). A compromised writer can neither
@@ -67,8 +55,24 @@ Example:
   cargoship ghostship config-keygen --out ./keys
   cargoship ghostship init s3://backups/nas --writer-id lab-nas-1 \
     --kms-key-arn arn:aws:kms:us-west-2:123456789012:key/abcd \
-    --public-key ./keys/config-signing-public.pem --out ./lab-nas-1`,
-		Args: cobra.ExactArgs(1),
+    --public-key ./keys/config-signing-public.pem --out ./lab-nas-1`
+
+func newGhostshipInitCmd() *cobra.Command {
+	var (
+		writerID  string
+		kmsKeyARN string
+		publicKey string
+		outDir    string
+		image     string
+		region    string
+		profile   string
+		mint      bool
+	)
+	cmd := &cobra.Command{
+		Use:   "init S3_URL",
+		Short: "Scaffold a deployable, write-only fleet-writer bundle (#613)",
+		Long:  ghostshipInitLong,
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			bucket, base, err := parseFleetBase(args[0]) // #1309, #1424, #1611
 			if err != nil {

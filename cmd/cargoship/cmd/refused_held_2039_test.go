@@ -38,10 +38,10 @@ func (l sizedLister) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input,
 }
 
 // TestUploadRootHeld_ListsEachObjectOnce pins #2050 review round 1 (Low 1).
-// uploadRootHeld lists an upload's current root and its pre-#1012 one
-// (<prefix>//uploads/<id>/). A store that folds "//" lists the same objects
-// under both, and each was counted, named and recorded twice. Objects under
-// both roots of a store that keeps them apart are each listed.
+// uploadRootHeld listed an upload's current root and its pre-#1012 one
+// (<prefix>//uploads/<id>/). A store that folds "//" listed the same objects
+// under both, and each was counted, named and recorded twice. It lists the
+// upload's root alone since #3167, each object once.
 func TestUploadRootHeld_ListsEachObjectOnce(t *testing.T) {
 	const id = "20261208-0000000000000001"
 	tests := []struct {
@@ -60,14 +60,13 @@ func TestUploadRootHeld_ListsEachObjectOnce(t *testing.T) {
 			wantSum: 40,
 		},
 		{
-			name: "a store that keeps them apart lists each root's own",
+			name: "another upload's objects aren't listed",
 			lister: sizedLister{objects: map[string]int64{
-				"p/uploads/" + id + "/a.tar.zst":  15,
-				"p//uploads/" + id + "/b.tar.zst": 25,
-				"p/uploads/other/c.tar.zst":       99,
+				"p/uploads/" + id + "/a.tar.zst": 15,
+				"p/uploads/other/c.tar.zst":      99,
 			}},
-			want:    []string{"p//uploads/" + id + "/b.tar.zst", "p/uploads/" + id + "/a.tar.zst"},
-			wantSum: 40,
+			want:    []string{"p/uploads/" + id + "/a.tar.zst"},
+			wantSum: 15,
 		},
 	}
 	for _, tt := range tests {

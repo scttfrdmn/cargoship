@@ -74,8 +74,7 @@ func TestManifestStorageGuard_CheckChainReview(t *testing.T) {
 // TestManifestStorageGuard_CheckChainStopsAtTheFirstDenial pins what sync's
 // check costs a write-only writer, which makes it every cycle: S3 refuses it
 // every HEAD of its data, so the guard stops looking at a version's data at
-// the first refusal rather than trying each object it samples, each at two
-// keys.
+// the first refusal rather than trying each object it samples.
 func TestManifestStorageGuard_CheckChainStopsAtTheFirstDenial(t *testing.T) {
 	k1 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/one"}
 	recent := kmsManifestsSince.Add(time.Hour)
@@ -87,5 +86,5 @@ func TestManifestStorageGuard_CheckChainStopsAtTheFirstDenial(t *testing.T) {
 	require.Len(t, chain.versions[0].own, 3, "the version names three objects of its own")
 	f.headErr = map[string]error{chunkOf("v1"): denied, more[0]: denied, more[1]: denied}
 	require.NoError(t, NewManifestStorageGuard(f, "b", "p", "v1").Chain(chain).CheckChain(context.Background()))
-	assert.Equal(t, 3, f.heads, "its first object, at its key and its legacy one, then its manifest")
+	assert.Equal(t, 2, f.heads, "its first object, at its one key (#3167), then its manifest")
 }

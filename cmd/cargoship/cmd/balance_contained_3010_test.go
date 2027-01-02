@@ -142,28 +142,25 @@ func TestBalanceTakenKeys(t *testing.T) {
 // chunk the manifest takes as its upload's own outside that upload's roots,
 // in a nested upload root that holds that upload's manifest, or in, or
 // beside, one that holds only its chunks (the #3010 review, round 2, 2),
-// at its key or at its pre-#1012 slashed twin, where a balance reads it when
-// S3 doesn't hold it at its key (round 2, 3 and 4), refuses it, named, with
-// commands that run as given (round 2, 1); and a listing that fails refuses
-// it, saying what to allow (round 2, 5).
+// refuses it, named, with commands that run as given (round 2, 1); and a
+// listing that fails refuses it, saying what to allow (round 2, 5).
 func TestRefuseBalanceForeign(t *testing.T) {
 	ctx := context.Background()
 	src := manifest.ManifestSource{Key: "p/uploads/A/manifest.json.gz"}
 	srv := s3listtest.NewServer(t, s3listtest.Keys("p/uploads/A/manifest.json.gz", "p/uploads/A/shard-0/chunk-0.tar.zst",
 		"p/uploads/A/x/uploads/B/manifest.json.gz", "p/uploads/A/x/uploads/B/shard-0/chunk-0.tar.zst",
-		"p/uploads/A/y/uploads/D/shard-0/chunk-0.tar.zst", "p/sub/uploads/C/manifest.json.gz",
-		"p//uploads/A/z/uploads/E/manifest.json.gz", "p//uploads/A/z/uploads/E/shard-0/chunk-0.tar.zst"), nil)
+		"p/uploads/A/y/uploads/D/shard-0/chunk-0.tar.zst", "p/sub/uploads/C/manifest.json.gz"), nil)
 
 	assert.NoError(t, refuseBalanceForeign(ctx, srv.Client(), "b", "p", manifest3010(), src),
 		"an upload whose chunks are in its own root")
 
 	refusal := refuseBalanceForeign(ctx, srv.Client(), "b", "p", manifest3010("p/sub/uploads/C/shard-0/chunk-0.tar.zst",
-		"q/x.bin", "uploads/A/x/uploads/B/shard-0/chunk-0.tar.zst", "uploads/A/y/uploads/D/shard-0/chunk-0.tar.zst",
-		"uploads/A/z/uploads/E/shard-0/chunk-0.tar.zst"), src)
+		"q/x.bin", "uploads/A/x/uploads/B/shard-0/chunk-0.tar.zst", "uploads/A/y/uploads/D/shard-0/chunk-0.tar.zst"),
+		src)
 	require.Error(t, refusal)
 	msg := refusal.Error()
 	for _, want := range []string{
-		"refusing to balance upload A, so nothing was read or written: its manifest names 5 chunk(s)",
+		"refusing to balance upload A, so nothing was read or written: its manifest names 4 chunk(s)",
 		"s3://b/p/uploads/A/,",
 		"- s3://b/p/sub/uploads/C/shard-0/chunk-0.tar.zst: outside this upload's root, in the upload root " +
 			"s3://b/p/sub/uploads/C/\n",
@@ -172,15 +169,10 @@ func TestRefuseBalanceForeign(t *testing.T) {
 			"root of another upload, whose manifest is stored there",
 		"- s3://b/p/uploads/A/y/uploads/D/shard-0/chunk-0.tar.zst: that is in, or beside, " +
 			"s3://b/p/uploads/A/y/uploads/D/, an upload root inside this upload's own that holds shard-0/chunk-0.tar.zst",
-		"- s3://b/p/uploads/A/z/uploads/E/shard-0/chunk-0.tar.zst, which a balance may read at " +
-			"s3://b/p//uploads/A/z/uploads/E/shard-0/chunk-0.tar.zst: that is in s3://b/p//uploads/A/z/uploads/E/, the " +
-			"root of another upload, whose manifest is stored there",
 		"aws s3api head-object --bucket b --key p/uploads/A/manifest.json.gz",
-		"where S3 doesn't hold it there, the balance reads, and takes, the object at the other key",
 		"\n  cargoship list s3://b/p/sub/uploads/C\n",
 		"\n  cargoship list s3://b/p/uploads/A/x/uploads/B\n",
 		"\n  cargoship list s3://b/p/uploads/A/y/uploads/D\n",
-		"\n  cargoship list s3://b/p//uploads/A/z/uploads/E\n",
 		"aws s3 ls --recursive s3://b/p/uploads/A/y/uploads/D/",
 		"aws s3api list-multipart-uploads --bucket b --prefix p/uploads/A/y/uploads/D/",
 		"What to do: don't balance this upload",
@@ -197,8 +189,8 @@ func TestRefuseBalanceForeign(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "refusing to balance upload A, so nothing was read or written: unable to tell")
 	assert.Contains(t, err.Error(), "AccessDenied")
-	assert.Contains(t, err.Error(), "Allow s3:ListBucket on the prefixes s3://b/p/uploads/A/ and s3://b/p//uploads/A/, "+
-		"and those under them, and run the balance again, as a dry run first")
+	assert.Contains(t, err.Error(), "Allow s3:ListBucket on the prefix s3://b/p/uploads/A/, "+
+		"and those under it, and run the balance again, as a dry run first")
 }
 
 // TestRefuseBalanceForeign_PriorKeys pins the #3010 review, round 2, 3, for
@@ -730,6 +722,6 @@ func TestChunkReadCheck_ReadElsewhere(t *testing.T) {
 	err = r.readElsewhere(ctx, own, chunk)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "refusing to balance upload A, so nothing was written: unable to tell")
-	assert.Contains(t, err.Error(), "Allow s3:ListBucket on the prefixes s3://b/uploads/A/ and s3://b//uploads/A/, "+
-		"and those under them, and s3:ListBucketMultipartUploads on the bucket")
+	assert.Contains(t, err.Error(), "Allow s3:ListBucket on the prefix s3://b/uploads/A/, "+
+		"and those under it, and s3:ListBucketMultipartUploads on the bucket")
 }

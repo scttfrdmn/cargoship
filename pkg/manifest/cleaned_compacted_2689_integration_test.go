@@ -16,7 +16,6 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -172,58 +171,5 @@ func TestCompactedVersion_APlantedManifestCantReadAnotherDatasetsPrunedFiles(t *
 	got := k.Key(fileNamed(t, m, "data.bin").S3Key)
 	assert.NotEqual(t, victim, got, "the planted manifest reads the file of the dataset at %s", cleaned)
 	assert.False(t, k.InCleanedPrefix(got), "and delete, prune and lifecycle may act on it")
-	assert.False(t, headsAt(t, c, bucket, got), "nothing is stored at %s", got)
-}
-
-// TestCompactedVersion_APlantedManifestCantReadARootedDatasetsObjects pins
-// #2689 review round 3. A release before v0.44.0 stored the uploads of
-// s3://b//x/y under /x/y/uploads/, manifests and all, and a balance since
-// v0.44.0 keys each chunk it writes for one without the slash, under
-// x/y/uploads/<id>/ (pipeline's rebalance), and stores the manifest there
-// last: one stopped between the two left the chunk there with no manifest
-// beside it. A manifest planted under x//y claims a compaction of a dataset
-// whose root is that upload, and records the chunk as the root's file, at
-// the key v0.31.0 to v0.43.x stored a file at. Nothing under x/y/uploads/
-// or x/y//uploads/ said a dataset is stored at x/y, so the chunk was read
-// for the planted manifest. The dataset's manifest under /x/y/uploads/ says
-// so now: the key is read under x//y, as every other key of the planted
-// manifest is, where nothing is stored.
-//
-// The bucket is versioned, which keeps the emulator's keys apart: it stores
-// /x/y/… and x/y/… at one key in a bucket that isn't, and lists it under
-// both (#2142), as S3 doesn't.
-func TestCompactedVersion_APlantedManifestCantReadARootedDatasetsObjects(t *testing.T) {
-	bucket, c := newPrefixKeysBucket(t)
-	ctx := context.Background()
-	_, err := c.PutBucketVersioning(ctx, &s3.PutBucketVersioningInput{Bucket: aws.String(bucket),
-		VersioningConfiguration: &s3types.VersioningConfiguration{Status: s3types.BucketVersioningStatusEnabled}})
-	require.NoError(t, err)
-	const typed, rel = "x//y", "shard-0/chunk-rebalance-9.tar.zst"
-	d1 := "20261208-00000000000000d1"
-	rooted := &Manifest{Version: "2.2", UploadID: d1, DatasetID: d1, Bucket: bucket, Prefix: "/x/y", SourcePath: "/src"}
-	data, err := rooted.ToJSON()
-	require.NoError(t, err)
-	gz, err := gzipBytes(data)
-	require.NoError(t, err)
-	putTestObject(t, c, bucket, "/x/y/uploads/"+d1+"/"+ManifestFileNameGZ, gz)
-	chunk := "x/y/uploads/" + d1 + "/" + rel
-	putTestObject(t, c, bucket, chunk, []byte("owned"))
-	listed, err := c.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String("x/y/")})
-	require.NoError(t, err)
-	require.Len(t, listed.Contents, 1, "the emulator lists /x/y/… under x/y/ (#2142)")
-
-	planted := "20261208-00000000000000a7"
-	plantedFileAtTypedPrefix(t, c, bucket, typed, planted, d1, rel, chunk)
-	m, err := DownloadFromS3(ctx, c, bucket, typed, planted)
-	require.NoError(t, err)
-	k := NewObjectKeys(m, typed)
-	got := k.Key(fileNamed(t, m, rel).S3Key)
-	assert.NotEqual(t, chunk, got, "the planted manifest reads the chunk of the dataset at s3://%s//x/y", bucket)
-	assert.False(t, k.InCleanedPrefix(got), "and delete, prune and lifecycle may act on it")
-	// #2689 review round 10, 2: and the readers refuse it, naming the
-	// dataset's manifest, where they got a 404.
-	err = k.CompactedRootErr(got)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "an upload's manifest is stored at s3://"+bucket+"//x/y/uploads/"+d1+"/"+ManifestFileNameGZ)
 	assert.False(t, headsAt(t, c, bucket, got), "nothing is stored at %s", got)
 }

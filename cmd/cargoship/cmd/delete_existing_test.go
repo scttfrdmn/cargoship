@@ -72,7 +72,7 @@ func TestExistingObjects(t *testing.T) {
 	}}
 	keys := append(manifest.ManifestObjectKeys("p", "u1"),
 		"p/uploads/u1/files/a", "p/uploads/u1/files/b", "p/uploads/u1/files/c", "p/uploads/u1/files/gone",
-		"p//uploads/u1/files/a", "p/uploads/u2/files/x", "p/legacy-direct-file", "p/legacy-missing")
+		"p/uploads/u2/files/x", "p/legacy-direct-file", "p/legacy-missing")
 	got, listed, err := existingObjects(context.Background(), f, "b", "p", keys, nil)
 	require.NoError(t, err)
 	assert.Contains(t, listed, "p/uploads/u1/files/a")
@@ -85,7 +85,6 @@ func TestExistingObjects(t *testing.T) {
 	assert.EqualValues(t, 65, got.total([]string{"p/uploads/u1/files/a", "p/uploads/u1/files/b",
 		"p/uploads/u1/files/c", "p/uploads/u1/manifest.json.gz", "p/none"}))
 	assert.Contains(t, f.prefixes, "p/uploads/u1/", "an upload's keys are found by listing the upload")
-	assert.Contains(t, f.prefixes, "p//uploads/u1/", "and its legacy location")
 	assert.NotContains(t, f.prefixes, "p/uploads/u1/files/a", "not by a request per key")
 
 	f.err = errors.New("AccessDenied")
@@ -174,7 +173,7 @@ func TestExistingObjects_OnlyPriorKeysByRoot(t *testing.T) {
 }
 
 // TestUnlistedObjects pins #1432: what is under the upload's own prefix,
-// current or legacy, and not among its keys, is found; another upload's
+// and not among its keys, is found; another upload's
 // objects, listed because a compacted manifest names them, are not.
 func TestUnlistedObjects(t *testing.T) {
 	listed := existingSet{
@@ -182,7 +181,6 @@ func TestUnlistedObjects(t *testing.T) {
 		"p/uploads/u1/shard-0/chunk-0.tar.zst":    1,
 		"p/uploads/u1/manifest.partial.json.gz":   1,
 		"p/uploads/u1/shard-0/chunk-9.tar.zst":    1,
-		"p//uploads/u1/shard-1/chunk-7.tar.zst":   1,
 		"p/uploads/u2/files/x":                    1, // another upload's
 		"p/uploads/u10/shard-0/chunk-0.tar.zst":   1, // an ID u1 prefixes
 		"p/uploads/u1/files/named-by-another.bin": 1,
@@ -190,7 +188,6 @@ func TestUnlistedObjects(t *testing.T) {
 	keys := append(manifest.ManifestObjectKeys("p", "u1"), "p/uploads/u1/shard-0/chunk-0.tar.zst", "p/uploads/u2/files/x")
 	got := unlistedObjects(listed, "p", "u1", keys)
 	assert.Equal(t, []string{
-		"p//uploads/u1/shard-1/chunk-7.tar.zst",
 		"p/uploads/u1/files/named-by-another.bin",
 		"p/uploads/u1/manifest.partial.json.gz",
 		"p/uploads/u1/shard-0/chunk-9.tar.zst",
@@ -201,8 +198,7 @@ func TestUnlistedObjects(t *testing.T) {
 	self := &manifest.Manifest{UploadID: "u1", Prefix: "p", Files: []manifest.FileEntry{
 		{Path: "c", S3Key: "p/uploads/u1/shard-0/chunk-9.tar.zst"}}}
 	free, kept, by := splitNamedByOthers(got, []*manifest.Manifest{self, other}, "p", "u1")
-	assert.Equal(t, []string{"p//uploads/u1/shard-1/chunk-7.tar.zst", "p/uploads/u1/manifest.partial.json.gz",
-		"p/uploads/u1/shard-0/chunk-9.tar.zst"}, free, "the upload naming its own object does not keep it")
+	assert.Equal(t, []string{"p/uploads/u1/manifest.partial.json.gz", "p/uploads/u1/shard-0/chunk-9.tar.zst"}, free, "the upload naming its own object does not keep it")
 	assert.Equal(t, []string{"p/uploads/u1/files/named-by-another.bin"}, kept)
 	assert.Equal(t, []string{"u2"}, by)
 
@@ -213,7 +209,7 @@ func TestUnlistedObjects(t *testing.T) {
 }
 
 // TestMissingDataObjects: a data object is gone when it is at none of its keys
-// (#1310); a chunk found at its pre-#1012 key is present. With the roots a
+// (#1310). With the roots a
 // partial manifest's objects are taken from, one with no key under them
 // isn't looked for, and is counted apart (#2567 review, I1).
 func TestMissingDataObjects(t *testing.T) {
@@ -228,7 +224,7 @@ func TestMissingDataObjects(t *testing.T) {
 		{ID: 1, S3Key: "uploads/u/shard-0/chunk-1.tar.zst"},
 		{ID: 2, S3Key: "uploads/u/shard-1/chunk-2.tar.zst"},
 	}}
-	present := existingSet{"p/uploads/u/shard-0/chunk-0.tar.zst": 1, "p//uploads/u/shard-0/chunk-1.tar.zst": 1}
+	present := existingSet{"p/uploads/u/shard-0/chunk-0.tar.zst": 1, "p/uploads/u/shard-0/chunk-1.tar.zst": 1}
 	assert.Equal(t, 1, gone(chunked, present))
 
 	direct := &manifest.Manifest{Prefix: "p", Bucket: "b", Files: []manifest.FileEntry{
@@ -243,8 +239,8 @@ func TestMissingDataObjects(t *testing.T) {
 		roots         []string
 		gone, outside int
 	}{
-		{"its own roots", []string{"p/uploads/u/", "p//uploads/u/"}, 1, 0},
-		{"a copy's roots", []string{"p/uploads/v/", "p//uploads/v/"}, 0, 3},
+		{"its own root", []string{"p/uploads/u/"}, 1, 0},
+		{"a copy's root", []string{"p/uploads/v/"}, 0, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n, outside := missingDataObjects(chunked, "p", present, tc.roots)

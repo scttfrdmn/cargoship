@@ -66,8 +66,6 @@ func TestBackupAdvice_ChecksTheObjectPruneReadWithPlainCommands_3162(t *testing.
 		{"a compaction sent with no ETag that can't be checked",
 			compactionUnchecked("u2", run, bucket, bak, plain, cause).Error(), "", marks},
 		{"a backup this prune can't tell is its own", ownBackupUnknownWarning(bucket, bak, run, cause), "", unknown},
-		{"a compaction another command's manifest replaced",
-			compactionNotRestored("u2", bucket, key, bak, manifest.ErrManifestChanged).Error(), "", unknown},
 		{"an undo another command's manifest stopped",
 			undoFailed("u2", run, "u1", bucket, bak, sent, cause, cause, true).Error(), "", unknown},
 	} {

@@ -21,11 +21,16 @@ bucket root (`s3://BUCKET/..`, `s3://BUCKET/a/../..`), whose keys AWS
 [documents](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-keys.html)
 as invalid. Before v0.44.0 the trailing slash and the
 bucket root put the manifest at `PREFIX//uploads/…` and `/uploads/…`, where the
-next sync never looked, so every run was a full upload. Sync still reads those
-older manifests. One exception: a chunked sync written under a trailing-slash
-prefix stored its chunks at `PREFIX//uploads/…` keys that restore doesn't read.
-The next sync uploads a full version rather than build on that one, and prints
-a warning when it does.
+next sync never looked, so every run was a full upload. Since v0.58.0 sync
+reads no manifest there: once it has listed the manifests under the prefix,
+it lists one key in each of `PREFIX//uploads/`, `/PREFIX/uploads/` and
+`/PREFIX//uploads/` (or `/uploads/` at the bucket root), and refuses, exit
+`1` before it stores anything, while one holds an object, naming it and the
+format floor, or warns and goes on while S3 denies that listing. A prefix
+that isn't canonical, with a leading
+`/` (`s3://BUCKET//PREFIX`) or an empty, `.` or `..` segment
+(`s3://BUCKET/x//y`), exits `2` before any request, naming its canonical
+spelling ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)).
 
 ## How sync finds the previous version
 
@@ -733,9 +738,7 @@ when the dataset holds files (since v0.52.0,
 [#1642](https://github.com/scttfrdmn/cargoship/issues/1642)): a full version
 of no files records nothing, so the dataset kept every file while the sync
 said it was unchanged. To record the files deleted, sync without `--force`,
-with `--allow-empty-source --track-deletes`. So is a sync of an empty source
-whose dataset's chain has chunks at the `//` keys cargoship wrote before
-v0.44.0, which gets a full version too, and can't record the deletes.
+with `--allow-empty-source --track-deletes`.
 
 Such a writer can't read S3, so its cache entry is its only record of the
 dataset. If a newer CargoShip wrote that entry, so that it has a newer schema
@@ -922,8 +925,8 @@ does an `upload --incremental`. A
 cycle deletes nothing, since the writer's role can't: it names what it stored,
 and the budget counts it. So does a `cargoship resume` of a cycle. Since
 v0.52.0 a manifest of that version stored since at a key a read tries first
-counts as a rewrite too, as one at the current location beside the legacy one
-read, or under an encrypted name beside the plaintext one read: readers now
+counts as a rewrite too, as one under an encrypted name beside the plaintext
+one read: readers now
 resolve the version by it
 ([#1967](https://github.com/scttfrdmn/cargoship/issues/1967)). Since v0.52.0
 so does a rewrite of its manifest between the sync's read of it and the first
@@ -979,9 +982,8 @@ version in the same dataset when that version was deleted. Since v0.52.0 it also
 does so when a version whose files the dataset still reads was deleted under it,
 as `cargoship delete --allow-dependents` deletes one
 ([#1643](https://github.com/scttfrdmn/cargoship/issues/1643)). Each cycle it
-lists which uploads under its prefix still hold objects. That takes two requests,
-one for `uploads/` and one for the `//uploads/` a sync before v0.44.0 used, plus one
-more for each further 1000 uploads. If S3 denies that listing, the cycle builds
+lists which uploads under its prefix still hold objects. That takes a request
+for `uploads/`, plus one more for each further 1000 uploads. If S3 denies that listing, the cycle builds
 on the version as before and its heartbeat warns that a deleted version under it
 isn't seen. The listing shows a version with nothing left under its
 `uploads/<id>/`, not one that lost some of its objects: the writer sees that when
@@ -1147,9 +1149,8 @@ hold ([#1976](https://github.com/scttfrdmn/cargoship/pull/1976)):
   compaction isn't taken for a balance's, and neither is one in the backup's
   second: a balance in the same second as a prune's check costs a full version.
 - A root of the dataset holds such a backup: a final manifest's name with
-  `.pre-compact.bak` after it, directly under the version's `uploads/<id>/` or
-  under its `PREFIX//uploads/<id>/`, where a release before v0.44.0 stored the
-  manifest, not a file of a direct upload under its `files/`. Only a delete or a
+  `.pre-compact.bak` after it, directly under the version's `uploads/<id>/`,
+  not a file of a direct upload under its `files/`. Only a delete or a
   prune removes a version's manifest, so without one, no prune removed it, and the
   empty root is a delete's.
 
@@ -1190,11 +1191,8 @@ versions it has. A chain of large versions, or of versions a prune left without
 a manifest, costs at most a LIST a version, as a listing of each version's root
 does. Before, each version got its own listing: 37 LISTs a cycle that
 changes nothing on a chain of 30 versions, against 9 on one of 2. A version
-with no manifest there, as one a prune removed or one a release before v0.44.0
-stored, is looked for in the `PREFIX//uploads/` tree such a release used. A
-version neither listing finds a manifest or any object of, as a direct upload
-whose manifest a prune removed, gets the listings of its own two roots, with a
-`/` delimiter. So does every version, when S3 denies the listing of a tree.
+the listing finds no manifest or object of, as a direct upload whose manifest
+a prune removed, gets a listing of its own root, with a `/` delimiter. So does every version, when S3 denies the listing of a tree.
 That is every cycle, in any dataset, as nothing a cycle already lists shows
 that a prune with `--keep-last 2` or more removed a manifest under a version it
 didn't compact. A version recorded isn't listed again. A prune and then a balance with no cycle
@@ -1259,8 +1257,7 @@ restore of HEAD failed. Now the sync lists the upload roots the dataset reads
 from, as `upload --incremental` does, before any "No changes" exit. It lists them
 on every run, so an object removed since the last run is caught by the next. Since
 v0.54.0 the sync lists them in one listing of the `uploads/` tree, from the first
-root to the last, plus one of the legacy `//uploads/` tree, which no release since
-v0.44.0 writes ([#2298](https://github.com/scttfrdmn/cargoship/issues/2298)). So a
+root to the last ([#2298](https://github.com/scttfrdmn/cargoship/issues/2298)). So a
 run that changes nothing costs a LIST per 1,000 objects there, however many
 versions the dataset has. Before, it cost 2 LISTs for each version, the root and
 its legacy twin: 60 on a chain of 30 versions. When other uploads under the
@@ -1442,7 +1439,7 @@ cargoship sync ./my-data s3://my-bucket/backups/ --json
 - Since v0.54.0, `sync_type` says whether the version is `incremental` or
   `full`, and `full_version_reason` says why a sync stored a full version
   though a version of its source was stored: `--force`, or the warning it
-  printed, as for a chain with a version held rooted (#2141).
+  printed, as for a chain of two source roots (#1870).
 - A failure prints `{"error": …, "exit_code": …}` instead, with the same exit code
   as without `--json`, and since v0.54.0 so does an error raised before the sync
   starts, such as a wrong number of arguments. A command line that can't be

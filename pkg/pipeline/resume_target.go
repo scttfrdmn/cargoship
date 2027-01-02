@@ -198,11 +198,64 @@ func (p *Pipeline) refuseNoStoredFiles() error {
 }
 
 // refuseOtherTarget is the resume check NewPipeline makes on the partial
-// manifest it loaded (#1435), and of the prefix it records (#2132).
+// manifest it loaded (#1435), and of the prefix it records (#2132, #3167).
 func refuseOtherTarget(m *manifest.Manifest, cfg *PipelineConfig) error {
 	if err := ResumeTargetMismatch(m, cfg.SourcePath, cfg.S3Bucket, cfg.S3Prefix); err != nil {
 		return fmt.Errorf("refusing to resume: %w; resuming it would add this run's files to it. "+
 			"Resume it with the source and destination it was started with, or start a new upload", err)
 	}
-	return RefuseStrayPrefix(m, cfg.S3Bucket, "its partial manifest")
+	return RefuseNonCanonicalPrefix(m, cfg.S3Bucket, "its partial manifest")
+}
+
+// NonCanonicalPrefixError refuses a resume of an upload whose prefix, as
+// recorded, isn't its canonical spelling (manifest.CanonicalPrefix), with no
+// slash at either end. No write since v0.58.0 starts an upload under another
+// (#3167), so the record is an earlier release's, or was edited or planted.
+// A run keys the upload's objects with the prefix as recorded
+// (objectKeyFor), and the readers look only under the canonical prefix's
+// uploads/, so a resume stored its chunks where no reader finds them, and
+// its manifest apart from them (#2132).
+type NonCanonicalPrefixError struct {
+	UploadID, Bucket string
+	// Prefix is the prefix as recorded, and Record what recorded it: "its
+	// local resume state" or "its partial manifest".
+	Prefix, Record string
+	// Source is the directory the upload is of; "" when none is recorded.
+	Source string
+}
+
+// Error says why the upload isn't resumed and how to start it again.
+func (e *NonCanonicalPrefixError) Error() string {
+	c, _ := manifest.CanonicalPrefix(e.Prefix)
+	dest := "s3://" + e.Bucket
+	if c != "" {
+		dest += "/" + c
+	}
+	source := "SOURCE"
+	if e.Source != "" {
+		source = shellarg.Quote(e.Source)
+	}
+	return fmt.Sprintf("refusing to resume upload %s: %s records the prefix %q, which isn't canonical: its canonical "+
+		"spelling is %q, and no release since v0.58.0 starts an upload under another (#3167). A resume keys the "+
+		"upload's objects under the prefix as recorded, where no reader looks for them. Nothing was written, and "+
+		"any local resume state of it is kept. Start the upload again with `cargoship upload %s %s`, then remove its "+
+		"local resume state with `cargoship resume clean %s`. What the stopped run stored, under s3://%s/%s, stays "+
+		"billed until you remove it",
+		e.UploadID, e.Record, e.Prefix, c, source, shellarg.Quote(dest), shellarg.Quote(e.UploadID), e.Bucket,
+		objectKeyFor(e.Prefix, "uploads/"+e.UploadID+"/"))
+}
+
+// RefuseNonCanonicalPrefix returns the NonCanonicalPrefixError of a resume,
+// to bucket, of the upload m records, when its prefix isn't its canonical
+// spelling, and nil otherwise. record says what m was read from: "its local
+// resume state" or "its partial manifest". Every route to a resume checks
+// what it resumes from with it before it writes anything, beside
+// ResumeTargetMismatch, which compares normalized prefixes and so takes "/x"
+// for x.
+func RefuseNonCanonicalPrefix(m *manifest.Manifest, bucket, record string) error {
+	if c, _ := manifest.CanonicalPrefix(m.Prefix); c == m.Prefix {
+		return nil
+	}
+	return &NonCanonicalPrefixError{UploadID: m.UploadID, Bucket: bucket, Prefix: m.Prefix, Record: record,
+		Source: m.SourcePath}
 }

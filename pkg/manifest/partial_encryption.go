@@ -8,9 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
@@ -148,56 +146,13 @@ func DownloadPartialManifestFromS3WithDecryption(ctx context.Context, s3Client *
 		if err != nil {
 			return nil, err
 		}
-		markMoved(ctx, s3Client, bucket, prefix, m)
+		markRead(ctx, s3Client, bucket, prefix, m)
 		return m, nil
 	}
 	if !isNotFound(err) {
 		return nil, fmt.Errorf("download encrypted partial manifest: %w", err)
 	}
 	return DownloadPartialManifestFromS3(ctx, s3Client, bucket, prefix, uploadID)
-}
-
-// DownloadRootedPartialManifest is DownloadPartialManifestFromS3WithDecryption
-// under rootedUploadsPrefix(prefix), where a release before v0.44.0 stored
-// the partial manifest of an upload to s3://b//p it was interrupted in
-// (#2132). delete reads it there, as it reads one under p/uploads/, for an
-// interrupted upload that may build on the one it deletes (#1625, #2141). It
-// is a not-found at a bucket root, which no release stored that way.
-func DownloadRootedPartialManifest(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix,
-	uploadID string) (*Manifest, error) {
-	return DownloadRootedPartialManifestUnder(ctx, s3Client, kmsClient, bucket, prefix, rootedUploadsPrefix(prefix), uploadID)
-}
-
-// DownloadRootedPartialManifestUnder is DownloadRootedPartialManifest under
-// base, one of RootedUploadsPrefixes(prefix): "/p//uploads/" is where a sync
-// before v0.44.0 stored the partial manifest of an upload to s3://b//p/ it
-// was interrupted in (#2545). It is a not-found for a base "".
-func DownloadRootedPartialManifestUnder(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket,
-	prefix, base, uploadID string) (*Manifest, error) {
-	if base == "" {
-		return nil, fmt.Errorf("no partial manifest of upload %s under s3://%s//: %w", uploadID, bucket,
-			&types.NoSuchKey{Message: aws.String("no rooted uploads prefix at a bucket root")})
-	}
-	root := base + uploadID + "/"
-	data, err := downloadS3Object(ctx, s3Client, bucket, root+PartialEncryptedManifestFileNameGZ)
-	var m *Manifest
-	switch {
-	case err == nil:
-		if m, err = DecryptPartialManifest(ctx, kmsClient, data, uploadID); err != nil {
-			return nil, err
-		}
-	case !isNotFound(err):
-		return nil, fmt.Errorf("download encrypted partial manifest: %w", err)
-	default:
-		if data, err = downloadS3Object(ctx, s3Client, bucket, root+PartialManifestFileNameGZ); err != nil {
-			return nil, fmt.Errorf("failed to download partial manifest from S3: %w", err)
-		}
-		if m, err = parsePartialCompressed(data); err != nil {
-			return nil, err
-		}
-	}
-	markMoved(ctx, s3Client, bucket, prefix, m)
-	return m, nil
 }
 
 // encryptedPartialsSince is when every --encrypt-manifest upload's partial
@@ -237,7 +192,7 @@ func DownloadPartialManifestSealedUnder(ctx context.Context, s3Client *s3.Client
 		if err := judgePartialKey(ctx, kmsClient, uploadID, "s3://"+bucket+"/"+key, sealed, keyID); err != nil {
 			return nil, err
 		}
-		markMoved(ctx, s3Client, bucket, prefix, m)
+		markRead(ctx, s3Client, bucket, prefix, m)
 		return m, nil
 	case !isNotFound(err):
 		return nil, fmt.Errorf("download encrypted partial manifest: %w", err)
@@ -265,7 +220,7 @@ func DownloadPartialManifestSealedUnder(ctx context.Context, s3Client *s3.Client
 	if err != nil {
 		return nil, err
 	}
-	markMoved(ctx, s3Client, bucket, prefix, m)
+	markRead(ctx, s3Client, bucket, prefix, m)
 	return m, nil
 }
 
@@ -274,15 +229,12 @@ func DownloadPartialManifestSealedUnder(ctx context.Context, s3Client *s3.Client
 // the object was stored.
 func downloadPartialObject(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID,
 	name string) ([]byte, string, time.Time, error) {
-	var err error
-	for _, key := range uploadKeyCandidates(prefix, uploadID, name) {
-		var data []byte
-		var stored time.Time
-		if data, _, stored, err = downloadS3ObjectStored(ctx, s3Client, bucket, key); err == nil || !isNotFound(err) {
-			return data, key, stored, err
-		}
+	key := UploadKey(prefix, uploadID, name)
+	data, _, stored, err := downloadS3ObjectStored(ctx, s3Client, bucket, key)
+	if err != nil {
+		return nil, "", time.Time{}, err
 	}
-	return nil, "", time.Time{}, err
+	return data, key, stored, nil
 }
 
 // judgePartialKey refuses the partial manifest of upload uploadID, read from

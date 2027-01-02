@@ -34,9 +34,7 @@ const prunedListings = 8
 // is an in-place update (manifestcache.Store.RecordPruned) that leaves the
 // entry's age alone, and Save keeps it for the version built on the entry.
 // The versions not recorded pruned yet are looked for every cycle, in one
-// listing of the uploads tree from their manifests' names, and of the
-// pre-#1012 tree only for those with no final manifest at their current
-// root, as a pruned or pre-v0.44.0 version's doesn't (prunedVersions,
+// listing of the uploads tree from their manifests' names (prunedVersions,
 // #2378; #2030 review L1). One recorded pruned isn't listed again,
 // nor is one the cycle found empty (emptied, which its check took for a
 // balance's), the entry's own, or anything in a dry run.
@@ -80,16 +78,13 @@ func recordPruned(ctx context.Context, p syncRunParams, cached *manifest.Manifes
 }
 
 // prunedVersions returns those of ids, uploads under prefix, that hold an
-// object under their roots, current and pre-#1012, but no final manifest
-// there (#1984), in the order of ids, as isPruned judges each.
+// object under their root, but no final manifest there (#1984), in the order of ids, as isPruned judges each.
 //
 // #2378: it finds them in a listing of each uploads tree (manifestsListed),
 // not of each version's roots, which cost a cycle that diffs against its
 // manifest cache a LIST a version at every cycle: 37 a cycle on a chain of
-// 30 versions, against 9 on one of 2. The pre-#1012 tree is listed only for
-// the versions with no final manifest at their current root, as isPruned
-// lists the pre-#1012 root. A version that neither listing found a final
-// manifest or any object of is listed root by root (isPruned): its objects
+// 30 versions, against 9 on one of 2. A version that the listing found no
+// final manifest or any object of is listed root by root (isPruned): its objects
 // may all sort before the manifests' names the listings start at, as a
 // direct upload's files/ do. So is every version without a manifest found,
 // once a tree's listing S3 denies, as for a role that may list an upload's
@@ -97,17 +92,12 @@ func recordPruned(ctx context.Context, p syncRunParams, cached *manifest.Manifes
 func prunedVersions(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, ids []string) ([]string, error) {
 	kept, held := make(map[string]bool), make(map[string]bool)
 	denied := false
-	ask := slices.Clone(ids)
-	for _, tree := range manifest.UploadsPrefixes(prefix) {
-		if ask = slices.DeleteFunc(ask, func(id string) bool { return kept[id] }); len(ask) == 0 {
-			break
-		}
-		err := manifestsListed(ctx, client, bucket, tree, ask, kept, held)
-		if isAccessDenied(err) {
+	if len(ids) > 0 {
+		err := manifestsListed(ctx, client, bucket, manifest.UploadsPrefix(prefix), ids, kept, held)
+		switch {
+		case isAccessDenied(err):
 			denied = true
-			break
-		}
-		if err != nil {
+		case err != nil:
 			return nil, err
 		}
 	}
@@ -253,10 +243,9 @@ func manifestNamesThrough() string {
 }
 
 // isPruned reports whether upload id under prefix holds an object under its
-// roots but no final manifest there. Each root is listed with a "/"
+// root but no final manifest there. The root is listed with a "/"
 // delimiter: what is directly under it, as its manifests are, and the
-// prefixes its chunks are under. A final manifest at the current root ends
-// it, so the pre-#1012 root is listed only for a version with none there.
+// prefixes its chunks are under.
 func isPruned(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, id string) (bool, error) {
 	held := false
 	for _, root := range uploadRoots(prefix, id) {

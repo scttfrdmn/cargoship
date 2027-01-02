@@ -965,24 +965,7 @@ Examples:
 						recordCycleFailure(ss, res, rerr)
 						recordRepin(ss, running.repinOf(p.sourcePath))        // #2712
 						ss.Warning = joinWarnings(ss.Warning, run.pinWarning) // #2758 review round 3
-						if res != nil && res.ModeWarning != "" {
-							// #1854: the cycle's manifest may be stored (#1622),
-							// and with it a version that mixes the dataset.
-							srcLog.Warn("transfer mode", "warning", res.ModeWarning)
-						}
-						if res != nil && res.SnapshotNote != "" {
-							// #1965 review N2: the cycle left no state either, so
-							// the state directory may be broken.
-							srcLog.Warn("parent snapshot", "note", res.SnapshotNote)
-						}
-						if res != nil && res.PendingWarning != "" {
-							// #1952 review G2: the next cycle may store a second
-							// version of the change; the heartbeat carries it too.
-							srcLog.Warn("unconfirmed version", "warning", res.PendingWarning)
-						}
-						if res != nil && res.PendingNote != "" {
-							srcLog.Info("unconfirmed version", "note", res.PendingNote) // #1952
-						}
+						logFailedCycle(srcLog, res)
 						if firstErr == nil {
 							firstErr = rerr
 						}
@@ -1041,6 +1024,7 @@ Examples:
 						// #991: the writer's quota won't count this cycle.
 						srcLog.Warn("cost tracking failed", "err", res.CostNote)
 					}
+					logPreFloorLook(srcLog, res) // #3167 review
 					switch {
 					case res.NoChanges:
 						srcLog.Info("no changes; nothing to back up")
@@ -1688,6 +1672,42 @@ func ignoredBudgetLoad(ctx context.Context) (*cost.Manager, error) {
 	return nil, nil
 }
 
+// logFailedCycle logs what res, the result of a cycle that failed, if any,
+// reports beside the failure.
+func logFailedCycle(srcLog *slog.Logger, res *syncRunResult) {
+	if res == nil {
+		return
+	}
+	if res.ModeWarning != "" {
+		// #1854: the cycle's manifest may be stored (#1622), and with it a
+		// version that mixes the dataset.
+		srcLog.Warn("transfer mode", "warning", res.ModeWarning)
+	}
+	if res.SnapshotNote != "" {
+		// #1965 review N2: the cycle left no state either, so the state
+		// directory may be broken.
+		srcLog.Warn("parent snapshot", "note", res.SnapshotNote)
+	}
+	if res.PendingWarning != "" {
+		// #1952 review G2: the next cycle may store a second version of the
+		// change; the heartbeat carries it too.
+		srcLog.Warn("unconfirmed version", "warning", res.PendingWarning)
+	}
+	if res.PendingNote != "" {
+		srcLog.Info("unconfirmed version", "note", res.PendingNote) // #1952
+	}
+	logPreFloorLook(srcLog, res)
+}
+
+// logPreFloorLook logs res's look in the trees where a release before
+// v0.58.0 stored uploads that S3 denied (#3167 review), which the heartbeat
+// carries too (recordPreFloorLook).
+func logPreFloorLook(srcLog *slog.Logger, res *syncRunResult) {
+	if res.PreFloorWarning != "" {
+		srcLog.Warn("pre-floor look", "warning", res.PreFloorWarning)
+	}
+}
+
 // recordCycleFailure updates ss, a source's heartbeat entry, after a cycle of
 // it that failed with err; res is what the cycle returned with it, if
 // anything. The warning is the latest cycle's, as recordCycleResult's is
@@ -1703,9 +1723,21 @@ func recordCycleFailure(ss *fleet.SourceStatus, res *syncRunResult, err error) {
 	ss.LastError = err.Error()
 	ss.Warning = ""
 	ss.Note = "" // #2016 review: the latest cycle's, as the warning is
+	ss.PreFloorUnchecked = nil
 	if res != nil {
 		ss.Warning = joinWarnings(res.ModeWarning, res.PendingWarning)
+		recordPreFloorLook(ss, res) // #3167 review: the writer's policy's, whatever failed
 	}
+}
+
+// recordPreFloorLook records in ss, a source's heartbeat entry, the look in
+// the trees where a release before v0.58.0 stored uploads that S3 denied
+// res's cycle (#3167 review): it is a warning, with the grant that ends it,
+// and the prefixes denied are kept as such, for fleet status --json. It
+// stands until the writer's policy grants the listing.
+func recordPreFloorLook(ss *fleet.SourceStatus, res *syncRunResult) {
+	ss.PreFloorUnchecked = res.PreFloorUnchecked
+	ss.Warning = joinWarnings(ss.Warning, res.PreFloorWarning)
 }
 
 // recordRepin records in ss, a source's heartbeat entry, after its cycle's
@@ -1752,6 +1784,7 @@ func recordCycleResult(ss *fleet.SourceStatus, res *syncRunResult, now time.Time
 	}
 	ss.Warning = joinWarnings(ss.Warning, res.ModeWarning) // #1854
 	ss.Note = res.ParentNote                               // #2016 review: kept beside a warning
+	recordPreFloorLook(ss, res)
 	if res.Result != nil {
 		// #1766: a cycle that left files out stored the rest: amber, a
 		// warning beside OK, not red.

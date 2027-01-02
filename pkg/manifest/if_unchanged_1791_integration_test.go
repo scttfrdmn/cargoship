@@ -3,7 +3,6 @@
 package manifest
 
 import (
-	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -70,24 +69,6 @@ func TestIfUnchanged(t *testing.T) {
 		err = version(id, "v2").UploadToS3(ctx, client, true, IfUnchanged(src))
 		require.ErrorIs(t, err, ErrManifestChanged)
 		assert.False(t, keyExists(t, client, bucket, src.Key), "nothing is stored")
-	})
-
-	t.Run("read at a legacy key", func(t *testing.T) {
-		const id = "u-legacy"
-		data, err := version(id, "v1").ToJSONCompressed()
-		require.NoError(t, err)
-		legacy := "p//uploads/" + id + "/" + ManifestFileNameGZ
-		_, err = client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(bucket), Key: aws.String(legacy), Body: bytes.NewReader(data)})
-		require.NoError(t, err)
-		src := read(t, id)
-		require.Equal(t, legacy, src.Key)
-		// The read found nothing at the current key, so the write stores
-		// there only if that is still so.
-		require.NoError(t, version(id, "v2").UploadToS3(ctx, client, true, IfUnchanged(src)))
-		assert.Equal(t, "v2", stored(t, id))
-		err = version(id, "v3").UploadToS3(ctx, client, true, IfUnchanged(src))
-		require.ErrorIs(t, err, ErrManifestChanged)
-		assert.Equal(t, "v2", stored(t, id))
 	})
 
 	// #3150: it was a plain write, which replaced the other writer's

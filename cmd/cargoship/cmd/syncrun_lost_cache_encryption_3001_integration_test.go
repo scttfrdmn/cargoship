@@ -258,23 +258,6 @@ func realS3KeyIDs(c *s3.Client) *s3.Client {
 	})
 }
 
-// listDenied is c with S3 refusing the listing of exactly prefix.
-func listDenied(c *s3.Client, prefix string) *s3.Client {
-	deny := middleware.InitializeMiddlewareFunc("listDenied", func(ctx context.Context, in middleware.InitializeInput,
-		next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
-		if l, ok := in.Parameters.(*s3.ListObjectsV2Input); ok && aws.ToString(l.Prefix) == prefix {
-			return middleware.InitializeOutput{}, middleware.Metadata{},
-				&smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
-		}
-		return next.HandleInitialize(ctx, in)
-	})
-	return s3.New(c.Options(), func(o *s3.Options) {
-		o.APIOptions = append(o.APIOptions, func(st *middleware.Stack) error {
-			return st.Initialize.Add(deny, middleware.After)
-		})
-	})
-}
-
 // noBucketEncryptionRead is c with S3 refusing GetBucketEncryption, as it
 // refuses a role without s3:GetEncryptionConfiguration, as one minted before
 // v0.57.0 is (#3064).
@@ -510,92 +493,6 @@ func TestRunOneSync_ALostCacheUnderTheBucketsDefaultKey(t *testing.T) {
 	for _, s := range storedSSE(t, e, newKeys(before, e.keys(t, p.prefix))) {
 		assert.Contains(t, s, key, "stored under the bucket's default key")
 	}
-}
-
-// TestRunOneSync_ALostCacheJudgesTheLayoutItMayList pins the #3001 review,
-// round 3, item 4. A writer lists the uploads of its prefix in two layouts,
-// and S3 refusing it the listing of one ended the check with nothing found,
-// though the other showed an encrypted manifest. The layout it may list is
-// judged, and the heartbeat names the one it may not.
-func TestRunOneSync_ALostCacheJudgesTheLayoutItMayList(t *testing.T) {
-	ctx := context.Background()
-	legacy := manifest.UploadsPrefixes("writers/w1")[1]
-	weak := func(e *uploadEmulator) syncEncryption {
-		return syncEncryption{kmsKeyID: "alias/aws/s3", kmsClient: noDirectDecrypt(e.kms)}
-	}
-
-	t.Run("an encrypted manifest in the other", func(t *testing.T) {
-		e := newUploadEmulator(t)
-		src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3001 r4 a\n"})
-		p := fleetCycleParams(t, e, src, listDenied(fleetRoleS3(e.s3, "writers/w1", manifestObjectsOnly("writers/w1")), legacy))
-		p.enc = syncEncryption{kmsKeyID: e.newKey(t), encryptManifest: true, kmsClient: noDirectDecrypt(e.kms)}
-		first, err := runOneSync(ctx, p)
-		require.NoError(t, err)
-		touchFile(t, src, "a.txt", "cargoship-test 3001 r4 a, v2\n", time.Now().Add(-time.Hour))
-		before := e.keys(t, p.prefix)
-		run := lostCache(t, p)
-		run.enc = weak(e)
-		_, err = runOneSync(ctx, run)
-		stored := newKeys(before, e.keys(t, p.prefix))
-		require.Error(t, err, "the cycle stored:\n%s", strings.Join(storedSSE(t, e, stored), "\n"))
-		assert.Contains(t, err.Error(), "upload "+first.Result.UploadID+" stored an encrypted manifest")
-		assert.Empty(t, stored, "nothing is written")
-	})
-
-	t.Run("nothing stronger in the other", func(t *testing.T) {
-		e := newUploadEmulator(t)
-		src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3001 r4 b\n"})
-		role := fleetRoleS3(e.s3, "writers/w1", manifestObjectsOnly("writers/w1"))
-		p := fleetCycleParams(t, e, src, role)
-		p.enc = weak(e)
-		_, err := runOneSync(ctx, p)
-		require.NoError(t, err)
-		touchFile(t, src, "a.txt", "cargoship-test 3001 r4 b, v2\n", time.Now().Add(-time.Hour))
-		run := lostCache(t, p)
-		run.s3Client = listDenied(role, legacy)
-		res, err := runOneSync(ctx, run)
-		require.NoError(t, err, "the layout it may list shows the watch path's newest version")
-		assert.Contains(t, res.ParentWarning, "S3 refused it the listing of s3://"+e.bucket+"/"+legacy)
-	})
-
-	// #3081 review, item 2: with nothing of the watch path in the layout it
-	// may list, the one it may not may hold its versions, as the legacy
-	// layout holds an upload made before v0.44.0. It went ahead.
-	t.Run("a stronger version in the one it may not list", func(t *testing.T) {
-		e := newUploadEmulator(t)
-		key := e.newKey(t)
-		src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3081 r1 a\n"})
-		role := fleetRoleS3(e.s3, "writers/w1", manifestObjectsOnly("writers/w1"))
-		p := fleetCycleParams(t, e, src, role)
-		p.enc = syncEncryption{kmsKeyID: key, kmsClient: noDirectDecrypt(e.kms)}
-		_, err := runOneSync(ctx, p)
-		require.NoError(t, err)
-		// The version moves to the legacy layout, as one made then is stored.
-		current := manifest.UploadsPrefix("writers/w1")
-		for _, k := range e.keys(t, p.prefix) {
-			rest, ok := strings.CutPrefix(k, current)
-			if !ok {
-				continue
-			}
-			_, err := e.s3.CopyObject(ctx, &s3.CopyObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(legacy + rest),
-				CopySource: aws.String(e.bucket + "/" + k), ServerSideEncryption: s3types.ServerSideEncryptionAwsKms,
-				SSEKMSKeyId: aws.String(key)})
-			require.NoError(t, err)
-			_, err = e.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(k)})
-			require.NoError(t, err)
-		}
-		touchFile(t, src, "a.txt", "cargoship-test 3081 r1 a, v2\n", time.Now().Add(-time.Hour))
-		run := lostCache(t, p)
-		run.s3Client = listDenied(role, legacy)
-		run.enc = weak(e)
-		before := e.keys(t, p.prefix)
-		_, err = runOneSync(ctx, run)
-		stored := newKeys(before, e.keys(t, p.prefix))
-		require.Error(t, err, "the cycle stored:\n%s", strings.Join(storedSSE(t, e, stored), "\n"))
-		assert.Contains(t, err.Error(), "S3 refused it the listing of s3://"+e.bucket+"/"+legacy+" (#3062)")
-		assert.Contains(t, err.Error(), "Its role needs s3:ListBucket on its own prefix, which covers s3://"+e.bucket+"/"+legacy)
-		assert.Empty(t, stored, "nothing is written")
-	})
 }
 
 // TestRunOneSync_ALostCacheDoesNotJudgeByAManifestItDoesntTrust pins the

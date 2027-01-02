@@ -267,14 +267,6 @@ func TestBudgetReconcile_AnObjectBesideTheCleanedFilesIsHeldUnlessTheCleanedList
 				f.deniedPrefixes = map[string]bool{"b/x/y/uploads/": true}
 			},
 			want: map[string]int64{"s3://b/x/y STANDARD": 5, "s3://b/x//y STANDARD": 35}},
-		{name: "the listing of x/y holds V, for its rooted root there",
-			setup: func(t *testing.T, f *fakeBuckets) {
-				// V's entry at x/y is recorded rooted, as a release before
-				// v0.44.0 stored s3://b//x/y, for r.bin, which is there.
-				record(t, "s3://b//x/y", "p", 5)
-				f.put("b", "/x/y/uploads/V/r.bin", 5, s3types.ObjectStorageClassStandard, time.Now().Add(-48*time.Hour))
-			},
-			want: map[string]int64{"s3://b//x/y STANDARD": 5, "s3://b/x//y STANDARD": 35}},
 		// The #2764 review, round 2, finding 2: the listing of x/y measures
 		// V, but the counts the run applies there don't hold c.txt.
 		// The x/y listing, which leaveCounted leaves whole for a balance's

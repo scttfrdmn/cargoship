@@ -76,18 +76,6 @@ func (e *uploadEmulator) stored3010(t *testing.T, key string) bool {
 	return true
 }
 
-// move3010 moves each object under from, a prefix that ends in a slash, to
-// the key with to in its place.
-func (e *uploadEmulator) move3010(t *testing.T, from, to string) {
-	t.Helper()
-	keys := e.keys(t, strings.TrimSuffix(from, "/")) // keys lists under its prefix and a slash
-	require.NotEmpty(t, keys, "objects under %s to move", from)
-	for _, k := range keys {
-		e.put2141(t, to+strings.TrimPrefix(k, from), e.object(t, k))
-		deleteKeys(t, e, k)
-	}
-}
-
 // listsRun3010 runs each cargoship list command msg gives, as given (#3010
 // review, round 2, 1): it gave cargoship list a dataset's prefix, which list
 // refuses as a usage error, as it takes an upload's URL. A root that holds
@@ -233,43 +221,6 @@ func TestBalance_RefusesAKeyInANestedRootThatHoldsNoManifestYet(t *testing.T) {
 	assert.Equal(t, 1, listsRun3010(t, msg, false), "a list of the root, which holds no manifest:\n%s", msg)
 }
 
-// TestBalance_RefusesAChunkReadAtItsSlashedTwinInANestedRoot pins the #3010
-// review, round 2, 3 and 4: a balance reads a chunk at its alternates when
-// S3 doesn't hold it at its key (manifest.ObjectKeys.Alternates), the first
-// its pre-#1012 slashed twin, <prefix>//uploads/…, and deletes it there once
-// vacated. Round 1 asked StoredUploads.Holding only about its key, whose
-// roots hold no other upload's manifest, so it moved the files of the upload
-// stored in the twin's nested root into this one. It asks about each key a
-// chunk may be read at, and looks there for what CargoShip writes in a
-// nested upload root, before it plans.
-func TestBalance_RefusesAChunkReadAtItsSlashedTwinInANestedRoot(t *testing.T) {
-	e := newUploadEmulator(t)
-	const prefix = "balance-twin-3010"
-	a := e.upload3010(t, prefix, 4, twoFiles3010)
-	inner := prefix + "/uploads/" + a + "/x"
-	b := e.upload3010(t, inner, 1, map[string]int{"b.dat": 1000})
-	planted := e.plant3010(t, prefix, a, inner, b)
-	twinRoot := prefix + "//uploads/" + a + "/x/uploads/" + b + "/"
-	e.move3010(t, inner+"/uploads/"+b+"/", twinRoot)
-	twin, ok := manifest.LegacySlashedKey(prefix, planted)
-	require.True(t, ok)
-	require.True(t, e.stored3010(t, twin), "the chunk is at its twin")
-	require.False(t, e.stored3010(t, planted), "and not at its key")
-	before := e.keys(t, prefix)
-
-	out, err := e.balance(t, prefix, a, nil, "--dry-run", "--threshold", "1.01")
-	assert.Error(t, err, out)
-	assert.Contains(t, out, "This balance --execute would be REFUSED")
-
-	out, err = e.balance(t, prefix, a, nil, "--execute", "--yes", "--threshold", "1.01")
-	t.Log(out, err)
-	assert.Equal(t, before, e.keys(t, prefix), "nothing was written or deleted")
-	assert.NotContains(t, out, "Files moved")
-	require.Error(t, err, out)
-	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+planted+", which a balance may read at s3://"+e.bucket+"/"+twin+
-		": that is in s3://"+e.bucket+"/"+twinRoot+", the root of another upload, whose manifest is stored there")
-}
-
 // TestBalance_RefusesWhatItCantList pins the #3010 review, round 2, 5: a
 // balance that can't list where a chunk is, for another upload stored there,
 // refuses, and says which prefixes s3:ListBucket must cover for it to run.
@@ -292,8 +243,8 @@ func TestBalance_RefusesWhatItCantList(t *testing.T) {
 	msg := err.Error()
 	assert.Contains(t, msg, "refusing to balance upload "+a+", so nothing was read or written")
 	assert.Contains(t, msg, "AccessDenied")
-	assert.Contains(t, msg, "Allow s3:ListBucket on the prefixes s3://"+e.bucket+"/"+root+" and s3://"+e.bucket+"/"+
-		prefix+"//uploads/"+a+"/, and those under them, and run the balance again")
+	assert.Contains(t, msg, "Allow s3:ListBucket on the prefix s3://"+e.bucket+"/"+root+
+		", and those under it, and run the balance again")
 }
 
 // TestBalance_StillDeletesItsOwnVacatedChunks: a balance whose manifest
@@ -460,7 +411,7 @@ func TestBalance_RefusesAChunkReadInAnUploadRootStillStoring(t *testing.T) {
 	own := prior1637 + "/" + prior
 	require.False(t, e.stored3010(t, own), "the chunk is gone from its key")
 	orphan := "uploads/" + id + "/shard-1/chunk-rebalance-7.tar.zst"
-	e.put2141(t, orphan, []byte("cargoship-test 3010: a chunk a failed balance left"))
+	e.putBytes(t, orphan, []byte("cargoship-test 3010: a chunk a failed balance left"))
 	mpuKey := "uploads/" + id + "/shard-2/chunk-rebalance-8.tar.zst"
 	mpu, err := e.s3.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: aws.String(e.bucket),
 		Key: aws.String(mpuKey)})

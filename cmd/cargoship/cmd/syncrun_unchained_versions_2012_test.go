@@ -164,12 +164,12 @@ func TestGoneUploads_UnchainedVersions(t *testing.T) {
 	assert.Empty(t, links.unchained)
 
 	// Nothing more is listed while every version of the chain holds an
-	// object: the two listings of goneUploads' roots.
+	// object: the listing of goneUploads' roots.
 	requests = 0
 	_, _, err = goneUploads(context.Background(), objectLister2012{objects: stored("h", "m", "g", "o"), requests: &requests},
 		"b", prefix, cached, manifestcache.Recorded{Chain: chain, Stamps: stamps}, nil)
 	require.NoError(t, err)
-	assert.Equal(t, 2, requests)
+	assert.Equal(t, 1, requests)
 }
 
 // denyRoots2012 is objectLister2012 with each listing of a version's root

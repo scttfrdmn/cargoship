@@ -1510,18 +1510,16 @@ interrupted upload then. An interrupted upload whose partial manifest is gone
 by the time it is read may have been finished by a resume meanwhile, so its
 final manifest is read and judged. When it has none, and nothing of it is
 left that `cargoship delete` of it would remove, no object under its
-`uploads/<id>/` and no multipart upload in progress there or under
-`/PREFIX/uploads/<id>/` and `/PREFIX//uploads/<id>/`, a delete of it removed
-it, as one of an abandoned interrupted upload does: it restores nothing and
-needs nothing, so it is left out. Like `cargoship delete`, it lists the
-multipart uploads before the objects, so a chunk a resume finishes storing
-between the two listings is in one of them. When S3 refuses the listing of
-those two roots, as it does to a role whose policy covers only `PREFIX/*`, it
-goes on, as `cargoship delete` does, unless the upload's ID, or a version
-under the prefix, says an earlier release may have stored it there. The
-objects a release before v0.52.0 stored of it under those roots, or under the
-prefix with its `//` collapsed, aren't counted: `cargoship delete` never
-removes them, and no run of this release writes there. That check judged every other one, so the check after the
+`uploads/<id>/` and no multipart upload in progress there, a delete of it
+removed it, as one of an abandoned interrupted upload does: it restores
+nothing and needs nothing, so it is left out. Like `cargoship delete`, it
+lists the multipart uploads before the objects, so a chunk a resume finishes
+storing between the two listings is in one of them. The objects a release
+before v0.52.0 stored of it under the prefix with its `//` collapsed, or
+under `/PREFIX/uploads/<id>/`, aren't counted: `cargoship delete` never
+removes them, and refuses, before it deletes anything, while `/PREFIX/uploads/`
+or `/PREFIX//uploads/` holds an object, and no run of this release writes there
+([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)). That check judged every other one, so the check after the
 deletes doesn't name one of them: a manifest `--allow-unreadable` let it
 past, and a dependent `--allow-dependents` let it strand, even once its
 manifest changes, as a running interrupted upload saves its partial manifest

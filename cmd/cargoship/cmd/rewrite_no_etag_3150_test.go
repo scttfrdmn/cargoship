@@ -14,9 +14,7 @@ import (
 
 // TestCompactionUnguarded pins #3150's rule for a compaction: each version
 // of the chain must have been read with its ETag, the compacted one's for
-// the write's condition and the others' for the check after it, but for a
-// compacted version read at a legacy key, whose compaction is stored where
-// the read found nothing.
+// the write's condition and the others' for the check after it.
 func TestCompactionUnguarded(t *testing.T) {
 	const bucket, prefix = "b", "p"
 	chain := []*manifest.Manifest{{UploadID: "v2", PreviousManifestID: "v1"}, {UploadID: "v1"}}
@@ -36,8 +34,6 @@ func TestCompactionUnguarded(t *testing.T) {
 		{"a version it merges read with no ETag", map[string]manifest.ManifestSource{"v2": read("v2", `"2"`),
 			"v1": read("v1", "")}, "the store gave no ETag for s3://b/" + at("v1") + ", the manifest of version v1, " +
 			"which the compaction merges"},
-		{"the compacted version read at a legacy key, with no ETag", map[string]manifest.ManifestSource{
-			"v2": {Bucket: bucket, Key: "p//uploads/v2/" + manifest.ManifestFileNameGZ}, "v1": read("v1", `"1"`)}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := compactionUnguarded(chain, tc.reads, bucket, prefix)

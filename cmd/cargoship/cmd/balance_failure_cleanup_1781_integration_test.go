@@ -257,13 +257,6 @@ func (e *uploadEmulator) manifestBody(t *testing.T, prefix, id string) []byte {
 	return e.object(t, manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ))
 }
 
-// requireStored requires key to be stored in e's bucket.
-func (e *uploadEmulator) requireStored(t *testing.T, key, msg string) {
-	t.Helper()
-	_, err := e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key)})
-	require.NoError(t, err, msg)
-}
-
 // TestBalanceExecute_FailureDeletesTheNewChunks pins #1781: a balance that
 // failed after writing new chunks left them, billed, with nothing naming
 // them: a later new chunk's write failing, or the updated manifest's. They

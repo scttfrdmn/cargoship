@@ -29,7 +29,6 @@ func TestAccrualDeletionOf(t *testing.T) {
 		final   = "p/uploads/u1/manifest.json.gz"
 		partial = "p/uploads/u1/manifest.partial.json.gz"
 		backup  = "p/uploads/u1/manifest.json.gz.pre-compact.bak"
-		legacy  = "p//uploads/u1/shard-00/chunk-0000.tar.zst" // a writer before #1012, given "p/"
 		sibling = "p/uploads/u10/shard-00/chunk-0000.tar.zst" // u10, whose ID u1 prefixes
 		other   = "p/uploads/u2/shard-00/chunk-0000.tar.zst"
 		loose   = "p/notes.txt"
@@ -42,7 +41,7 @@ func TestAccrualDeletionOf(t *testing.T) {
 	gl := string(s3types.ObjectStorageClassGlacier)
 	all := map[string]listedObject{
 		chunk0: {std, 100}, chunk1: {std, 200}, chunk2: {std, 400}, file: {gl, 50},
-		final: {std, 10}, partial: {std, 5}, backup: {std, 7}, legacy: {std, 100},
+		final: {std, 10}, partial: {std, 5}, backup: {std, 7},
 		sibling: {std, 1000}, other: {std, 2000}, loose: {std, 3000},
 		rebal7: {std, 60}, rebal8: {std, 70}, rebal9: {std, 80}, rebalGl: {gl, 90},
 	}
@@ -177,10 +176,10 @@ func TestAccrualDeletionOf(t *testing.T) {
 			ok:        true,
 		},
 		{
-			name:      "an upload given with a slash: its pre-#1012 root counts, its location doesn't keep the slash",
+			name:      "an upload given with a slash: its location doesn't keep the slash",
 			u:         uploadAt{prefix: "p/", id: "u1"},
-			before:    pick(legacy, chunk1),
-			confirmed: set(legacy),
+			before:    pick(chunk0, chunk1),
+			confirmed: set(chunk0),
 			after:     pick(chunk1),
 			want: cost.AccrualDeletion{UploadID: "u1", Location: "s3://b/p", Reason: cost.CloseDelete, Classes: map[string]cost.DeletedClass{
 				std: {DeletedBytes: 100, DeletedObjects: 1, RemainingBytes: 200, RemainingObjects: 1},

@@ -3,7 +3,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -133,42 +132,4 @@ func TestDelete_ChainGuardAtBucketRoot(t *testing.T) {
 	assert.Empty(t, unreadable)
 	assert.Len(t, all, 2, "the guard must see both versions at the bucket root")
 	assert.NotEmpty(t, manifest.DependentUploads(v1, all), "v2 chains through v1, so deleting v1 must be refused")
-}
-
-// TestSync_LegacySlashedChunkedPredecessorGetsAFullVersion: before #1012 a
-// chunked sync to "s3://b/p/" stored its chunks at "p//uploads/…", which a
-// restore never reads. Extending that chain would leave the new version's
-// unchanged files pointing at them, so sync writes a full version instead.
-func TestSync_LegacySlashedChunkedPredecessorGetsAFullVersion(t *testing.T) {
-	e := newUploadEmulator(t)
-	ctx := context.Background()
-	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test a\n", "b.txt": "cargoship-test b\n"})
-	abs, err := filepath.Abs(src)
-	require.NoError(t, err)
-	legacy := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "20200101-legacy01", Bucket: e.bucket,
-		Prefix: "p/", SourcePath: abs, CreatedAt: time.Now().Add(-time.Hour),
-		Chunks: []manifest.ChunkEntry{{ID: 0, S3Key: "uploads/20200101-legacy01/shard-0/chunk-0.tar.zst"}}}
-	for _, rel := range []string{"a.txt", "b.txt"} {
-		fi, err := os.Stat(filepath.Join(src, rel))
-		require.NoError(t, err)
-		legacy.Files = append(legacy.Files, manifest.FileEntry{Path: filepath.Join(abs, rel), Size: fi.Size(),
-			ModTime: fi.ModTime(), S3Key: legacy.Chunks[0].S3Key})
-	}
-	data, err := legacy.ToJSONCompressed()
-	require.NoError(t, err)
-	_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket),
-		Key: aws.String("p//uploads/20200101-legacy01/" + manifest.ManifestFileNameGZ), Body: bytes.NewReader(data)})
-	require.NoError(t, err)
-
-	require.NoError(t, runSyncCmd(t, e, src, "p"))
-	keys := finalManifestKeys(t, e)
-	require.Len(t, keys, 2, "the unchanged tree must still get a version of its own: %v", keys)
-	for _, k := range keys {
-		if id := uploadIDOfManifestKey(k); id != "20200101-legacy01" {
-			m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, "p", id)
-			require.NoError(t, err)
-			assert.Empty(t, m.PreviousManifestID, "must not chain onto unreachable chunks")
-			assert.Equal(t, int64(2), m.TotalFiles)
-		}
-	}
 }

@@ -54,11 +54,11 @@ func pruneOutcome2735(t *testing.T, e *uploadEmulator, prefix string, m *manifes
 func deleteOutcome2735(t *testing.T, e *uploadEmulator, prefix string, m *manifest.Manifest, key string,
 	allow bool) outcome2735 {
 	t.Helper()
-	cont := containedKeys(m, prefix, own2735, nil)
+	cont := containedKeys(m, prefix, own2735)
 	if slices.Contains(cont.own, key) {
 		return "own"
 	}
-	j, err := judgeOutside(context.Background(), e.s3, e.bucket, prefix, own2735, nil, cont, allow)
+	j, err := judgeOutside(context.Background(), e.s3, e.bucket, prefix, own2735, cont, allow)
 	require.NoError(t, err)
 	if err := j.refusal(e.bucket, own2735); err != nil {
 		assert.ErrorContains(t, err, "refusing to delete upload "+own2735+", so nothing was deleted")
@@ -99,9 +99,6 @@ func TestContainment_EachCommandJudgesAPlaceByItsOwnPolicy(t *testing.T) {
 		prune, delete [2]outcome2735
 	}{
 		{name: "its data key", key: func(p string) string { return manifest.UploadKey(p, own2735, "files/a.txt") },
-			prune: [2]outcome2735{"own", "own"}, delete: [2]outcome2735{"own", "own"}},
-		{name: "its data key's legacy slashed twin",
-			key:   func(p string) string { return p + "//uploads/" + own2735 + "/files/a.txt" },
 			prune: [2]outcome2735{"own", "own"}, delete: [2]outcome2735{"own", "own"}},
 		{name: "another upload's data, its manifest stored there",
 			key: func(p string) string { return manifest.UploadKey(p, other2735, "files/a.txt") },

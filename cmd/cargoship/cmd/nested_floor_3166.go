@@ -67,8 +67,8 @@ func newNestedFloor(s3Client *s3.Client, kmsClient *kms.Client, bucket string) *
 }
 
 // nestedRootUpload returns the prefix and the upload ID of root, a nested
-// upload root, <prefix>/uploads/<id>/ (rootsOf), the pre-#1012 spelling,
-// <prefix>//uploads/<id>/, under <prefix> too: the URL of the upload there,
+// upload root, <prefix>/uploads/<id>/ (rootsOf), or the spelling with an
+// empty segment, <prefix>//uploads/<id>/, under <prefix> too: the URL of the upload there,
 // for a delete of it, is s3://<bucket>/<prefix>/uploads/<id>.
 func nestedRootUpload(root string) (prefix, id string) {
 	id = path.Base(strings.TrimSuffix(root, "/"))

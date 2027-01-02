@@ -16,10 +16,9 @@ import (
 // at a key a read tries before that one.
 func TestSyncParent_HoldRead(t *testing.T) {
 	const prefix, id, bucket = "hold-read-1978", "20261207-1978abcdef012345", "cargoship-test-bucket"
-	at := func(base int, name string) string { return manifest.UploadsPrefixes(prefix)[base] + id + "/" + name }
-	const current, legacy = 0, 1
-	plain, chunk := at(current, manifest.ManifestFileNameGZ), at(current, "shard-1/chunk-1.tar.zst")
-	encrypted, legacyPlain := at(current, manifest.EncryptedManifestFileNameGZ), at(legacy, manifest.ManifestFileNameGZ)
+	at := func(name string) string { return manifest.UploadsPrefix(prefix) + id + "/" + name }
+	plain, chunk := at(manifest.ManifestFileNameGZ), at("shard-1/chunk-1.tar.zst")
+	encrypted, uncompressed := at(manifest.EncryptedManifestFileNameGZ), at(manifest.ManifestFileName)
 	for _, tc := range []struct {
 		name   string
 		listed map[string]string
@@ -39,17 +38,17 @@ func TestSyncParent_HoldRead(t *testing.T) {
 			manifest.ManifestSource{Bucket: bucket, Key: plain, ETag: `"p"`},
 			map[string]string{plain: `"p"`, chunk: `"c"`}},
 		{"one at a key a read tries after it stays",
-			map[string]string{plain: `"p"`, legacyPlain: `"l"`, chunk: `"c"`},
+			map[string]string{plain: `"p"`, uncompressed: `"l"`, chunk: `"c"`},
 			manifest.ManifestSource{Bucket: bucket, Key: plain, ETag: `"p"`},
-			map[string]string{plain: `"p"`, legacyPlain: `"l"`, chunk: `"c"`}},
-		{"a read of the legacy key with the current one stored since",
-			map[string]string{plain: `"p"`, legacyPlain: `"l"`, chunk: `"c"`},
-			manifest.ManifestSource{Bucket: bucket, Key: legacyPlain, ETag: `"l"`},
-			map[string]string{legacyPlain: `"l"`, chunk: `"c"`}},
+			map[string]string{plain: `"p"`, uncompressed: `"l"`, chunk: `"c"`}},
+		{"a read of the uncompressed key with the compressed one stored since",
+			map[string]string{plain: `"p"`, uncompressed: `"l"`, chunk: `"c"`},
+			manifest.ManifestSource{Bucket: bucket, Key: uncompressed, ETag: `"l"`},
+			map[string]string{uncompressed: `"l"`, chunk: `"c"`}},
 		{"a manifest gone from the key read since is held as read",
 			map[string]string{plain: `"p"`, chunk: `"c"`},
-			manifest.ManifestSource{Bucket: bucket, Key: legacyPlain, ETag: `"l"`},
-			map[string]string{legacyPlain: `"l"`, chunk: `"c"`}},
+			manifest.ManifestSource{Bucket: bucket, Key: uncompressed, ETag: `"l"`},
+			map[string]string{uncompressed: `"l"`, chunk: `"c"`}},
 		// #2014 review L1: a listing that gives no ETags lists a manifest
 		// stored since with the "" a key no listing held reads as.
 		{"a manifest at a key a read tries first, listed without an ETag, is left out",

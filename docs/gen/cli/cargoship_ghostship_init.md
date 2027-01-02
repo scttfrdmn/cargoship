@@ -14,8 +14,9 @@ IAM identity yourself (or use your own tooling), then fill in and sign the confi
 writer runs in signed config-over-S3 (pull) mode.
 
 The emitted IAM policy is write-only and delete-free: PutObject and PutObjectTagging
-(used only with tag_chunks) on the writer's own prefix, ListBucket scoped to it,
-GetObject on its own manifests only, read-only on its config,
+(used only with tag_chunks) on the writer's own prefix, ListBucket scoped to it
+and to its rooted twin (see 'ghostship iam-policy'), GetObject on its own
+manifests only, read-only on its config,
 GetEncryptionConfiguration on the bucket (its default encryption, which holds no
 object data) and, with --kms-key-arn, kms:GenerateDataKey plus kms:Decrypt only
 through S3 (SSE-KMS multipart uploads need it). A compromised writer can neither

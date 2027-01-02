@@ -73,11 +73,11 @@ func TestNestedUploads_RootsOf(t *testing.T) {
 }
 
 // TestNewNestedUploads pins a command's own roots: each upload root at the
-// prefix one of its keys is in, in either spelling, and each extra root.
+// prefix one of its keys is in, and each extra root.
 func TestNewNestedUploads(t *testing.T) {
-	n := newNestedUploads("p", []string{"p/uploads/A/x", "p//uploads/A/y", "q/z", "p/uploads/A/w"},
-		[]string{"/p/uploads/A/", ""}, []string{"x/y/uploads/A/"})
-	assert.Equal(t, []string{"/p/uploads/A/", "p//uploads/A/", "p/uploads/A/", "x/y/uploads/A/"}, n.own)
+	n := newNestedUploads("p", []string{"p/uploads/A/x", "q/z", "p/uploads/A/w"},
+		[]string{"q/uploads/A/", ""}, []string{"x/y/uploads/A/"})
+	assert.Equal(t, []string{"p/uploads/A/", "q/uploads/A/", "x/y/uploads/A/"}, n.own)
 }
 
 // TestNestedParent pins the prefix the upload at a nested root was stored

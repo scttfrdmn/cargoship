@@ -132,35 +132,3 @@ func TestRunOneSync_AChainOfTwoRootsRefusedAgainstTheCountNamesTheCap(t *testing
 		"written: a full version in place of a chain of two roots, with no count of this writer's to check it "+
 		"against, is checked against the dataset, so there is no record to delete")
 }
-
-// TestRunOneSync_ALegacyChainsFullVersionIsCheckedAgainstTheDataset pins
-// #1928 review round 2's N3. A chain with unreachable legacy "//" chunks
-// gets a full version (#1642). A writer with no manifest cache, or with one
-// that never recorded a count, checked it only for an empty source: since
-// #1923 it is checked against the dataset.
-func TestRunOneSync_ALegacyChainsFullVersionIsCheckedAgainstTheDataset(t *testing.T) {
-	for _, cache := range []bool{false, true} {
-		name := "no manifest cache"
-		if cache {
-			name = "a cache that never recorded a count"
-		}
-		t.Run(name, func(t *testing.T) {
-			e := newUploadEmulator(t)
-			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1928 a\n"})
-			p := fleetCycleParams(t, e, src, e.s3)
-			if !cache {
-				p.manifestCache = nil
-			}
-			legacy := legacySlashedVersionAt(t, e, p.prefix, p.sourcePath, "a.txt", "b.txt", "c.txt", "d.txt")
-
-			_, err := runOneSync(context.Background(), p)
-			var capErr *manifest.DeletionCapError
-			require.ErrorAs(t, err, &capErr, "a full version without 3 of the legacy dataset's 4 files: %v", err)
-			t.Log(err)
-			assert.True(t, capErr.Full)
-			assert.Equal(t, legacy.UploadID, capErr.PreviousUploadID)
-			assert.Equal(t, 4, capErr.PreviousFiles)
-			assert.ErrorContains(t, err, "for this one cycle (100 turns it off)")
-		})
-	}
-}

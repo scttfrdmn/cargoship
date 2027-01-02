@@ -22,9 +22,9 @@ import (
 // s3://b/z/../c, so A's location is listed before B's, and B isn't located
 // when it is. That doesn't count B in A: the nested rule
 // (nestedElsewhere) reads only keys under the location's own uploads
-// prefixes (manifest.UploadsPrefixes, z/../c/uploads/ and
-// z/../c//uploads/), and an upload's location under one of those has the
-// listed location for a prefix, so it sorts after it, and is listed first.
+// prefix (manifest.UploadsPrefix, z/../c/uploads/), and an upload's
+// location under it has the listed location for a prefix, so it sorts
+// after it, and is listed first.
 // B is counted once, on its own entry.
 //
 // #2806: B's root inside A's under the prefix cleaned holds an object named

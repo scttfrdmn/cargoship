@@ -3,7 +3,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -20,19 +19,6 @@ import (
 	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
-
-// forceSyncFromWay runs the `cargoship sync --force …` that a cycle's
-// refusal of p names, in-process.
-func forceSyncFromWay(t *testing.T, p syncRunParams) {
-	t.Helper()
-	var out bytes.Buffer
-	c := NewSyncCmd()
-	c.SetArgs(append(shellWords(t, strings.TrimPrefix(fleetForceSyncCommand(p), "cargoship sync ")), "--quiet"))
-	c.SetOut(&out)
-	c.SetErr(&out)
-	c.SilenceUsage = true
-	require.NoError(t, c.Execute(), out.String())
-}
 
 // TestSync_AnUnreadableManifestThatLaterVersionsBuildOn pins #1849's review
 // round 2, I1. The way said a manifest that can't be repaired "can be
@@ -106,7 +92,11 @@ func TestSync_AnUnreadableManifestThatLaterVersionsBuildOn(t *testing.T) {
 }
 
 // TestRunOneSync_AnUnreadableManifestThatLaterVersionsBuildOn is I1 for a
-// ghostship cycle, whose refusal names the same way.
+// ghostship cycle, whose refusal names the same removal. #3167: once the
+// manifest is removed, the next cycle finds the version the later ones build
+// on gone (judgeBrokenChain), and uploads a full version with a warning that
+// names their broken chain, as the way now says; before, it was refused
+// until a sync --force.
 func TestRunOneSync_AnUnreadableManifestThatLaterVersionsBuildOn(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
@@ -125,18 +115,22 @@ func TestRunOneSync_AnUnreadableManifestThatLaterVersionsBuildOn(t *testing.T) {
 	require.Error(t, err)
 	t.Log(err)
 	assert.Contains(t, err.Error(), "removing upload "+first.Result.UploadID+"'s gives up upload "+second.Result.UploadID+".")
-	assert.Contains(t, err.Error(), "The next cycle of this writer is then refused on the broken chain of those "+
-		"versions, and names a full version, which clears it.")
+	assert.Contains(t, err.Error(), "The next cycle of this writer then finds the version those build on gone, and "+
+		"uploads a full version, with a warning that names their broken chain.")
+	assert.NotContains(t, err.Error(), "is then refused on the broken chain")
 
 	removeObject1849(t, e, key)
-	_, err = runOneSync(ctx, p)
-	require.Error(t, err, "the second version's chain runs through the removed manifest")
-	t.Log(err)
-	assert.Contains(t, err.Error(), "sync --force", "the refusal names a full version")
-	forceSyncFromWay(t, p)
 	res, err := runOneSync(ctx, p)
+	require.NoError(t, err, "the second version's chain runs through the removed manifest, which is gone")
+	assert.Equal(t, manifest.SyncTypeFull, res.SyncType, "the cycle uploads a full version")
+	assert.Empty(t, res.PrevUploadID)
+	assert.Contains(t, res.ParentWarning, "chains through upload "+first.Result.UploadID+", whose manifest is no "+
+		"longer in")
+	touchFile(t, src, "a.txt", "cargoship-test 1849 r2 a, v4\n", time.Now().Add(-time.Hour))
+	res, err = runOneSync(ctx, p)
 	require.NoError(t, err, "the full version clears it")
 	assert.Equal(t, deltaSourceS3, res.DeltaSource)
+	assert.Empty(t, res.ParentWarning)
 }
 
 // TestSync_AManifestANewerCargoshipWroteIsNotToBeRemoved pins a nit of

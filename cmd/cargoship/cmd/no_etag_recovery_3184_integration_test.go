@@ -76,44 +76,6 @@ func TestBalance_ThatMovesNothingIsntRefusedForAReadWithNoETag(t *testing.T) {
 	assert.Equal(t, before, objectsUnder2090(t, e.s3, e.bucket, prefix), "nothing under the prefix changes")
 }
 
-// TestBalance_AWriteWhoseResponseGaveNoETagStopsBeforeTheLegacyDelete pins
-// the #3184 review, round 1, B. A balance of a version a release before
-// v0.44.0 stored at "<prefix>//uploads/" stores its manifest at the
-// normalized key, then removes the legacy copy, and stores its manifest
-// again, on condition that it is still its own (#1858 review round 7), should
-// the removal take it too, as on a store that folds the two keys' bodies.
-// With no ETag in the response to its write, that restore was refused, after
-// the delete, and the version had no manifest. Now nothing after the write
-// runs: the legacy copy, and the chunks the balance vacated, which it names,
-// are kept, and the error says so.
-func TestBalance_AWriteWhoseResponseGaveNoETagStopsBeforeTheLegacyDelete(t *testing.T) {
-	e := newUploadEmulator(t)
-	balanceSettings(t)
-	const prefix = "no-etag-put-legacy-3184"
-	_, ids, _ := legacyChangingChain(t, e, prefix, 2, 2) // #2629: v2's two files to move
-	kept := ids[1]
-	legacy := prefix + "//uploads/" + kept + "/" + manifest.ManifestFileNameGZ
-	before := e.keys(t, prefix)
-	require.Contains(t, before, legacy)
-
-	puts := stripETag3184(func(r *http.Request) bool { return r.Method == http.MethodPut })
-	fold := &bodyFoldingStore{next: puts}
-	out, err := e.balanceVia(prefix, kept, fold)
-	require.Error(t, err, out)
-	assert.False(t, fold.folded.Load(), "nothing was deleted that took the manifest's body")
-	assert.Contains(t, err.Error(), "rebalanced, but its pre-#1012 copy is kept, and the chunks this run vacated are "+
-		"left in place")
-	assert.Contains(t, err.Error(), "the store gave no ETag for it, in the response to its write")
-	assert.Contains(t, err.Error(), "nothing after its write ran")
-	after := e.keys(t, prefix)
-	assert.Contains(t, after, legacy, "the legacy copy is kept")
-	for _, k := range before {
-		assert.Contains(t, after, k, "nothing is deleted")
-	}
-	_, err = manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, kept)
-	assert.NoError(t, err, "the version has its manifest")
-}
-
 // undoFixture3184 is a compaction of u-tgt, which builds on u-anc, whose
 // manifest changed since prune read it, so the compaction is undone
 // (undoIfAncestorChanged): what it needs, and the compaction's write.

@@ -72,35 +72,34 @@ type prefixUpload struct {
 func listPrefixUploads(ctx context.Context, c s3ListObjectsAPI, bucket, prefix string) (ups []prefixUpload,
 	unlisted []string, err error) {
 	at := map[string]int{}
-	for _, lp := range manifest.UploadsPrefixes(prefix) {
-		pages := s3list.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(lp)})
-		for pages.HasMorePages() {
-			page, err := pages.NextPage(ctx)
-			if isAccessDenied(err) {
-				unlisted = append(unlisted, lp)
-				break
+	lp := manifest.UploadsPrefix(prefix)
+	pages := s3list.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(lp)})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if isAccessDenied(err) {
+			unlisted = append(unlisted, lp)
+			break
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("list s3://%s/%s: %w", bucket, lp, err)
+		}
+		for _, o := range page.Contents {
+			id, name, ok := manifest.UploadIDFromKey(lp, aws.ToString(o.Key))
+			if !ok || !isFinalManifestName(name) {
+				continue
 			}
-			if err != nil {
-				return nil, nil, fmt.Errorf("list s3://%s/%s: %w", bucket, lp, err)
+			sealed := name == manifest.EncryptedManifestFileNameGZ || name == manifest.EncryptedManifestFileName
+			i, seen := at[id]
+			if !seen {
+				i, at[id] = len(ups), len(ups)
+				ups = append(ups, prefixUpload{id: id})
 			}
-			for _, o := range page.Contents {
-				id, name, ok := manifest.UploadIDFromKey(lp, aws.ToString(o.Key))
-				if !ok || !isFinalManifestName(name) {
-					continue
-				}
-				sealed := name == manifest.EncryptedManifestFileNameGZ || name == manifest.EncryptedManifestFileName
-				i, seen := at[id]
-				if !seen {
-					i, at[id] = len(ups), len(ups)
-					ups = append(ups, prefixUpload{id: id})
-				}
-				u := &ups[i]
-				if sealed && !u.sealed || u.key == "" {
-					u.key, u.sealed = aws.ToString(o.Key), u.sealed || sealed
-				}
-				if t := aws.ToTime(o.LastModified); t.After(u.stored) {
-					u.stored = t
-				}
+			u := &ups[i]
+			if sealed && !u.sealed || u.key == "" {
+				u.key, u.sealed = aws.ToString(o.Key), u.sealed || sealed
+			}
+			if t := aws.ToTime(o.LastModified); t.After(u.stored) {
+				u.stored = t
 			}
 		}
 	}
@@ -211,7 +210,7 @@ func judgePrefix(ctx context.Context, c prefixObjects, read plaintextReader, p s
 		return j, err
 	}
 	j.unlisted = unlisted
-	if len(unlisted) == len(manifest.UploadsPrefixes(p.prefix)) {
+	if len(unlisted) > 0 {
 		j.blind = true
 		return j, nil
 	}

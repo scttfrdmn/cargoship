@@ -95,8 +95,7 @@ func TestCompactedAncestorKey(t *testing.T) {
 // TestMarkCompactedAncestors pins #2689's binding. A compacted version's
 // entry of its root's file is read where the root stored it, in the cleaned
 // prefix x/y, unless an upload's manifest is stored under x/y's uploads/
-// tree, at the current location or the one before #1012. A dataset stored
-// there could have pruned the root a manifest planted under x//y claims.
+// tree (#3167: that one tree alone). A dataset stored there could have pruned the root a manifest planted under x//y claims.
 // Every such file is one delete, prune and lifecycle keep (#2689 review, 3).
 // A LIST that fails marks it too, with the listing's error, which restore
 // and verify refuse it with (#2689 review, 2). Nothing is listed for a
@@ -117,15 +116,6 @@ func TestMarkCompactedAncestors(t *testing.T) {
 			held: "x/y/uploads/v7/" + ManifestFileNameGZ},
 		{name: "a partial manifest at x/y", keys: []string{"x/y/uploads/v7/" + PartialManifestFileNameGZ},
 			held: "x/y/uploads/v7/" + PartialManifestFileNameGZ},
-		{name: "a dataset stored at x/y before #1012", keys: []string{"x/y//uploads/v7/" + ManifestFileName},
-			held: "x/y//uploads/v7/" + ManifestFileName},
-		// Review round 3: at s3://b//x/y, as a release before v0.44.0 stored
-		// it, and its sync to s3://b//x/y/, with a chunk a balance since
-		// v0.44.0 wrote without the slash.
-		{name: "a dataset stored at s3://b//x/y before v0.44.0", keys: []string{"/x/y/uploads/v1/" + ManifestFileNameGZ,
-			"x/y/uploads/v1/shard-0/chunk-rebalance-9.tar.zst"}, held: "/x/y/uploads/v1/" + ManifestFileNameGZ},
-		{name: "a sync to s3://b//x/y/ before v0.44.0", keys: []string{"/x/y//uploads/v7/" + ManifestFileName},
-			held: "/x/y//uploads/v7/" + ManifestFileName},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := compacted2689()
@@ -177,26 +167,11 @@ func TestMarkCompactedAncestors(t *testing.T) {
 		err := k.CompactedRootErr(typed)
 		require.ErrorIs(t, err, denied)
 		for _, want := range []string{"the files of upload v1 that version v2 names, under s3://b/x/y/uploads/v1/",
-			"list s3://b/x/y/uploads/: AccessDenied", "no dataset is stored at x/y, nor at /x/y",
-			"s3:ListBucket on s3://b for the prefixes x/y/uploads/, x/y//uploads/, /x/y/uploads/ and /x/y//uploads/"} {
+			"list s3://b/x/y/uploads/: AccessDenied", "no dataset is stored at x/y, and listing there failed",
+			"s3:ListBucket on s3://b for the prefix x/y/uploads/ (#2689)"} {
 			assert.Contains(t, err.Error(), want)
 		}
 		require.NoError(t, k.CompactedRootErr("x/y/uploads/v2/files/notes.txt"), "the version's own file")
-	})
-
-	// Review round 3: so does the LIST of /x/y/uploads/, where a release
-	// before v0.44.0 stored a dataset at s3://b//x/y, after those of x/y's
-	// own trees found nothing.
-	t.Run("a LIST of the rooted tree that fails", func(t *testing.T) {
-		denied := errors.New("AccessDenied")
-		m := compacted2689()
-		l := &treeLister{err: denied, failAt: 3}
-		markCompactedAncestors(context.Background(), l, "b", m.Prefix, m)
-		require.False(t, m.Files[0].ancestorKey)
-		assert.Equal(t, 3, l.requests)
-		err := NewObjectKeys(m, "x//y").CompactedRootErr(typed)
-		require.ErrorIs(t, err, denied)
-		assert.Contains(t, err.Error(), "list s3://b//x/y/uploads/: AccessDenied")
 	})
 
 	for _, tc := range []struct {
@@ -348,7 +323,7 @@ func TestMarkCompactedAncestors_EveryVersionThePruneMerged(t *testing.T) {
 	m := pruned2689()
 	l := &treeLister{keys: slices.Concat(slices.Collect(maps.Keys(merged)), []string{own})}
 	markCompactedAncestors(context.Background(), l, "b", m.Prefix, m)
-	assert.Equal(t, 4, l.requests, "each of the four trees listed once, whatever the uploads merged")
+	assert.Equal(t, 1, l.requests, "the uploads/ tree listed once, whatever the uploads merged")
 	k := NewObjectKeys(m, "x//y")
 	for key := range merged {
 		assert.Equal(t, key, k.Key(key), "read where its upload stored it")
@@ -379,8 +354,8 @@ func TestMarkCompactedAncestors_EveryVersionThePruneMerged(t *testing.T) {
 }
 
 // TestCleanedPrefixHoldsUpload pins the listing behind #2689's binding: the
-// objects of the prefix's uploads/ tree, and of its tree from before #1012,
-// listed for one directly in an upload root with a manifest object's name,
+// objects of the prefix's uploads/ tree, listed for one directly in an
+// upload root with a manifest object's name,
 // as StoredUploads.Holding finds one. A LIST that fails is an error, not a
 // prefix that holds none, and so is one whose pages don't go on.
 func TestCleanedPrefixHoldsUpload(t *testing.T) {
@@ -395,10 +370,6 @@ func TestCleanedPrefixHoldsUpload(t *testing.T) {
 		{name: "a manifest past other roots", keys: []string{"x/y/uploads/a/files/f", "x/y/uploads/b/files/g",
 			"x/y/uploads/c/" + ManifestFileNameGZ}, want: true},
 		{name: "an encrypted manifest", keys: []string{"x/y/uploads/c/" + EncryptedManifestFileNameGZ}, want: true},
-		{name: "before #1012", keys: []string{"x/y//uploads/c/" + ManifestFileNameGZ}, want: true},
-		{name: "at s3://b//x/y before v0.44.0", keys: []string{"x/y/uploads/a/files/f",
-			"/x/y/uploads/c/" + ManifestFileNameGZ}, want: true},
-		{name: "a sync to s3://b//x/y/ before v0.44.0", keys: []string{"/x/y//uploads/c/" + ManifestFileName}, want: true},
 		{name: "names a manifest has, not in a root", keys: []string{"x/y/uploads/" + ManifestFileNameGZ,
 			"x/y/uploads/a/files/" + ManifestFileNameGZ, "x/y/uploads/a/manifest.d/" + ManifestFileNameGZ}},
 		{name: "another prefix's", keys: []string{"x/z/uploads/c/" + ManifestFileNameGZ, "x//y/uploads/c/" + ManifestFileNameGZ,
@@ -421,10 +392,8 @@ func TestCleanedPrefixHoldsUpload(t *testing.T) {
 	require.ErrorIs(t, err, denied)
 	assert.Contains(t, err.Error(), "list s3://b/x/y/uploads/: denied")
 
-	// A later page fails, or the LIST of a later tree: x/y/uploads/ is two
-	// pages, x/y//uploads/ the third request, /x/y/uploads/ the fourth and
-	// /x/y//uploads/ the fifth.
-	for _, failAt := range []int{2, 3, 4, 5} {
+	// A later page fails: x/y/uploads/ is two pages.
+	for _, failAt := range []int{2} {
 		l := &treeLister{keys: []string{"x/y/uploads/a/files/f", "x/y/uploads/b/files/g"}, page: 1, err: denied, failAt: failAt}
 		_, err = cleanedPrefixHoldsUpload(ctx, l, "b", "x/y")
 		require.ErrorIs(t, err, denied, "LIST %d", failAt)
@@ -461,18 +430,13 @@ func TestCleanedPrefixHoldsUpload_ListsAPageOrTwoOfEachRoot(t *testing.T) {
 		want     bool
 		requests int
 	}{
-		// Five pages of x/y/uploads/, and one each of x/y//uploads/,
-		// /x/y/uploads/ and /x/y//uploads/ (review round 3); or six of
-		// x/y/uploads/, the last its 5,001st object, the manifest; or the
-		// five, x/y//uploads/, and /x/y/uploads/, which holds one.
-		{name: "5,000 roots of a file each", keys: small, requests: 8},
+		// Five pages of x/y/uploads/; or six, the last its 5,001st
+		// object, the manifest.
+		{name: "5,000 roots of a file each", keys: small, requests: 5},
 		{name: "5,000 roots and a dataset's manifest", keys: append(slices.Clone(small),
 			"x/y/uploads/v04999/"+ManifestFileNameGZ), want: true, requests: 6},
-		{name: "5,000 roots and a manifest stored before v0.44.0", keys: append(slices.Clone(small),
-			"/x/y/uploads/v00000/"+ManifestFileNameGZ), want: true, requests: 7},
-		// A page of each root's files/, one past the last, and a page of
-		// each other tree.
-		{name: "3 roots of 3,000 files each", keys: big, requests: 7},
+		// A page of each root's files/, and one past the last.
+		{name: "3 roots of 3,000 files each", keys: big, requests: 4},
 		{name: "a manifest after 3,000 files", keys: append(slices.Clone(big), "x/y/uploads/c/"+ManifestFileNameGZ),
 			want: true, requests: 4},
 		// Past a root's objects after its manifest objects' names, and past a

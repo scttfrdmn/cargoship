@@ -39,9 +39,8 @@ func (p keyPlace) inRoot() bool {
 // placeKey returns where key lies: under one of own, the roots of the
 // uploads a command removes (uploadRoots, and what else each command counts
 // as their own); else in the root of another upload under one of trees,
-// the prefix's uploads/ trees (manifest.UploadsPrefixes, and for delete of
-// an upload held rooted /p/uploads/, uploadTrees), the first that holds it;
-// else in neither. It takes no request.
+// the prefix's uploads/ tree (manifest.UploadsPrefix, uploadTrees), the
+// first that holds it; else in neither. It takes no request.
 func placeKey(own, trees []string, key string) keyPlace {
 	if len(underRoots([]string{key}, own)) > 0 {
 		return keyPlace{own: true}

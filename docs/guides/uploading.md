@@ -161,8 +161,8 @@ once two checks pass, before any "No changes" exit too. The chain must be one a
 restore trusts (judged as described under **A plaintext manifest beside
 KMS-encrypted data**, below). The file's data object must also be stored. The
 upload finds it with one listing of the prefix's `uploads/` tree, from the first
-upload that holds such a file to the last, plus one of the legacy `//uploads/`
-tree ([#2298](https://github.com/scttfrdmn/cargoship/issues/2298)). Before
+upload that holds such a file to the last
+([#2298](https://github.com/scttfrdmn/cargoship/issues/2298)). Before
 v0.54.0, it listed each such upload, and that upload's legacy twin. If either check
 fails, the upload compares with `--prev-manifest`'s own files instead, with a
 warning that names the reason. So a file whose object an interrupted

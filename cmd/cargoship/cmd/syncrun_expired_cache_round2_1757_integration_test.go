@@ -188,9 +188,11 @@ func chainOfThree(t *testing.T, e *uploadEmulator) (p syncRunParams, vs []*manif
 // restore, yet the entry was refreshed and the writer kept chaining. Before
 // #1757, the full version at expiry healed it.
 //
-// A read of the lost manifest tries its pre-#1012 "//" location too, which
-// a write-only role may not read, so S3 refuses it. The listing shows it
-// isn't stored, so the walk ends there.
+// #3167: a read of the lost manifest tried its pre-#1012 "//" location too,
+// which a write-only role may not read, so S3 refused it, and the cache's
+// walk found it gone. That read is gone: the cycle's S3 read is told
+// NoSuchKey, and a listing of the version's root shows no manifest, so it
+// is gone (judgeBrokenChain), and the cycle uploads the full version.
 func TestRunOneSync_AChainlessExpiredEntryOverALostAncestorGivesAFullVersion(t *testing.T) {
 	for _, lost := range []struct {
 		name string
@@ -214,7 +216,7 @@ func TestRunOneSync_AChainlessExpiredEntryOverALostAncestorGivesAFullVersion(t *
 			assert.Equal(t, manifest.SyncTypeFull, res.SyncType, "the dataset as cached doesn't restore")
 			assert.False(t, res.NoChanges)
 			assert.Contains(t, w, gone, "the warning names the version whose manifest is gone")
-			assert.Contains(t, w, "the manifest of upload "+gone+", which a restore of it reads, is gone")
+			assert.Contains(t, w, "chains through upload "+gone+", whose manifest is no longer in")
 		})
 	}
 }
@@ -222,10 +224,8 @@ func TestRunOneSync_AChainlessExpiredEntryOverALostAncestorGivesAFullVersion(t *
 // TestWalkExpiredChain_EndsAtAManifestThatIsntStored: the walk of an
 // expired entry's chain ends at a version whose manifest a read finds
 // nowhere, as gone, and at one S3 refuses the read of, as denied there
-// (#1757 round 2). A cycle reaches the walk only when S3 refused it a read,
-// so its role's refusal of the pre-#1012 location ends a walk of a lost
-// manifest (the test above); one that may read every name is told
-// NoSuchKey, as this store is.
+// (#1757 round 2). A cycle reaches the walk only when S3 refused it a read;
+// one that may read every name is told NoSuchKey, as this store is.
 func TestWalkExpiredChain_EndsAtAManifestThatIsntStored(t *testing.T) {
 	e := newUploadEmulator(t)
 	p, vs := chainOfThree(t, e)

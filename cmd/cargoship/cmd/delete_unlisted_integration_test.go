@@ -34,17 +34,16 @@ func TestDelete_RemovesObjectsTheManifestDoesNotName(t *testing.T) {
 	root := "unlisted/uploads/" + m.UploadID + "/"
 	e.putObject(t, root+manifest.PartialManifestFileNameGZ, "cargoship-test 1432 partial manifest")
 	e.putObject(t, root+"shard-0/chunk-orphan.tar.zst", "cargoship-test 1432 orphan chunk")
-	e.putObject(t, "unlisted//uploads/"+m.UploadID+"/shard-1/chunk-legacy.tar.zst", "cargoship-test 1432 legacy orphan")
 
 	out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--dry-run")
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "Not in manifest:  3 object(s)", "the dry run must count what the manifest doesn't name")
+	assert.Contains(t, out, "Not in manifest:  2 object(s)", "the dry run must count what the manifest doesn't name")
 	assert.Contains(t, out, "s3://"+e.bucket+"/"+root+manifest.PartialManifestFileNameGZ+"\n")
 
 	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
 	require.NoError(t, err, out)
 	assert.Empty(t, e.keys(t, "unlisted"), "delete left objects under the upload's own prefix:\n%s", out)
-	assert.Contains(t, out, "Objects deleted:  5 objects")
+	assert.Contains(t, out, "Objects deleted:  4 objects")
 }
 
 // TestDelete_KeepsAnUnlistedObjectAnotherUploadNames: an object under the

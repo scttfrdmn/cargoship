@@ -22,17 +22,11 @@ type sampledVersion struct {
 	encrypted bool
 	manifest  storedObject
 	chunks    []*storedObject
-	legacy    bool // its chunks are stored at the pre-#1012 "p//uploads/…" keys (#1105)
 }
 
 // chunkN is version id's nth chunk key, as its manifest names it.
 func chunkN(id string, n int) string {
 	return UploadKey("p", id, fmt.Sprintf("shard-0/chunk-%d.tar.zst", n))
-}
-
-// legacyChunkN is where a pre-#1012 archive stored chunkN.
-func legacyChunkN(id string, n int) string {
-	return fmt.Sprintf("p//uploads/%s/shard-0/chunk-%d.tar.zst", id, n)
 }
 
 // sampledChain stores vs in a fake S3 and returns it with the ReadChain a read
@@ -51,11 +45,7 @@ func sampledChain(vs []sampledVersion) (*storageFakeS3, *ReadChain) {
 			if c == nil {
 				continue
 			}
-			key := chunkN(v.id, n)
-			if v.legacy {
-				key = legacyChunkN(v.id, n)
-			}
-			f.objects[key] = *c
+			f.objects[chunkN(v.id, n)] = *c
 		}
 		name := ManifestFileNameGZ
 		if v.encrypted {
@@ -72,18 +62,13 @@ func sampledChain(vs []sampledVersion) (*storageFakeS3, *ReadChain) {
 // TestManifestStorageGuard_ReviewOfTheChainCheck pins findings of the #1634
 // review of how the guard samples each version's data:
 //
-//   - An archive written before #1012 stored its objects at "p//uploads/…"
-//     (#1105). The guard HEADed only the key the manifest resolves to, so
-//     every version's data looked missing and a plaintext HEAD planted over
-//     such a chain passed.
 //   - Without s3:ListBucket, S3 answers a HEAD of a missing object with 403.
 //     The guard refused the whole chain for it, so one lost object blocked
 //     every read.
 //   - When the one object sampled was missing, the version it would have
 //     judged went unjudged, so a planted HEAD over it passed.
 //
-// The guard now tries the legacy key, takes a 403 for an object it can't
-// see, samples up to three objects of a version, and judges a version none
+// The guard now takes a 403 for an object it can't see, samples up to three objects of a version, and judges a version none
 // of whose samples it could see against that version's objects as they are
 // read.
 func TestManifestStorageGuard_ReviewOfTheChainCheck(t *testing.T) {
@@ -102,18 +87,10 @@ func TestManifestStorageGuard_ReviewOfTheChainCheck(t *testing.T) {
 		read      []string
 		wantRefus string
 	}{
-		{name: "a planted HEAD over a legacy-slashed archive",
-			chain: []sampledVersion{{id: "v2", manifest: at(sses3)},
-				{id: "v1", encrypted: true, manifest: at(k1), chunks: []*storedObject{obj(k1)}, legacy: true}},
-			read: []string{legacyChunkN("v1", 0)}, wantRefus: "v2"},
-		{name: "a genuine legacy-slashed chain",
-			chain: []sampledVersion{{id: "v2", manifest: at(k1), chunks: []*storedObject{obj(k1)}, legacy: true},
-				{id: "v1", manifest: at(k1), chunks: []*storedObject{obj(k1)}, legacy: true}},
-			read: []string{legacyChunkN("v1", 0), legacyChunkN("v2", 0)}},
 		{name: "a missing first object that S3 answers 403 for",
 			chain: []sampledVersion{{id: "v2", manifest: at(k1), chunks: []*storedObject{obj(k1)}},
 				{id: "v1", manifest: at(k1), chunks: []*storedObject{nil, obj(k1)}}},
-			forbid: []string{chunkN("v1", 0), legacyChunkN("v1", 0)},
+			forbid: []string{chunkN("v1", 0)},
 			read:   []string{chunkN("v1", 1), chunkN("v2", 0)}},
 		{name: "a planted HEAD over a version whose first object is missing",
 			chain: []sampledVersion{{id: "v2", manifest: at(sses3)},
@@ -122,7 +99,7 @@ func TestManifestStorageGuard_ReviewOfTheChainCheck(t *testing.T) {
 		{name: "the same, S3 answering 403 for it",
 			chain: []sampledVersion{{id: "v2", manifest: at(sses3)},
 				{id: "v1", manifest: at(k1), chunks: []*storedObject{nil, obj(k1)}}},
-			forbid: []string{chunkN("v1", 0), legacyChunkN("v1", 0)},
+			forbid: []string{chunkN("v1", 0)},
 			read:   []string{chunkN("v1", 1)}, wantRefus: "v2"},
 		{name: "a planted HEAD over a version whose sampled objects are all missing",
 			chain: []sampledVersion{{id: "v2", manifest: at(sses3)},
@@ -162,8 +139,7 @@ func TestManifestStorageGuard_ReviewOfTheChainCheck(t *testing.T) {
 
 // TestManifestStorageGuard_CheckHeadReview pins the #1634 review's findings
 // for plain verify: CheckHead said "the data object isn't there" when the
-// object sampled was missing though an older version's was found, and when
-// the version's data was at its legacy key.
+// object sampled was missing though an older version's was found.
 func TestManifestStorageGuard_CheckHeadReview(t *testing.T) {
 	k1 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "k1"}
 	sses3 := ObjectEncryption{Algorithm: "AES256"}
@@ -179,12 +155,6 @@ func TestManifestStorageGuard_CheckHeadReview(t *testing.T) {
 		{name: "an older version's data that isn't under KMS was found",
 			chain: []sampledVersion{{id: "v2", manifest: at(sses3), chunks: []*storedObject{nil}},
 				{id: "v1", manifest: at(sses3), chunks: []*storedObject{obj(sses3)}}}},
-		{name: "a legacy-slashed archive's data",
-			chain: []sampledVersion{{id: "v1", manifest: at(k1), chunks: []*storedObject{obj(k1)}, legacy: true}}},
-		{name: "a planted HEAD over a legacy-slashed archive",
-			chain: []sampledVersion{{id: "v2", manifest: at(sses3)},
-				{id: "v1", encrypted: true, manifest: at(k1), chunks: []*storedObject{obj(k1)}, legacy: true}},
-			wantRefus: true},
 		{name: "a second object sampled when the first is missing",
 			chain:     []sampledVersion{{id: "v1", manifest: at(sses3), chunks: []*storedObject{nil, obj(k1)}}},
 			wantRefus: true},
