@@ -114,13 +114,15 @@ func run(m *testing.M) int {
 }
 
 // buildCargoship builds this tree's cargoship binary at bin. The go tool runs
-// with GoToolEnv, outside the network block, so a cold module cache can
-// download (#3235).
+// with the fetch-tool environment, outside the network block, so a cold
+// module cache can download (#3235).
 func buildCargoship(bin string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", "build", "-o", bin, "../../cmd/cargoship")
-	cmd.Env = testenv.GoToolEnv()
+	if err := testenv.UseFetchToolEnv(cmd); err != nil {
+		return err
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w\n%s", err, out)

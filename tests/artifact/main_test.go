@@ -161,10 +161,13 @@ func binaryUnderTest() (path, source string, cleanup func(), err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	// -trimpath and CGO_ENABLED=0, as .goreleaser.yml builds a release. The
-	// go tool runs with GoToolEnv, outside the network block, so a cold module
-	// cache can download (#3235).
+	// go tool runs with the fetch-tool environment, outside the network
+	// block, so a cold module cache can download (#3235).
 	cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", p, "../../cmd/cargoship")
-	cmd.Env = append(testenv.GoToolEnv(), "CGO_ENABLED=0")
+	if err := testenv.UseFetchToolEnv(cmd, "CGO_ENABLED=0"); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", "", nil, err
+	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", "", nil, fmt.Errorf("build cargoship: %w\n%s", err, out)

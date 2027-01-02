@@ -199,7 +199,10 @@ func buildCargoship() (string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", "build", "-o", bin, "../../cmd/cargoship")
 	// Outside the network block, so a cold module cache can download (#3235).
-	cmd.Env = testenv.GoToolEnv()
+	if err := testenv.UseFetchToolEnv(cmd); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		_ = os.RemoveAll(dir)

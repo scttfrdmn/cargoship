@@ -16,8 +16,6 @@ package testenv
 
 import (
 	"fmt"
-	"net/netip"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -59,25 +57,6 @@ var awsCredentialVars = []string{
 	"AWS_ROLE_ARN",
 }
 
-// The network block (#3235). Without a real-AWS opt-in, Isolate sends every
-// HTTP(S) request to a host outside loopback to deadProxy, a loopback port
-// nothing listens on, so it is refused before it leaves the machine, with
-// no DNS lookup or TLS handshake, whatever endpoint a test sets, clears or
-// forgets. net/http's default transport, the AWS SDK's and cargoship's own
-// (BuildTransport in pkg/aws/config) take the proxy from these variables,
-// upper case first, and never proxy a loopback address, so the emulator and
-// every httptest server are reached as before. deadEndpoint is where the SDK
-// sends a request when no test set AWS_ENDPOINT_URL.
-const (
-	deadProxy       = "http://127.0.0.1:9"
-	loopbackNoProxy = "localhost,127.0.0.1,::1"
-	deadEndpoint    = "http://127.0.0.1:1"
-)
-
-// proxyVars are the proxy variables Isolate sets for the network block, and
-// GoToolEnv drops.
-var proxyVars = []string{"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"}
-
 // gitRepoVars make git ignore `git -C dir` and cmd.Dir and operate on another
 // repository. Git exports them to every process it spawns, so `go test` run
 // from the pre-commit hook inherits the developer's checkout in them, and a
@@ -114,15 +93,17 @@ var (
 // variables.
 //
 // Without a real-AWS opt-in it also blocks the network (#3235): it sets
-// HTTPS_PROXY and HTTP_PROXY to http://127.0.0.1:9, a dead loopback port,
-// NO_PROXY to localhost,127.0.0.1,::1 (replacing any NO_PROXY or no_proxy
-// that would exempt AWS), and AWS_ENDPOINT_URL, when it is unset, to
-// http://127.0.0.1:1. Every HTTP(S) request the test binary, or a process it
-// starts, sends to a host outside loopback is then refused at once, so a test
-// that sets, clears or forgets an endpoint can't reach real AWS; the emulator
-// and httptest servers, on loopback, are unaffected. A test that checks "no
-// endpoint" unsets AWS_ENDPOINT_URL itself. A test that runs the go tool gives
-// it GoToolEnv. With an opt-in, all four are left as they were. Isolate runs
+// HTTPS_PROXY and HTTP_PROXY to http://127.0.0.1:9, a dead loopback port, and
+// NO_PROXY to localhost,127.0.0.1,::1, replacing any value they had. On Unix
+// it sets https_proxy, http_proxy and no_proxy to the same, as Python,
+// botocore and curl read those first; on Windows, whose variable names are
+// case-insensitive, they are the same variables. Every HTTP(S) request the
+// test binary, or a process it starts, sends to a host outside loopback is
+// then refused at once, whatever endpoint a test sets, clears or forgets; the
+// emulator and httptest servers, on loopback, are unaffected. It records each
+// one's value first, or that it was unset, for the one exemption,
+// UseFetchToolEnv, which the go and gh a test runs get. It leaves
+// AWS_ENDPOINT_URL alone. With an opt-in, it sets none of them. Isolate runs
 // from init, before any transport reads the proxy variables, which net/http
 // reads once per process.
 //
@@ -175,56 +156,6 @@ func RealAWS() bool {
 		}
 	}
 	return false
-}
-
-// GoToolEnv returns the environment for the go tool a test runs (go build of
-// the cargoship binary, say): os.Environ() without HTTPS_PROXY, HTTP_PROXY
-// and NO_PROXY, so a cold module cache can still reach the module proxy. It
-// is the one exemption from Isolate's network block (#3235): give it to the go
-// tool's process alone, never to the cargoship binary or anything else a test
-// runs.
-func GoToolEnv() []string {
-	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
-		name, _, _ := strings.Cut(kv, "=")
-		return slices.ContainsFunc(proxyVars, func(p string) bool { return sameEnvName(name, p) })
-	})
-}
-
-// ProxyTrapEnv returns the environment entries that send every HTTP(S)
-// request a process makes to a host outside loopback to trapURL, a proxy of
-// the test's own that records and refuses it, as tests/e2e's fixture
-// generator gives a released binary. They set HTTPS_PROXY, HTTP_PROXY and
-// their lower-case spellings, which some clients read first, to trapURL, and
-// NO_PROXY and no_proxy to loopback alone. trapURL must be an http URL with a
-// port at a loopback IP address, not a name, so the entries can move
-// Isolate's network block to another loopback port but never lift it (#3235);
-// any other is an error.
-func ProxyTrapEnv(trapURL string) ([]string, error) {
-	u, err := url.Parse(trapURL)
-	if err != nil {
-		return nil, fmt.Errorf("proxy trap URL %q: %w", trapURL, err)
-	}
-	addr, err := netip.ParseAddr(u.Hostname())
-	if u.Scheme != "http" || u.Port() == "" || err != nil || !addr.IsLoopback() {
-		return nil, fmt.Errorf("proxy trap URL %q is not http://<loopback IP>:<port>", trapURL)
-	}
-	return []string{
-		"HTTPS_PROXY=" + trapURL,
-		"HTTP_PROXY=" + trapURL,
-		"https_proxy=" + trapURL,
-		"http_proxy=" + trapURL,
-		"NO_PROXY=" + loopbackNoProxy,
-		"no_proxy=" + loopbackNoProxy,
-	}, nil
-}
-
-// sameEnvName reports whether a and b name the same environment variable:
-// in any case on Windows, whose variable names are case-insensitive.
-func sameEnvName(a, b string) bool {
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(a, b)
-	}
-	return a == b
 }
 
 func isolate() (string, error) {
@@ -292,19 +223,6 @@ func isolate() (string, error) {
 		}
 	}
 	return dir, nil
-}
-
-// blockNetwork adds the network block's variables to set, the environment
-// isolate sets without a real-AWS opt-in (#3235): the dead proxy for every
-// request bound off loopback, and the dead endpoint unless AWS_ENDPOINT_URL is
-// already set.
-func blockNetwork(set map[string]string) {
-	set["HTTPS_PROXY"] = deadProxy
-	set["HTTP_PROXY"] = deadProxy
-	set["NO_PROXY"] = loopbackNoProxy
-	if os.Getenv("AWS_ENDPOINT_URL") == "" {
-		set["AWS_ENDPOINT_URL"] = deadEndpoint
-	}
 }
 
 // resolveTempDir points TMPDIR at os.TempDir() with every symbolic link in its

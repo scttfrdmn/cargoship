@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -24,84 +26,119 @@ import (
 // The network block's values, as the rules on #3235 fix them. They are
 // spelt out here rather than taken from the code, so the test pins them.
 const (
-	wantProxy    = "http://127.0.0.1:9"
-	wantNoProxy  = "localhost,127.0.0.1,::1"
-	wantEndpoint = "http://127.0.0.1:1"
+	wantProxy   = "http://127.0.0.1:9"
+	wantNoProxy = "localhost,127.0.0.1,::1"
 )
 
-// networkVars are the variables the network block sets, or leaves alone.
-var networkVars = []string{"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "AWS_ENDPOINT_URL"}
-
-// allProxyVars are every spelling of the proxy variables net/http reads.
+// allProxyVars are every spelling of the proxy variables: net/http reads the
+// upper-case ones first, and Python, botocore and curl the lower-case ones.
 var allProxyVars = []string{"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"}
 
-// networkCases are the environments TestIsolateNetworkVars starts a fresh
-// test binary in, and the network variables each must hold after Isolate.
-// A name missing from env is unset in the child; one missing from want must
-// be unset after Isolate.
-var networkCases = []struct {
+// proxyNames are the spellings the block sets: every one, but on Windows,
+// whose variable names are case-insensitive, the upper-case ones alone.
+func proxyNames() []string {
+	if runtime.GOOS == "windows" {
+		return allProxyVars[:3]
+	}
+	return allProxyVars
+}
+
+// onThisOS is m without the lower-case spellings on Windows, where they
+// name the same variables as the upper-case ones.
+func onThisOS(m map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range m {
+		if runtime.GOOS != "windows" || k == strings.ToUpper(k) {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// blockedVars are the proxy variables as the block sets them.
+func blockedVars() map[string]string {
+	m := map[string]string{}
+	for _, name := range proxyNames() {
+		m[name] = wantProxy
+		if strings.EqualFold(name, "NO_PROXY") {
+			m[name] = wantNoProxy
+		}
+	}
+	return m
+}
+
+// with is m with the entries of more added.
+func with(m map[string]string, more map[string]string) map[string]string {
+	out := maps.Clone(m)
+	maps.Copy(out, more)
+	return out
+}
+
+// developerProxies are a developer's own proxy variables, in both cases,
+// with a no_proxy that would exempt AWS.
+var developerProxies = map[string]string{
+	"HTTPS_PROXY": "http://proxy.example.com:3128", "HTTP_PROXY": "http://proxy.example.com:8080",
+	"NO_PROXY": ".amazonaws.com,192.0.2.1", "https_proxy": "http://lower.example.com:3128",
+	"http_proxy": "http://lower.example.com:8080", "no_proxy": ".amazonaws.com",
+}
+
+// networkCase is an environment TestIsolateNetworkVars starts a fresh test
+// binary in, and the network variables it must hold after Isolate. A name
+// missing from env is unset in the child; one missing from want must be
+// unset after Isolate.
+type networkCase struct {
 	name  string
 	optIn bool
 	env   map[string]string
 	want  map[string]string
-}{
-	{
-		name: "no opt-in, none set",
-		want: map[string]string{
-			"HTTPS_PROXY": wantProxy, "HTTP_PROXY": wantProxy, "NO_PROXY": wantNoProxy,
-			"AWS_ENDPOINT_URL": wantEndpoint,
+}
+
+// networkCases are TestIsolateNetworkVars's cases.
+func networkCases() []networkCase {
+	endpoint := map[string]string{"AWS_ENDPOINT_URL": "http://127.0.0.1:4566"}
+	return []networkCase{
+		// Isolate makes up no endpoint: one would put every test on the
+		// emulator's code path without its asking.
+		{name: "no opt-in, none set", want: blockedVars()},
+		// A developer's proxies, and a NO_PROXY or no_proxy that would exempt
+		// AWS, are replaced. An endpoint a TestMain or the developer set is
+		// kept.
+		{
+			name: "no opt-in, a developer's proxies and endpoint",
+			env:  onThisOS(with(developerProxies, endpoint)),
+			want: with(blockedVars(), endpoint),
 		},
-	},
-	{
-		// A developer's proxy, and a NO_PROXY that would exempt AWS, are
-		// replaced. An endpoint a TestMain or the developer set is kept.
-		name: "no opt-in, a developer's proxy, NO_PROXY and endpoint",
-		env: map[string]string{
-			"HTTPS_PROXY": "http://proxy.example.com:3128", "HTTP_PROXY": "http://proxy.example.com:3128",
-			"NO_PROXY": ".amazonaws.com,192.0.2.1", "AWS_ENDPOINT_URL": "http://127.0.0.1:4566",
+		{
+			name:  "opt-in, all set",
+			optIn: true,
+			env:   onThisOS(with(developerProxies, endpoint)),
+			want:  onThisOS(with(developerProxies, endpoint)),
 		},
-		want: map[string]string{
-			"HTTPS_PROXY": wantProxy, "HTTP_PROXY": wantProxy, "NO_PROXY": wantNoProxy,
-			"AWS_ENDPOINT_URL": "http://127.0.0.1:4566",
-		},
-	},
-	{
-		name:  "opt-in, all set",
-		optIn: true,
-		env: map[string]string{
-			"HTTPS_PROXY": "http://proxy.example.com:3128", "HTTP_PROXY": "http://proxy.example.com:8080",
-			"NO_PROXY": ".internal.example.com", "AWS_ENDPOINT_URL": "https://s3.example.com",
-		},
-		want: map[string]string{
-			"HTTPS_PROXY": "http://proxy.example.com:3128", "HTTP_PROXY": "http://proxy.example.com:8080",
-			"NO_PROXY": ".internal.example.com", "AWS_ENDPOINT_URL": "https://s3.example.com",
-		},
-	},
-	{
-		name:  "opt-in, none set",
-		optIn: true,
-	},
+		{name: "opt-in, none set", optIn: true},
+	}
 }
 
 // TestIsolateNetworkVars pins the network block's variables (#3235):
-// without a real-AWS opt-in, Isolate points HTTPS_PROXY and HTTP_PROXY at a
-// dead loopback port, NO_PROXY at loopback alone, and AWS_ENDPOINT_URL, when
-// unset, at a dead loopback address; with one, it leaves all four as they
-// were. Isolate runs once per process, so each case runs in a fresh one. No
-// case makes a request.
+// without a real-AWS opt-in, Isolate points HTTPS_PROXY and HTTP_PROXY, and
+// on Unix https_proxy and http_proxy, at a dead loopback port, and NO_PROXY
+// (and no_proxy) at loopback alone, and leaves AWS_ENDPOINT_URL as it was;
+// with one, it leaves them all as they were. Isolate runs once per process,
+// so each case runs in a fresh one. No case makes a request.
 func TestIsolateNetworkVars(t *testing.T) {
+	cases := networkCases()
+	checked := append(slices.Clone(proxyNames()), "AWS_ENDPOINT_URL")
 	if c := os.Getenv("TESTENV_NETVARS_CHILD"); c != "" {
 		i, err := strconv.Atoi(c)
-		if err != nil || i < 0 || i >= len(networkCases) {
+		if err != nil || i < 0 || i >= len(cases) {
 			t.Fatalf("TESTENV_NETVARS_CHILD=%q names no case", c)
 		}
 		Isolate()
-		if got := RealAWS(); got != networkCases[i].optIn {
-			t.Fatalf("RealAWS() = %v in a child started with opt-in %v", got, networkCases[i].optIn)
+		if got := RealAWS(); got != cases[i].optIn {
+			t.Fatalf("RealAWS() = %v in a child started with opt-in %v", got, cases[i].optIn)
 		}
-		for _, name := range networkVars {
+		for _, name := range checked {
 			got, ok := os.LookupEnv(name)
-			want, wantSet := networkCases[i].want[name]
+			want, wantSet := cases[i].want[name]
 			switch {
 			case wantSet && (!ok || got != want):
 				t.Errorf("%s = %q (set %v) after Isolate, want %q", name, got, ok, want)
@@ -111,7 +148,7 @@ func TestIsolateNetworkVars(t *testing.T) {
 		}
 		return
 	}
-	for i, tc := range networkCases {
+	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			env := append(childEnv(), "TESTENV_NETVARS_CHILD="+strconv.Itoa(i))
 			for k, v := range tc.env {
@@ -125,6 +162,87 @@ func TestIsolateNetworkVars(t *testing.T) {
 	}
 }
 
+// TestFetchToolEnv pins the network block's one exemption (#3235): the go
+// and gh a test runs get the proxy variables the test binary was started
+// with, in place of the dead ones, a developer's proxy restored and an unset
+// variable left unset, so a cold module cache or gh release download can
+// reach what it needs. With a real-AWS opt-in, the block is off and they get
+// the environment as it is. Isolate runs once per process, so each case runs
+// in a fresh one. No case runs the command.
+func TestFetchToolEnv(t *testing.T) {
+	given := onThisOS(map[string]string{
+		"HTTPS_PROXY": "http://proxy.example.com:3128", "https_proxy": "http://lower.example.com:3128",
+		"NO_PROXY": ".corp.example.com",
+	}) // HTTP_PROXY, http_proxy and no_proxy unset
+	if c := os.Getenv("TESTENV_FETCH_CHILD"); c != "" {
+		Isolate()
+		env := fetchEnv(t)
+		got := map[string]string{}
+		for _, kv := range env {
+			k, v, _ := strings.Cut(kv, "=")
+			got[k] = v
+		}
+		if got["TESTENV_FETCH_MARK"] != "kept" {
+			t.Error("the fetch-tool environment lost TESTENV_FETCH_MARK")
+		}
+		for _, name := range proxyNames() {
+			v, set := got[name]
+			want, wantSet := given[name]
+			switch {
+			case wantSet && (!set || v != want):
+				t.Errorf("%s = %q (set %v) in the fetch-tool environment, want the developer's %q", name, v, set, want)
+			case !wantSet && set:
+				t.Errorf("%s = %q in the fetch-tool environment, want it unset, as the test binary was started", name, v)
+			}
+		}
+		if c == "opt-in" {
+			// Names only: the environment's values may hold secrets.
+			have, want := map[string]bool{}, map[string]bool{}
+			for _, kv := range env {
+				have[kv] = true
+			}
+			for _, kv := range os.Environ() {
+				want[kv] = true
+			}
+			for kv := range maps.Keys(want) {
+				if !have[kv] {
+					name, _, _ := strings.Cut(kv, "=")
+					t.Errorf("with a real-AWS opt-in, the fetch-tool environment lacks os.Environ()'s %s", name)
+				}
+			}
+			for kv := range maps.Keys(have) {
+				if !want[kv] {
+					name, _, _ := strings.Cut(kv, "=")
+					t.Errorf("with a real-AWS opt-in, the fetch-tool environment has a %s os.Environ() lacks", name)
+				}
+			}
+		}
+		return
+	}
+	for _, mode := range []string{"no opt-in", "opt-in"} {
+		t.Run(mode, func(t *testing.T) {
+			env := append(childEnv(), "TESTENV_FETCH_CHILD="+mode, "TESTENV_FETCH_MARK=kept")
+			for k, v := range given {
+				env = append(env, k+"="+v)
+			}
+			if mode == "opt-in" {
+				env = append(env, "CARGOSHIP_ENABLE_MULTIREGION_TESTS=1")
+			}
+			runChild(t, "^TestFetchToolEnv$", env)
+		})
+	}
+}
+
+// fetchEnv is the environment the fetch-tool exemption gives a go command.
+func fetchEnv(t *testing.T) []string {
+	t.Helper()
+	cmd := exec.Command("go", "version")
+	if err := UseFetchToolEnv(cmd); err != nil {
+		t.Fatal(err)
+	}
+	return cmd.Env
+}
+
 // TestIsolateBlocksTheNetwork pins #3235: without a real-AWS opt-in, a
 // request a test binary makes to a host outside loopback fails at a dead
 // proxy on loopback, before any DNS lookup or TLS handshake, whatever
@@ -133,24 +251,34 @@ func TestIsolateNetworkVars(t *testing.T) {
 // transport and the AWS SDK's; pkg/aws/config checks the one cargoship
 // builds for S3. net/http reads the proxy variables once per process, so
 // this runs in a fresh one, started with a NO_PROXY that exempts the target,
-// as a developer's might.
+// and, on Unix, a no_proxy that exempts AWS and an https_proxy off loopback,
+// as a developer's might; the lower-case ones are what Python, botocore and
+// curl read first.
 //
 // The request goes to 192.0.2.1 (TEST-NET-1, which never routes), so even on
-// code without the block it reaches no host: it times out.
+// code without the block it reaches no host: it times out. The developer's
+// https_proxy is on TEST-NET-1 too.
 func TestIsolateBlocksTheNetwork(t *testing.T) {
 	if os.Getenv("TESTENV_NETBLOCK_CHILD") == "1" {
 		Isolate()
 		checkBlocked(t)
 		return
 	}
-	env := append(childEnv(), "TESTENV_NETBLOCK_CHILD=1",
-		"NO_PROXY=192.0.2.1,.invalid", "no_proxy=*")
+	env := append(childEnv(), "TESTENV_NETBLOCK_CHILD=1", "NO_PROXY=192.0.2.1,.invalid")
+	if runtime.GOOS != "windows" {
+		env = append(env, "no_proxy=.amazonaws.com", "https_proxy=http://192.0.2.2:3128")
+	}
 	runChild(t, "^TestIsolateBlocksTheNetwork$", env)
 }
 
 // checkBlocked is TestIsolateBlocksTheNetwork's child.
 func checkBlocked(t *testing.T) {
 	t.Helper()
+	for name, want := range blockedVars() {
+		if got := os.Getenv(name); got != want {
+			t.Errorf("%s = %q under Isolate, want %q", name, got, want)
+		}
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "loopback ok")
 	}))
@@ -258,14 +386,13 @@ func runChild(t *testing.T, run string, env []string) {
 	t.Logf("child test binary:\n%s", out)
 }
 
-// TestProxyTrapEnv pins the one other way a test may name the proxy
-// variables (#3235): ProxyTrapEnv points them at a trap of the test's own,
-// and refuses any trap not at a loopback IP address, so it can move the
-// network block but never lift it.
+// TestProxyTrapEnv pins the trap a sealed environment's proxy variables
+// point at (#3235): proxyTrapEnv refuses any trap not at a loopback IP
+// address, so SealedEnv can move the network block but never lift it.
 func TestProxyTrapEnv(t *testing.T) {
 	for _, trap := range []string{"http://127.0.0.1:41234", "http://127.9.9.9:8080", "http://[::1]:41234"} {
 		t.Run(trap, func(t *testing.T) {
-			got, err := ProxyTrapEnv(trap)
+			got, err := proxyTrapEnv(trap)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -274,7 +401,7 @@ func TestProxyTrapEnv(t *testing.T) {
 				"NO_PROXY=" + wantNoProxy, "no_proxy=" + wantNoProxy,
 			}
 			if !slices.Equal(got, want) {
-				t.Fatalf("ProxyTrapEnv(%q) = %q, want %q", trap, got, want)
+				t.Fatalf("proxyTrapEnv(%q) = %q, want %q", trap, got, want)
 			}
 		})
 	}
@@ -292,47 +419,111 @@ func TestProxyTrapEnv(t *testing.T) {
 		"",
 	} {
 		t.Run("refuses "+trap, func(t *testing.T) {
-			if got, err := ProxyTrapEnv(trap); err == nil {
-				t.Fatalf("ProxyTrapEnv(%q) = %q, want an error", trap, got)
+			if got, err := proxyTrapEnv(trap); err == nil {
+				t.Fatalf("proxyTrapEnv(%q) = %q, want an error", trap, got)
+			}
+			if got, err := SealedEnv(t.TempDir(), "http://127.0.0.1:1", trap); err == nil {
+				t.Fatalf("SealedEnv(…, %q) = %q, want an error", trap, got)
 			}
 		})
 	}
 }
 
-// TestGoToolEnv pins the network block's one exemption (#3235): the go
-// tool's environment lacks the proxy variables Isolate sets, and keeps the
-// rest.
-func TestGoToolEnv(t *testing.T) {
-	for _, name := range proxyVars {
-		t.Setenv(name, wantProxy)
+// TestSealedEnv pins the one environment built from nothing a test may give
+// a child: nothing of the test binary's reaches it, every proxy variable is
+// at the trap, and it is the same each time.
+func TestSealedEnv(t *testing.T) {
+	t.Setenv("TESTENV_SEALED_MARK", "leaked")
+	dir := t.TempDir()
+	env, err := SealedEnv(dir, "http://127.0.0.1:4566", "http://127.0.0.1:41234")
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Setenv("TESTENV_GOTOOL_MARK", "kept")
-	if runtime.GOOS != "windows" {
-		t.Setenv("https_proxy", "http://proxy.example.com:3128") // the developer's own, on Unix a variable of its own
-	}
-	env := GoToolEnv()
 	for _, kv := range env {
-		name, _, _ := strings.Cut(kv, "=")
-		if slices.Contains(proxyVars, name) {
-			t.Errorf("GoToolEnv() holds %s", kv)
+		if strings.HasPrefix(kv, "TESTENV_SEALED_MARK=") {
+			t.Errorf("the sealed environment holds the test binary's %s", kv)
 		}
 	}
-	for _, want := range []string{"TESTENV_GOTOOL_MARK=kept", "PATH=" + os.Getenv("PATH")} {
+	for _, want := range []string{
+		"PATH=/usr/bin:/bin", "AWS_ENDPOINT_URL=http://127.0.0.1:4566", "AWS_ACCESS_KEY_ID=test",
+		"HTTPS_PROXY=http://127.0.0.1:41234", "https_proxy=http://127.0.0.1:41234", "no_proxy=" + wantNoProxy,
+		"HOME=" + filepath.Join(dir, "home"),
+	} {
 		if !slices.Contains(env, want) {
-			t.Errorf("GoToolEnv() lacks %s", want)
+			t.Errorf("the sealed environment lacks %s: %q", want, env)
 		}
 	}
-	if runtime.GOOS != "windows" && !slices.Contains(env, "https_proxy=http://proxy.example.com:3128") {
-		t.Error("GoToolEnv() dropped the developer's own https_proxy")
+	again, err := SealedEnv(dir, "http://127.0.0.1:4566", "http://127.0.0.1:41234")
+	if err != nil || !slices.Equal(again, env) {
+		t.Errorf("SealedEnv again = %q, %v; want %q", again, err, env)
 	}
 }
 
-// TestProxyTrapEnvSendsToTheTrap shows ProxyTrapEnv's entries send a Go
+// TestUseFetchToolEnvRefusesOtherCommands pins that the network block's
+// exemption goes to go and gh alone (#3235).
+func TestUseFetchToolEnvRefusesOtherCommands(t *testing.T) {
+	for _, tc := range []struct {
+		cmd *exec.Cmd
+		ok  bool
+	}{
+		{exec.Command("go", "build"), true},
+		{exec.Command("gh", "release", "download"), true},
+		{exec.Command("sh", "-c", "go build"), false},
+		{exec.Command("bash", "scripts/ci/complexity-ratchet.sh"), false},
+		{exec.Command("git", "status"), false},
+		{exec.Command("gopls"), false},
+		{&exec.Cmd{Path: "/bin/sh", Args: []string{"go"}}, false}, // a name that isn't what runs
+		{&exec.Cmd{}, false},
+	} {
+		t.Run(strings.Join(tc.cmd.Args, " "), func(t *testing.T) {
+			err := UseFetchToolEnv(tc.cmd, "EXTRA=1")
+			if (err == nil) != tc.ok {
+				t.Fatalf("UseFetchToolEnv(%q, path %q) = %v, want ok %v", tc.cmd.Args, tc.cmd.Path, err, tc.ok)
+			}
+			if tc.ok && !slices.Contains(tc.cmd.Env, "EXTRA=1") {
+				t.Errorf("UseFetchToolEnv left out the extra entry: %q", tc.cmd.Env)
+			}
+			if !tc.ok && tc.cmd.Env != nil {
+				t.Errorf("UseFetchToolEnv refused the command but set its Env to %q", tc.cmd.Env)
+			}
+		})
+	}
+}
+
+// TestEnviron pins that a child's environment with variables dropped keeps
+// the network block: Environ drops none of its variables, and sets them
+// again after the entries a test adds.
+func TestEnviron(t *testing.T) {
+	Isolate()
+	t.Setenv("TESTENV_ENVIRON_MARK", "dropped")
+	env := Environ(func(string) bool { return true }, "HTTPS_PROXY=http://192.0.2.1:3128", "A=1")
+	last := map[string]string{}
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		last[k] = v
+	}
+	if _, ok := last["TESTENV_ENVIRON_MARK"]; ok {
+		t.Error("Environ kept a variable drop reported")
+	}
+	if last["A"] != "1" {
+		t.Errorf("Environ lost the added A=1: %q", env)
+	}
+	if RealAWS() {
+		return
+	}
+	for name, want := range blockedVars() {
+		if got := last[name]; got != want {
+			t.Errorf("%s = %q, the last of it in Environ's result; want the block's %q", name, got, want)
+		}
+	}
+}
+
+// TestProxyTrapEnvSendsToTheTrap shows proxyTrapEnv's entries send a Go
 // program's requests bound off loopback to the trap, and its requests to
 // loopback straight there: a misspelt variable, or a NO_PROXY that covers the
 // target, would let a request go direct and fail this. The child is started
 // with the entries and runs no Isolate, as a released binary the fixture
-// generator runs (tests/e2e) doesn't. Its targets are on 192.0.2.1
+// generator runs with SealedEnv (tests/e2e) doesn't. Its targets are on 192.0.2.1
 // (TEST-NET-1, which never routes), so even if the entries failed, no request
 // would reach a host.
 func TestProxyTrapEnvSendsToTheTrap(t *testing.T) {
@@ -370,7 +561,7 @@ func TestProxyTrapEnvSendsToTheTrap(t *testing.T) {
 			_ = conn.Close()
 		}
 	}()
-	trap, err := ProxyTrapEnv("http://" + ln.Addr().String())
+	trap, err := proxyTrapEnv("http://" + ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}

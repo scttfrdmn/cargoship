@@ -21,6 +21,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/scttfrdmn/cargoship/internal/testenv"
 )
 
 // releases are the released versions the lane runs against this build:
@@ -172,6 +174,12 @@ func download(version, asset, dir string) error {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "gh", "release", "download", version,
 		"--repo", releaseRepo, "--pattern", asset, "--pattern", "checksums.txt", "--dir", tmp)
+	// gh reaches GitHub, so it runs with the fetch-tool environment, outside
+	// the network block (#3235). Under the block, every released binary was
+	// skipped on a cold cache, and the lane passed.
+	if err := testenv.UseFetchToolEnv(cmd); err != nil {
+		return err
+	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("gh release download %s: %w: %s (gh needs GH_TOKEN or GH_CONFIG_DIR under the test's isolated HOME)",
 			version, err, strings.TrimSpace(string(out)))

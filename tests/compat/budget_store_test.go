@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/testenv"
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 )
@@ -101,15 +102,14 @@ func (s *budgetStore) env() []string {
 		"XDG_STATE_HOME":         filepath.Join(s.home, ".local", "state"),
 	}
 	maps.Copy(set, s.extraEnv)
-	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
-		k, _, _ := strings.Cut(kv, "=")
-		_, ok := set[k]
-		return ok
-	})
+	var add []string
 	for _, k := range slices.Sorted(maps.Keys(set)) {
-		env = append(env, k+"="+set[k])
+		add = append(add, k+"="+set[k])
 	}
-	return env
+	return testenv.Environ(func(name string) bool {
+		_, ok := set[name]
+		return ok
+	}, add...)
 }
 
 // run runs bin with args against s and returns its stdout, failing t unless

@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/internal/testenv"
 )
 
 // skipIfNoGit skips the test when git is not on PATH.
@@ -35,20 +37,18 @@ func skipIfNoGit(t *testing.T) {
 func gitEnv() []string {
 	// Drop anything git might have exported that would redirect these commands
 	// at another repository. cmd.Dir is the only thing that should decide which
-	// repo is touched.
-	inherited := os.Environ()
-	filtered := make([]string, 0, len(inherited)+7)
-	for _, kv := range inherited {
-		switch strings.SplitN(kv, "=", 2)[0] {
+	// repo is touched. testenv.Environ keeps the network block (#3235).
+	redirects := func(name string) bool {
+		switch name {
 		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
 			"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_PREFIX",
 			"GIT_CEILING_DIRECTORIES":
-			continue
+			return true
 		}
-		filtered = append(filtered, kv)
+		return false
 	}
 
-	return append(filtered,
+	return testenv.Environ(redirects,
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_CONFIG_SYSTEM=/dev/null",
 		"GIT_AUTHOR_NAME=CargoShip Test",

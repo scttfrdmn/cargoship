@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/scttfrdmn/cargoship/internal/testenv"
 )
 
 // overThreshold is a function over nestif's threshold: one if chain of
@@ -181,13 +183,9 @@ func git(t *testing.T, dir string, args ...string) string {
 }
 
 // withoutGit is the environment without the GIT_ variables a hook sets,
-// which would point git at the checkout running the test.
+// which would point git at the checkout running the test. It keeps the
+// network block (#3235): the trial modules require nothing and the script
+// sets GOTOOLCHAIN=local, so its go build and go list fetch nothing.
 func withoutGit() []string {
-	var env []string
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "GIT_") {
-			env = append(env, kv)
-		}
-	}
-	return env
+	return testenv.Environ(func(name string) bool { return strings.HasPrefix(name, "GIT_") })
 }

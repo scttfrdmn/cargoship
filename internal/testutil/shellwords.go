@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf16"
+
+	"github.com/scttfrdmn/cargoship/internal/testenv"
 )
 
 // The environment ShellWords runs a shell in: shellWordsEnv has the test
@@ -154,12 +156,7 @@ func scriptCommand(dir, shell, script string, env ...string) *exec.Cmd {
 		c = exec.Command(shell, "-c", script) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- test helper: runs a shell on a test's own script
 	}
 	c.Dir = dir
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "BASH_ENV=") && !strings.HasPrefix(kv, "ENV=") {
-			c.Env = append(c.Env, kv)
-		}
-	}
-	c.Env = append(c.Env, env...)
+	c.Env = testenv.Environ(func(name string) bool { return name == "BASH_ENV" || name == "ENV" }, env...)
 	return c
 }
 
