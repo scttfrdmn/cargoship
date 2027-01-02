@@ -834,12 +834,26 @@ func loadStateSummary(stateDir, uploadID string) (StateSummary, error) {
 // judged, or none did, first, and removed the snapshot unread: a retire of
 // a failed cycle removed a state it couldn't read at all.
 // `cargoship resume clean <id>` removes them as asked (RemoveStateAsAsked).
+// Round 4, finding 4: but the snapshot is a cache's record
+// (keep.KindCache), whose state, its owner, is going, so one that is this
+// release's own older form, or damaged, is removed with the state
+// (keep.RemoveSound), and the note of that said on stderr. Round 3 kept the
+// state beside it, and `resume clean --completed` failed on a completed
+// state until the snapshot was removed by hand. A later release's
+// snapshot, one it can't read, and one a release before v0.58.0 saved keep
+// both still.
 func DeleteState(uploadID string) error {
+	return DeleteStateNoting(uploadID, termsafe.Stderr())
+}
+
+// DeleteStateNoting is DeleteState, saying its warning and its note on
+// warn, as `resume clean --completed` and RemoveStates do on theirs.
+func DeleteStateNoting(uploadID string, warn io.Writer) error {
 	state, snap, err := stateRecords(uploadID)
 	if err != nil {
 		return err
 	}
-	if err := keep.Check("removed", state, snap); err != nil {
+	if err := keep.CheckSound("removed", state, snap); err != nil {
 		return err
 	}
 	// Remove state file
@@ -849,8 +863,13 @@ func DeleteState(uploadID string) error {
 	// #1625: and the snapshot the upload saved beside it, if any. The state
 	// is gone, so one left behind is a warning, and `resume clean` removes it
 	// later (CleanupOrphanedParentSnapshots).
-	if err := snap.Remove(nil); err != nil {
-		_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: the state of upload %s was deleted, but not its parent snapshot: %v\n", uploadID, err)
+	replaced, err := snap.RemoveSound(nil)
+	switch {
+	case err != nil:
+		_, _ = fmt.Fprintf(warn, "Warning: the state of upload %s was deleted, but not its parent snapshot: %v\n", uploadID, err)
+	case replaced != "":
+		_, _ = fmt.Fprintf(warn, "Note: %s, with the resume state of upload %s it was saved beside, which is removed\n",
+			termsafe.Line(replaced), uploadID)
 	}
 	return nil
 }
@@ -1030,7 +1049,7 @@ func RemoveStates(ids []string, maxAge time.Duration, warn io.Writer) ([]string,
 	var refused []error
 	failed := 0
 	for _, id := range ids {
-		if err := DeleteState(id); err != nil {
+		if err := DeleteStateNoting(id, warn); err != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  Warning: failed to delete old state %s: %v\n", id, err)
 			failed++
 			continue

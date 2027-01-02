@@ -203,6 +203,13 @@ type syncRunResult struct {
 	// couldn't confirm it stored (#1952): it builds on it, or stores its
 	// changes again. The agent logs it at INFO. Empty otherwise.
 	PendingNote string
+	// CacheReplaced names each record of the watch path's manifest cache
+	// that a sound replacement wrote over, or removed, in the cycle: this
+	// release's own older form of it, or a damaged one (#3170 review, round
+	// 4, rule C). It is the heartbeat's source warning, and the agent logs it
+	// at WARN, whether the cycle failed or not: a failed cycle has a result
+	// for it (noteCacheReplaced). Empty otherwise.
+	CacheReplaced string
 	// PendingWarning is, for a cycle that failed, the warning of a version
 	// the last one couldn't confirm it stored, which this one didn't build
 	// on (#1952 review G2). The agent logs it at WARN and puts it in the
@@ -1222,12 +1229,13 @@ func cycleRoot(p syncRunParams) (*sourcefs.Root, func(), error) {
 	return root, func() { _ = root.Close() }, nil
 }
 
-// noteCacheReplaced joins into the ParentWarning of *res, a cycle of *p's
+// noteCacheReplaced records in the CacheReplaced of *res, a cycle of *p's
 // result, each record of the watch path's manifest cache that a sound
 // replacement wrote over, or removed, in the cycle: this release's own
 // older form of the record, or a damaged one (#3170 review, round 4, rule
 // C). Each is said once, in the cycle's heartbeat, whether the cycle failed
-// or not. runOneSync defers it.
+// or not: a failed cycle's heartbeat carries no ParentWarning, which held
+// it (round 4 review), so it is a field of its own. runOneSync defers it.
 func noteCacheReplaced(p *syncRunParams, res **syncRunResult) {
 	if p.manifestCache == nil {
 		return
@@ -1239,7 +1247,7 @@ func noteCacheReplaced(p *syncRunParams, res **syncRunResult) {
 	if *res == nil {
 		*res = &syncRunResult{}
 	}
-	(*res).ParentWarning = joinWarnings((*res).ParentWarning, strings.Join(notes, "; "))
+	(*res).CacheReplaced = joinWarnings((*res).CacheReplaced, strings.Join(notes, "; "))
 }
 
 // clearRewrites clears the record of the versions k's writer found

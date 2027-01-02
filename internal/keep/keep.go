@@ -20,6 +20,10 @@
 //     only time and bytes, but only by a sound replacement
 //     (Record.ReplaceSound, Record.RemoveSound), and the replacement is
 //     said (the note each returns).
+//   - One a release before v0.58.0 wrote (floor.ErrBelow) is Older by
+//     class, but kept as it is, of every kind: the format floor refuses it
+//     (#3166, CS-13(b)), and it is never written over or removed on that
+//     account. Its way on, the floor's, is the user's to take.
 //
 // Round 3's rule kept every record a read refused, of every kind, and so
 // removed the self-healing of this release's own cache: a torn manifest
@@ -51,10 +55,12 @@ const (
 	// Newer is one a later release wrote: its floor mark says so
 	// (floor.ErrNewer), even where its body doesn't decode.
 	Newer
-	// Older is this release's own older form: one a release before v0.58.0
-	// wrote (floor.ErrBelow), or one the read tags ErrOlder, an older
-	// schema, or one with this release's floor mark that lacks a key every
-	// record of its kind this release writes records.
+	// Older is an older form of the record: this release's own, one the
+	// read tags ErrOlder, an older schema or view state, or one with this
+	// release's floor mark that lacks a key every record of its kind this
+	// release writes records; or one a release before v0.58.0 wrote
+	// (floor.ErrBelow), which no sound replacement writes over or removes
+	// (heals): the format floor refuses it (#3166, CS-13(b)).
 	Older
 	// Damaged is one the read tags ErrDamaged: this release's floor mark
 	// with a body that doesn't decode or doesn't check, or no floor mark
@@ -144,7 +150,13 @@ func ClassOf(err error) Class {
 // state, keeps the record from a write that isn't a sound replacement, and
 // from every write over, or removal of, a record of KindState: true for
 // every error but one that confirms no record is there (fs.ErrNotExist),
-// false for none.
+// false for none. A sound replacement of a record of KindCache writes over,
+// or removes, one it keeps only when it is this release's own older form,
+// or damaged (heals). One a release before v0.58.0 wrote (floor.ErrBelow)
+// is Older by class, and kept all the same, of every kind: the format
+// floor refuses it (#3166), and CS-13(b) has a pre-floor record refused,
+// never written over or removed on that account. That is by design, not an
+// oversight of rule C.
 func MustKeep(err error) bool {
 	c := ClassOf(err)
 	return c != Sound && c != Absent
@@ -187,10 +199,11 @@ func (r Record) Replace(write func() error) error {
 
 // ReplaceSound is Replace by write, a sound replacement of r's record, as
 // a store's read of what a cache holds, or a fresh snapshot or scan (rule
-// C). Of a record of KindCache it writes over one Read finds Older or
-// Damaged too, and returns replaced, the note of that, which the caller
-// says (the heartbeat, in a cycle); it keeps one Newer or Unreadable. Of
-// one of KindState it is Replace. write is atomic: a temp file, synced,
+// C). Of a record of KindCache it writes over one Read finds this
+// release's own older form or Damaged too, and returns replaced, the note
+// of that, which the caller says (the heartbeat, in a cycle); it keeps one
+// Newer or Unreadable, and one a release before v0.58.0 wrote
+// (floor.ErrBelow, heals). Of one of KindState it is Replace. write is atomic: a temp file, synced,
 // renamed over the record, never a removal first.
 func (r Record) ReplaceSound(write func() error) (replaced string, err error) {
 	rerr := r.Read()
@@ -208,10 +221,17 @@ func (r Record) ReplaceSound(write func() error) (replaced string, err error) {
 }
 
 // heals reports whether a sound replacement writes over, or removes, r's
-// record, whose Read found err: one of KindCache that is Older or Damaged.
+// record, whose Read found err: one of KindCache that is this release's
+// own older form, or Damaged. Not one a release before v0.58.0 wrote
+// (floor.ErrBelow), which is Older by class: the format floor refuses it
+// (#3166, CS-13(b)), and a pre-floor record is refused, never written over
+// or removed on that account, so it is kept, of every kind.
 func (r Record) heals(err error) bool {
+	if r.Name.Kind() != KindCache || errors.Is(err, floor.ErrBelow) {
+		return false
+	}
 	c := ClassOf(err)
-	return r.Name.Kind() == KindCache && (c == Older || c == Damaged)
+	return c == Older || c == Damaged
 }
 
 // noted is the note of op, "replaced" or "removed", done to r's record,
@@ -236,10 +256,14 @@ func (r Record) Remove(rm func(path string) error) error {
 
 // RemoveSound is Remove of r's record once what holds it in its place is
 // stored, as the full version a store confirmed stored in place of the
-// versions a cycle found rewritten (rule C). Of a record of KindCache it
-// removes one Read finds Older or Damaged too, and returns replaced, the
-// note of that; it keeps one Newer or Unreadable. Of one of KindState it
-// is Remove.
+// versions a cycle found rewritten (rule C), or once the record it is kept
+// for, its owner, is removed, as DeleteState removes the parent snapshot
+// beside the resume state it removes (#3170 review, round 4, finding 4;
+// CheckSound). Of a record of KindCache it
+// removes one Read finds this release's own older form or Damaged too, and
+// returns replaced, the note of that; it keeps one Newer or Unreadable, and
+// one a release before v0.58.0 wrote (floor.ErrBelow, heals). Of one of
+// KindState it is Remove.
 func (r Record) RemoveSound(rm func(path string) error) (replaced string, err error) {
 	rerr := r.Read()
 	switch {
@@ -291,6 +315,22 @@ func Check(op string, rs ...Record) error {
 	var kept []error
 	for _, r := range rs {
 		if err := r.Read(); MustKeep(err) {
+			kept = append(kept, r.Kept(op, err))
+		}
+	}
+	return floor.Join(kept...)
+}
+
+// CheckSound is Check of records that are one unit, removed soundly
+// (RemoveSound): one of KindCache that RemoveSound removes, this release's
+// own older form or a damaged one (heals), keeps none of them, as a sound
+// removal removes it with the rest (#3170 review, round 4, finding 4). One
+// of KindCache a later release wrote, one it can't read, and one a release
+// before v0.58.0 wrote (floor.ErrBelow) keep them all, as Check's does.
+func CheckSound(op string, rs ...Record) error {
+	var kept []error
+	for _, r := range rs {
+		if err := r.Read(); MustKeep(err) && !r.heals(err) {
 			kept = append(kept, r.Kept(op, err))
 		}
 	}

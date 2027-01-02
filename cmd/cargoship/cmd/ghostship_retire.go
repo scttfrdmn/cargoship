@@ -628,14 +628,23 @@ func appendUnchecked(errs []error, id string, err error) []error {
 
 // retireFailedCycles runs retireCycleStates for each of a cycle's runs, logs
 // what it retired with the delete that removes what those cycles stored,
-// and adds their uploads to unfinished, for the heartbeat (#1907).
+// and adds their uploads to unfinished, for the heartbeat (#1907). #3170
+// review, round 4, finding 4: and logs the note of a parent snapshot a
+// retire removed with its state (resume.DeleteStateNoting), this release's
+// own older form or a damaged one, which went to stderr unlogged.
 func retireFailedCycles(ctx context.Context, logger *slog.Logger, runs []cycleRun, states *failedCycleStates,
 	unfinished *unfinishedUploads) {
 	for _, r := range runs {
-		retired, errs := retireCycleStates(ctx, r, states, unfinished, time.Now(), resume.DeleteState)
+		var notes strings.Builder
+		retired, errs := retireCycleStates(ctx, r, states, unfinished, time.Now(), func(id string) error {
+			return resume.DeleteStateNoting(id, &notes)
+		})
 		srcLog := logger.With("source", r.p.sourcePath, "dest", fmt.Sprintf("s3://%s/%s", r.p.bucket, r.p.prefix))
 		for _, err := range errs {
 			srcLog.Warn("failed cycle state", "err", err)
+		}
+		for line := range strings.Lines(notes.String()) {
+			srcLog.Warn("failed cycle state", "note", strings.TrimSpace(line))
 		}
 		if len(retired) == 0 {
 			continue

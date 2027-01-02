@@ -62,6 +62,8 @@ var soundReplacements = map[string]string{
 		"the record's place (cacheEffective, settlePendingVersion)",
 	"pkg/resume.saveParentSnapshot": "a fresh snapshot, a listing of the version made now, when fresh is set " +
 		"(ReplaceParentSnapshot)",
+	"pkg/resume.DeleteStateNoting": "the removal of the parent snapshot beside a resume state once the state, its " +
+		"owner, is removed, which CheckSound let (#3170 review, round 4, finding 4)",
 }
 
 // soundMethods are the keep.Record methods of a sound replacement.
@@ -77,7 +79,7 @@ var mutatorPrefixes = []string{"Save", "Delete", "Remove", "Replace", "Record", 
 // keepMutators are the keep package's own: a keep.Record's writes and
 // removals, and the check of records that are one unit.
 var keepMutators = map[string]bool{"Replace": true, "ReplaceSound": true, "Remove": true, "RemoveSound": true,
-	"RemoveAsAsked": true, "Check": true}
+	"RemoveAsAsked": true, "Check": true, "CheckSound": true}
 
 // notRecords are the calls, by the calling function and the receiver as
 // written, of a method another type shares a mutator's name with, each with

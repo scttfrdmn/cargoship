@@ -287,17 +287,23 @@ record is known by its mark even where its body doesn't decode:
 | Class | What the read found |
 |------|----------|
 | A later release's | The floor mark names a later release |
-| This release's own older form | A record a release before v0.58.0 wrote (no mark), one that lacks a key every record of its kind records, one of an older `schema_version`, or an entry of an older view state |
+| This release's own older form | One with this release's mark that lacks a key every record of its kind records, one of an older `schema_version`, or an entry of an older view state |
+| Below the floor | A record a release before v0.58.0 wrote (no mark). It is an older form by class, but the [format floor](#format-floor-since-v0-58-0) refuses it ([#3166](https://github.com/scttfrdmn/cargoship/issues/3166)) |
 | Damaged | This release's mark with a body that doesn't decode or doesn't check (a key, a checksum), or no mark that can be found and no body that decodes |
 | Unreadable | The file system won't read it (permission, I/O, not a regular file) |
 
 What becomes of each depends on the record's kind
 (`internal/keep`'s kind table, which every record is listed in):
 
-| Kind | Records | Why | A later release's or an unreadable one | Its own older form or a damaged one |
+| Kind | Records | Why | A later release's, an unreadable one, or one below the floor | This release's own older form or a damaged one |
 |------|----------|------------|------|------|
 | State | Resume state, restore job, pending version | It holds progress, or the one record of a manifest sent, that no other copy holds | Kept | Kept |
 | Cache | Manifest cache entry, last scan, versions found rewritten, parent snapshot | It is rebuilt from the store, or from the source, with nothing lost but the work | Kept | Replaced by a sound replacement, with a note |
+
+A record below the floor is kept whatever its kind: the floor refuses it,
+and a record is never written over or removed because a release before
+v0.58.0 wrote it. A sound replacement of a cache record leaves it as it
+is, and the refusal names it, with the floor's way on.
 
 A record kept is kept as it is: nothing is written or removed, and the
 error names the record and its file, with the way on once: for a later
@@ -309,7 +315,13 @@ whether it resumes the upload or not. A ghostship agent keeps a failed
 cycle's state it can't read, and says so. The removals that keep a record
 are each form of `resume clean` but one given an upload ID, `restore jobs
 clean`, a completed upload's removal of its state, and a ghostship agent's
-retire of a failed cycle's state. A `resume clean` that keeps a state
+retire of a failed cycle's state. A resume state and the parent snapshot
+beside it are one unit: a removal that keeps either keeps both. A snapshot
+that is this release's own older form, or damaged, doesn't keep the state:
+it is a cache record whose owner is going, so it is removed with the
+state, with a note. A `resume clean` that keeps a state, for any reason
+(a read refuses it, the snapshot beside it is kept, its budget
+reservation can't be marked or a run holds it, or its removal fails),
 leaves its lock file too.
 
 A cache record is replaced only by a sound replacement, written atomically
@@ -321,15 +333,18 @@ A cache record is replaced only by a sound replacement, written atomically
   A listing alone, with bytes from elsewhere, doesn't vouch for them, and
   a save without a stamp keeps the entry;
 - a parent snapshot, by the fresh snapshot a resume or an upload takes of
-  the version it builds on;
+  the version it builds on, or by its removal with the resume state beside
+  it, the record it is kept for;
 - the record of the versions found rewritten, by its removal once the
   store confirms the full version the cycle wrote;
 - a last scan, by the count a fresh scan found, which is the anchor then,
   as for a writer with no record.
 
 Each replacement is said once, in the cycle it happens in: in a cycle's
-heartbeat (its source warning, which `fleet status` shows), or on stderr
-for a resume or an upload. A cache record kept, a later release's or one
+heartbeat (its source warning, which `fleet status` shows, a cycle that
+fails included), on stderr for a resume, an upload or a `resume clean`,
+or in the agent's log for a ghostship agent's retire of a failed cycle's
+state. A cache record kept, a later release's or one
 the file system won't read, is in the heartbeat too, with its file and the
 way on: while it is there each cycle is a cache miss, and a writer that
 can't read its manifests uploads a full version each cycle.

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
+	"github.com/scttfrdmn/cargoship/internal/keep"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -152,21 +153,29 @@ func TestStore_RefusesWhatAReleaseBeforeTheFloorWrote(t *testing.T) {
 		})
 	}
 
-	t.Run("an entry's refusal isn't carried over by a Save", func(t *testing.T) {
+	// #3170 review, round 4, decision 1: a Save, S3's stamp of its manifest
+	// or none, keeps the refused entry as it is: the floor's refusal is
+	// never written over (CS-13(b)). Round 4 took it for this release's own
+	// older form, and a stamped Save wrote over it.
+	t.Run("a Save keeps a refused entry as it is", func(t *testing.T) {
 		s, k := newTestStore(t), testKey()
 		require.NoError(t, s.Save(k, testManifest(), "test"))
 		require.NoError(t, s.RecordPruned(k, testManifest().UploadID, []string{"pruned"}))
 		asV057(t, s.EntryPath(k))
 		require.ErrorIs(t, s.RecordPruned(k, testManifest().UploadID, []string{"pruned"}), floor.ErrBelow)
+		before, err := os.ReadFile(s.EntryPath(k)) // #nosec G304 -- a test's own temp file
+		require.NoError(t, err)
 		next := testManifest()
 		next.PreviousManifestID = next.UploadID
 		next.UploadID = "20261002-120000-abcd1234"
-		// #3170 review, round 3: a Save with S3's stamp of its manifest, as
-		// one without it keeps the entry.
-		require.NoError(t, s.Save(k, next, "test", WithStamp(manifest.ObjectStamp{Key: "k", Size: 1, ETag: `"e"`})))
-		_, rec, err := s.LoadRecorded(k, 0)
+		err = s.Save(k, next, "test", WithStamp(manifest.ObjectStamp{Key: "k", Size: 1, ETag: `"e"`}))
+		require.ErrorIs(t, err, keep.ErrKept)
+		require.ErrorIs(t, err, floor.ErrBelow)
+		after, err := os.ReadFile(s.EntryPath(k)) // #nosec G304 -- a test's own temp file
 		require.NoError(t, err)
-		assert.Empty(t, rec.Pruned, "what the refused entry recorded isn't taken for this one's")
+		assert.Equal(t, string(before), string(after), "the refused entry is left as it was")
+		_, _, err = s.LoadRecorded(k, 0)
+		require.ErrorIs(t, err, floor.ErrBelow, "and is still refused")
 	})
 }
 

@@ -3,9 +3,11 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -105,6 +107,48 @@ func TestRetireCycleStates_KeepsAStateItCantRead(t *testing.T) {
 			saved, _, err := loadUnfinishedUploadsAt(list)
 			require.NoError(t, err)
 			assert.Empty(t, saved.Uploads, "in the list on disk either")
+		})
+	}
+}
+
+// TestRetireCycleStates_RemovesAStateBesideADamagedSnapshot pins #3170
+// review, round 4, finding 4, for a ghostship agent's retire of a failed
+// cycle's state: DeleteState kept a state whose parent snapshot beside it a
+// read refused, whatever the reason, so the retire failed on it every
+// cycle, and never retired it, until the snapshot was removed by hand. A
+// snapshot is a cache's record, and its owner, the state, is going: the
+// retire removes one that is this release's own older form, or damaged,
+// with the state, and logs the note of that.
+func TestRetireCycleStates_RemovesAStateBesideADamagedSnapshot(t *testing.T) {
+	for _, d := range snapshotDamages3170 {
+		t.Run(d.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			p := retireParams1924(t, e, "gs-snap-3170")
+			id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
+			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: time.Now(),
+				SourceDir: p.sourcePath, Bucket: p.bucket, Prefix: p.prefix, Settings: &resume.UploadSettings{
+					Cycle: resume.CycleGhostship, WriterID: p.writerID, TrackDeletes: new(false)}}))
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
+			snap := damagedSnapshot3170(t, id, d.do)
+			ageStates1924(t, id) // saved more than retireQuietPeriod ago
+
+			states, _, err := listFailedCycleStates()
+			require.NoError(t, err)
+			require.Len(t, states.of(p), 1)
+			u, _, err := loadUnfinishedUploadsAt(filepath.Join(t.TempDir(), "unfinished-uploads.json"))
+			require.NoError(t, err)
+
+			var log bytes.Buffer
+			retireFailedCycles(context.Background(), slog.New(slog.NewTextHandler(&log, nil)),
+				[]cycleRun{{p: p, completed: true}}, states, u)
+			assert.NotContains(t, log.String(), "err=", "the state is retired")
+			assert.False(t, resume.StateExists(id), "the state is removed:\n%s", log.String())
+			assert.NoFileExists(t, snap, "with the snapshot beside it")
+			assert.Empty(t, states.of(p), "and no longer held")
+			line := logLine1854(log.String(), "failed cycle state")
+			assert.Contains(t, line, "level=WARN")
+			assert.Contains(t, line, "removed the parent snapshot of upload "+id+", "+snap+", which was "+d.class,
+				"the note, in the agent's log")
 		})
 	}
 }

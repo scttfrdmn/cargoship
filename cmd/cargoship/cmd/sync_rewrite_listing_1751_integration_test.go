@@ -208,7 +208,7 @@ func TestRunOneSync_UnusableRewriteRecordGivesAFullVersion(t *testing.T) {
 	assert.Contains(t, res.ParentWarning, "can't be used")
 	assertFullVersion(t, e, p, 2, want)
 
-	assert.Equal(t, 1, strings.Count(res.ParentWarning, "removed the manifest cache's record of the versions found "+
+	assert.Equal(t, 1, strings.Count(res.CacheReplaced, "removed the manifest cache's record of the versions found "+
 		"rewritten, "+record+", which was damaged"), "the record is cleared, and the heartbeat says so, once")
 	assert.NotContains(t, res.ParentWarning, "couldn't be cleared")
 	assert.NoFileExists(t, record, "the full version clears it")

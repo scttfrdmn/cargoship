@@ -15,9 +15,14 @@ const (
 	KindState Kind = iota + 1
 	// KindCache is a record whose loss costs only time and bytes, never a
 	// version or progress the store doesn't hold. One a later release
-	// wrote, and one that can't be read, is kept; this release's older form
-	// of one, and a damaged one, is replaced by a sound replacement, and the
-	// replacement is said (rule C).
+	// wrote, and one that can't be read, is kept; this release's own older
+	// form of one (an older schema or view state, or one with this
+	// release's floor mark that lacks a key), and a damaged one, is
+	// replaced by a sound replacement, and the replacement is said (rule
+	// C). One a release before v0.58.0 wrote (floor.ErrBelow) is Older by
+	// class, but the format floor refuses it (#3166, CS-13(b)): it is kept
+	// as it is, as a record of KindState is, and never replaced or removed
+	// on that account.
 	KindCache
 )
 

@@ -106,6 +106,15 @@ func (c *cleanLocks) kept(id string) {
 	}
 }
 
+// keptAll unlocks each lock c holds, and keeps its lock file (kept), for a
+// clean that left every state it chose (#3170 review, round 4, rule E): one
+// whose reservations it couldn't mark.
+func (c *cleanLocks) keptAll() {
+	for id := range c.held {
+		c.kept(id)
+	}
+}
+
 // release releases each lock c holds, which removes its lock file.
 func (c *cleanLocks) release() {
 	for _, l := range c.held {

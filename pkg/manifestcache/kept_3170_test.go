@@ -22,29 +22,36 @@ type damage3170 struct {
 	name  string
 	do    func(t *testing.T, path string)
 	class keep.Class
+	// belowFloor is set for a record a release before v0.58.0 wrote,
+	// which is Older by class, but the format floor refuses it (#3166).
+	belowFloor bool
 }
 
 func damages3170() []damage3170 {
 	return []damage3170{
 		{"incomplete", func(t *testing.T, path string) {
 			rewriteRecord(t, path, func(f map[string]json.RawMessage) { delete(f, "key") })
-		}, keep.Older},
-		{"a release before v0.58.0's", asV057, keep.Older},
+		}, keep.Older, false},
+		{"a release before v0.58.0's", asV057, keep.Older, true},
 		{"not JSON", func(t *testing.T, path string) { require.NoError(t, os.WriteFile(path, []byte("{"), 0o600)) },
-			keep.Damaged},
+			keep.Damaged, false},
 		{"unreadable", func(t *testing.T, path string) {
 			if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 				t.Skip("a mode that refuses its owner a read")
 			}
 			require.NoError(t, os.Chmod(path, 0o000))
-		}, keep.Unreadable},
+		}, keep.Unreadable, false},
 	}
 }
 
-// heals3170 reports whether a sound replacement writes over, or removes, a
+// heals reports whether a sound replacement writes over, or removes, a
 // record of the cache damaged as d (#3170 review, round 4, rule C): this
-// release's own older form of it, and a damaged one.
-func (d damage3170) heals() bool { return d.class == keep.Older || d.class == keep.Damaged }
+// release's own older form of it, and a damaged one. Not one a release
+// before v0.58.0 wrote, which is Older by class: the format floor refuses
+// it (#3166, CS-13(b); round 4, decision 1), and it is kept.
+func (d damage3170) heals() bool {
+	return !d.belowFloor && (d.class == keep.Older || d.class == keep.Damaged)
+}
 
 // snapshot3170 returns what path holds, read with its mode set to let it.
 func snapshot3170(t *testing.T, path string) []byte {
@@ -74,10 +81,11 @@ func snapshot3170(t *testing.T, path string) []byte {
 // writes over, or removes, this release's own older form of it and a
 // damaged one, and notes that (TakeReplaced); round 3 kept those too. A
 // pending version is a record of state (keep.KindState), kept whatever
-// its read finds. UpdateLastScan refuses a last scan the format floor
-// refuses, as a cycle does every record beside the entry (#3166 review,
-// round 2). An entry's sound replacement, a stamped Save, is
-// TestStore_AStampedSaveReplacesAnOlderFormOrADamagedEntry's.
+// its read finds. A record a release before v0.58.0 wrote is kept by every
+// writer, a sound replacement too: the format floor refuses it (#3166,
+// CS-13(b); round 4, decision 1), as a cycle does every record beside the
+// entry (#3166 review, round 2). An entry's sound replacement, a stamped
+// Save, is TestStore_AStampedSaveReplacesAnOlderFormOrADamagedEntry's.
 func TestStore_KeepsARecordAReadRefuses(t *testing.T) {
 	k := testKey()
 	sent := manifest.ObjectStamp{Key: "base/writers/lab-nas-1/uploads/v2/manifest.json.gz", Size: 512, ETag: `"0123"`}
@@ -87,11 +95,8 @@ func TestStore_KeepsARecordAReadRefuses(t *testing.T) {
 		name  string
 		write func(*Store) error
 		// sound is set for a sound replacement, which heals a damage that
-		// heals (damage3170.heals) but those floor refuses it.
+		// heals (damage3170.heals).
 		sound bool
-		// floor is set for a writer that refuses a floor refusal of the
-		// record first (UpdateLastScan).
-		floor bool
 	}
 	for _, tc := range []struct {
 		record  string
@@ -137,7 +142,7 @@ func TestStore_KeepsARecordAReadRefuses(t *testing.T) {
 					return s.UpdateLastScan(k, func(LastScan, bool) (LastScan, bool) {
 						return LastScan{Files: 9, At: time.Now(), Anchor: 9, AnchorAt: time.Now()}, true
 					})
-				}, sound: true, floor: true},
+				}, sound: true},
 				{name: "Delete", write: func(s *Store) error { return s.Delete(k) }},
 			},
 		},
@@ -169,10 +174,7 @@ func TestStore_KeepsARecordAReadRefuses(t *testing.T) {
 					before := snapshot3170(t, path)
 
 					err := w.write(s)
-					// A writer that refuses a floor refusal first refuses
-					// a record a release before v0.58.0 wrote.
-					floorRefused := w.floor && d.class == keep.Older && d.name != "incomplete"
-					if w.sound && d.heals() && !floorRefused {
+					if w.sound && d.heals() {
 						require.NoError(t, err, "a sound replacement of a cache's record heals it")
 						notes := s.TakeReplaced(k)
 						require.Len(t, notes, 1, "and notes it")
@@ -200,13 +202,15 @@ func TestStore_KeepsARecordAReadRefuses(t *testing.T) {
 // dataset every cycle. Without a stamp, and with a listing's whose ETag is
 // no bytes' the Save holds, as under a KMS key, the entry is kept as it is:
 // a listing alone says nothing of the bytes. An entry the file system won't
-// give up, and one a later release wrote, are kept, stamp or none.
+// give up, one a later release wrote, and one a release before v0.58.0
+// wrote, which the format floor refuses (#3166, CS-13(b); round 4,
+// decision 1), are kept, stamp or none.
 func TestStore_AStampedSaveReplacesAnOlderFormOrADamagedEntry(t *testing.T) {
 	k := testKey()
 	object := manifest.ObjectStamp{Key: "base/writers/lab-nas-1/uploads/u/manifest.json.gz", Size: 512,
 		ETag: `"0123"`}
 	later := damage3170{"a later release's", func(t *testing.T, path string) { withFloor(t, path, "v0.59") },
-		keep.Newer}
+		keep.Newer, false}
 	for _, d := range append(damages3170(), later) {
 		for _, st := range []struct {
 			name  string

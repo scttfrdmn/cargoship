@@ -1014,7 +1014,7 @@ Examples:
 						// #991: the writer's quota won't count this cycle.
 						srcLog.Warn("cost tracking failed", "err", res.CostNote)
 					}
-					logPreFloorLook(srcLog, res) // #3167 review
+					logEveryCycle(srcLog, res) // #3167 review; #3170 review, round 4
 					switch {
 					case res.NoChanges:
 						srcLog.Info("no changes; nothing to back up")
@@ -1686,15 +1686,20 @@ func logFailedCycle(srcLog *slog.Logger, res *syncRunResult) {
 	if res.PendingNote != "" {
 		srcLog.Info("unconfirmed version", "note", res.PendingNote) // #1952
 	}
-	logPreFloorLook(srcLog, res)
+	logEveryCycle(srcLog, res)
 }
 
-// logPreFloorLook logs res's look in the trees where a release before
-// v0.58.0 stored uploads that S3 denied (#3167 review), which the heartbeat
-// carries too (recordPreFloorLook).
-func logPreFloorLook(srcLog *slog.Logger, res *syncRunResult) {
+// logEveryCycle logs what res reports whether its cycle failed or not, as
+// the heartbeat carries it (recordEveryCycle): its look in the trees where
+// a release before v0.58.0 stored uploads that S3 denied (#3167 review),
+// and each record of the manifest cache the cycle replaced (#3170 review,
+// round 4).
+func logEveryCycle(srcLog *slog.Logger, res *syncRunResult) {
 	if res.PreFloorWarning != "" {
 		srcLog.Warn("pre-floor look", "warning", res.PreFloorWarning)
+	}
+	if res.CacheReplaced != "" {
+		srcLog.Warn("manifest cache", "replaced", res.CacheReplaced)
 	}
 }
 
@@ -1716,18 +1721,21 @@ func recordCycleFailure(ss *fleet.SourceStatus, res *syncRunResult, err error) {
 	ss.PreFloorUnchecked = nil
 	if res != nil {
 		ss.Warning = joinWarnings(res.ModeWarning, res.PendingWarning)
-		recordPreFloorLook(ss, res) // #3167 review: the writer's policy's, whatever failed
+		recordEveryCycle(ss, res) // #3167 review: the writer's policy's, whatever failed
 	}
 }
 
-// recordPreFloorLook records in ss, a source's heartbeat entry, the look in
-// the trees where a release before v0.58.0 stored uploads that S3 denied
-// res's cycle (#3167 review): it is a warning, with the grant that ends it,
-// and the prefixes denied are kept as such, for fleet status --json. It
-// stands until the writer's policy grants the listing.
-func recordPreFloorLook(ss *fleet.SourceStatus, res *syncRunResult) {
+// recordEveryCycle records in ss, a source's heartbeat entry, what res
+// reports whether its cycle failed or not. The look in the trees where a
+// release before v0.58.0 stored uploads that S3 denied res's cycle (#3167
+// review): it is a warning, with the grant that ends it, and the prefixes
+// denied are kept as such, for fleet status --json. It stands until the
+// writer's policy grants the listing. And each record of the manifest
+// cache the cycle replaced (CacheReplaced, #3170 review, round 4), said in
+// the heartbeat of the cycle that replaced it, a failed one's too.
+func recordEveryCycle(ss *fleet.SourceStatus, res *syncRunResult) {
 	ss.PreFloorUnchecked = res.PreFloorUnchecked
-	ss.Warning = joinWarnings(ss.Warning, res.PreFloorWarning)
+	ss.Warning = joinWarnings(joinWarnings(ss.Warning, res.PreFloorWarning), res.CacheReplaced)
 }
 
 // recordRepin records in ss, a source's heartbeat entry, after its cycle's
@@ -1774,7 +1782,7 @@ func recordCycleResult(ss *fleet.SourceStatus, res *syncRunResult, now time.Time
 	}
 	ss.Warning = joinWarnings(ss.Warning, res.ModeWarning) // #1854
 	ss.Note = res.ParentNote                               // #2016 review: kept beside a warning
-	recordPreFloorLook(ss, res)
+	recordEveryCycle(ss, res)
 	if res.Result != nil {
 		// #1766: a cycle that left files out stored the rest: amber, a
 		// warning beside OK, not red.
