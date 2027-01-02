@@ -846,16 +846,19 @@ identity with your own tooling. That policy is the genuine write-only footprint
 
 - `s3:PutObject` on the writer's own prefix, and `s3:PutObjectTagging`, used only with
   `tag_chunks: true` for the lifecycle chunk tag.
-- `s3:ListBucket`, scoped to its own prefix and, since v0.58.0, to its rooted twin,
-  `/writers/<id>/*`, which no release writes
-  ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)). The agent lists one key
-  in each tree where a release before v0.58.0 may have stored its uploads, and refuses a
-  cycle beside one stored there rather than take it for absent. It is a listing alone. A
-  policy made before v0.58.0 lacks it, and its writer warns of the denied listing every
-  cycle, in its log and its heartbeat (`pre_floor_unchecked` in `fleet status --json`):
-  put the policy `ghostship iam-policy` emits in place of it (for a minted writer, a new
-  default version of its managed policy `cargoship-writer-<id>`; `init --mint` refuses a
-  writer that exists).
+- `s3:ListBucket`, scoped to its own prefix, and since v0.58.0, in a statement of its
+  own, `WriterListPreFloorTrees`, to its rooted twin, `/writers/<id>/*`
+  (`/<BASE>/writers/<id>/*` for a writer whose data is under the base), which no release
+  writes ([#3167](https://github.com/scttfrdmn/cargoship/issues/3167)). The agent lists
+  one key in each tree where a release before v0.58.0 may have stored its uploads, and
+  refuses a cycle beside one stored there rather than take it for absent. It is a listing
+  alone. A policy made before v0.58.0 lacks that one statement, and its writer warns of
+  the denied listing every cycle, in its log and its heartbeat (`pre_floor_unchecked` in
+  `fleet status --json`). The warning names the statement, with the writer's bucket,
+  prefix and partition: add it to the writer's policy, and change nothing else in it (for
+  a minted writer, its managed policy `cargoship-writer-<id>`). Its `--write-only` grants
+  and KMS grants stay as they are. For a writer at the bucket root, in the aws partition,
+  it is `{"Sid": "WriterListPreFloorTrees", "Effect": "Allow", "Action": ["s3:ListBucket"], "Resource": "arn:aws:s3:::BUCKET", "Condition": {"StringLike": {"s3:prefix": ["/writers/<id>/*"]}}}`.
 - Read-only `s3:GetObject` on its config, by exact key: `BASE/fleet/<id>/config.yaml` and
   its signature, `config.yaml.sig`, the two objects an agent pulls
   ([#1610](https://github.com/scttfrdmn/cargoship/issues/1610)). Before v0.52.0 it was

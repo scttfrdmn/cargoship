@@ -3,6 +3,9 @@ package fleet
 import (
 	"context"
 	"encoding/json"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -123,4 +126,87 @@ func conditionMet(t *testing.T, cond map[string]map[string][]string, prefix stri
 		t.Fatalf("a ListBucket condition other than StringLike on s3:prefix needs a real evaluator: %v", cond)
 	}
 	return matchesAny(cond["StringLike"]["s3:prefix"], prefix)
+}
+
+// TestWriterIAMPolicy_TheRootedTwinIsAStatementOfItsOwn pins the grant of
+// the listing of the writer's subtree's rooted twin (#3250 review) as a
+// statement of its own, WriterListPreFloorTrees, right after the writer's
+// own listing, WriterListOwnPrefix, which is as it was before v0.58.0. A
+// policy made before lacks that statement alone, so the warning of a look
+// it denies names it, to add with nothing else changed. It grants
+// s3:ListBucket on the bucket, of the rooted twin alone, and the policy
+// without it lets the writer list none of the rooted trees it looks in.
+func TestWriterIAMPolicy_TheRootedTwinIsAStatementOfItsOwn(t *testing.T) {
+	const bucket, id = "fleet-bucket", "20270101-3167a1b2c3d4e5f6"
+	type stmt struct {
+		Sid       string
+		Effect    string
+		Action    []string
+		Resource  policyResource
+		Condition map[string]map[string][]string
+	}
+	for _, p := range []string{"writers/w1", "backups/writers/w1", "org/team/backups/writers/w1", ""} {
+		for _, kms := range []string{"", "arn:aws:kms:us-west-2:111122223333:key/abcd"} {
+			for _, writeOnly := range []bool{true, false} {
+				policy, err := WriterIAMPolicy(WriterPolicyOptions{Bucket: bucket, DataPrefix: p, KMSKeyARN: kms,
+					WriteOnly: writeOnly})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var doc struct {
+					Version   string
+					Statement []stmt
+				}
+				if err := json.Unmarshal([]byte(policy), &doc); err != nil {
+					t.Fatal(err)
+				}
+				own, twin := -1, -1
+				for i, s := range doc.Statement {
+					switch s.Sid {
+					case "WriterListOwnPrefix":
+						own = i
+					case "WriterListPreFloorTrees":
+						twin = i
+					}
+				}
+				if own < 0 {
+					t.Fatalf("%q: no WriterListOwnPrefix:\n%s", p, policy)
+				}
+				if p == "" {
+					if twin >= 0 || len(doc.Statement[own].Condition) != 0 {
+						t.Errorf("the whole bucket's policy lists it all, with no statement of the twin:\n%s", policy)
+					}
+					continue
+				}
+				if got := doc.Statement[own].Condition; len(got) != 1 || len(got["StringLike"]) != 1 ||
+					!slices.Equal(got["StringLike"]["s3:prefix"], []string{p + "/*"}) {
+					t.Errorf("%q: the writer's own listing is of %v, not of %s/* alone, as before v0.58.0", p, got, p)
+				}
+				if twin != own+1 {
+					t.Fatalf("%q (write-only %v, kms %q): the twin's statement is at %d, not right after the "+
+						"writer's own listing, at %d:\n%s", p, writeOnly, kms, twin, own, policy)
+				}
+				want := stmt{Sid: "WriterListPreFloorTrees", Effect: "Allow", Action: []string{"s3:ListBucket"},
+					Resource:  policyResource{"arn:aws:s3:::" + bucket},
+					Condition: map[string]map[string][]string{"StringLike": {"s3:prefix": {"/" + p + "/*"}}}}
+				if got := doc.Statement[twin]; !reflect.DeepEqual(got, want) {
+					t.Errorf("%q: the twin's statement is %+v, want %+v", p, got, want)
+				}
+
+				doc.Statement = slices.Delete(doc.Statement, twin, twin+1)
+				without, err := json.Marshal(doc)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, tree := range manifest.PreFloorTrees(p) {
+					for _, look := range []string{tree, tree + id + "/"} {
+						if strings.HasPrefix(look, "/") && mayList(t, string(without), "arn:aws:s3:::"+bucket, look) {
+							t.Errorf("%q: without the twin's statement the policy still lists %q: it isn't the "+
+								"one grant of it", p, look)
+						}
+					}
+				}
+			}
+		}
+	}
 }

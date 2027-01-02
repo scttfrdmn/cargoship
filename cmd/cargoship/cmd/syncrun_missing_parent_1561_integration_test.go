@@ -52,7 +52,8 @@ func writerListGrant(writerPrefix string) func(prefix *string) bool {
 	}
 	var doc struct {
 		Statement []struct {
-			Sid       string
+			Effect    string
+			Action    []string
 			Condition map[string]map[string][]string
 		}
 	}
@@ -60,8 +61,8 @@ func writerListGrant(writerPrefix string) func(prefix *string) bool {
 		return none
 	}
 	var like []*regexp.Regexp
-	for _, st := range doc.Statement {
-		if st.Sid != "WriterListOwnPrefix" {
+	for _, st := range doc.Statement { // the writer's own listing and its rooted twin's (#3250 review)
+		if st.Effect != "Allow" || !slices.Contains(st.Action, "s3:ListBucket") {
 			continue
 		}
 		if len(st.Condition) == 0 {

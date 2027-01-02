@@ -110,8 +110,9 @@ release before v0.58.0 stored its uploads (writers/<id>//uploads/) is named,
 as the format floor refuses it, and isn't counted a backup; in --json,
 "pre_floor_upload" (#3167). A writer whose last cycle S3 denied the listing
 of one key in those trees, or in its rooted twin (/writers/<id>/), has a
-warning naming the s3:ListBucket grant it needs, which the writer policy
-v0.58.0 emits has, and in --json "pre_floor_unchecked", the prefixes denied.
+warning naming the s3:ListBucket grant it needs and the one statement of the
+writer policy v0.58.0 emits that grants it, to add to the writer's policy, and
+in --json "pre_floor_unchecked", the prefixes denied.
 A writer id is the one its key names, and a key
 under writers/ whose id no agent can have (one 'ghostship run --writer-id'
 would refuse) is listed so too, as HEALTHY NO, with its id made printable and

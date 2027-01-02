@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
@@ -124,6 +125,32 @@ type WriterPolicyOptions struct {
 	WriteOnly bool
 }
 
+// policyInputs refuses the options of a writer policy its statements can't
+// be built from, and returns the partition their ARNs are in.
+func policyInputs(o WriterPolicyOptions) (awsPartition, error) {
+	if o.Bucket == "" {
+		return awsPartition{}, fmt.Errorf("bucket is required")
+	}
+	// #1613: every resource is built from these, unescaped. #1662 review:
+	// the KMS key ARN too, so key/* granted every key in the account.
+	for _, v := range []struct{ what, value string }{
+		{"bucket", o.Bucket}, {"data prefix", o.DataPrefix}, {"control prefix", o.ControlPrefix},
+		{"KMS key ARN", o.KMSKeyARN},
+	} {
+		if err := checkIAMMetacharacters(v.what, v.value); err != nil {
+			return awsPartition{}, err
+		}
+	}
+	if o.KMSKeyARN != "" {
+		if err := checkKMSKeyARN(o.KMSKeyARN); err != nil {
+			return awsPartition{}, err
+		}
+	}
+	// #1763: every ARN named the aws partition, so in aws-cn or aws-us-gov
+	// the policy granted no S3 access.
+	return policyPartition(o.Region, o.KMSKeyARN)
+}
+
 // WriterIAMPolicy returns an indented JSON IAM policy granting a single fleet writer
 // the least privilege it needs to back up to its own subtree of an S3 bucket, and
 // nothing more (#520/#613/#614).
@@ -136,27 +163,7 @@ type WriterPolicyOptions struct {
 // (s3:GetEncryptionConfiguration, #3064), bucket configuration that holds no
 // object data. See WriterPolicyOptions.WriteOnly for the strict variant.
 func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
-	if o.Bucket == "" {
-		return "", fmt.Errorf("bucket is required")
-	}
-	// #1613: every resource below is built from these, unescaped. #1662
-	// review: the KMS key ARN too, so key/* granted every key in the account.
-	for _, v := range []struct{ what, value string }{
-		{"bucket", o.Bucket}, {"data prefix", o.DataPrefix}, {"control prefix", o.ControlPrefix},
-		{"KMS key ARN", o.KMSKeyARN},
-	} {
-		if err := checkIAMMetacharacters(v.what, v.value); err != nil {
-			return "", err
-		}
-	}
-	if o.KMSKeyARN != "" {
-		if err := checkKMSKeyARN(o.KMSKeyARN); err != nil {
-			return "", err
-		}
-	}
-	// #1763: every ARN below named the aws partition, so in aws-cn or
-	// aws-us-gov the policy granted no S3 access.
-	part, err := policyPartition(o.Region, o.KMSKeyARN)
+	part, err := policyInputs(o)
 	if err != nil {
 		return "", err
 	}
@@ -167,16 +174,8 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 	p := strings.Trim(o.DataPrefix, "/")
 	if p != "" {
 		objectResource = bucketARN + "/" + p + "/*"
-		// #3167 review: and its rooted twin, /p/*, which holds the trees
-		// where a release before v0.58.0 stored the uploads of p and no
-		// release since writes, p//uploads/ aside, which p/* holds: a
-		// writer lists one key in each (manifest.CheckPreFloor), to refuse
-		// an upload stored there rather than take it for absent. A policy
-		// without it denied that look, and the agent warned of it every
-		// cycle. It is a listing alone: nothing grants a read or a write
-		// under /p/.
 		listCond = map[string]condKeys{
-			"StringLike": {"s3:prefix": {p + "/*", "/" + p + "/*"}},
+			"StringLike": {"s3:prefix": {p + "/*"}},
 		}
 	}
 
@@ -207,8 +206,7 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 				// so it can enumerate only its own uploads (sync base detection).
 				// It covers the writer's uploads/ prefix, so an agent can see
 				// that the version it builds on is still stored (#1561), and a
-				// missing manifest is a 404, not a 403. It covers the subtree's
-				// rooted twin too (#3167 review), which no release writes.
+				// missing manifest is a 404, not a 403.
 				Sid:       "WriterListOwnPrefix",
 				Effect:    "Allow",
 				Action:    []string{"s3:ListBucket"},
@@ -231,6 +229,12 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 				Resource: resources{bucketARN},
 			},
 		},
+	}
+
+	if p != "" {
+		// #3167 review: the rooted twin of the writer's subtree, after its
+		// own listing, as a policy made before v0.58.0 lacks it alone.
+		doc.Statement = slices.Insert(doc.Statement, 2, preFloorList(bucketARN, p))
 	}
 
 	if o.WriteOnly {

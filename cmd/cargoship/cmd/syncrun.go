@@ -226,7 +226,7 @@ func cycleStore(p syncRunParams, notes io.Writer) syncManifestStore {
 	store := syncManifestStore{s3: p.s3Client, kms: p.enc.kmsClient, bucket: p.bucket, prefix: p.prefix,
 		parent: parentCheck{writerKeys: writerKeysOf(p.enc.kmsKeyID), seals: p.enc.encryptManifest, trustKeys: p.trustKeys,
 			notes: notes},
-		writer: &writerLook{writerID: p.writerID, logged: true}}
+		writer: &writerLook{logged: true}}
 	if !p.guardFlagOptIns {
 		store.parent.trustIn = configTrustList // #2430 review: with a config, --trust-manifest-key is refused
 	}

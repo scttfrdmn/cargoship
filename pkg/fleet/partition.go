@@ -65,18 +65,28 @@ var awsPartitions = []awsPartition{
 // then the partitions' patterns, and a region that matches none is taken to
 // be in aws.
 func PartitionOfRegion(region string) string {
+	if id, ok := regionPartition(region); ok {
+		return id
+	}
+	return "aws"
+}
+
+// regionPartition returns the AWS partition region is in, as
+// PartitionOfRegion finds it, and whether region is in one: false for a
+// region that matches none.
+func regionPartition(region string) (string, bool) {
 	region = withoutFIPS(region)
 	for _, p := range awsPartitions {
 		if slices.Contains(p.named, region) {
-			return p.id
+			return p.id, true
 		}
 	}
 	for _, p := range awsPartitions {
 		if p.regions.MatchString(region) {
-			return p.id
+			return p.id, true
 		}
 	}
-	return "aws"
+	return "", false
 }
 
 // withoutFIPS is the region a FIPS pseudo-region names, as the S3 client

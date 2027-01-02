@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -12,7 +13,6 @@ import (
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
-	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
 // judgePreFloor looks in the trees where a release before v0.58.0 stored
@@ -38,13 +38,10 @@ func judgePreFloor(ctx context.Context, w io.Writer, c *s3.Client, bucket, prefi
 // where a release before v0.58.0 stored its prefix's uploads (#3167
 // review). The writer policy v0.58.0 emits grants that listing
 // (fleet.WriterIAMPolicy); one made before doesn't, and the writer warns
-// of the denial every cycle, so the warning says how to end it, and the
-// heartbeat carries it (fleet.SourceStatus.PreFloorUnchecked), as fleet
-// status shows.
+// of the denial every cycle, so the warning names the one statement that
+// ends it (preFloorListWay), and the heartbeat carries it
+// (fleet.SourceStatus.PreFloorUnchecked), as fleet status shows.
 type writerLook struct {
-	// writerID is the writer's ID; "" for a cycle with none, whose warning
-	// names the grant alone.
-	writerID string
 	// logged is a cycle's, whose caller logs the warning, as runOneSync
 	// prints nothing: the look doesn't print it.
 	logged bool
@@ -73,37 +70,52 @@ func writerLookOf(id string) *writerLook {
 	if id == "" {
 		return nil
 	}
-	return &writerLook{writerID: id}
+	return &writerLook{}
 }
 
-// writerListGrantWay is the way on from a look in those trees that S3
-// denied fleet writer writerID, whose data is under prefix in bucket: the
-// policy `ghostship iam-policy` emits now, which grants it, in place of the
-// writer's. A --config-url agent's data is at the bucket root's
-// writers/<id>/, and its policy is emitted for the fleet's base; one whose
-// data is under the base has its policy emitted for that base with
-// --data-under-base. `ghostship init --mint` refuses a writer whose
-// identity exists, so a minted writer's policy takes it as a new default
-// version of its managed policy.
-func writerListGrantWay(bucket, prefix, writerID string) string {
-	cmd := fmt.Sprintf("cargoship ghostship iam-policy s3://%s/BASE --writer-id %s", termsafe.Line(bucket),
-		termsafe.Line(writerID))
-	where := ", BASE the fleet's base,"
-	if base, ok := strings.CutSuffix(manifest.NormalizePrefix(prefix), "/"+pipeline.WriterPrefix("", writerID)); ok {
-		cmd = fmt.Sprintf("cargoship ghostship iam-policy s3://%s/%s --writer-id %s --data-under-base",
-			termsafe.Line(bucket), termsafe.Line(base), termsafe.Line(writerID))
-		where = ""
+// preFloorListWay is the way on from a look in the trees of
+// manifest.PreFloorTrees(prefix) in bucket that S3 denied a sync, denied,
+// whose client is in region: the one statement that grants it, which a
+// fleet writer policy made before v0.58.0 lacks
+// (fleet.PreFloorListStatement), to add to the writer's policy with
+// nothing else in it changed (#3250 review). A way that rebuilt the whole
+// policy from what the sync knows dropped what it doesn't, as a writer's
+// --write-only or KMS key. Its ARN is in region's partition; a region in
+// none, or none, is taken to be in aws, and the way says how another
+// partition changes it. It is "" when the statement doesn't grant every
+// prefix denied, as under a policy that denies the listing of prefix
+// itself, which it isn't the grant of, or can't be written, for a prefix
+// IAM would read as a pattern.
+func preFloorListWay(region, bucket, prefix string, denied []manifest.PreFloorDenied) string {
+	if fleet.CheckRegionName(region) != nil {
+		region = ""
 	}
-	return fmt.Sprintf("A fleet writer policy made before %s lacks that grant: put the one `%s` emits%s in its place "+
-		"(with --write-only for a writer `ghostship init --mint` made, as a new default version of its managed policy "+
-		"%s), or this writer warns so every cycle", floor.Release, cmd, where,
-		termsafe.Line(fleet.WriterIdentityName(writerID)))
+	st, known, err := fleet.PreFloorListStatement(fleet.WriterPolicyOptions{Bucket: bucket, DataPrefix: prefix,
+		Region: region})
+	twin := "/"
+	if p := manifest.NormalizePrefix(prefix); p != "" {
+		twin += p + "/"
+	}
+	if err != nil || slices.ContainsFunc(denied, func(d manifest.PreFloorDenied) bool {
+		return !strings.HasPrefix(d.Prefix, twin)
+	}) {
+		return ""
+	}
+	partition := ""
+	if !known {
+		partition = " (its ARN names the aws partition, as the region is unknown: in another, such as aws-cn or " +
+			"aws-us-gov, it names that one, arn:aws-cn:s3:::…)"
+	}
+	return fmt.Sprintf("A fleet writer policy made before %s lacks that grant, and its writer warns so every cycle. "+
+		"To end it, add this statement to the writer's policy, and change nothing else in it%s: %s", floor.Release,
+		partition, st)
 }
 
 // judgePreFloor is judgePreFloor of the store's prefix for a sync, which
 // writes and destroys nothing (manifest.PreFloorWrites), printing to
-// stderr. A fleet writer's sync (s.writer) names the way on from a look S3
-// denied, and keeps it; a cycle's (writerLook.logged) doesn't print it.
+// stderr, with the way on from a look S3 denied (preFloorListWay). A fleet
+// writer's sync (s.writer) keeps it; a cycle's (writerLook.logged) doesn't
+// print it.
 func (s syncManifestStore) judgePreFloor(ctx context.Context) error {
 	if s.s3 == nil {
 		return nil
@@ -111,12 +123,14 @@ func (s syncManifestStore) judgePreFloor(ctx context.Context) error {
 	r := manifest.CheckPreFloor(ctx, s.s3, s.bucket, s.prefix, "")
 	warnings, err := r.Judge(manifest.PreFloorWrites, "", false)
 	for _, line := range warnings {
+		if len(r.Denied) > 0 {
+			if way := preFloorListWay(s.s3.Options().Region, s.bucket, s.prefix, r.Denied); way != "" {
+				line += ". " + way
+			}
+		}
 		if s.writer == nil || len(r.Denied) == 0 {
 			_, _ = fmt.Fprintln(termsafe.Stderr(), line)
 			continue
-		}
-		if s.writer.writerID != "" {
-			line += ". " + writerListGrantWay(s.bucket, s.prefix, s.writer.writerID)
 		}
 		s.writer.warning = strings.TrimPrefix(line, "⚠️  ")
 		s.writer.denied = s.writer.denied[:0]

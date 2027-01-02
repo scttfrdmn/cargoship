@@ -49,17 +49,3 @@ func TestRecordPreFloorLook(t *testing.T) {
 	assert.Nil(t, l.into(nil, nil))
 	assert.Empty(t, (&writerLook{}).into(&syncRunResult{}, nil).PreFloorWarning)
 }
-
-// TestWriterListGrantWay pins the way on a fleet writer's denied look
-// names (#3167 review): the iam-policy command, for the bucket-root layout
-// of a --config-url agent with the fleet's base to fill in, and for a
-// writer whose data is under its base with that base and
-// --data-under-base; and the minted writer's managed policy.
-func TestWriterListGrantWay(t *testing.T) {
-	root := writerListGrantWay("b", "writers/w1", "w1")
-	assert.Contains(t, root, "`cargoship ghostship iam-policy s3://b/BASE --writer-id w1` emits, BASE the fleet's base,")
-	assert.Contains(t, root, "cargoship-writer-w1")
-	assert.Contains(t, root, "--write-only")
-	under := writerListGrantWay("b", "nas/backups/writers/w1", "w1")
-	assert.Contains(t, under, "`cargoship ghostship iam-policy s3://b/nas/backups --writer-id w1 --data-under-base` emits in")
-}

@@ -254,8 +254,9 @@ type SourceStatus struct {
 	// upload stored there rather than take it for absent. Whether one holds
 	// such an upload is unknown; the cycle went on, as it destroys nothing,
 	// and Warning says so, with the s3:ListBucket grant that answers it,
-	// which the writer policy v0.58.0 emits has (WriterIAMPolicy). Omitted
-	// when S3 denied none.
+	// and the one statement of the writer policy v0.58.0 emits that grants
+	// it, to add to the writer's policy with nothing else in it changed
+	// (PreFloorListStatement). Omitted when S3 denied none.
 	PreFloorUnchecked []string `json:"pre_floor_unchecked,omitempty"`
 }
 

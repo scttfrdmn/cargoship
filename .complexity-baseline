@@ -146,7 +146,7 @@ pkg/config/settings.go:flattener.flatten - 5 - -
 pkg/config/update.go:writeMerged 33 - - -
 pkg/extraction/extractor.go:Extractor.createHardLink - 8 - -
 pkg/fleet/configkeys.go:keyWalker.walk 34 - - -
-pkg/fleet/iampolicy.go:WriterIAMPolicy - - 124 -
+pkg/fleet/iampolicy.go:WriterIAMPolicy - - 112 -
 pkg/fleet/mint.go:MintWriter - 6 - -
 pkg/launch/validate.go:ValidateConfig 55 - - -
 pkg/launch/validate.go:WatchScopeWidenings 38 - - -
