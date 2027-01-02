@@ -950,7 +950,8 @@ warns that it has none to revoke and leaves the other writer's identity untouche
 then purges the writer's data and config as usual. It deletes nothing beside the other
 writer's user. Since v0.58.0 that includes a policy of the writer's own name that a mint
 before v0.55.0 left there ([#3171](https://github.com/scttfrdmn/cargoship/issues/3171)).
-Delete such a policy with `aws iam delete-policy --policy-arn ARN`, once
+The scuttle names such a policy by its ARN, with the commands for it: delete it with
+`aws iam delete-policy --policy-arn ARN`, once
 `aws iam list-entities-for-policy --policy-arn ARN` shows that no principal holds it. An operator role without
 `iam:GetUser` gets an error naming it, and nothing is deleted. For the same reason
 `init --mint` refuses a writer ID that differs from an existing writer's only in case.
@@ -1264,8 +1265,10 @@ one signing key. `validate-config --public-key` prints what a signature is bound
 Since v0.58.0 every signature must be bound
 ([#3171](https://github.com/scttfrdmn/cargoship/issues/3171)). One made before v0.46.0
 (format 1) signs the config bytes alone, so it would verify for any writer it was copied
-to. The agent refuses it, as `validate-config` does, and the refusal says to re-sign the
-config with `cargoship ghostship sign-config --config-url s3://BUCKET/BASE`.
+to. The agent refuses it, and the refusal says to re-sign the config with
+`cargoship ghostship sign-config --config-url s3://BUCKET/BASE`. `validate-config`
+refuses it too, exit `1`, with the same advice, whenever `CONFIG_FILE.sig` (or
+`--signature`) exists, with or without `--public-key` or `--baseline`.
 
 **Keep-last-good.** The agent re-pulls and re-verifies the config every cycle and swaps
 only if it is a valid signed config. If a refresh fails — S3 unreachable, unsigned, bad
@@ -1391,7 +1394,7 @@ both SHA-256 digests:
 - a `version` below the baseline's;
 - a different config under the baseline's `version`;
 - a signature in format 1, the old, unbound format, which every agent refuses. This is
-  checked when `new.yaml.sig` (or `--signature`) exists.
+  checked when `new.yaml.sig` (or `--signature`) exists, with or without `--baseline`.
 
 A widening prints `WIDENS-SCOPE:` lines instead, since `allow_scope_expansion: true`
 permits it; `--strict` fails on those too. So does the `WARN: s3_config.kms_key_id:`

@@ -39,7 +39,7 @@ deleting nothing, unless IAM stores the user's name as cargoship-writer-<id>
 exactly: IAM user names ignore case and writer ids don't, so the user IAM finds
 for writer NAS1 may be writer nas1's. Then writer NAS1 has no IAM identity of
 its own: with --purge-data its data and config are purged, and writer nas1's
-identity is left untouched, with a warning.
+identity and any policy of NAS1's name are left untouched, each named.
 
 With --purge-data it ALSO deletes that writer's S3 data (<base>/writers/<id>/) and
 config (<base>/fleet/<id>/config.yaml and its .sig) under the given fleet base —

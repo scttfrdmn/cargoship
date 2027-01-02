@@ -435,3 +435,36 @@ func TestMintWriter_AUserItCantReadIsNotTakenForNone(t *testing.T) {
 	assert.NotContains(t, err.Error(), "scuttle the existing writer")
 	assert.Len(t, f.policies, 1, "a policy it can't tell the owner of is left")
 }
+
+// TestScuttleWriterIAM_ACaseVariantNamesAPolicyOfItsOwnName pins #3171's
+// review. The scuttle no longer deletes a policy of the writer's own name
+// that a mint before v0.55.0 left beside another writer's user, but it
+// still names it, with the commands to check and delete it, as the docs
+// tell the operator to; held or not, it is left, and nas1's identity is
+// kept.
+func TestScuttleWriterIAM_ACaseVariantNamesAPolicyOfItsOwnName(t *testing.T) {
+	ctx := context.Background()
+	for _, holders := range []int32{0, 1} {
+		f, orphan := orphanedCaseVariant(holders)
+		err := ScuttleWriterIAM(ctx, f, "NAS1")
+		var cv *CaseVariantError
+		require.ErrorAs(t, err, &cv)
+		assert.True(t, cv.Scuttle)
+		assert.Empty(t, cv.Deleted, "nothing is deleted")
+		assert.Equal(t, orphan.arn, cv.LeftARN)
+		assert.Contains(t, err.Error(), "aws iam delete-policy --policy-arn "+orphan.arn)
+		assert.Contains(t, err.Error(), "aws iam list-entities-for-policy --policy-arn "+orphan.arn)
+		assert.Len(t, f.policies, 1, "the policy is left")
+		user, keys, _, _ := f.identity("nas1")
+		assert.Equal(t, "cargoship-writer-nas1", user, "nas1's user is kept")
+		assert.Equal(t, 1, keys, "and its access key")
+	}
+
+	f := newFoldingIAM()
+	f.users["cargoship-writer-nas1"] = &foldedUser{name: "cargoship-writer-nas1", keys: []string{"AKIANAS1"}}
+	err := ScuttleWriterIAM(ctx, f, "NAS1")
+	var cv *CaseVariantError
+	require.ErrorAs(t, err, &cv)
+	assert.Nil(t, cv.Left, "no policy of NAS1's name, none named")
+	assert.NotContains(t, err.Error(), "delete-policy")
+}

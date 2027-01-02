@@ -94,8 +94,8 @@ billed until 'cargoship delete s3://BUCKET/PREFIX/uploads/<id>' removes them.
 In --json, "failed_cycle_states" is HELD, "unfinished_upload_count" counts the
 UNFINISHED, and "unfinished_uploads" names the newest 100. The agent stops
 reporting an upload once nothing is left under it, or it has a final manifest,
-checking 25 at its first cycle and daily after (#1907). An agent before
-v0.52.0 reports neither, shown as "-".
+checking 25 at its first cycle and daily after (#1907). A writer with no
+usable heartbeat reports neither: "-", with neither field in --json.
 
 S3_URL is the prefix the agents' writers/<id>/ prefixes are under, not a
 writers/<id>/ sub-prefix itself. For agents run as 'ghostship run SOURCE_DIR
@@ -269,6 +269,12 @@ type fleetStatusRow struct {
 	// InvalidWriterID is why the writer id its key names is one no agent
 	// can have, for a "heartbeat": "invalid_writer_id" row (#2305).
 	InvalidWriterID string `json:"invalid_writer_id,omitempty"`
+	// UnfinishedUploadCount is the heartbeat's count of unfinished uploads,
+	// 0 included, over the one it embeds. #3171 review: nil, and omitted,
+	// for a writer with no usable heartbeat, which reported none: the
+	// embedded count, a plain value, said 0 there, where the table shows a
+	// dash.
+	UnfinishedUploadCount *int `json:"unfinished_upload_count,omitempty"`
 }
 
 // fleetStatusRows returns the --json rows: the heartbeats, each stale or not
@@ -278,7 +284,8 @@ func fleetStatusRows(statuses []fleet.WriterStatus, silent []fleet.SilentWriter,
 	rows := make([]fleetStatusRow, 0, len(statuses)+len(silent))
 	for _, st := range statuses {
 		stale := st.Stale(now, threshold)
-		row := fleetStatusRow{WriterStatus: st, Stale: &stale}
+		count := st.UnfinishedUploadCount
+		row := fleetStatusRow{WriterStatus: st, Stale: &stale, UnfinishedUploadCount: &count}
 		if !st.StoredAt.IsZero() {
 			stored := st.StoredAt
 			row.HeartbeatStoredAt = &stored

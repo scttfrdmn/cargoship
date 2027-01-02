@@ -172,10 +172,12 @@ func MintWriter(ctx context.Context, api IAMWriterAPI, writerID, policyDoc strin
 // refuses, with a *CaseVariantError, unless IAM stores its name as
 // cargoship-writer-<id> byte for byte. A scuttle of NAS1 deleted nas1's
 // access key and user and detached its policy, which neither writer's
-// scuttle then found. It deletes nothing then: a policy of the writer's own
-// name beside that user is one a mint left, and the mint's error names it
-// (CaseVariantError.Left). #3171: the scuttle no longer deletes one a mint
-// before v0.55.0 (#2711) left there.
+// scuttle then found. It deletes nothing then. #3171: that includes a
+// policy of the writer's own name beside that user, which a mint before
+// v0.55.0 (#2711) could leave there, and which the scuttle deleted when no
+// principal held it. It still looks the policy up, read-only, and the
+// error names it, with the commands to check and delete it
+// (CaseVariantError.Left, #2730 review round 2).
 func ScuttleWriterIAM(ctx context.Context, api IAMWriterAPI, writerID string) error {
 	if writerID == "" {
 		return errors.New("writer id is required")
@@ -186,7 +188,9 @@ func ScuttleWriterIAM(ctx context.Context, api IAMWriterAPI, writerID string) er
 	switch {
 	case err == nil && u != nil && u.User != nil:
 		if stored := aws.ToString(u.User.UserName); stored != name {
-			return &CaseVariantError{WriterID: writerID, Entity: "user", Stored: stored, Scuttle: true}
+			cv := &CaseVariantError{WriterID: writerID, Entity: "user", Stored: stored, Scuttle: true}
+			cv.LeftARN, cv.Left = leftOwnPolicy(ctx, api, name)
+			return cv
 		}
 	case err == nil:
 		return fmt.Errorf("read user %s: IAM returned no user, so scuttle can't tell whose it is; nothing was deleted", name)
@@ -538,6 +542,21 @@ func storedPolicyName(ctx context.Context, api IAMWriterAPI, name string) (store
 		}
 	}
 	return storedUserName(ctx, api, name)
+}
+
+// leftOwnPolicy looks up, without deleting it, the local policy under
+// iamPath named name exactly, a writer's own, for a scuttle that leaves it
+// (#3171 review): its ARN, when found, as arn, and why it is named as left.
+// A lookup that fails is named too, with no ARN.
+func leftOwnPolicy(ctx context.Context, api IAMWriterAPI, name string) (arn string, left error) {
+	arn, err := findOwnPolicy(ctx, api, name)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("a policy %s may be left, which scuttle doesn't delete: %w", name, err)
+	case arn == "":
+		return "", nil
+	}
+	return arn, fmt.Errorf("policy %s, of this writer's name, was left: scuttle deletes nothing beside another writer's user", arn)
 }
 
 // findOwnPolicy returns the ARN of the local policy named name under iamPath, or ""

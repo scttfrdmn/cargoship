@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -87,4 +89,87 @@ func TestRenderFleetTable_UnfinishedIsAPlainCount(t *testing.T) {
 	row := strings.Fields(lines[1])
 	require.GreaterOrEqual(t, len(row), 9, lines[1])
 	assert.Equal(t, "0", row[8], "UNFINISHED: %s", lines[1])
+}
+
+// TestFleetStatusRows_NoCountForASilentWriter pins #3171's review: a writer
+// with no usable heartbeat reported no count of unfinished uploads, so its
+// --json row has no unfinished_upload_count, as the table shows a dash,
+// rather than a 0 it never said. A heartbeat's count is there, 0 included.
+func TestFleetStatusRows_NoCountForASilentWriter(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	rows := fleetStatusRows([]fleet.WriterStatus{
+		{WriterID: "none", UpdatedAt: now},
+		{WriterID: "three", UpdatedAt: now, UnfinishedUploadCount: 3},
+	}, []fleet.SilentWriter{
+		{WriterID: "missing", LastActivity: now},
+		{WriterID: "garbled", Unparseable: true, LastActivity: now},
+		{WriterID: "other", Unparseable: true, WrongWriterID: "B", LastActivity: now},
+		{WriterID: "bad id", InvalidID: errors.New("not a writer id")},
+	}, now, fleet.DefaultStaleThreshold)
+	got, err := json.Marshal(rows)
+	require.NoError(t, err)
+	var decoded []map[string]any
+	require.NoError(t, json.Unmarshal(got, &decoded))
+	require.Len(t, decoded, 6, "%s", got)
+	assert.Equal(t, 0.0, decoded[0]["unfinished_upload_count"], "a heartbeat's 0 is reported: %s", got)
+	assert.Equal(t, 3.0, decoded[1]["unfinished_upload_count"], "%s", got)
+	for _, row := range decoded[2:] {
+		count, ok := row["unfinished_upload_count"]
+		assert.False(t, ok, "%v (heartbeat %v) reports unfinished_upload_count %v, which it never said",
+			row["writer_id"], row["heartbeat"], count)
+	}
+}
+
+// TestGhostshipValidateConfig_ChecksTheSignatureFormatWithoutFlags pins
+// #3171's review: with neither --public-key nor --baseline, validate-config
+// said OK of a config whose sidecar, CONFIG_FILE.sig or --signature, is in
+// format 1, which every agent refuses. It parses a sidecar that is there,
+// whatever the flags, and refuses one in a format no agent accepts, exit 1,
+// saying to re-sign it; one bound is OK, and no sidecar is no signature.
+func TestGhostshipValidateConfig_ChecksTheSignatureFormatWithoutFlags(t *testing.T) {
+	privPEM, _, err := fleet.GenerateConfigKeypair()
+	require.NoError(t, err)
+	priv, err := fleet.LoadConfigPrivateKey(privPEM)
+	require.NoError(t, err)
+	dir := t.TempDir()
+	body := floored("id: box-1\nversion: 6\ns3_config:\n  bucket: my-bucket\nwatch_paths:\n  - path: /data\n")
+	cfg := filepath.Join(dir, "new.yaml")
+	require.NoError(t, os.WriteFile(cfg, []byte(body), 0o600))
+
+	out, err := runGhostship(t, "validate-config", cfg)
+	require.NoError(t, err, "no sidecar is no signature to check:\n%s", out)
+	assert.Contains(t, out, "OK: config is valid")
+
+	old := filepath.Join(dir, "elsewhere.sig")
+	require.NoError(t, os.WriteFile(old, format1Sidecar(t, priv, body), 0o600))
+	require.NoError(t, os.WriteFile(cfg+".sig", format1Sidecar(t, priv, body), 0o600))
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"CONFIG_FILE.sig", []string{cfg}},
+		{"--signature", []string{cfg, "--signature", old}},
+		{"--strict", []string{cfg, "--strict"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := runGhostship(t, append([]string{"validate-config"}, tc.args...)...)
+			require.Error(t, err, out)
+			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+			assert.NotContains(t, out, "OK: config is valid")
+			assert.Contains(t, out, "ERROR: signature: ")
+			assert.Contains(t, err.Error(), "format 1")
+			assert.Contains(t, err.Error(), "cargoship ghostship sign-config --config-url")
+		})
+	}
+
+	bound, err := fleet.SignBoundConfig(priv, []byte(body), "box-1", fleet.ControlLocation("my-bucket", "nas")).Marshal()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(cfg+".sig", bound, 0o600))
+	out, err = runGhostship(t, "validate-config", cfg)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "OK: config is valid")
+
+	out, err = runGhostship(t, "validate-config", cfg, "--signature", filepath.Join(dir, "missing.sig"))
+	require.Error(t, err, out)
+	assert.Contains(t, err.Error(), "missing.sig does not exist")
 }
