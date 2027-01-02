@@ -969,7 +969,13 @@ the resume state of upload <upload-id> can't be used: its file, ~/.cargoship/sta
 
 A run that only looks for a state to resume, such as `upload` without
 `--resume`, warns of it and passes over it. Nothing deletes or writes over
-the file. `cargoship resume clean <upload-id>` removes it, with its parent
+the file: since v0.58.0 each save of a state, and each removal of one,
+reads it first, and keeps one a read refuses for any reason but that it
+isn't there, one that isn't JSON or can't be read included, as it is
+([#3170](https://github.com/scttfrdmn/cargoship/issues/3170)). A resume
+whose state becomes so before its first save is refused, and a ghostship agent
+keeps such a state of a failed cycle, and says so.
+`cargoship resume clean <upload-id>` removes it, with its parent
 snapshot; what the upload stored stays in S3 until you
 [delete it](#deleting-an-interrupted-upload).
 
@@ -978,7 +984,10 @@ final manifest it records no ETag of and nothing else of, isn't refused:
 `resume clean` would remove the upload's progress with it. The resume warns,
 naming its file and what it lacks, and takes the snapshot anew, as it does
 for one it can't read ([below](#what-a-resume-keeps)), so it can't see a
-rewrite of the version it builds on made before then.
+rewrite of the version it builds on made before then. The file is kept: the
+new snapshot isn't saved over it, and the upload's state is kept with it
+when it would be removed, until you remove the file the warning names, or
+run `cargoship resume clean <upload-id>`.
 
 ### What a resume keeps
 

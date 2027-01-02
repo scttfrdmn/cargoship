@@ -43,7 +43,7 @@ func fullState(id string) *UploadState {
 // fullState records it.
 func TestLoadState_RefusesAStateWithoutAnyKeyItAlwaysRecords(t *testing.T) {
 	id := fmt.Sprintf("required-keys-3170-%x", time.Now().UnixNano())
-	t.Cleanup(func() { _ = DeleteState(id) })
+	t.Cleanup(func() { _ = RemoveStateAsAsked(id) })
 	require.NoError(t, SaveState(fullState(id)))
 	dir, err := GetStateDir()
 	require.NoError(t, err)
@@ -78,7 +78,7 @@ func TestLoadState_RefusesAStateWithoutAnyKeyItAlwaysRecords(t *testing.T) {
 // can't read (finding 2).
 func TestLoadParentSnapshot_TakesASnapshotWithoutAnyKeyItAlwaysRecordsForIncomplete(t *testing.T) {
 	id := fmt.Sprintf("required-keys-snap-3170-%x", time.Now().UnixNano())
-	t.Cleanup(func() { _ = DeleteState(id) })
+	t.Cleanup(func() { _ = RemoveStateAsAsked(id) })
 	require.NoError(t, SaveParentSnapshot(id, &ParentSnapshot{UploadID: id,
 		Objects: map[string]string{"p/uploads/u/manifest.json": `"etag"`}}))
 	dir, err := GetStateDir()

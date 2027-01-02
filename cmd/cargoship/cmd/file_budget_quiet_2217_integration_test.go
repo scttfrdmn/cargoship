@@ -53,7 +53,7 @@ func TestBudgetCheckedCommands_RefuseConfigBudgetsBeforeAnyOutput(t *testing.T) 
 				StorageClass: "STANDARD", TotalFiles: 2, TotalBytes: 52, CompletedFiles: 1, CompletedBytes: 33,
 				Settings: &resume.UploadSettings{FileChecksums: true, TransferMode: resume.TransferModeDirect},
 			}))
-			t.Cleanup(func() { _ = resume.DeleteState(id) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 			root := &cobra.Command{Use: "cargoship"}
 			root.AddCommand(NewResumeCmd())
 			return allOutput(t, root, "resume", id)

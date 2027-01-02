@@ -101,7 +101,7 @@ func TestBudgetGate_EachWriterReleasesItsReservation(t *testing.T) {
 			Region: testRegion, StorageClass: "STANDARD", TotalFiles: 2, TotalBytes: 2 * 64 << 10,
 			Settings: &resume.UploadSettings{ProjectID: "resv", FileChecksums: true},
 		}))
-		t.Cleanup(func() { _ = resume.DeleteState(id) })
+		t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 		var out bytes.Buffer
 		root := &cobra.Command{Use: "cargoship", SilenceUsage: true}
 		root.AddCommand(NewResumeCmd())

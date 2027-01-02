@@ -199,7 +199,7 @@ func TestOldSetupDefaultStorageClasses_ResumeChecksTheClassItKeeps(t *testing.T)
 						StorageClass: tc.started, TotalFiles: 3, CompletedFiles: 1,
 						Settings: &resume.UploadSettings{FileChecksums: true, TransferMode: resume.TransferModeChunked},
 					}))
-					t.Cleanup(func() { _ = resume.DeleteState(id) })
+					t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 				}
 
 				var out string
@@ -318,7 +318,7 @@ func TestOldSetupDefaultStorageClasses_ANewUploadInsteadOfAResume(t *testing.T) 
 			StorageClass: "STANDARD", TotalFiles: 3, CompletedFiles: 1,
 			Settings: &resume.UploadSettings{FileChecksums: true, TransferMode: resume.TransferModeChunked},
 		}))
-		t.Cleanup(func() { _ = resume.DeleteState(id) })
+		t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 		out, err := e.upload(t, src, prefix)
 		refused(t, out, err, prefix, nil)
 	})
@@ -332,7 +332,7 @@ func TestOldSetupDefaultStorageClasses_ANewUploadInsteadOfAResume(t *testing.T) 
 			require.NoError(t, os.WriteFile(path, nil, 0o600))
 			prefix := fmt.Sprintf("superseded-2318-%d-%d", i, time.Now().UnixNano())
 			src, id := completedWithLeftState(t, e, prefix)
-			t.Cleanup(func() { _ = resume.DeleteState(id) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 			newTonight(t, src)
 			before := e.keys(t, prefix)
 			require.NoError(t, os.WriteFile(path, []byte(floored(refuseAll)), 0o600))

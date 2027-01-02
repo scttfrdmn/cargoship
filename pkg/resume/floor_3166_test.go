@@ -38,7 +38,7 @@ func asV057(t *testing.T, path string) {
 // build saves reads back.
 func TestState_RefusesWhatAReleaseBeforeTheFloorSaved(t *testing.T) {
 	id := fmt.Sprintf("floor-3166-%x", time.Now().UnixNano())
-	t.Cleanup(func() { _ = DeleteState(id) })
+	t.Cleanup(func() { _ = RemoveStateAsAsked(id) })
 	require.NoError(t, SaveState(&UploadState{UploadID: id, StartTime: time.Now(), SourceDir: "/data", Bucket: "b",
 		Prefix: "p", Settings: &UploadSettings{}}))
 	require.NoError(t, SaveParentSnapshot(id, &ParentSnapshot{UploadID: "parent", Objects: map[string]string{"k": "e"}}))

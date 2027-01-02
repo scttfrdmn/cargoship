@@ -27,7 +27,7 @@ func TestParentSnapshot(t *testing.T) {
 	assert.Nil(t, got, "none saved")
 
 	require.NoError(t, SaveParentSnapshot(id, snap))
-	t.Cleanup(func() { _ = DeleteState(id) })
+	t.Cleanup(func() { _ = RemoveStateAsAsked(id) })
 	got, err = LoadParentSnapshot(id)
 	require.NoError(t, err)
 	assert.Equal(t, snap, got)

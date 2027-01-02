@@ -189,7 +189,7 @@ func TestResume_AWriteOnlyWriterResumesChunks(t *testing.T) {
 			writePrefixedFiles(t, src, "a", files, 40*1024)
 			prefix := fmt.Sprintf("resume-write-only-2270-%d", time.Now().UnixNano())
 			uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-			t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID) })
 			base := PipelineConfig{
 				ScannerWorkers: 2, ArchiverWorkers: 2, UploaderWorkers: 2,
 				S3Bucket: f.bucket, S3Prefix: prefix, S3Region: f.region,
@@ -306,7 +306,7 @@ func resumeWriteOnlyDirect(t *testing.T, listFailsOnce bool) {
 	writePrefixedFiles(t, src, "d", files, 8*1024)
 	prefix := fmt.Sprintf("resume-write-only-direct-2270-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID) })
 	base := PipelineConfig{
 		ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
 		S3Bucket: f.bucket, S3Prefix: prefix, S3Region: f.region,

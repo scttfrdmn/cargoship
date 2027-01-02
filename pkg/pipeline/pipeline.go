@@ -25,6 +25,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
+	"github.com/scttfrdmn/cargoship/internal/keep"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
@@ -315,13 +316,22 @@ func refuseConfig(config *PipelineConfig) error {
 // release resumes the upload from. The run keeps a local state whenever it
 // stores to S3. #3170: and of one that lacks a field every state records
 // (resume.ErrIncomplete), which `cargoship resume clean <id>` removes: a new
-// state saved over it is written over a file the refusal names.
+// state saved over it is written over a file the refusal names. #3170
+// review, round 3: and of any other a read refuses but none there
+// (keep.MustKeep), one that doesn't decode or can't be read, as a save
+// keeps each (resume.SaveState).
 func refusedLocalState(config *PipelineConfig) error {
 	if !config.UseRealS3 || !config.ResumeMode || config.ResumeUploadID == "" {
 		return nil
 	}
-	if _, err := resume.LoadState(config.ResumeUploadID); floor.Refused(err) || errors.Is(err, resume.ErrIncomplete) {
-		return fmt.Errorf("refusing to resume upload %s: %w", config.ResumeUploadID, err)
+	// With no state directory, no state is read or saved: the lock of the
+	// upload's runs refuses the run, and names the fix (#3155).
+	if _, err := resume.GetStateDir(); err != nil {
+		return nil
+	}
+	if _, err := resume.LoadState(config.ResumeUploadID); keep.MustKeep(err) {
+		return fmt.Errorf("refusing to resume upload %s: %w", config.ResumeUploadID, resume.KeptState(config.ResumeUploadID,
+			"written over", err))
 	}
 	return nil
 }
@@ -362,7 +372,7 @@ func localUploadState(config *PipelineConfig) (*resume.UploadState, string) {
 		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  The local resume state of upload %s records another source or destination, so "+
 			"this run saves a new one\n", config.ResumeUploadID)
 	case resume.StateExists(config.ResumeUploadID):
-		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Can't read the local resume state of upload %s (%v), so this run saves a new one\n",
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Can't read the local resume state of upload %s (%v), so this run starts a new one\n",
 			config.ResumeUploadID, err)
 	}
 	return NewUploadState(config), cycle

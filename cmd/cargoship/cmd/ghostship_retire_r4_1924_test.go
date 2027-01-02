@@ -24,7 +24,7 @@ func TestKeepResumedState_RefusesAStateRemovedSince(t *testing.T) {
 	st := &resume.UploadState{UploadID: id, StartTime: old, SourceDir: t.TempDir(), Bucket: "b", Prefix: "writers/w1",
 		Settings: &resume.UploadSettings{Cycle: resume.CycleGhostship, WriterID: "w1", TrackDeletes: new(true)}}
 	require.NoError(t, resume.SaveState(st))
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 
 	loaded, err := resume.LoadState(id)
 	require.NoError(t, err)

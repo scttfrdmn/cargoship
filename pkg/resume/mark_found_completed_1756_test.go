@@ -58,7 +58,7 @@ func TestMarkFoundCompleted(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := tc.id
-			t.Cleanup(func() { _ = DeleteState(id) })
+			t.Cleanup(func() { _ = RemoveStateAsAsked(id) })
 			tc.setup(t, id)
 
 			note, err := MarkFoundCompleted(id)

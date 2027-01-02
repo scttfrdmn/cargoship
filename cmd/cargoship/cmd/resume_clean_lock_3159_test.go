@@ -33,7 +33,7 @@ func saveState3159(t *testing.T, id string, done bool, started time.Time) {
 		s.CompletedFiles, s.Completed = 1, true
 	}
 	require.NoError(t, resume.SaveState(s))
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 }
 
 // cleanForms3159 are the forms of `resume clean`, each with the state it

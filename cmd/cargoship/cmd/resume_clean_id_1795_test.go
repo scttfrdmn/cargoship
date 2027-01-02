@@ -36,7 +36,7 @@ func TestResumeClean_AnUploadID(t *testing.T) {
 		t.Helper()
 		require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Bucket: "b", Prefix: "p",
 			StartTime: time.Now(), Settings: &resume.UploadSettings{}}))
-		t.Cleanup(func() { _ = resume.DeleteState(id) })
+		t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 	}
 	const id, other = "20261206-1795c1ea0000000a", "20261206-1795c1ea0000000b"
 

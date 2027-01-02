@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
+	"github.com/scttfrdmn/cargoship/internal/keep"
 )
 
 // LastScan is a writer's record of how many files its cycles of a source
@@ -204,7 +205,9 @@ func (s *Store) LoadLastScan(k Key) (LastScan, bool, error) {
 // the record is saved, it marks the lock file, which marks that a record was
 // written (LastScanWritten); the lock alone doesn't. A record the format
 // floor refuses (#3166) is the error, and update isn't called: #3166 review
-// round 2, it was taken for none, and written over.
+// round 2, it was taken for none, and written over. #3170 review, round 3:
+// nor is any other a read refuses written over: update gets it as none, and
+// a write of what it returns keeps the record, and is the error.
 func (s *Store) UpdateLastScan(k Key, update func(cur LastScan, ok bool) (LastScan, bool)) (err error) {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return fmt.Errorf("manifestcache: create cache dir: %w", err)
@@ -258,10 +261,24 @@ func (s *Store) SaveLastScan(ls LastScan) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return fmt.Errorf("manifestcache: create cache dir: %w", err)
 	}
-	// #3170: never over one a later release wrote.
-	if err := refuseOverLater("save of the last scan", "last scan", s.LastScanPath(ls.Key), false); err != nil {
+	// #3170 review, round 3: never over one a read refuses (keep.MustKeep),
+	// as UpdateLastScan wrote over one that couldn't be used.
+	return s.lastScanRecord(ls.Key).Replace(func() error { return s.installLastScan(s.LastScanPath(ls.Key), data) })
+}
+
+// lastScanRecord is the keep.Record of k's LastScan (#3170 review, round
+// 3), read as LoadLastScan reads it.
+func (s *Store) lastScanRecord(k Key) keep.Record {
+	return cacheRecord("the manifest cache's last scan", s.LastScanPath(k), func() error {
+		_, _, err := s.LoadLastScan(k)
 		return err
-	}
+	}, "remove it, and the next cycle records the count it finds")
+}
+
+// installLastScan writes data, a LastScan's encoding, as the record at
+// path, through a temp file created exclusively and a rename, synced.
+// SaveLastScan calls it through the record's keep.Record.
+func (s *Store) installLastScan(path string, data []byte) error {
 	tmp, err := os.CreateTemp(s.dir, ".lastscan-*.tmp")
 	if err != nil {
 		return fmt.Errorf("manifestcache: create last scan: %w", err)
@@ -278,7 +295,7 @@ func (s *Store) SaveLastScan(ls LastScan) error {
 		_ = os.Remove(name)
 		return fmt.Errorf("manifestcache: write last scan: %w", werr)
 	}
-	if err := os.Rename(name, s.LastScanPath(ls.Key)); err != nil {
+	if err := os.Rename(name, path); err != nil {
 		_ = os.Remove(name)
 		return fmt.Errorf("manifestcache: install last scan: %w", err)
 	}

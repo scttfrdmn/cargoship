@@ -108,8 +108,9 @@ func TestWriterScan_IsAnchored(t *testing.T) {
 }
 
 // TestWriterScan_UnusableRecordIsNoRecord: a record that can't be used reads
-// as no count, with a heartbeat warning, never as a count of 0, and a cycle
-// replaces it. One that can't be replaced is a cache note. #1923: while it
+// as no count, with a heartbeat warning, never as a count of 0. #3170
+// review, round 3: and a cycle keeps it as it is, which is a cache note
+// that names it with the way on: a cycle replaced it. #1923: while it
 // is there, a full version is checked against the dataset, failing closed,
 // and the refusal names the record's removal; so is one of a writer with no
 // manifest cache, which keeps no count. One whose record was removed, the
@@ -148,11 +149,11 @@ func TestWriterScan_UnusableRecordIsNoRecord(t *testing.T) {
 		res.recordScan(ws, g, p.sourcePath, 3, false, 0, time.Now())
 		assert.Contains(t, res.ScanWarning, "can't be used, so a full version is checked against the dataset")
 		assert.Contains(t, res.ScanWarning, "corrupt")
-		assert.Empty(t, res.CacheNote)
-		ls, ok, err := p.manifestCache.LoadLastScan(key)
+		assert.Contains(t, res.CacheNote, "kept the manifest cache's last scan, "+record+", as it is, not written over")
+		assert.Contains(t, res.CacheNote, "remove it, and the next cycle records the count it finds")
+		kept, err := os.ReadFile(record) // #nosec G304 -- the test's own record
 		require.NoError(t, err)
-		require.True(t, ok)
-		assert.Equal(t, 3, ls.Files, "the cycle replaced it")
+		assert.Equal(t, "{corrupt", string(kept), "the cycle keeps it")
 	})
 	// #1928 review round 4 (N3): with the lock not marked, the record's
 	// removal isn't a reset, so the refusal doesn't name it: with it deleted,

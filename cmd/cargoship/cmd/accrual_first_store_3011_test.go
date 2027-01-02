@@ -192,7 +192,7 @@ func TestRecordFoundCompleted_BooksAnUploadWithNoStartSavedFromItsManifest(t *te
 				TotalChunks: 1, Chunks: []manifest.ChunkEntry{{S3Key: "p/uploads/" + id + "/shard-0/chunk-0.tar.zst", CompressedSize: 1 << 30}}}
 			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StorageClass: "STANDARD", TotalBytes: 1 << 30,
 				StartTime: start, Settings: &resume.UploadSettings{ProjectID: "p"}}))
-			t.Cleanup(func() { _ = resume.DeleteState(id) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 
 			var warn strings.Builder
 			require.True(t, recordFoundCompleted(context.Background(), &warn, nil, id, func() (*manifest.Manifest, error) { return m, nil },

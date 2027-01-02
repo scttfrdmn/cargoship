@@ -51,7 +51,7 @@ func TestRetireCycleStates_KeepsAStateSavedWhileItIsRetired(t *testing.T) {
 		Prefix: p.prefix, Settings: &resume.UploadSettings{Cycle: resume.CycleGhostship, WriterID: p.writerID,
 			TrackDeletes: new(false)}}
 	require.NoError(t, resume.SaveState(state))
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 	ageStates1924(t, id) // saved more than retireQuietPeriod ago
 	storeChunk1924(t, e, p, id)
 

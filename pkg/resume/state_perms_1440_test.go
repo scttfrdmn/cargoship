@@ -41,7 +41,7 @@ func TestSaveState_IsPrivate(t *testing.T) {
 	if err := SaveState(state); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = DeleteState(state.UploadID) })
+	t.Cleanup(func() { _ = RemoveStateAsAsked(state.UploadID) })
 
 	info, err := os.Stat(dir)
 	if err != nil {
@@ -76,7 +76,7 @@ func TestSaveState_TightensAnOlderStateFile(t *testing.T) {
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	require.NoError(t, os.Chmod(dir, 0o755)) //nolint:gosec // the old mode, under test
 	id := "20261215-perms1440-files"
-	t.Cleanup(func() { _ = DeleteState(id) })
+	t.Cleanup(func() { _ = RemoveStateAsAsked(id) })
 
 	state, err := statePath(dir, id)
 	require.NoError(t, err)
@@ -85,8 +85,16 @@ func TestSaveState_TightensAnOlderStateFile(t *testing.T) {
 	require.NoError(t, err)
 	snapTemp := snap + ".tmp"
 	t.Cleanup(func() { _ = os.Remove(stateTemp); _ = os.Remove(snapTemp) })
-	for _, old := range []string{state, stateTemp, snap, snapTemp} {
+	// #3170 review, round 3: the state and the snapshot are ones this
+	// release reads, as a save never writes over one a read refuses; the
+	// temp files are what a crashed save left.
+	require.NoError(t, SaveState(&UploadState{UploadID: id, StartTime: time.Now(), Settings: &UploadSettings{}}))
+	require.NoError(t, SaveParentSnapshot(id, &ParentSnapshot{UploadID: id, Objects: map[string]string{"k": "e"}}))
+	for _, old := range []string{stateTemp, snapTemp} {
 		require.NoError(t, os.WriteFile(old, []byte("{}"), 0o600))
+	}
+	require.NoError(t, os.Chmod(dir, 0o755)) //nolint:gosec // the old mode, under test
+	for _, old := range []string{state, stateTemp, snap, snapTemp} {
 		require.NoError(t, os.Chmod(old, 0o644)) //nolint:gosec // the old mode, under test
 	}
 
@@ -126,7 +134,7 @@ func TestSaveState_SavesWhatItCantMakePrivate(t *testing.T) {
 	dir, err := GetStateDir()
 	require.NoError(t, err)
 	id := "20261215-perms1440-nochmod"
-	t.Cleanup(func() { _ = DeleteState(id) })
+	t.Cleanup(func() { _ = RemoveStateAsAsked(id) })
 
 	state := &UploadState{UploadID: id, StartTime: time.Now(), Bucket: "b", KMSKeyID: "alias/cargoship-test",
 		Settings: &UploadSettings{}}

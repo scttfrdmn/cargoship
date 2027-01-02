@@ -24,7 +24,7 @@ import (
 // written over it.
 func TestNewPipeline_RefusesToResumeOverAnIncompleteState(t *testing.T) {
 	id := fmt.Sprintf("incomplete-3170-%x", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 	require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: time.Now(), SourceDir: "/data",
 		Bucket: "b", Prefix: "p"}))
 	dir, err := resume.GetStateDir()
@@ -38,8 +38,9 @@ func TestNewPipeline_RefusesToResumeOverAnIncompleteState(t *testing.T) {
 	cfg.S3Bucket, cfg.S3Prefix, cfg.SourcePath = "b", "p", t.TempDir()
 	err = refuseConfig(cfg)
 	require.ErrorIs(t, err, resume.ErrIncomplete)
-	assert.Contains(t, err.Error(), "refusing to resume upload "+id+": the resume state of upload "+id+
-		" can't be used: its file, "+path+", records no settings")
+	assert.Contains(t, err.Error(), "refusing to resume upload "+id+": kept the resume state of upload "+id+", "+path+
+		", as it is, not written over: the resume state of upload "+id+" can't be used: its file, "+path+
+		", records no settings")
 	floortest.AssertEachWayOnOnce(t, err.Error(), "`cargoship resume clean "+id+"` removes it")
 	after, err := os.ReadFile(path) // #nosec G304 -- the test's own state file
 	require.NoError(t, err)

@@ -81,7 +81,7 @@ func TestMigrate_UnconfirmedManifestSaysSo(t *testing.T) {
 			require.Positive(t, reads, "the upload must have tried to read its manifest back")
 			id := newUploadIn(prefix, manifestKey)
 			require.NotEmpty(t, id)
-			t.Cleanup(func() { _ = resume.DeleteState(id) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 
 			require.Error(t, r.err, r.out)
 			t.Logf("error: %v", r.err)

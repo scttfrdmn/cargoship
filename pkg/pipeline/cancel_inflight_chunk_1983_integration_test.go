@@ -92,7 +92,7 @@ func TestRun_CancelEndsItsInFlightChunkWrites(t *testing.T) {
 				writePrefixedFiles(t, src, "c", files, fileSize)
 				prefix := fmt.Sprintf("cancel-inflight-1983-%d", time.Now().UnixNano())
 				uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-				t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+				t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID) })
 
 				pcfg := &PipelineConfig{
 					ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,

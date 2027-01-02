@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
+	"github.com/scttfrdmn/cargoship/internal/keep"
 )
 
 // Rewrite is what a write-only writer's cycle found stored of a version
@@ -152,16 +153,14 @@ func (s *Store) LoadRewrites(k Key) ([]Rewrite, error) {
 // SaveRewrites records rs as the versions k's writer found rewritten and
 // built on. None removes the record. It writes a new file, 0600, then
 // renames it into place, as Save does, so a crash leaves the record before
-// it. A record larger than LoadRewrites reads isn't written.
+// it. A record larger than LoadRewrites reads isn't written. #3170 review,
+// round 3: one a read refuses is neither written over nor removed
+// (keep.MustKeep), and is the error: it refused only a later release's.
 func (s *Store) SaveRewrites(k Key, rs []Rewrite) error {
 	path := s.RewritesPath(k)
-	// #3170: one a later release wrote is neither written over nor removed.
-	if err := refuseOverLater("save of the rewrites", "rewrites", path, false); err != nil {
-		return err
-	}
 	if len(rs) == 0 {
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("manifestcache: remove rewrites %s: %w", path, err)
+		if err := s.rewritesRecord(k).Remove(nil); err != nil {
+			return fmt.Errorf("manifestcache: remove rewrites: %w", err)
 		}
 		return nil
 	}
@@ -182,6 +181,23 @@ func (s *Store) SaveRewrites(k Key, rs []Rewrite) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return fmt.Errorf("manifestcache: create cache dir: %w", err)
 	}
+	return s.rewritesRecord(k).Replace(func() error { return s.installRewrites(path, data) })
+}
+
+// rewritesRecord is the keep.Record of k's Rewrites (#3170 review, round
+// 3), read as LoadRewrites reads it.
+func (s *Store) rewritesRecord(k Key) keep.Record {
+	return cacheRecord("the manifest cache's record of the versions found rewritten", s.RewritesPath(k),
+		func() error {
+			_, err := s.LoadRewrites(k)
+			return err
+		}, "remove it: while it is there and can't be read, each cycle uploads every file again as a full version")
+}
+
+// installRewrites writes data, a Rewrites record's encoding, as the record
+// at path, through a temp file and a rename, synced. SaveRewrites calls it
+// through the record's keep.Record.
+func (s *Store) installRewrites(path string, data []byte) error {
 	tmp, err := os.CreateTemp(s.dir, ".rewrites-*.tmp")
 	if err != nil {
 		return fmt.Errorf("manifestcache: create rewrites: %w", err)

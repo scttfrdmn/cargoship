@@ -46,7 +46,7 @@ const haltingRuns = 100
 func saverPipeline(t *testing.T, f *modeFixture, rt http.RoundTripper) *Pipeline {
 	t.Helper()
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID) })
 	p, err := NewPipeline(&PipelineConfig{
 		S3Bucket: f.bucket, S3Prefix: fmt.Sprintf("savers-halting-1827-%d", time.Now().UnixNano()), S3Region: f.region,
 		UseRealS3: true, S3Client: f.client(rt), S3PartSize: 5 * 1024 * 1024, UploadID: uploadID, SourcePath: t.TempDir(),
@@ -96,7 +96,7 @@ func TestSavers_NoSaveOnceHalting(t *testing.T) {
 			assert.Zero(t, puts.n.Load()-before, "no partial-manifest save starts once the savers halt or the run is cancelled")
 		})
 		t.Run("local state, "+tc.name, func(t *testing.T) {
-			_ = resume.DeleteState(p.config.UploadID) // none yet, or a failed subtest's
+			_ = resume.RemoveStateAsAsked(p.config.UploadID) // none yet, or a failed subtest's
 			p.saversStop = tc.stop
 			for i := 0; i < haltingRuns; i++ {
 				p.saveLocalStatePeriodically(tc.ctx)
@@ -119,7 +119,7 @@ func TestSavers_NoSaveOnceHalting(t *testing.T) {
 		"a live saver saves the partial manifest")
 	close(p.saversStop)
 	<-done
-	_ = resume.DeleteState(p.config.UploadID)
+	_ = resume.RemoveStateAsAsked(p.config.UploadID)
 	p.saversStop = make(chan struct{})
 	done = make(chan struct{})
 	go func() {

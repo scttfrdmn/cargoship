@@ -34,7 +34,7 @@ func TestGhostshipRun_RemovesOrphanedParentSnapshots(t *testing.T) {
 	}
 	require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: resumable, Bucket: e.bucket, Prefix: "elsewhere",
 		StartTime: time.Now().Add(-72 * time.Hour), Settings: &resume.UploadSettings{}}))
-	t.Cleanup(func() { _ = resume.DeleteState(resumable) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(resumable) })
 	twoDaysAgo := time.Now().Add(-48 * time.Hour)
 	for _, id := range []string{orphan, resumable} {
 		require.NoError(t, os.Chtimes(filepath.Join(dir, id+resume.ParentSnapshotExtension), twoDaysAgo, twoDaysAgo))

@@ -132,7 +132,7 @@ func TestRecordFoundCompleted_StoredBytes(t *testing.T) {
 			id := fmt.Sprintf("20261208-%016x", time.Now().UnixNano())
 			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StorageClass: "GLACIER_IR", TotalBytes: 70,
 				Settings: &resume.UploadSettings{ProjectID: "p"}}))
-			t.Cleanup(func() { _ = resume.DeleteState(id) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 
 			var warn strings.Builder
 			recordFoundCompleted(context.Background(), &warn, nil, id, func() (*manifest.Manifest, error) { return tc.m(), nil },

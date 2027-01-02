@@ -19,6 +19,7 @@ import (
 	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/fsync"
 	"github.com/scttfrdmn/cargoship/internal/jsonkeys"
+	"github.com/scttfrdmn/cargoship/internal/keep"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 )
 
@@ -436,16 +437,42 @@ func NewDefaultStore() (*Store, error) {
 // over the job file, and syncs the directory (internal/fsync). It wrote the
 // job file in place, so a crash or a power loss during a save could leave
 // it torn. A save now leaves the job file as it was, or as saved.
+//
+// #3170 review, round 3: it reads the job file first, and keeps one a read
+// refuses as it is (keep.MustKeep), which is the error.
 func (s *Store) Save(job *Job) error {
 	job.Floor = floor.Mark // #3166
 	data, err := json.MarshalIndent(job, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal job %s: %w", job.ID, err)
 	}
+	return s.record(job.ID).Replace(func() error { return s.writeJob(job.ID, data) })
+}
+
+// record is the keep.Record of job id's file (#3170 review, round 3): read
+// as Load reads it. The way on from one kept is the one its refusal gives,
+// or else to remove the file, as `restore jobs clean` doesn't.
+func (s *Store) record(id string) keep.Record {
+	return keep.Record{What: "restore job " + id, Path: s.jobPath(id),
+		Read: func() error {
+			_, err := s.read(id)
+			return err
+		},
+		WayOn: func(err error) string {
+			if floor.WayOn(err) != "" {
+				return ""
+			}
+			return "remove the file, once its restore is finished or no longer wanted"
+		}}
+}
+
+// writeJob writes data, job id's encoding, as its file: through a temp file
+// and a rename, synced (#3006). Save calls it through its keep.Record.
+func (s *Store) writeJob(id string, data []byte) error {
 	// Not a .json name, so List takes no temp file a crash left for a job.
-	f, err := os.CreateTemp(s.dir, "."+job.ID+".*.tmp")
+	f, err := os.CreateTemp(s.dir, "."+id+".*.tmp")
 	if err != nil {
-		return fmt.Errorf("write job %s: %w", job.ID, err)
+		return fmt.Errorf("write job %s: %w", id, err)
 	}
 	tmp := f.Name()
 	_, werr := f.Write(data)
@@ -457,14 +484,14 @@ func (s *Store) Save(job *Job) error {
 	}
 	if werr != nil {
 		_ = os.Remove(tmp)
-		return fmt.Errorf("write job %s: %w", job.ID, werr)
+		return fmt.Errorf("write job %s: %w", id, werr)
 	}
 	// #3006 review, item 1: on Windows the rename is refused while another
 	// handle holds the job file, as a reader's os.Open does, so it waits that
 	// out, as the budget store does (#1031).
-	if err := retryTransient(func() error { return os.Rename(tmp, s.jobPath(job.ID)) }); err != nil {
+	if err := retryTransient(func() error { return os.Rename(tmp, s.jobPath(id)) }); err != nil {
 		_ = os.Remove(tmp)
-		return fmt.Errorf("write job %s: %w", job.ID, err)
+		return fmt.Errorf("write job %s: %w", id, err)
 	}
 	// Best-effort once the job is in place (#2960 review round 2): the store
 	// has no channel for a warning, and the job is saved.
@@ -642,13 +669,17 @@ func (s *Store) List() ([]*Job, error) {
 	return jobs, nil
 }
 
-// Delete removes a job file from disk.
+// Delete removes a job file from disk. #3170 review, round 3: it reads
+// the job first, and keeps one a read refuses as it is (keep.MustKeep),
+// which is the error.
 func (s *Store) Delete(id string) error {
-	err := retryTransient(func() error { return os.Remove(s.jobPath(id)) })
-	if err != nil && !os.IsNotExist(err) {
+	err := s.record(id).Remove(func(path string) error {
+		return retryTransient(func() error { return os.Remove(path) })
+	})
+	if err != nil && !errors.Is(err, keep.ErrKept) {
 		return fmt.Errorf("delete job %s: %w", id, err)
 	}
-	return nil
+	return err
 }
 
 // CleanCompleted removes all jobs with status Complete or Failed older than age.

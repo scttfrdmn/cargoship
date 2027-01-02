@@ -96,7 +96,7 @@ func TestUpload_SaysWhichTuningFlagTheKeptModeDrops(t *testing.T) {
 				ShardCount: 4, TotalFiles: 2,
 				Settings: &resume.UploadSettings{FileChecksums: true, TransferMode: tc.mode},
 			}))
-			t.Cleanup(func() { _ = resume.DeleteState(tc.id) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(tc.id) })
 
 			stdout, stderr, err := runStreams1854(t, NewUploadCmd(), append([]string{src, dest(prefix), "--region", testRegion,
 				"--ignore-budget", "--quiet", "--resume"}, tuning...)...)

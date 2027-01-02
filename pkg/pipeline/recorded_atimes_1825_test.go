@@ -291,7 +291,7 @@ func TestSaveLocalState_RecordsAccessTimes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &PipelineConfig{UploadID: fmt.Sprintf("u1825-%d", time.Now().UnixNano()),
 				S3Bucket: "b", SourcePath: t.TempDir(), TierSelector: tc.tier}
-			t.Cleanup(func() { _ = resume.DeleteState(cfg.UploadID) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(cfg.UploadID) })
 			p := &Pipeline{config: cfg, uploadState: NewUploadState(cfg), progress: &ProgressTracker{}}
 			p.recordAccessTime("a.txt", time.Unix(1_700_000_000, 0), a)
 			p.recordAccessTime("d/b.txt", time.Unix(1_600_000_000, 0), b)

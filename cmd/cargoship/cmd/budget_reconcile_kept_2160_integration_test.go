@@ -34,7 +34,7 @@ func (e *uploadEmulator) saveInterruptedState2160(t *testing.T, src, prefix, upl
 		Settings: &resume.UploadSettings{FileChecksums: true, TransferMode: resume.TransferModeDirect, ProjectID: "p"},
 	}
 	require.NoError(t, resume.SaveState(st))
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID) })
 }
 
 // TestBudgetReconcile_CountsWhatAResumeKeptUnderThePrefixCleaned pins #2160

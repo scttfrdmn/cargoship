@@ -205,7 +205,7 @@ func directDeletedFile(t *testing.T) *deletedFileCase {
 	c := &deletedFileCase{f: f, src: t.TempDir(), prefix: fmt.Sprintf("resume-deleted-direct-%d", time.Now().UnixNano()),
 		uploadID: fmt.Sprintf("u-%d", time.Now().UnixNano())}
 	writePrefixedFiles(t, c.src, "d", files, 8*1024)
-	t.Cleanup(func() { _ = resume.DeleteState(c.uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(c.uploadID) })
 	base := PipelineConfig{
 		ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
 		S3Bucket: f.bucket, S3Prefix: c.prefix, S3Region: f.region,

@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/internal/keep"
 )
 
 // TestUpdateLastScan: update gets the record on disk, or false when there is
@@ -47,16 +49,17 @@ func TestUpdateLastScan(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, string(before), string(after), "an update that says not to write writes nothing")
 
+	// #3170 review, round 3: and it is kept as it is, and that is the
+	// error: it was replaced.
 	require.NoError(t, os.WriteFile(s.LastScanPath(k), []byte("{not json"), 0o600))
-	require.NoError(t, s.UpdateLastScan(k, func(cur LastScan, ok bool) (LastScan, bool) {
+	require.ErrorIs(t, s.UpdateLastScan(k, func(cur LastScan, ok bool) (LastScan, bool) {
 		assert.False(t, ok, "a corrupt record is no record")
 		assert.Zero(t, cur, "and never a count of 0")
 		return LastScan{Files: 4, At: at, Anchor: 4, AnchorAt: at}, true
-	}))
-	ls, ok, err = s.LoadLastScan(k)
+	}), keep.ErrKept)
+	corrupt, err := os.ReadFile(s.LastScanPath(k))
 	require.NoError(t, err)
-	require.True(t, ok)
-	assert.Equal(t, 4, ls.Anchor, "the corrupt record was replaced")
+	assert.Equal(t, "{not json", string(corrupt), "the corrupt record is kept")
 
 	_, err = os.Stat(s.lastScanLockPath(k))
 	assert.NoError(t, err, "the lock file stays behind")

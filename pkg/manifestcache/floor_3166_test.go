@@ -161,7 +161,9 @@ func TestStore_RefusesWhatAReleaseBeforeTheFloorWrote(t *testing.T) {
 		next := testManifest()
 		next.PreviousManifestID = next.UploadID
 		next.UploadID = "20261002-120000-abcd1234"
-		require.NoError(t, s.Save(k, next, "test"))
+		// #3170 review, round 3: a Save with S3's stamp of its manifest, as
+		// one without it keeps the entry.
+		require.NoError(t, s.Save(k, next, "test", WithStamp(manifest.ObjectStamp{Key: "k", Size: 1, ETag: `"e"`})))
 		_, rec, err := s.LoadRecorded(k, 0)
 		require.NoError(t, err)
 		assert.Empty(t, rec.Pruned, "what the refused entry recorded isn't taken for this one's")

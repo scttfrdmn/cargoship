@@ -27,7 +27,7 @@ func (e *uploadEmulator) saveInterruptedState(t *testing.T, src, prefix, uploadI
 		Settings: &resume.UploadSettings{FileChecksums: true, TransferMode: mode},
 	}
 	require.NoError(t, resume.SaveState(st))
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID) })
 }
 
 // TestUpload_ResumeKeepsTheTransferMode pins #1282 for `upload --resume`: the

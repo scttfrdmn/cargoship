@@ -50,7 +50,7 @@ func TestRecordCompletedBounded(t *testing.T) {
 			if tc.state {
 				require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StorageClass: "STANDARD",
 					TotalBytes: 1 << 20, Settings: &resume.UploadSettings{ProjectID: "p"}}))
-				t.Cleanup(func() { _ = resume.DeleteState(id) })
+				t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 			}
 			if tc.corrupt {
 				require.NoError(t, os.WriteFile(store, []byte("{not json"), 0o600))

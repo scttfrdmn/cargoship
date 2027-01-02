@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,6 +15,7 @@ import (
 	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/fsync"
 	"github.com/scttfrdmn/cargoship/internal/jsonkeys"
+	"github.com/scttfrdmn/cargoship/internal/keep"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 )
@@ -27,8 +29,18 @@ const (
 
 // ErrStateNotFound is LoadState's error when no state is saved for the upload
 // ID. Any other error means a state may be saved but can't be read (#1624
-// review), which a caller must not take for none.
-var ErrStateNotFound = errors.New("state file not found")
+// review), which a caller must not take for none. It is fs.ErrNotExist too
+// (errors.Is), the one read error keep.MustKeep takes for no record (#3170
+// review, round 3).
+var ErrStateNotFound error = stateNotFound{}
+
+// stateNotFound is ErrStateNotFound.
+type stateNotFound struct{}
+
+func (stateNotFound) Error() string { return "state file not found" }
+
+// Is reports whether target is fs.ErrNotExist.
+func (stateNotFound) Is(target error) bool { return target == fs.ErrNotExist }
 
 // GetStateDir returns the directory where state files are stored
 // Default: ~/.cargoship/state/
@@ -87,7 +99,58 @@ func saveState(state *UploadState, modes fileModes) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic(finalFile, strings.TrimSuffix(finalFile, StateFileExtension)+StateTempExtension, data, modes, dirErr)
+	// #3170 review, round 3: never over a state a read refuses, as one that
+	// became incomplete after this run read it (keep.MustKeep).
+	return stateRecord(state.UploadID, finalFile).Replace(func() error {
+		return writeAtomic(finalFile, strings.TrimSuffix(finalFile, StateFileExtension)+StateTempExtension, data, modes,
+			dirErr)
+	})
+}
+
+// stateRecord is the keep.Record of upload uploadID's state file, file
+// (#3170 review, round 3): read as LoadState reads it. The way on from one
+// kept is the one its refusal gives, or else `cargoship resume clean <id>`,
+// which removes it (RemoveStateAsAsked).
+func stateRecord(uploadID, file string) keep.Record {
+	return keep.Record{What: stateWhat(uploadID), Path: file,
+		Read: func() error {
+			_, err := loadStateAt(uploadID, file)
+			return err
+		},
+		WayOn: func(err error) string {
+			if floor.WayOn(err) != "" {
+				return ""
+			}
+			return CleanWayOn(uploadID)
+		}}
+}
+
+// snapshotRecord is the keep.Record of the parent snapshot, file, beside
+// upload uploadID's state (#3170 review, round 3): read as
+// LoadParentSnapshot reads it. The way on from one kept that a later
+// release saved is to upgrade, and from one a release before v0.58.0 saved
+// beside a state `cargoship resume clean <id>`, with the state; from every
+// other, to remove the file, as a resume takes a snapshot it can't use
+// anew, and the clean would remove the upload's progress with it
+// (IncompleteSnapshot). orphan is set for a snapshot no state is left for,
+// whose way on, but a later release's, is to remove it.
+func snapshotRecord(uploadID, file string, orphan bool) keep.Record {
+	return keep.Record{What: fmt.Sprintf("the parent snapshot of upload %s", uploadID), Path: file,
+		Read: func() error {
+			_, err := loadParentSnapshotAt(uploadID, file)
+			return err
+		},
+		WayOn: func(err error) string {
+			switch {
+			case errors.Is(err, floor.ErrNewer):
+				return ""
+			case orphan:
+				return "remove the file: no resume state is left for it"
+			case floor.WayOn(err) != "":
+				return ""
+			}
+			return "remove the file: a resume of the upload takes its snapshot anew"
+		}}
 }
 
 // fileModes is how a save sets the modes of the state directory and its
@@ -244,7 +307,10 @@ func saveParentSnapshot(uploadID string, snap *ParentSnapshot, modes fileModes) 
 	if err != nil {
 		return fmt.Errorf("failed to marshal parent snapshot to JSON: %w", err)
 	}
-	return writeAtomic(finalFile, finalFile+".tmp", data, modes, dirErr)
+	// #3170 review, round 3: never over a snapshot a read refuses.
+	return snapshotRecord(uploadID, finalFile, false).Replace(func() error {
+		return writeAtomic(finalFile, finalFile+".tmp", data, modes, dirErr)
+	})
 }
 
 // LoadParentSnapshot loads the parent snapshot of upload uploadID. It
@@ -259,7 +325,12 @@ func LoadParentSnapshot(uploadID string) (*ParentSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(path)
+	return loadParentSnapshotAt(uploadID, path)
+}
+
+// loadParentSnapshotAt is LoadParentSnapshot of the file path.
+func loadParentSnapshotAt(uploadID, path string) (*ParentSnapshot, error) {
+	data, err := os.ReadFile(path) // #nosec G304 -- the state directory's own file
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
@@ -290,7 +361,8 @@ func LoadParentSnapshot(uploadID string) (*ParentSnapshot, error) {
 
 // DeleteParentSnapshot removes the parent snapshot of upload uploadID, if it
 // has one. DeleteState removes it with the state file, and
-// CleanupOrphanedParentSnapshots one whose state is gone.
+// CleanupOrphanedParentSnapshots one whose state is gone. #3170 review,
+// round 3: one a read refuses is kept (keep.MustKeep), and is the error.
 func DeleteParentSnapshot(uploadID string) error {
 	stateDir, err := GetStateDir()
 	if err != nil {
@@ -300,7 +372,7 @@ func DeleteParentSnapshot(uploadID string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	if err := snapshotRecord(uploadID, path, false).Remove(nil); err != nil {
 		return fmt.Errorf("failed to delete parent snapshot: %w", err)
 	}
 	return nil
@@ -344,9 +416,13 @@ func LoadState(uploadID string) (*UploadState, error) {
 	if err != nil {
 		return nil, err
 	}
+	return loadStateAt(uploadID, stateFile)
+}
 
+// loadStateAt is LoadState of stateFile, upload uploadID's state file.
+func loadStateAt(uploadID, stateFile string) (*UploadState, error) {
 	// Read state file
-	data, err := os.ReadFile(stateFile)
+	data, err := os.ReadFile(stateFile) // #nosec G304 -- the state directory's own file
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("%w for upload ID: %s", ErrStateNotFound, uploadID)
@@ -675,36 +751,92 @@ func loadStateSummary(stateDir, uploadID string) (StateSummary, error) {
 }
 
 // DeleteState removes a state file from disk, and the parent snapshot beside
-// it, unread. #3166 review round 5: the two are one unit, judged by the
-// state file's floor, which each caller that removes a state judged first:
-// a later release's state keeps both; one this release removes goes with its
-// snapshot, whichever release saved the snapshot.
+// it. #3166 review round 5: the two are one unit. #3170 review, round 3:
+// each is read first, and when a read refuses either (keep.MustKeep), both
+// are kept as they are, and the error names each kept, with the way on. A
+// removal judged the state file by its floor alone, which each caller
+// judged, or none did, first, and removed the snapshot unread: a retire of
+// a failed cycle removed a state it couldn't read at all.
+// `cargoship resume clean <id>` removes them as asked (RemoveStateAsAsked).
 func DeleteState(uploadID string) error {
-	if uploadID == "" {
-		return fmt.Errorf("upload ID cannot be empty")
-	}
-
-	stateDir, err := GetStateDir()
-	if err != nil {
-		return fmt.Errorf("failed to get state directory: %w", err)
-	}
-
-	stateFile, err := statePath(stateDir, uploadID)
+	state, snap, err := stateRecords(uploadID)
 	if err != nil {
 		return err
 	}
-
+	if err := keep.Check("removed", state, snap); err != nil {
+		return err
+	}
 	// Remove state file
-	if err := os.Remove(stateFile); err != nil && !os.IsNotExist(err) {
+	if err := state.Remove(nil); err != nil {
 		return fmt.Errorf("failed to delete state file: %w", err)
 	}
 	// #1625: and the snapshot the upload saved beside it, if any. The state
 	// is gone, so one left behind is a warning, and `resume clean` removes it
 	// later (CleanupOrphanedParentSnapshots).
-	if err := DeleteParentSnapshot(uploadID); err != nil {
+	if err := snap.Remove(nil); err != nil {
 		_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: the state of upload %s was deleted, but not its parent snapshot: %v\n", uploadID, err)
 	}
 	return nil
+}
+
+// RemoveStateAsAsked is DeleteState of a state its user named to remove,
+// `cargoship resume clean <id>`, which is the way on from one a read
+// refuses (#3170 review, round 3): it removes the state and the snapshot
+// beside it whatever a read of either finds, but keeps both when either is
+// a later release's (floor.ErrNewer), which that release reads, and that
+// is the error.
+func RemoveStateAsAsked(uploadID string) error {
+	state, snap, err := stateRecords(uploadID)
+	if err != nil {
+		return err
+	}
+	for _, r := range []keep.Record{state, snap} {
+		if err := r.Read(); errors.Is(err, floor.ErrNewer) {
+			return r.Kept("removed", err)
+		}
+	}
+	if err := state.RemoveAsAsked(nil); err != nil {
+		return fmt.Errorf("failed to delete state file: %w", err)
+	}
+	if err := snap.RemoveAsAsked(nil); err != nil {
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: the state of upload %s was deleted, but not its parent snapshot: %v\n", uploadID, err)
+	}
+	return nil
+}
+
+// KeptState is the error of op, a removal of upload uploadID's local resume
+// state or a write over it, as "removed", that err, a read of it, keeps
+// (keep.MustKeep, #3170 review, round 3): it names the state and its file,
+// and the way on, once, as DeleteState's and SaveState's do. It is for a
+// caller that reads the state first, as a ghostship agent's retire of a
+// failed cycle does, and a run that resumes an upload.
+func KeptState(uploadID, op string, err error) error {
+	state, _, serr := stateRecords(uploadID)
+	if serr != nil {
+		return err
+	}
+	return state.Kept(op, err)
+}
+
+// stateRecords returns the keep.Records of upload uploadID's state file
+// and of the parent snapshot beside it.
+func stateRecords(uploadID string) (state, snap keep.Record, err error) {
+	if uploadID == "" {
+		return keep.Record{}, keep.Record{}, fmt.Errorf("upload ID cannot be empty")
+	}
+	stateDir, err := GetStateDir()
+	if err != nil {
+		return keep.Record{}, keep.Record{}, fmt.Errorf("failed to get state directory: %w", err)
+	}
+	stateFile, err := statePath(stateDir, uploadID)
+	if err != nil {
+		return keep.Record{}, keep.Record{}, err
+	}
+	snapFile, err := parentSnapshotPath(stateDir, uploadID)
+	if err != nil {
+		return keep.Record{}, keep.Record{}, err
+	}
+	return stateRecord(uploadID, stateFile), snapshotRecord(uploadID, snapFile, false), nil
 }
 
 // MarkCompleted records in uploadID's state that its upload completed, for a
@@ -815,7 +947,8 @@ func CleanupOldStates(maxAge time.Duration, warn io.Writer) (int, error) {
 //
 // #3166 review round 4: an orphaned parent snapshot a later release saved,
 // which CleanupOrphanedParentSnapshots keeps, is no warning: the error
-// names it with the floor's refusal.
+// names it with the floor's refusal. #3170 review, round 3: as is one a
+// release before v0.58.0 saved, which it keeps too, with the way on.
 func RemoveStates(ids []string, maxAge time.Duration, warn io.Writer) ([]string, error) {
 	var removed []string
 	var refused []error
@@ -836,7 +969,7 @@ func RemoveStates(ids []string, maxAge time.Duration, warn io.Writer) ([]string,
 			errs = j.Unwrap()
 		}
 		for _, e := range errs {
-			if errors.Is(e, floor.ErrNewer) {
+			if floor.Refused(e) {
 				refused = append(refused, e)
 				continue
 			}
@@ -879,7 +1012,10 @@ func NotRemovedError(n int) error {
 // #3166 review round 4: one a later release saved (floor.ErrNewer) it
 // keeps, as nothing removes what a later release wrote, and names in the
 // error with the floor's refusal (ParentSnapshotFloorRefusal): it removed
-// it unread. That release's clean removes it.
+// it unread. That release's clean removes it. #3170 review, round 3: so it
+// keeps every one a read refuses (keep.MustKeep), and names each in the
+// error, with the way on: to remove the file, no state being left for it,
+// or, for a later release's, to upgrade.
 func CleanupOrphanedParentSnapshots(olderThan time.Duration) (int, error) {
 	stateDir, err := GetStateDir()
 	if err != nil {
@@ -904,11 +1040,16 @@ func CleanupOrphanedParentSnapshots(olderThan time.Duration) (int, error) {
 		if err != nil || !info.ModTime().Before(cutoff) {
 			continue
 		}
-		if _, err := LoadParentSnapshot(uploadID); errors.Is(err, floor.ErrNewer) {
-			failed = append(failed, ParentSnapshotFloorRefusal(uploadID, err))
-			continue
+		path, err := parentSnapshotPath(stateDir, uploadID)
+		if err != nil {
+			continue // not an upload's: nothing of this release's names it so
 		}
-		if err := DeleteParentSnapshot(uploadID); err != nil {
+		err = snapshotRecord(uploadID, path, true).Remove(nil)
+		switch {
+		case errors.Is(err, keep.ErrKept):
+			failed = append(failed, err)
+			continue
+		case err != nil:
 			failed = append(failed, fmt.Errorf("failed to delete orphaned parent snapshot %s: %w", uploadID, err))
 			continue
 		}

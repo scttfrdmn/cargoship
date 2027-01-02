@@ -47,7 +47,7 @@ func TestUploadResume_RefusesAStateADirectRunBefore1020Saved(t *testing.T) {
 	}
 	prefix := fmt.Sprintf("resume-pre-files-2312-cli-%d", time.Now().UnixNano())
 	id := fmt.Sprintf("20261214-%016x", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 
 	// What the v0.43.x run stored before it stopped: two of the files, at the
 	// keys that release gave them, with its metadata.

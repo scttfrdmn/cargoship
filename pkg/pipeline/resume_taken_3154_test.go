@@ -86,8 +86,9 @@ func TestManifestWriteFailed_TakenInAResume(t *testing.T) {
 // ends.
 func saveState3154(t *testing.T, id string) {
 	t.Helper()
-	require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Bucket: "b", SourceDir: "/src"}))
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Bucket: "b", SourceDir: "/src",
+		Settings: &resume.UploadSettings{}}))
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 }
 
 // assertAdvice3154 asserts the #3154 review, round 6, rules of the advice
@@ -353,7 +354,9 @@ func TestStoredWhileResuming_TheCycleIsTheOneTheRunStartedWith(t *testing.T) {
 				}
 				require.NoError(t, resume.SaveState(saved))
 			}
-			t.Cleanup(func() { _ = resume.DeleteState("u") })
+			// #3170 review, round 3: as asked, as one that records no
+			// settings is kept by a removal of it.
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked("u") })
 			cfg := &PipelineConfig{S3Bucket: "b", S3Prefix: "p", UploadID: "u", ResumeUploadID: "u",
 				ResumeMode: !tc.over, SourcePath: "/src", SyncCycle: tc.run}
 			p := &Pipeline{config: cfg}

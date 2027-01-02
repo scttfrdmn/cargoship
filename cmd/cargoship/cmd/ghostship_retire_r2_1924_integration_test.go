@@ -177,7 +177,7 @@ func TestRetireCycleStates_LeavesAStateSavedLately(t *testing.T) {
 		storeChunk1924(t, e, p, id)
 		require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: time.Now(), SourceDir: p.sourcePath,
 			Bucket: p.bucket, Prefix: p.prefix, Settings: &resume.UploadSettings{Cycle: resume.CycleGhostship, WriterID: p.writerID}}))
-		t.Cleanup(func() { _ = resume.DeleteState(id) })
+		t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 		states, _, err := listFailedCycleStates()
 		require.NoError(t, err)
 		u := tempList1924(t)

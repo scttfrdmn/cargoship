@@ -64,7 +64,7 @@ func TestUpload_ASignalAsTheFinalManifestIsWritten(t *testing.T) {
 			require.True(t, errors.As(err, &stopped), "%v", err)
 			id := stopped.UploadID
 			require.NotEmpty(t, id)
-			t.Cleanup(func() { _ = resume.DeleteState(id) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 			assert.Equal(t, ExitInterrupted, ExitCode(err), "%v", err)
 			assert.ErrorContains(t, err, "as it wrote its final manifest, which S3 may yet store at s3://"+e.bucket+"/"+
 				prefix+"/uploads/"+id+"/")
@@ -115,7 +115,7 @@ func TestSync_ASignalAsTheFinalManifestIsWritten(t *testing.T) {
 	var stopped *InterruptedError
 	require.True(t, errors.As(err, &stopped), "%v", err)
 	id := stopped.UploadID
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 	assert.Equal(t, ExitInterrupted, ExitCode(err), "%v", err)
 	assert.ErrorContains(t, err, "as it wrote its final manifest, which S3 may yet store at s3://"+e.bucket+"/"+
 		prefix+"/uploads/"+id+"/")
@@ -183,7 +183,7 @@ func TestRunOneSync_ASIGTERMAsTheFinalManifestIsWritten(t *testing.T) {
 			require.NotNil(t, res.Result)
 			v2 := res.Result.UploadID
 			require.NotEqual(t, v1, v2)
-			t.Cleanup(func() { _ = resume.DeleteState(v2) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(v2) })
 			var stopped *cycleInterruptedError
 			require.True(t, errors.As(err, &stopped), "%v", err)
 			assert.ErrorIs(t, err, context.Canceled, "a --once run it stopped exits 143")

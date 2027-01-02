@@ -351,7 +351,7 @@ func TestRecordFoundCompleted_KeepsARootedLocation(t *testing.T) {
 				TotalChunks: 1, Chunks: []manifest.ChunkEntry{{S3Key: key, CompressedSize: 10}}}
 			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StorageClass: "STANDARD", TotalBytes: 10,
 				Settings: &resume.UploadSettings{ProjectID: "p"}}))
-			t.Cleanup(func() { _ = resume.DeleteState(id) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 
 			var warn strings.Builder
 			recordFoundCompleted(context.Background(), &warn, nil, id, func() (*manifest.Manifest, error) { return m, nil },

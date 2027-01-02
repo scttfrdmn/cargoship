@@ -13,6 +13,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/floor/floortest"
+	"github.com/scttfrdmn/cargoship/internal/keep"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -61,12 +62,15 @@ func TestStore_DiscardsAnOlderSchema(t *testing.T) {
 	assert.Equal(t, entryID, p.Base)
 	assert.Equal(t, pending.UploadID, m.UploadID)
 
-	// The next Save writes over the entry, and leaves the pending version
-	// to the cycle that settles it (settlePendingVersion): as the entry
-	// describes another version now, it is stale then.
+	// The next Save with S3's stamp of its manifest writes over the entry,
+	// and leaves the pending version to the cycle that settles it
+	// (settlePendingVersion): as the entry describes another version now, it
+	// is stale then. #3170 review, round 3: one without a stamp keeps it, as
+	// a read of the store that failed does.
 	full := testManifest()
 	full.UploadID, full.DatasetID, full.VersionOrdinal = "20261003-120000-full0001", "20261003-120000-full0001", 1
-	require.NoError(t, s.Save(k, full, "test"))
+	require.ErrorIs(t, s.Save(k, full, "test"), keep.ErrKept)
+	require.NoError(t, s.Save(k, full, "test", WithStamp(manifest.ObjectStamp{Key: "k", Size: 1, ETag: `"e"`})))
 	got, err := s.Load(k, 0)
 	require.NoError(t, err)
 	assert.Equal(t, full.UploadID, got.UploadID)

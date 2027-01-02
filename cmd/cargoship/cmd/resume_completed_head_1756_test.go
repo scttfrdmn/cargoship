@@ -62,7 +62,7 @@ func TestRefuseCompletedResume_MarksOnlyAStoredManifest(t *testing.T) {
 			state := &resume.UploadState{UploadID: "20261206-head1756", Bucket: "b", Prefix: "p",
 				SourceDir: t.TempDir(), Settings: &resume.UploadSettings{}}
 			require.NoError(t, resume.SaveState(state))
-			t.Cleanup(func() { _ = resume.DeleteState(state.UploadID) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(state.UploadID) })
 
 			err := refuseCompletedResume(context.Background(), &headAnswers{errs: c.errs}, state)
 			kept, lerr := resume.LoadState(state.UploadID)

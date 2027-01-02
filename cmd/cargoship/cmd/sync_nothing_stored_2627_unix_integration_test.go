@@ -66,7 +66,7 @@ func TestSync_InterruptedBeforeItStoresAnything(t *testing.T) {
 	var stopped *InterruptedError
 	require.True(t, errors.As(err, &stopped), "%v", err)
 	id := stopped.UploadID
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 
 	// S3 holds nothing of it, and the local state is kept.
 	listed, lErr := e.s3.ListObjectsV2(context.Background(), &s3.ListObjectsV2Input{Bucket: aws.String(e.bucket),

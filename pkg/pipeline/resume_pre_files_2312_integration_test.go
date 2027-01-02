@@ -87,7 +87,7 @@ func putCopyBefore1020(t *testing.T, f *modeFixture, key, abs, body string, clas
 // of the pipeline that resumes it in mode.
 func resumeBefore1020(t *testing.T, f *modeFixture, mode, prefix, uploadID, src string, stored int) *PipelineConfig {
 	t.Helper()
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID) })
 	stateDir, err := resume.GetStateDir()
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(stateDir, 0o700))

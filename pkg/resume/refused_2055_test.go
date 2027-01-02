@@ -23,7 +23,7 @@ func TestMarkRefused(t *testing.T) {
 					TrackDeletes: new(true)}}); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = DeleteState(id) })
+			t.Cleanup(func() { _ = RemoveStateAsAsked(id) })
 			if err := MarkRefused(id, "parent-2055", tc.what, tc.checkErr); err != nil {
 				t.Fatalf("MarkRefused: %v", err)
 			}

@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
+	"github.com/scttfrdmn/cargoship/internal/keep"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
@@ -401,18 +402,8 @@ State files are read from ~/.cargoship/state/
 	return cmd
 }
 
-// newResumeCleanCmd creates the 'resume clean' subcommand
-func newResumeCleanCmd() *cobra.Command {
-	var (
-		olderThan      string
-		cleanCompleted bool
-	)
-
-	cmd := &cobra.Command{
-		Use:   "clean [upload-id]",
-		Args:  cobra.MaximumNArgs(1),
-		Short: "Clean up old or completed upload states",
-		Long: `Remove old state files to free up disk space.
+// resumeCleanLong is the help of `resume clean`.
+const resumeCleanLong = `Remove old state files to free up disk space.
 
 By default, cleans up state files older than 24 hours.
 Use --completed to remove only fully completed uploads, whatever their age.
@@ -425,9 +416,12 @@ forms leave: they clean the rest, then name it, and fail (exit 1). One a
 later release saved, which the floor refuses too, no form removes, an
 upload ID's included: each keeps it, its lock file and its budget
 reservation, names it, says to upgrade cargoship, and fails (exit 1). A
-state and the parent snapshot beside it, whichever release saved that, are
-kept or removed as one. A later release's snapshot no state is left for,
-the forms without an upload ID keep, name, and fail (exit 1).
+state and the parent snapshot beside it are kept or removed as one: a
+snapshot a later release saved keeps the state in every form, and one that
+can't be read, or that a release before v0.58.0 saved, keeps it in the
+forms without an upload ID. A snapshot no state is left for that can't be
+read, or that the floor refuses, the forms without an upload ID keep,
+name, and fail (exit 1).
 
 A run that stopped after it stored data leaves a budget reservation, which
 says to resume its upload. Removing an unfinished upload's state first marks
@@ -463,7 +457,20 @@ Examples:
 
 State files, typically 10-50 KB, and lock files are in ~/.cargoship/state/.
 It removes an upload's lock file with its state, under its lock, and keeps both while a run under this state directory holds it.
-`,
+`
+
+// newResumeCleanCmd creates the 'resume clean' subcommand
+func newResumeCleanCmd() *cobra.Command {
+	var (
+		olderThan      string
+		cleanCompleted bool
+	)
+
+	cmd := &cobra.Command{
+		Use:   "clean [upload-id]",
+		Args:  cobra.MaximumNArgs(1),
+		Short: "Clean up old or completed upload states",
+		Long:  resumeCleanLong,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var maxAge time.Duration
 			var err error
@@ -614,7 +621,12 @@ func cleanUploadState(ctx context.Context, w, warn io.Writer, hostname func() (s
 			return fmt.Errorf("kept the resume state of upload %s: %s", id, heldStateText(id, *held))
 		}
 	}
-	if err := resume.DeleteState(id); err != nil {
+	// #3170 review, round 3: as asked, the way on from a state a read
+	// refuses; a later release's snapshot beside it keeps both.
+	if err := resume.RemoveStateAsAsked(id); err != nil {
+		if errors.Is(err, floor.ErrNewer) {
+			release = l.Unlock // as for a later release's state: and its lock file
+		}
 		err = fmt.Errorf("remove the resume state of upload %s: %w", id, err)
 		return errors.Join(err, marks.settle(warn, nil))
 	}
@@ -2146,17 +2158,22 @@ func keepResumedState(w io.Writer, st *resume.UploadState) error {
 			"watch path completes (#1907). Resuming it would save the state again without that snapshot. Stop the "+
 			"agent, and start the upload again", st.UploadID)
 	}
-	// #3166 review round 4: nor one the format floor refuses by now, nor one
-	// whose parent snapshot it refuses, which the resume reads
-	// (resumedParent), before this, its first write: the resume warned of
-	// the snapshot as one it couldn't read, and saved a new one over it.
-	if _, err := resume.LoadState(st.UploadID); floor.Refused(err) {
-		return fmt.Errorf("can't resume upload %s: %w", st.UploadID, resume.FloorRefusal(st.UploadID, err))
-	}
+	// #3166 review round 4: nor one whose parent snapshot the format floor
+	// refuses, which the resume reads (resumedParent), before this, its first
+	// write: the resume warned of the snapshot as one it couldn't read, and
+	// saved a new one over it.
 	if _, err := resume.LoadParentSnapshot(st.UploadID); floor.Refused(err) {
 		return fmt.Errorf("can't resume upload %s: %w", st.UploadID, resume.ParentSnapshotFloorRefusal(st.UploadID, err))
 	}
 	if err := resume.SaveState(st); err != nil {
+		// #3170 review, round 3: nor one a read refuses by now, which the
+		// save keeps (keep.MustKeep), as one that became incomplete since
+		// this run read it. This checked the floor's refusal alone, and
+		// saved over any other; the resume would run on with a state it
+		// can't save.
+		if errors.Is(err, keep.ErrKept) {
+			return fmt.Errorf("can't resume upload %s: %w", st.UploadID, err)
+		}
 		_, _ = fmt.Fprintf(w, "⚠️  Warning: could not save upload %s's resume state as the resume starts: %v\n",
 			st.UploadID, err)
 	}
@@ -2472,7 +2489,7 @@ func cleanCompletedStates(warn io.Writer, lock cleanLocker) (int, error) {
 	if _, err := resume.CleanupOrphanedParentSnapshots(24 * time.Hour); err != nil {
 		// #1936 review: a line for each snapshot it couldn't remove.
 		for _, e := range joinedErrors(err) {
-			if errors.Is(e, floor.ErrNewer) {
+			if floor.Refused(e) { // #3170 review, round 3: a release's before v0.58.0 too
 				kept = append(kept, e)
 				continue
 			}

@@ -48,7 +48,7 @@ func TestLoadState_RefusesAnIncompleteState(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := fmt.Sprintf("required-3170-%x", time.Now().UnixNano())
-			t.Cleanup(func() { _ = DeleteState(id) })
+			t.Cleanup(func() { _ = RemoveStateAsAsked(id) })
 			require.NoError(t, SaveState(&UploadState{UploadID: id, StartTime: time.Now(), SourceDir: "/data",
 				Bucket: "b", Prefix: "p", Settings: tc.settings}))
 			dir, err := GetStateDir()
@@ -119,7 +119,7 @@ func TestLoadState_ReadsEachStateThisReleaseSaves(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			id := fmt.Sprintf("required-ok-3170-%x", time.Now().UnixNano())
-			t.Cleanup(func() { _ = DeleteState(id) })
+			t.Cleanup(func() { _ = RemoveStateAsAsked(id) })
 			require.NoError(t, SaveState(&UploadState{UploadID: id, StartTime: time.Now(), SourceDir: "/data",
 				Bucket: "b", Prefix: "p", Settings: s}))
 			st, err := LoadState(id)

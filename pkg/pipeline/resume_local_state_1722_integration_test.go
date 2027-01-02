@@ -97,7 +97,7 @@ func TestUpload_ResumedRunSavesLocalState(t *testing.T) {
 	writePrefixedFiles(t, src, "f", 240, 200*1024)
 	prefix := fmt.Sprintf("resume-local-state-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID) })
 
 	newPipeline := func(client *s3.Client, resumeRun bool) *Pipeline {
 		t.Helper()

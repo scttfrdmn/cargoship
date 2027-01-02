@@ -295,9 +295,8 @@ func settlePendingVersion(ctx context.Context, p syncRunParams, prev previousMan
 		// #1952 review G6: a full version builds on no earlier one, as
 		// cacheEffective clears the record for one a cycle stores.
 		if err := p.manifestCache.SaveRewrites(k, nil); err != nil {
-			settled.warning = fmt.Sprintf("the record of the versions this writer found rewritten, %s, couldn't be "+
-				"cleared after %s a full version, was saved as the entry (%v). Remove it: while it is there and can't "+
-				"be read, each cycle uploads every file again as a full version", p.manifestCache.RewritesPath(k), what, err)
+			settled.warning = rewritesNotCleared(p.manifestCache.RewritesPath(k),
+				what+" a full version, was saved as the entry", err)
 		}
 	}
 	note := ""

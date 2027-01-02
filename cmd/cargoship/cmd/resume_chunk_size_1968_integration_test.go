@@ -75,7 +75,7 @@ func (e *uploadEmulator) stoppedCreateUpload(t *testing.T, src, prefix string, a
 	_, stored := splitKeys(e.keys(t, prefix))
 	require.Len(t, stored, 1, "the run stored one chunk: %s", out)
 	id := strings.Split(strings.TrimPrefix(stored[0], prefix+"/uploads/"), "/")[0]
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 	return id, stored
 }
 

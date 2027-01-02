@@ -47,7 +47,7 @@ func TestResume_AnIncompleteStateIsRefused(t *testing.T) {
 			t.Setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:1")
 			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Bucket: "b", Prefix: "p",
 				SourceDir: t.TempDir(), StartTime: time.Now(), Settings: tc.settings}))
-			t.Cleanup(func() { _ = resume.DeleteState(id) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 			dir, err := resume.GetStateDir()
 			require.NoError(t, err)
 			path := filepath.Join(dir, id+resume.StateFileExtension)

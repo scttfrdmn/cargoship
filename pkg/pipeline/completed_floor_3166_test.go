@@ -70,19 +70,21 @@ func TestRefuseCompletedResume_RefusesAStateTheFloorRefuses(t *testing.T) {
 	}
 }
 
-// TestDeleteLocalState_RemovesTheParentSnapshotWithTheState pins #3166
-// review round 5: a state and the parent snapshot beside it are one, judged
-// by the state file's floor. A completed upload removes its state with the
-// snapshot beside it, one a later release saved included, as before the
-// floor, and says nothing of it: round 4 kept the two, warned that the
-// state couldn't be deleted, and marked it completed.
-func TestDeleteLocalState_RemovesTheParentSnapshotWithTheState(t *testing.T) {
+// TestDeleteLocalState_KeepsTheStateWithASnapshotAReadRefuses pins #3166
+// review round 5, that a state and the parent snapshot beside it are one,
+// as the #3170 review, round 3, judges them: a completed upload removed its
+// state with the snapshot beside it, one a later release saved included,
+// unread, and said nothing of it. Both are kept now, when a read refuses
+// either, and the run warns of it, naming the snapshot, with the way on,
+// and marks the state completed, as for any state it couldn't remove
+// (#1438).
+func TestDeleteLocalState_KeepsTheStateWithASnapshotAReadRefuses(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	id := fmt.Sprintf("completed-snapshot-%x", time.Now().UnixNano())
 	require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: time.Now(), Bucket: "b",
-		Prefix: "p"}))
+		Prefix: "p", Settings: &resume.UploadSettings{}}))
 	require.NoError(t, resume.SaveParentSnapshot(id, &resume.ParentSnapshot{UploadID: "parent",
 		Objects: map[string]string{"k": "e"}}))
 	dir, err := resume.GetStateDir()
@@ -100,7 +102,15 @@ func TestDeleteLocalState_RemovesTheParentSnapshotWithTheState(t *testing.T) {
 
 	p := &Pipeline{config: &PipelineConfig{UploadID: id, ResumeUploadID: id}}
 	warned := captureStderr(t, p.deleteLocalState)
-	assert.Empty(t, warned, "nothing is warned of")
-	assert.NoFileExists(t, state, "the completed upload's state is removed")
-	assert.NoFileExists(t, snap, "with the snapshot beside it")
+	assert.Contains(t, warned, "Warning: Failed to delete local state for "+id+": kept the parent snapshot of upload "+
+		id+", "+snap+", as it is, not removed")
+	assert.Contains(t, warned, "upgrade cargoship to read it")
+	assert.NotContains(t, warned, "Failed to mark")
+	st, err := resume.LoadState(id)
+	require.NoError(t, err, "the state is kept")
+	assert.True(t, st.Completed, "and marked completed")
+	after, err := os.ReadFile(snap) // #nosec G304 -- the test's own file
+	require.NoError(t, err)
+	assert.Equal(t, data, after, "the snapshot is kept as that release saved it")
+	assert.FileExists(t, state)
 }

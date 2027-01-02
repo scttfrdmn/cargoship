@@ -83,7 +83,7 @@ func saveStateV0431(t *testing.T, st stateV0431) string {
 	require.NoError(t, err)
 	path := filepath.Join(dir, st.UploadID+resume.StateFileExtension)
 	require.NoError(t, os.WriteFile(path, data, 0o644))
-	t.Cleanup(func() { _ = resume.DeleteState(st.UploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(st.UploadID) })
 	return path
 }
 

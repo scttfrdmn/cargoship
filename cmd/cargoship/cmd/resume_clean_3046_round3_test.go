@@ -52,7 +52,7 @@ func savedState(t *testing.T, id, project string, start time.Time) {
 		TotalFiles: 2, CompletedFiles: 1, CompletedBytes: 1 << 20,
 		Settings: &resume.UploadSettings{ProjectID: project, TransferMode: resume.TransferModeChunked},
 	}))
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 }
 
 // heldRun is the gate's hold of upload id, in project, on store, whose run

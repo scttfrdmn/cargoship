@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
+	"github.com/scttfrdmn/cargoship/internal/keep"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -81,9 +82,24 @@ func (s *Store) SavePending(k Key, p Pending, m *manifest.Manifest) error {
 		return fmt.Errorf("manifestcache: create cache dir: %w", err)
 	}
 	path := s.PendingPath(k)
-	if err := refuseOverLater("save of the pending version", "pending", path, false); err != nil { // #3170
+	// #3170 review, round 3: never over one a read refuses (keep.MustKeep).
+	return s.pendingRecord(k).Replace(func() error { return s.installPending(path, data) })
+}
+
+// pendingRecord is the keep.Record of k's pending version (#3170 review,
+// round 3), read as LoadPending reads it.
+func (s *Store) pendingRecord(k Key) keep.Record {
+	return cacheRecord("the manifest cache's pending version", s.PendingPath(k), func() error {
+		_, _, _, err := s.LoadPending(k)
 		return err
-	}
+	}, "remove it: until then, a version a cycle couldn't confirm it stored isn't looked for, and if one is "+
+		"stored, the next version with its changes is a second one")
+}
+
+// installPending writes data, a pending version's encoding, as the record
+// at path, through a temp file and a rename, synced. SavePending calls it
+// through the record's keep.Record.
+func (s *Store) installPending(path string, data []byte) error {
 	tmp, err := os.CreateTemp(s.dir, ".pending-*.tmp")
 	if err != nil {
 		return fmt.Errorf("manifestcache: create pending: %w", err)
@@ -163,15 +179,12 @@ func (s *Store) LoadPending(k Key) (p Pending, m *manifest.Manifest, ok bool, er
 	return f.Pending, m, true, nil
 }
 
-// RemovePending removes k's pending version. None is no error. One a later
-// release wrote is refused, and left (#3170).
+// RemovePending removes k's pending version. None is no error. One a read
+// refuses is kept as it is (keep.MustKeep, #3170 review, round 3), and is
+// the error: it refused only a later release's.
 func (s *Store) RemovePending(k Key) error {
-	path := s.PendingPath(k)
-	if err := refuseOverLater("removal of the pending version", "pending", path, false); err != nil {
-		return err
-	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("manifestcache: remove pending %s: %w", path, err)
+	if err := s.pendingRecord(k).Remove(nil); err != nil {
+		return fmt.Errorf("manifestcache: remove pending: %w", err)
 	}
 	return nil
 }

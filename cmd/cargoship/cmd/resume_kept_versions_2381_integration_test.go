@@ -199,7 +199,7 @@ func TestResume_AnEncryptedManifestUnderThePrefixIsReadWithKMS(t *testing.T) {
 	t.Run("create upload --resume of a new ID", func(t *testing.T) {
 		src := writeSourceTree(t, files2381)
 		id := fmt.Sprintf("20261214-%016x", time.Now().UnixNano())
-		t.Cleanup(func() { _ = resume.DeleteState(id) })
+		t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
 		require.NoError(t, err, out)
 		for _, u := range unread {

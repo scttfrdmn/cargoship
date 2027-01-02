@@ -42,7 +42,7 @@ func TestBeforeRefusal(t *testing.T) {
 			id := fmt.Sprintf("20261206-1778%012d", i)
 			state := &resume.UploadState{UploadID: id, Bucket: "b", Prefix: "p", StartTime: time.Now()}
 			require.NoError(t, resume.SaveState(state))
-			t.Cleanup(func() { _ = resume.DeleteState(id) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 			refusal := tc.err(id)
 
 			err := beforeRefusal(refusal, state)

@@ -38,7 +38,7 @@ func TestNewMigrateInterruptedError_ManifestMayLand(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Bucket: "b", Prefix: "p",
 				Settings: &resume.UploadSettings{}}))
-			t.Cleanup(func() { _ = resume.DeleteState(id) })
+			t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 
 			err := newMigrateInterruptedError(syscall.SIGINT, c.err)
 			var interrupted *InterruptedError

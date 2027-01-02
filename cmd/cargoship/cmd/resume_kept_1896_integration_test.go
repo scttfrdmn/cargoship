@@ -439,7 +439,7 @@ func TestResumes_KeepTheProject(t *testing.T) {
 			require.NoError(t, err)
 			for _, s := range states {
 				if s.Bucket == e.bucket && s.Prefix == prefix {
-					t.Cleanup(func() { _ = resume.DeleteState(s.UploadID) })
+					t.Cleanup(func() { _ = resume.RemoveStateAsAsked(s.UploadID) })
 					return s.UploadID
 				}
 			}

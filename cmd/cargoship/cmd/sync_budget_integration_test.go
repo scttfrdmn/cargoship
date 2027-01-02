@@ -133,7 +133,7 @@ func TestResume_EnforcesBudget(t *testing.T) {
 		Region: testRegion, StorageClass: "STANDARD", TotalFiles: 2, TotalBytes: 2 * 64 << 10,
 		Settings: &resume.UploadSettings{ProjectID: "resproj", FileChecksums: true},
 	}))
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 
 	// Under a parent, as on the real command line: a parentless command with
 	// subcommands takes an argument as an unknown subcommand.

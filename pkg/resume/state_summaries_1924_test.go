@@ -32,7 +32,7 @@ func TestListStateSummaries(t *testing.T) {
 	for _, s := range []*UploadState{older, newer} {
 		require.NoError(t, SaveState(s))
 		id := s.UploadID
-		t.Cleanup(func() { _ = DeleteState(id) })
+		t.Cleanup(func() { _ = RemoveStateAsAsked(id) })
 	}
 	dir, err := GetStateDir()
 	require.NoError(t, err)
@@ -88,7 +88,7 @@ func TestListStateSummaries_DecodesOnlyTheSummary(t *testing.T) {
 		big.FileHashes[fmt.Sprintf("/elsewhere/dir/file-%07d.dat", i)] = fmt.Sprintf("%064x", i)
 	}
 	require.NoError(t, SaveState(big))
-	t.Cleanup(func() { _ = DeleteState(big.UploadID) })
+	t.Cleanup(func() { _ = RemoveStateAsAsked(big.UploadID) })
 	dir, err := GetStateDir()
 	require.NoError(t, err)
 	fi, err := os.Stat(filepath.Join(dir, big.UploadID+StateFileExtension))

@@ -65,7 +65,7 @@ func TestResume_AFailedRunWithCleanupOffKeepsItsState(t *testing.T) {
 	}
 	prefix := fmt.Sprintf("failed-keeps-state-1860-%d", time.Now().UnixNano())
 	id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(id) })
 
 	refused := &refuseChunks{next: http.DefaultTransport}
 	client := s3.NewFromConfig(aws.Config{Region: testRegion, BaseEndpoint: aws.String(substrateURL),

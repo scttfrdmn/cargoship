@@ -103,7 +103,7 @@ func TestUpload_ResumeOfSeveralDirectoriesSkipsTheStoredChunks(t *testing.T) {
 	}
 	prefix := fmt.Sprintf("resume-grouping-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID) })
 
 	newPipeline := func(client *s3.Client, resumeRun bool) *Pipeline {
 		t.Helper()

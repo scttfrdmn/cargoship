@@ -23,6 +23,7 @@ import (
 	"github.com/dustin/go-humanize"
 
 	"github.com/scttfrdmn/cargoship/internal/floor"
+	"github.com/scttfrdmn/cargoship/internal/keep"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
@@ -1362,11 +1363,25 @@ func cacheEffective(ctx context.Context, p syncRunParams, res *syncRunResult, m,
 	if previous == nil {
 		k := cacheKeyFor(p)
 		if err := p.manifestCache.SaveRewrites(k, nil); err != nil {
-			res.ParentWarning = joinWarnings(res.ParentWarning, fmt.Sprintf("the record of the versions this writer "+
-				"found rewritten, %s, couldn't be cleared after this full version (%v). Remove it: while it is there "+
-				"and can't be read, each cycle uploads every file again as a full version", p.manifestCache.RewritesPath(k), err))
+			res.ParentWarning = joinWarnings(res.ParentWarning, rewritesNotCleared(p.manifestCache.RewritesPath(k),
+				"this full version", err))
 		}
 	}
+}
+
+// rewritesNotCleared is the warning of the record of the versions a writer
+// found rewritten, at path, that SaveRewrites couldn't clear, with err,
+// after a full version, after (#1758 round 5). #3170 review, round 3: one a
+// read refuses is kept, and err names it with the way on, which the
+// warning doesn't give again.
+func rewritesNotCleared(path, after string, err error) string {
+	if errors.Is(err, keep.ErrKept) {
+		return fmt.Sprintf("the record of the versions this writer found rewritten couldn't be cleared after %s: %v",
+			after, err)
+	}
+	return fmt.Sprintf("the record of the versions this writer found rewritten, %s, couldn't be cleared after %s (%v). "+
+		"Remove it: while it is there and can't be read, each cycle uploads every file again as a full version", path,
+		after, err)
 }
 
 // cachedParentCheck is what a cycle found about the version its manifest

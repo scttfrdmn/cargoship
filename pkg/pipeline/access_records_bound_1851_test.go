@@ -32,7 +32,7 @@ func recordingPipeline(t *testing.T, root string) *Pipeline {
 	cfg := &PipelineConfig{UploadID: fmt.Sprintf("u1851-%d", time.Now().UnixNano()), S3Bucket: "b",
 		SourcePath: root, UseRealS3: true, EnablePartialManifest: true,
 		TierSelector: &StorageTierSelector{Enabled: true, HotDays: 30, ColdDays: 90, ArchiveDays: 180}}
-	t.Cleanup(func() { _ = resume.DeleteState(cfg.UploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(cfg.UploadID) })
 	p := &Pipeline{config: cfg, uploadState: NewUploadState(cfg), progress: &ProgressTracker{},
 		manifestBuilder: struct{}{}, multiPrefixUploader: &S3MultiPrefixUploaderStage{}, scanRoot: root}
 	st := scanStat{id: "1:2", size: 10, mtime: time.Unix(1_500_000_000, 0)}

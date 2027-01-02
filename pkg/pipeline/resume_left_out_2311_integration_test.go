@@ -43,7 +43,7 @@ func TestResume_RemovesTheStoppedRunsObjectOfAFileItLeavesOut(t *testing.T) {
 	writePrefixedFiles(t, src, "d", files, size)
 	prefix := fmt.Sprintf("resume-left-out-2311-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	t.Cleanup(func() { _ = resume.RemoveStateAsAsked(uploadID) })
 	base := PipelineConfig{
 		ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
 		S3Bucket: f.bucket, S3Prefix: prefix, S3Region: f.region,
