@@ -94,13 +94,15 @@ const testenvPath = "github.com/scttfrdmn/cargoship/internal/testenv"
 //   - writes through a backing array that another slice shares, other than
 //     by the in-place forms above: append(env[:0], …), and sort.Sort or
 //     sort.Stable over sort.StringSlice(env);
-//   - go or gh named by a constant declared in another file or package
-//     (const goBin = "go", then exec.Command(goBin, …) elsewhere): a file
-//     is type-checked only if it spells a trigger name, a proxy variable's
-//     name or the string "go" or "gh" itself (needsTypes).
+//   - go or gh named by a value computed at run time (a variable, a
+//     function's result, a string built from one). A constant is read as
+//     go/types evaluates it, from any file or package ("g"+"o", const
+//     goBin = "go" elsewhere), since every file that imports os/exec is
+//     type-checked (needsTypes); a name is read in lower case, as macOS
+//     and Windows fold it.
 //
-// The first three were found in review (#3249 round 3), the last in round
-// 4; all are left to the OS.
+// The first three were found in review (#3249 round 3); the last is what
+// remains of round 4's and the delta review's. All are left to the OS.
 func TestChildEnvsComeFromTheEnvironment(t *testing.T) {
 	skipTypedGuardOnWindows(t)
 	if testing.Short() {
@@ -398,17 +400,24 @@ func triggerNames(t *testing.T, root string) map[string]bool {
 	return names
 }
 
-// needsTypes reports whether the file at p has a name of names, a string
-// that names a proxy variable, or a string that is go or gh, as a command's
-// name (a file that spells only exec.Command has nothing else the guard
-// flags). One with none of them has nothing the guard flags, so it isn't
-// type-checked: that spares the builds for other platforms all but the
-// files they are needed for.
+// needsTypes reports whether the file at p imports os/exec, has a name of
+// names (syscall.Exec and os.StartProcess among them), or has a string that
+// names a proxy variable. A file that starts a process is type-checked
+// whatever it spells, so a command's name is read as go/types evaluates it:
+// a constant from another file or package, or "g"+"o", is go (#3249). One
+// with none of them has nothing the guard flags, so it isn't type-checked:
+// that spares the builds for other platforms all but the files they are
+// needed for.
 func needsTypes(t *testing.T, p string, names map[string]bool) bool {
 	t.Helper()
 	f, err := parser.ParseFile(token.NewFileSet(), p, nil, parser.SkipObjectResolution)
 	if err != nil {
 		t.Fatalf("parse %s: %v", p, err)
+	}
+	for _, imp := range f.Imports {
+		if path, err := strconv.Unquote(imp.Path.Value); err == nil && path == "os/exec" {
+			return true
+		}
 	}
 	needs := false
 	ast.Inspect(f, func(n ast.Node) bool {
@@ -416,8 +425,7 @@ func needsTypes(t *testing.T, p string, names map[string]bool) bool {
 		case *ast.Ident:
 			needs = needs || names[n.Name]
 		case *ast.BasicLit:
-			if v, err := strconv.Unquote(n.Value); n.Kind == token.STRING && err == nil &&
-				(proxyName.MatchString(v) || toolName(v) == "go" || toolName(v) == "gh") {
+			if v, err := strconv.Unquote(n.Value); n.Kind == token.STRING && err == nil && proxyName.MatchString(v) {
 				needs = true
 			}
 		}
@@ -1111,10 +1119,11 @@ func (p *pkgInfo) constString(e ast.Expr) string {
 }
 
 // toolName is the program a command's name runs, without its directory or
-// a .exe suffix.
+// a .exe suffix, in lower case: macOS's and Windows's file systems fold
+// case, so "Go" runs go there.
 func toolName(name string) string {
-	name = name[strings.LastIndexAny(name, `/\`)+1:]
-	return strings.TrimSuffix(strings.TrimSuffix(name, ".exe"), ".EXE")
+	name = strings.ToLower(name[strings.LastIndexAny(name, `/\`)+1:])
+	return strings.TrimSuffix(name, ".exe")
 }
 
 // derived reports whether e is an environment that comes from os.Environ()
@@ -1380,6 +1389,11 @@ func scratchEnv() []string { return []string{"PATH=/usr/bin"} }
 		{"go named by a constant", "_ = exec.Command(goTool, \"build\")", true, "const goTool = \"go\""},
 		{"gh run directly", "_ = exec.Command(\"gh\", \"release\", \"download\", \"v1\")", true, ""},
 		{"a program whose name starts with go", "_ = exec.Command(\"gopls\", \"version\")", false, ""},
+
+		// #3249 delta review: a name the pre-filter can't spell, and case.
+		{"go named by a constant expression", "_ = exec.Command(\"g\"+\"o\", \"build\")", true, ""},
+		{"go named in another case", "_ = exec.Command(\"Go\", \"build\")", true, ""},
+		{"gh in capitals, with .EXE", "_ = exec.Command(\"GH.EXE\", \"release\")", true, ""},
 	}
 	mod := t.TempDir()
 	write := func(rel, src string) {
@@ -1420,15 +1434,16 @@ func scratchEnv() []string { return []string{"PATH=/usr/bin"} }
 }
 
 // TestNeedsTypesSeesAliases pins the guard's shortcut: a file is left
-// untyped only when it spells none of triggers, nor a type declared from
-// one, here an alias of os.ProcAttr that another file declares and this one
-// fills without field names.
+// untyped only when it imports no os/exec and spells none of triggers, nor
+// a type declared from one, here an alias of os.ProcAttr that another file
+// declares and this one fills without field names.
 func TestNeedsTypesSeesAliases(t *testing.T) {
 	dir := t.TempDir()
 	for name, src := range map[string]string{
 		"a.go": "package p\n\nimport \"os\"\n\ntype attr = os.ProcAttr\n\ntype outer struct{ attr }\n",
 		"b.go": "package p\n\nvar x = outer{attr{\"\", nil, nil, nil}}\n",
 		"c.go": "package p\n\nvar y = 1\n",
+		"d.go": "package p\n\nimport \"os/exec\"\n\nvar z = exec.Command(\"g\" + \"o\")\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
 			t.Fatal(err)
@@ -1443,5 +1458,8 @@ func TestNeedsTypesSeesAliases(t *testing.T) {
 	}
 	if needsTypes(t, filepath.Join(dir, "c.go"), names) {
 		t.Error("needsTypes(c.go) = true for a file with no process in it")
+	}
+	if !needsTypes(t, filepath.Join(dir, "d.go"), names) {
+		t.Error("needsTypes(d.go) = false for a file that imports os/exec and spells no trigger")
 	}
 }

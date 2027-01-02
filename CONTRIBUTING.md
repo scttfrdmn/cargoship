@@ -432,8 +432,10 @@ pull requests:
 
 - **`main`**: no direct pushes and no force-push or deletion; linear history; a
   pull request is required; and a core set of always-run checks must pass before
-  merge — **Build Tags Compile**, **Test Isolation**, **Test with Race Detector**, **Integration
+  merge — **Build Tags Compile**, **Test with Race Detector**, **Integration
   (emulator)**, **Lint**, **Go Vulnerability Check**, and **Go SAST (gosec)**.
+  **Integration (emulator)** also fails unless **Test Isolation** passed, so
+  that job blocks a merge too, without a place in the ruleset.
   (These come from the unconditional `test.yml`/`security.yml` workflows;
   path-filtered workflows like cross-platform smoke and doc-consistency are not
   required, so a docs-only or code-only PR is never stranded waiting on a check

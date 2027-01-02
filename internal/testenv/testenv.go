@@ -116,8 +116,8 @@ var (
 // a second line against accidental forms, not a proof: it doesn't follow a
 // helper's parameters, nested selectors, index expressions or pointers, or
 // writes through a shared backing array (append(env[:0], …),
-// sort.Sort(sort.StringSlice(env))), or go or gh named by a constant from
-// another file (const goBin = "go"). The guarantee is the OS's:
+// sort.Sort(sort.StringSlice(env))), or go or gh named by a value computed
+// at run time. The guarantee is the OS's:
 // scripts/ci/without-network.sh runs a command where no packet leaves the
 // machine but to loopback, in a network namespace on Linux and under
 // sandbox-exec on macOS. CI's Linux unit and integration lanes and the

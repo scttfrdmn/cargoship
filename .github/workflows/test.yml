@@ -132,8 +132,9 @@ jobs:
   # process test code starts must inherit that environment. A job of its own,
   # beside Build Tags Compile, not a step in it: its child-env guard builds
   # go list's export data for the packages it type-checks (2-5 min cold), and
-  # as a step it took that job to 18.5 min of its 20 (#3249). Required, as
-  # Build Tags Compile is.
+  # as a step it took that job to 18.5 min of its 20 (#3249). It blocks a
+  # merge through Integration (emulator), a required check whose job needs
+  # this one and fails unless it passed; the ruleset doesn't list it.
   test-isolation:
     name: Test Isolation
     runs-on: ubuntu-latest
@@ -364,29 +365,33 @@ jobs:
   # required check, so a re-run of a failed shard cancelled before it ended
   # left every required check passing. A cancelled job gets its own error,
   # so a cancel doesn't read as a failure.
+  # Integration (emulator) is a required check, so it also gates Test
+  # Isolation, which the ruleset doesn't list (#3249).
   integration-all:
     name: Integration (emulator)
-    needs: [integration, integration-cmd]
+    needs: [integration, integration-cmd, test-isolation]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
     steps:
-      - name: Require every integration job to pass
+      - name: Require every integration job, and Test Isolation, to pass
         env:
           REST: ${{ needs.integration.result }}
           CMD: ${{ needs.integration-cmd.result }}
+          ISOLATION: ${{ needs.test-isolation.result }}
         run: |
-          echo "every package but cmd/cargoship/cmd: $REST; cmd/cargoship/cmd's shards: $CMD"
-          if [ "$REST" = success ] && [ "$CMD" = success ]; then
+          echo "every package but cmd/cargoship/cmd: $REST; cmd/cargoship/cmd's shards: $CMD; Test Isolation: $ISOLATION"
+          if [ "$REST" = success ] && [ "$CMD" = success ] && [ "$ISOLATION" = success ]; then
             exit 0
           fi
           # Nothing failed or was skipped, and a job was cancelled.
-          if { [ "$REST" = success ] || [ "$REST" = cancelled ]; } && { [ "$CMD" = success ] || [ "$CMD" = cancelled ]; }; then
-            echo "::error::an integration job was cancelled before it passed, as when the run is cancelled or a job runs past its timeout-minutes: every package but cmd $REST, cmd's shards $CMD. Run them again: this check fails, not skips, on a cancel, so a cancelled run can't pass it"
+          ok_or_cancelled() { [ "$1" = success ] || [ "$1" = cancelled ]; }
+          if ok_or_cancelled "$REST" && ok_or_cancelled "$CMD" && ok_or_cancelled "$ISOLATION"; then
+            echo "::error::a job this check requires was cancelled before it passed, as when the run is cancelled or a job runs past its timeout-minutes: every package but cmd $REST, cmd's shards $CMD, Test Isolation $ISOLATION. Run them again: this check fails, not skips, on a cancel, so a cancelled run can't pass it"
             exit 1
           fi
-          echo "::error::an integration job didn't pass: every package but cmd $REST, cmd's shards $CMD"
+          echo "::error::a job this check requires didn't pass: every package but cmd $REST, cmd's shards $CMD, Test Isolation $ISOLATION"
           exit 1
 
   test-race:
@@ -830,18 +835,22 @@ jobs:
         run: CARGOSHIP_CI_NETNS=outside go test -count=1 -v -run '^TestNoNetworkButLoopback$' ./internal/testenv/
 
       # The pre-commit hook asks --can-run whether a Linux box can make the
-      # namespace, and warns and runs without it if not. So --can-run's probe
-      # must take each step the run takes (#3249). With AppArmor's
-      # restriction on, an unprivileged user namespace can be made, but loopback
-      # can't be brought up in it. --can-run must refuse that way when it's
-      # forced, and must choose sudo when it isn't.
+      # namespace. It runs without the block, with a warning, only on exit 3:
+      # the box has no namespace facility at all. Any other refusal stops the
+      # commit (#3249). With AppArmor's restriction on, an unprivileged user
+      # namespace can't map the caller (writing uid_map is denied), so with
+      # that way forced the box has none: --can-run must exit 3, not 0.
+      # Unforced, it must choose sudo.
       - name: Check --can-run refuses a way its run can't take
         run: |
           test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
-          if CARGOSHIP_NETNS_VIA=userns bash scripts/ci/without-network.sh --can-run; then
-            echo "::error::--can-run took the unprivileged way while AppArmor restricts it: its probe doesn't take the run's steps"
-            exit 1
-          fi
+          rc=0
+          CARGOSHIP_NETNS_VIA=userns bash scripts/ci/without-network.sh --can-run || rc=$?
+          case "$rc" in
+            0) echo "::error::--can-run took the unprivileged way while AppArmor restricts it: its probe doesn't take the run's steps"; exit 1 ;;
+            3) ;;
+            *) echo "::error::--can-run exited $rc, want 3: this way's facility isn't here"; exit 1 ;;
+          esac
           out=$(env -u GITHUB_ACTIONS bash scripts/ci/without-network.sh --can-run)
           echo "$out"
           case "$out" in
@@ -931,8 +940,9 @@ jobs:
       # The probe must take every step the run takes, not only the first
       # (#3249). Here the first works: the namespaces can be made, as the
       # one-line probe the script used to have checked. A later one fails:
-      # setpriv isn't on the PATH the probe sees. --can-run must refuse and
-      # name that step.
+      # setpriv isn't on the PATH the probe sees. --can-run must refuse with
+      # 1, not 3 (the facility is here, so the hook must not run without the
+      # block), and name that step.
       - name: Check --can-run refuses a way whose later step fails
         if: ${{ !cancelled() }}
         run: |
@@ -942,7 +952,9 @@ jobs:
           for d in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
             for f in "$d"/*; do
               name=${f##*/}
-              if [ "$name" != setpriv ] && [ ! -e "$bin/$name" ]; then ln -s "$f" "$bin/$name"; fi
+              # -L too: a link to a missing file fails -e, and a later
+              # directory's copy would collide with it.
+              if [ "$name" != setpriv ] && [ ! -e "$bin/$name" ] && [ ! -L "$bin/$name" ]; then ln -s "$f" "$bin/$name"; fi
             done
           done
           env PATH="$bin" unshare --user --map-root-user --net --mount -- true
@@ -951,12 +963,14 @@ jobs:
             echo "::error::setpriv is still on PATH"
             exit 1
           fi
-          if out=$(env PATH="$bin" CARGOSHIP_NETNS_VIA=userns bash scripts/ci/without-network.sh --can-run 2>&1); then
-            echo "$out"
-            echo "::error::--can-run took the userns way with setpriv missing"
-            exit 1
-          fi
+          rc=0
+          out=$(env PATH="$bin" CARGOSHIP_NETNS_VIA=userns bash scripts/ci/without-network.sh --can-run 2>&1) || rc=$?
           echo "$out"
+          case "$rc" in
+            0) echo "::error::--can-run took the userns way with setpriv missing"; exit 1 ;;
+            1) ;;
+            *) echo "::error::--can-run exited $rc, want 1: the facility is here, so the hook must refuse, not run without the block"; exit 1 ;;
+          esac
           case "$out" in
             *"setpriv isn't on PATH"*) ;;
             *) echo "::error::--can-run refused, but didn't name setpriv"; exit 1 ;;
