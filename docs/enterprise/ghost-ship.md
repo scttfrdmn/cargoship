@@ -947,11 +947,12 @@ user first (`iam:GetUser`). It refuses, deleting nothing, unless IAM stores the 
 as `cargoship-writer-<id>` exactly. The refusal names the writer the user belongs to.
 Such a writer can't have an IAM identity of its own, so with `--purge-data` the scuttle
 warns that it has none to revoke and leaves the other writer's identity untouched. It
-then purges the writer's data and config as usual. A policy of the writer's own name
-exactly, which a mint before v0.55.0 could leave beside the other writer's user, is
-deleted when no principal holds it, with or without `--purge-data`, and the scuttle
-names it. One that a principal holds is left, and the scuttle gives the
-`aws iam delete-policy --policy-arn` command for it. An operator role without
+then purges the writer's data and config as usual. It deletes nothing beside the other
+writer's user. Since v0.58.0 that includes a policy of the writer's own name that a mint
+before v0.55.0 left there ([#3171](https://github.com/scttfrdmn/cargoship/issues/3171)).
+The scuttle names such a policy by its ARN, with the commands for it: delete it with
+`aws iam delete-policy --policy-arn ARN`, once
+`aws iam list-entities-for-policy --policy-arn ARN` shows that no principal holds it. An operator role without
 `iam:GetUser` gets an error naming it, and nothing is deleted. For the same reason
 `init --mint` refuses a writer ID that differs from an existing writer's only in case.
 When a name it creates already exists, it reads the user to tell whose it is. Without
@@ -1261,6 +1262,13 @@ check. Keep a `--config` file writable only by the agent's owner, or move the wr
 its own `--writer-id` and `--config-url`, so a config copied to another writer's control
 prefix, another base or another bucket is refused, even though the whole fleet shares
 one signing key. `validate-config --public-key` prints what a signature is bound to.
+Since v0.58.0 every signature must be bound
+([#3171](https://github.com/scttfrdmn/cargoship/issues/3171)). One made before v0.46.0
+(format 1) signs the config bytes alone, so it would verify for any writer it was copied
+to. The agent refuses it, and the refusal says to re-sign the config with
+`cargoship ghostship sign-config --config-url s3://BUCKET/BASE`. `validate-config`
+refuses it too, exit `1`, with the same advice, whenever `CONFIG_FILE.sig` (or
+`--signature`) exists, with or without `--public-key` or `--baseline`.
 
 **Keep-last-good.** The agent re-pulls and re-verifies the config every cycle and swaps
 only if it is a valid signed config. If a refresh fails — S3 unreachable, unsigned, bad
@@ -1316,14 +1324,12 @@ lock didn't stop), the save is refused, and the next cycle reloads the saved con
 checks the pulled config against it, running the saved config's version if the pulled
 one is refused. Since v0.54.0
 ([#2408](https://github.com/scttfrdmn/cargoship/issues/2408)), it doesn't save another
-config over a saved one of the same version, or a config with an unbound signature over a
-saved one with a bound signature, either. A version names one config, and a writer that
-has adopted a bound config refuses an unbound one (both below). But the agent checks the
+config over a saved one of the same version either. A version names one config (below).
+But the agent checks the
 pulled config only against the config it runs, which may be older. Those saves are refused the same way,
 and the same-version error names both SHA-256 digests. Before, such a config replaced the
 saved one and was adopted. That let a config edited without a version bump, or a replayed
-one, past the one-config-per-version check. An unbound one left the writer's saved config
-unbound, so every later start accepted unbound configs. These checks apply only over a
+one, past the one-config-per-version check. These checks apply only over a
 saved config that verifies against the trusted key, so after a key rotation the config
 signed with the new key replaces it. The scope check is not among them. A pulled config of a
 higher version that widens scope is judged against the config the agent runs, not against
@@ -1347,7 +1353,7 @@ file's `cargoship-state` volume is local).
 after the writer adopted it: it has an unknown key and the agent now runs `--strict`, a
 validation rule added in an upgrade rejects it, or it was signed by a key you have since
 rotated. The agent warns that it can't run and names the saved file. It still checks
-every pulled config against the saved config's version, signature format and scope
+every pulled config against the saved config's version and scope
 ([#1337](https://github.com/scttfrdmn/cargoship/issues/1337)). Before v0.47.0 such a
 config was ignored, and an older or wider pulled config was adopted as on a first start.
 
@@ -1357,7 +1363,7 @@ config against anything. It refuses it, exits non-zero, and names the file. To s
 over, remove that file once you trust what the control prefix holds: the next start
 adopts the pulled config, as a first start does.
 
-Four checks apply against the last-good config:
+Three checks apply against the last-good config:
 
 - **No rollback.** A config whose `version` is lower than the one adopted is refused, so
   an older signed config replayed into the control prefix can't take effect.
@@ -1365,14 +1371,9 @@ Four checks apply against the last-good config:
   different bytes is refused (v0.47.0, #1337). So a change can't be published without a
   version bump, and another config signed earlier under that number can't be replayed.
   The error names the SHA-256 of both, as `shasum -a 256 box.yaml` prints it. Re-signing
-  the same bytes, in the bound format or with a rotated key, is not a change. An
+  the same bytes, with a rotated key, is not a change. An
   unversioned config counts as version 0, so to change one, give it `version: 1`.
   `sign-config` warns when it signs an unversioned config, but still signs it.
-- **No return to the old signature format.** Signatures made before v0.46.0 bind
-  nothing but the bytes. They are still accepted, with a warning, until the writer adopts
-  a bound one; after that an unbound config is refused. Upgrade the agents first, then
-  re-sign each config with `--config-url` (an older agent can't verify a bound
-  signature).
 - **No silent scope-widening** (below).
 
 ::: warning A signature proves who wrote a config, not that it's current
@@ -1386,28 +1387,20 @@ operator. Signed freshness is [#1712](https://github.com/scttfrdmn/cargoship/iss
 :::
 
 **Check a change before you deploy it.** `cargoship ghostship validate-config new.yaml
---baseline deployed.yaml` applies all four checks against the config the writer runs.
+--baseline deployed.yaml` applies all three checks against the config the writer runs.
 It exits `1` with an `ERROR:` line for each of the following, naming both versions or
 both SHA-256 digests:
 
 - a `version` below the baseline's;
 - a different config under the baseline's `version`;
-- a signature in the old format after a bound one. This is checked only when both
-  sidecars exist: `new.yaml.sig` (or `--signature`) and `deployed.yaml.sig`.
+- a signature in format 1, the old, unbound format, which every agent refuses. This is
+  checked when `new.yaml.sig` (or `--signature`) exists, with or without `--baseline`.
 
 A widening prints `WIDENS-SCOPE:` lines instead, since `allow_scope_expansion: true`
 permits it; `--strict` fails on those too. So does the `WARN: s3_config.kms_key_id:`
 line of a move to a new KMS key that `trust_manifest_keys` doesn't cover (see
 [Moving a fleet to a new KMS key](#moving-a-fleet-to-a-new-kms-key)), which the agent
 adopts and every cycle of then refuses.
-
-::: warning Upgrade agents before re-signing
-Run v0.46.0 or later on every agent before you re-sign its config with
-`--config-url`. An older agent can't verify a bound signature, refuses the config, and
-keeps running its last-good one. Once an agent has adopted a bound config it refuses
-an unbound one, so an operator can't fall back to the old `sign-config` form for that
-writer ([#1027](https://github.com/scttfrdmn/cargoship/issues/1027)).
-:::
 
 **No silent scope-widening.** A signature proves the operator authored a config, but a
 pulled config that *widens* what the writer reads — adds/broadens a watch path, flips

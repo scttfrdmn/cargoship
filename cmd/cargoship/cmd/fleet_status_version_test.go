@@ -31,9 +31,9 @@ func fleetTableCells(t *testing.T, s string) [][]string {
 // in both. #1907: UNFINISHED counts the uploads of failed cycles whose states
 // the agent retired: the heartbeat's count, which may be more than it names.
 // #1924 review round 2: HELD counts the failed cycles' states the agent
-// holds, and both are "-" for an agent that doesn't report them, as one
-// before v0.52.0: it showed 0, which it never said. The heartbeats are
-// decoded from what agents write.
+// holds, and is "-" for an agent that doesn't report them: it showed 0, which
+// it never said. #3171: UNFINISHED is a plain count, 0 for a heartbeat that
+// doesn't state it. The heartbeats are decoded from what agents write.
 func TestRenderFleetTable_VersionAndConfig(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	heartbeat := func(s string) fleet.WriterStatus {
@@ -74,7 +74,7 @@ func TestRenderFleetTable_VersionAndConfig(t *testing.T) {
 		t.Fatalf("header = %q, want %q\n%s", rows[0], wantHeader, out.String())
 	}
 	want := map[string][]string{
-		"nas-old":    {"nas-old", "old.local", "-", "0.47.1", "v6", "2m", "yes", "1", "-", "-", "-"},
+		"nas-old":    {"nas-old", "old.local", "-", "0.47.1", "v6", "2m", "yes", "1", "0", "-", "-"},
 		"nas-new":    {"nas-new", "new.local", "-", "0.52.0", "v7", "1m", "yes", "1", "120", "2", "-"},
 		"nas-none":   {"nas-none", "none.local", "-", "0.52.0", "v7", "1m", "yes", "1", "0", "0", "-"},
 		"nas-flags":  {"nas-flags", "flags.local", "-", "0.52.0", "-", "1m", "NO", "1", "1", "-", "disk gone"},

@@ -479,9 +479,6 @@ Examples:
 					}
 					return err
 				}
-				if !running.bound() {
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", unboundSignatureWarning)
-				}
 				sources = running.sources
 				configVersion = running.cfg.Version
 				for _, w := range running.warnings {
@@ -1137,7 +1134,7 @@ Examples:
 				// #1907: the uploads of failed cycles whose states it retired,
 				// and the states it holds.
 				ids, count := unfinished.forWriter(writerID)
-				st.UnfinishedUploads, st.UnfinishedUploadCount, st.FailedCycleStates = ids, &count, heldStates
+				st.UnfinishedUploads, st.UnfinishedUploadCount, st.FailedCycleStates = ids, count, heldStates
 				if !once { // #1612: --once doesn't cycle, so it has no interval
 					st.ConfigWarning = intervalWarning
 					// For fleet monitor's staleness (StaleThreshold). #1663 review:
@@ -1408,7 +1405,7 @@ func hasConfigErrors(issues []launch.ConfigIssue) bool {
 
 // logAdoptedConfig logs what a refresh that adopts next in place of running,
 // at runningVersion, says of it: a new version, the scope it widens, and,
-// when its bytes changed, its warnings and an unbound signature.
+// when its bytes changed, its warnings.
 func logAdoptedConfig(logger *slog.Logger, running, next *adoptedConfig, runningVersion int) {
 	if next.cfg.Version != runningVersion {
 		logger.Info("adopted new config", "version", next.cfg.Version, "previous_version", runningVersion, "sources", len(next.sources))
@@ -1421,9 +1418,6 @@ func logAdoptedConfig(logger *slog.Logger, running, next *adoptedConfig, running
 	}
 	for _, w := range next.warnings {
 		logger.Warn("config warning", "warning", w)
-	}
-	if !next.bound() {
-		logger.Warn(unboundSignatureWarning)
 	}
 }
 

@@ -91,19 +91,3 @@ func TestUpload_TagNeedsProject(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "--tag has no effect without --project", "--tag without --project was silently ignored")
 }
-
-// TestUpload_StagingTransporterSaysItIsBasic pins #1044: --transporter staging
-// and adaptive behaved exactly like basic (and --disable-staging did nothing)
-// while the output claimed "Adaptive Staging: enabled".
-func TestUpload_StagingTransporterSaysItIsBasic(t *testing.T) {
-	e := newUploadEmulator(t)
-	src := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(src, "a.txt"), []byte("cargoship-test upload transporter\n"), 0o600))
-	for _, tr := range []string{"staging", "adaptive"} {
-		t.Run(tr, func(t *testing.T) {
-			out, err := e.upload(t, src, "transporter-"+tr, "--transporter", tr)
-			require.NoError(t, err, out)
-			assert.Contains(t, out, "--transporter "+tr+" is deprecated", "no notice that %s is basic", tr)
-		})
-	}
-}

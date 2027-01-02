@@ -1238,9 +1238,9 @@ directory saved with the job (needed when the job was saved with a relative path
 and you run it from another directory), and `--overwrite` / `--skip-existing`,
 which replace the restore's, saved with the job since v0.52.0. The restore's
 applies only to the job's own directory, not to another one `--output` names.
-Its `--cache-gb`, like `restore`'s, is deprecated and has no effect: a restore
-keeps no chunk in memory once its files are written, where before v0.52.0 it kept
-every chunk it read, up to 10 GB by default. A download refused because files exist leaves
+It has no `--cache-gb`, nor has `restore` (since v0.58.0; deprecated, with no
+effect, since v0.52.0): a restore keeps no chunk in memory once its files are
+written, where before v0.52.0 it kept every chunk it read, up to 10 GB by default. A download refused because files exist leaves
 the job in place, so you can run it again with one of those flags. A job saved by
 `restore --allow-relocated` downloads the copied or moved upload the same way.
 Before v0.52.0 the job didn't record the flag, so its download was refused, with

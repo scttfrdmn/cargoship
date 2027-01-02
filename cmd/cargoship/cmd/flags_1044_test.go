@@ -17,8 +17,6 @@ func TestFlags1044_RefusedBeforeAnyS3Call(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"upload --bucket disagreeing with DESTINATION",
-			[]string{"upload", src, "s3://dest-bucket/p", "--bucket", "other-bucket"}, "disagrees with the destination's bucket"},
 		{"upload --shard-count 33",
 			[]string{"upload", src, "s3://dest-bucket/p", "--shard-count", "33"}, "--shard-count must be 0 (automatic) or 1-32"},
 		{"create upload --destination",
@@ -38,17 +36,10 @@ func TestFlags1044_RefusedBeforeAnyS3Call(t *testing.T) {
 	}
 }
 
-// TestFlags1044_DeprecatedFlagsSayTheyDoNothing pins the flags kept only so
-// existing scripts don't break: cobra hides them from help and, when one is
-// passed, says it has no effect.
-func TestFlags1044_DeprecatedFlagsSayTheyDoNothing(t *testing.T) {
-	up := NewUploadCmd()
-	for _, name := range []string{"interactive", "disable-staging", "bucket"} {
-		f := up.Flags().Lookup(name)
-		if assert.NotNil(t, f, name) {
-			assert.NotEmpty(t, f.Deprecated, "--%s must be deprecated, not silently ignored", name)
-		}
-	}
-	assert.Equal(t, "basic", up.Flags().Lookup("transporter").DefValue,
+// TestFlags1044_DefaultTransporterIsBasic: the default transporter is the
+// one that actually runs. #3171: the deprecated flags #1044 kept (--bucket,
+// --interactive, --disable-staging) are gone (TestRemovedFlags_3171).
+func TestFlags1044_DefaultTransporterIsBasic(t *testing.T) {
+	assert.Equal(t, "basic", NewUploadCmd().Flags().Lookup("transporter").DefValue,
 		"the default transporter is the one that actually runs")
 }

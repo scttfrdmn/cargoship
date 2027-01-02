@@ -33,7 +33,6 @@ func TestNewEstimateCmd(t *testing.T) {
 	assert.NotNil(t, flags.Lookup("storage-class"))
 	assert.NotNil(t, flags.Lookup("show-recommendations"))
 	assert.NotNil(t, flags.Lookup("region"))
-	assert.NotNil(t, flags.Lookup("real-time-pricing"))
 	assert.NotNil(t, flags.Lookup("offline-pricing"))
 	assert.NotNil(t, flags.Lookup("show-parallel"))
 	assert.NotNil(t, flags.Lookup("max-prefixes"))
@@ -451,9 +450,7 @@ func TestEstimateCmd_FlagDefaults(t *testing.T) {
 	showUpload, _ := flags.GetBool("show-upload-optimization")
 	assert.True(t, showUpload)
 
-	// #1391: live pricing is the default, so the deprecated flag is true.
-	realTime, _ := flags.GetBool("real-time-pricing")
-	assert.True(t, realTime)
+	// #1391: live pricing is the default.
 	offline, _ := flags.GetBool("offline-pricing")
 	assert.False(t, offline)
 

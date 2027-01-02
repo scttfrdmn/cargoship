@@ -211,7 +211,6 @@ type SourceStatus struct {
 	// HeadUploadID is the upload ID of the version this source's next cycle
 	// builds on: the one its last cycle wrote, or found unchanged (#1561).
 	// `cargoship delete` of that upload warns while the heartbeat is recent.
-	// An agent before v0.51.0 doesn't write it.
 	HeadUploadID string `json:"head_upload_id,omitempty"`
 	// Warning is a problem the last cycle worked around without failing, for
 	// the operator to act on (#1561): the version it built on was gone, or
@@ -230,8 +229,7 @@ type SourceStatus struct {
 	// RepinnedAt is when the writer found the move. Every heartbeat carries
 	// them, and a Warning that says so, until the writer adopts a later config
 	// version, so a monitor that samples any of them sees it. A re-pin to the
-	// same directory, and a first pin, set none. An agent before v0.55.0
-	// doesn't write them.
+	// same directory, and a first pin, set none.
 	RepinnedFrom string    `json:"repinned_from,omitempty"`
 	RepinnedTo   string    `json:"repinned_to,omitempty"`
 	RepinnedAt   time.Time `json:"repinned_at,omitzero"`
@@ -241,8 +239,7 @@ type SourceStatus struct {
 	// a write-only writer can't read its manifests to find, so a version
 	// the chain runs through that is deleted isn't seen until the entry
 	// expires. It never makes the writer unhealthy, nor fleet monitor warn
-	// or alert, and it is kept beside a Warning. An agent before v0.52.0
-	// doesn't write it. Empty when there is none.
+	// or alert, and it is kept beside a Warning. Empty when there is none.
 	Note string `json:"note,omitempty"`
 }
 
@@ -284,7 +281,7 @@ type WriterStatus struct {
 	// scan_interval, or --interval. An agent run with --config-url doesn't set
 	// it, so a local --interval can't widen what fleet monitor allows a writer
 	// whose operator signed its config (#1663 review). Zero (omitted) under
-	// --once, and from an agent before v0.52.0.
+	// --once.
 	CycleIntervalSeconds int64 `json:"cycle_interval_seconds,omitempty"`
 	// UpdatedAt is when the writer wrote the heartbeat, on its clock. Omitted
 	// when zero: fleet status --json's row for a writer with no usable
@@ -300,21 +297,19 @@ type WriterStatus struct {
 	// failed in a row, it removes the state. Each upload has no final
 	// manifest, and its objects stay billed until `cargoship delete
 	// s3://…/uploads/<id>` removes them. The agent drops an upload from the
-	// list once nothing is left under it, or it has a final manifest. An
-	// agent before v0.52.0 doesn't write it.
+	// list once nothing is left under it, or it has a final manifest.
 	UnfinishedUploads []string `json:"unfinished_uploads,omitempty"`
 	// UnfinishedUploadCount is how many such uploads the agent holds, which
-	// may be more than UnfinishedUploads names. nil, and omitted, from an
-	// agent that doesn't report it, as one before v0.52.0, so that agent
-	// isn't shown as having none (#1924 review round 2).
-	UnfinishedUploadCount *int `json:"unfinished_upload_count,omitempty"`
+	// may be more than UnfinishedUploads names. Every agent the format floor
+	// lets through reports it, 0 included (#3171).
+	UnfinishedUploadCount int `json:"unfinished_upload_count"`
 	// FailedCycleStates is how many resume states of this writer's failed
 	// cycles the agent holds (#1924 review round 2): the newest few of each
 	// watch path whose cycles keep failing, each with its upload's snapshot
 	// of the version it builds on. They are what `cargoship resume` can finish, and
 	// once a later cycle completes the agent retires them, and their uploads
-	// are unfinished. nil, and omitted, from an agent that doesn't report it,
-	// as one before v0.52.0 or one whose listing of the states failed.
+	// are unfinished. nil, and omitted, when the agent's listing of the
+	// states failed, so it isn't shown as holding none (#1924 review round 2).
 	FailedCycleStates *int `json:"failed_cycle_states,omitempty"`
 
 	// StoredAt is when S3 stored the heartbeat, its LastModified, on the
@@ -328,21 +323,14 @@ type WriterStatus struct {
 const MaxUnfinishedUploads = 100
 
 // Unfinished is how many unfinished uploads the heartbeat reports: its
-// count, or, when that is missing, how many it names. reported is false for
-// a heartbeat that does neither, as an agent's before v0.52.0.
-func (s WriterStatus) Unfinished() (n int, reported bool) {
-	if s.UnfinishedUploadCount == nil && len(s.UnfinishedUploads) == 0 {
-		return 0, false
-	}
-	if s.UnfinishedUploadCount != nil {
-		n = *s.UnfinishedUploadCount
-	}
-	return max(n, len(s.UnfinishedUploads)), true
+// count, or how many it names when that is more.
+func (s WriterStatus) Unfinished() int {
+	return max(s.UnfinishedUploadCount, len(s.UnfinishedUploads))
 }
 
 // HeldStates is how many failed cycles' resume states the heartbeat reports
 // the agent holds (FailedCycleStates). reported is false for a heartbeat
-// that doesn't say.
+// that doesn't say, as when the agent's listing of the states failed.
 func (s WriterStatus) HeldStates() (n int, reported bool) {
 	if s.FailedCycleStates == nil {
 		return 0, false

@@ -64,7 +64,7 @@ func (f *fleetPull) publish(t *testing.T, signedFor, publishedAs, cfgYAML string
 }
 
 // publishUnbound uploads cfgYAML, with its format floor (#3166), for writer
-// with an old-format signature, over the bytes alone, as sign-config wrote
+// with a format-1 signature, over the bytes alone, as sign-config wrote
 // before #1027.
 func (f *fleetPull) publishUnbound(t *testing.T, writer, cfgYAML string) {
 	t.Helper()
@@ -73,8 +73,7 @@ func (f *fleetPull) publishUnbound(t *testing.T, writer, cfgYAML string) {
 	require.NoError(t, err)
 	priv, err := fleet.LoadConfigPrivateKey(privPEM)
 	require.NoError(t, err)
-	sig, err := fleet.SignConfigBytes(priv, []byte(cfgYAML)).Marshal()
-	require.NoError(t, err)
+	sig := format1Sidecar(t, priv, cfgYAML)
 	cp := fleet.ControlPrefix(f.base, writer)
 	for key, data := range map[string][]byte{fleet.ConfigKey(cp): []byte(cfgYAML), fleet.ConfigSigKey(cp): sig} {
 		_, err := f.e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(f.e.bucket),
@@ -229,23 +228,26 @@ func TestGhostshipRun_FirstStartWithABadConfigStillFails(t *testing.T) {
 	assert.Error(t, herr, "nothing may run: no heartbeat")
 }
 
-// TestGhostshipRun_OldFormatSignatureMigration: a config signed before #1027
-// still runs, with a warning, until the writer adopts a bound one; after that
-// an old-format config is refused, so the unbound replay is closed for good.
-func TestGhostshipRun_OldFormatSignatureMigration(t *testing.T) {
+// TestGhostshipRun_AFormat1ConfigIsRefused pins #3171: a config signed in
+// format 1, before #1027, ran with a warning until the writer adopted a bound
+// one. It is refused from the first start, with the way on, and after a bound
+// one, the writer keeps running that.
+func TestGhostshipRun_AFormat1ConfigIsRefused(t *testing.T) {
 	f := newFleetPull(t)
 	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test a\n"})
 
 	f.publishUnbound(t, "w1", f.config("w1", 1, "", src))
 	out, err := f.runOnce(t, "w1")
-	require.NoError(t, err, out)
-	assert.Contains(t, out, "old format")
-	assert.Equal(t, 1, f.status(t, "w1").ConfigVersion)
+	require.Error(t, err, out)
+	assert.Contains(t, err.Error(), "format 1")
+	assert.Contains(t, err.Error(), "cargoship ghostship sign-config --config-url")
+	_, herr := f.e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(f.e.bucket),
+		Key: aws.String(fleet.StatusKey("writers/w1"))})
+	assert.Error(t, herr, "nothing may run: no heartbeat")
 
 	f.publish(t, "w1", "w1", f.config("w1", 2, "", src))
 	out, err = f.runOnce(t, "w1")
 	require.NoError(t, err, out)
-	assert.NotContains(t, out, "old format")
 	assert.Equal(t, 2, f.status(t, "w1").ConfigVersion)
 
 	f.publishUnbound(t, "w1", f.config("w1", 3, "", src))
@@ -253,7 +255,7 @@ func TestGhostshipRun_OldFormatSignatureMigration(t *testing.T) {
 	require.Error(t, err, out)
 	st := f.status(t, "w1")
 	assert.Equal(t, 2, st.ConfigVersion)
-	assert.Contains(t, st.ConfigError, "isn't bound")
+	assert.Contains(t, st.ConfigError, "format 1")
 }
 
 // TestGhostshipRun_BaselineThatCantRunStillGuards pins #1337: a saved baseline
@@ -278,7 +280,7 @@ func TestGhostshipRun_BaselineThatCantRunStillGuards(t *testing.T) {
 	}{
 		{"rollback", func() { f.publish(t, "w1", "w1", f.config("w1", 3, "", src1, src2)) }, "already adopted version 5"},
 		{"widening", func() { f.publish(t, "w1", "w1", f.config("w1", 6, "", src1, src2)) }, "widens scope"},
-		{"unbound", func() { f.publishUnbound(t, "w1", f.config("w1", 6, "", src1)) }, "isn't bound"},
+		{"unbound", func() { f.publishUnbound(t, "w1", f.config("w1", 6, "", src1)) }, "format 1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.publish()

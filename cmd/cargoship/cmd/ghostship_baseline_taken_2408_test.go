@@ -20,8 +20,7 @@ import (
 // a followed link saves through savePin. Only a newer baseline (#1614) was
 // routed to the reload at the pin save, and no test reached that save
 // refused for any reason but an unwritable directory. Another config of the
-// version, and a bound baseline when the config saved is unbound, are
-// reloaded too; an unwritable directory still says to fix it.
+// version is reloaded too; an unwritable directory still says to fix it.
 func TestConfigPuller_ASaveAnotherProcessTookIsReloaded(t *testing.T) {
 	box := func(version int, extra string) []byte {
 		return fmt.Appendf(nil, "id: box\nwriter_id: w1\nversion: %d\n%ss3_config:\n  bucket: b\nwatch_paths:\n  - path: /data\n",
@@ -30,7 +29,6 @@ func TestConfigPuller_ASaveAnotherProcessTookIsReloaded(t *testing.T) {
 	type config struct {
 		version int
 		raw     []byte
-		bound   bool
 	}
 	cases := []struct {
 		name     string
@@ -40,23 +38,18 @@ func TestConfigPuller_ASaveAnotherProcessTookIsReloaded(t *testing.T) {
 		instead  string // what adopt's refusal says the saved one is
 		reload   bool
 	}{
-		{"a newer baseline (#1614)", &config{6, box(6, ""), true}, config{5, box(5, ""), true},
+		{"a newer baseline (#1614)", &config{6, box(6, "")}, config{5, box(5, "")},
 			fleet.ErrBaselineSuperseded, "the saved one is newer", true},
-		{"another config of the version", &config{5, box(5, ""), true}, config{5, box(5, "description: edited\n"), true},
+		{"another config of the version", &config{5, box(5, "")}, config{5, box(5, "description: edited\n")},
 			fleet.ErrBaselineVersionTaken, "the saved one is another config of version 5", true},
-		{"a bound baseline, saving an unbound one", &config{5, box(5, ""), true}, config{5, box(5, ""), false},
-			fleet.ErrBaselineBound, "the saved one is signed bound to this writer, and this one isn't", true},
-		{"an unwritable directory", nil, config{5, box(5, ""), true}, nil, "with none saved", false},
+		{"an unwritable directory", nil, config{5, box(5, "")}, nil, "with none saved", false},
 	}
 	for _, site := range []string{"adopt", "savePin"} {
 		for _, c := range cases {
 			t.Run(site+": "+c.name, func(t *testing.T) {
 				f := newBaselineFixture(t)
 				sign := func(cfg config) fleet.ConfigSignature {
-					if cfg.bound {
-						return fleet.SignBoundConfig(f.priv, cfg.raw, "w1", f.p.control())
-					}
-					return fleet.SignConfigBytes(f.priv, cfg.raw)
+					return fleet.SignBoundConfig(f.priv, cfg.raw, "w1", f.p.control())
 				}
 				if c.saved != nil {
 					require.NoError(t, f.p.store.Save(fleet.Baseline{Control: f.p.control(), WriterID: "w1",
@@ -95,7 +88,6 @@ func TestConfigPuller_ASaveAnotherProcessTookIsReloaded(t *testing.T) {
 				require.NoError(t, lErr)
 				assert.Equal(t, string(c.saved.raw), string(b.Config), "the saved baseline is kept")
 				assert.Equal(t, c.saved.version, b.Version)
-				assert.True(t, b.Bound(), "and stays bound")
 			})
 		}
 	}

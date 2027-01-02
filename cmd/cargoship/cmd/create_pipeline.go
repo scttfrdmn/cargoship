@@ -105,11 +105,6 @@ is set, worker counts are sized from the first directory. --resume and
 	// Network tuning flags
 	cmd.Flags().String("network-profile", "default", "Network tuning profile: default, aggressive, conservative")
 	cmd.Flags().Bool("http2", true, "Enable HTTP/2")
-	// #1651: it set HTTPTransportConfig.MaxConcurrentStreams, which the transport
-	// never applies. Kept so a script that passes it doesn't break.
-	cmd.Flags().Int("http2-max-streams", 250, "Max concurrent HTTP/2 streams per connection")
-	_ = cmd.Flags().MarkDeprecated("http2-max-streams",
-		"it has no effect: the HTTP/2 stream limit isn't settable on the transport create upload builds (#1651)")
 	cmd.Flags().Int("max-idle-conns", 100,
 		"Max connections per host, open and idle; 0 sets no limit on connections, and Go's 2 idle")
 	cmd.Flags().Duration("idle-conn-timeout", 300*time.Second, "Idle connection timeout; 0 for no limit")
@@ -117,11 +112,6 @@ is set, worker counts are sized from the first directory. --resume and
 	// Resume capability flags (Issue #157)
 	cmd.Flags().Bool("resume", false, "Resume a previous incomplete upload")
 	cmd.Flags().String("upload-id", "", "Upload ID to resume (default: the newest interrupted upload of SOURCE_DIR under --prefix; an upload of another source is refused)")
-	// #2201: every resume now checks that a chunk, or direct-mode file, it
-	// skips is still in S3. Kept so a script that passes it doesn't break.
-	cmd.Flags().Bool("skip-existing", false, "On resume, also require a skipped chunk's (or direct-mode file's) stored object to still exist in S3 at its recorded size (HeadObject check)")
-	_ = cmd.Flags().MarkDeprecated("skip-existing",
-		"every resume checks that a chunk or file it skips is still in S3 at its recorded size, and sends again one that isn't (#2201)")
 
 	// Cleanup flags (Issue #158)
 	cmd.Flags().Bool("cleanup-on-failure", true, "Automatically delete partial uploads on error")
@@ -159,12 +149,12 @@ func createPipelinePreRunE(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("%w: --resume and --upload-id resume one upload, so they take exactly one SOURCE_DIR (got %d)",
 			ErrUsage, len(args))
 	}
-	// #1648: --upload-id and --skip-existing are read only when the upload
-	// resumes, so without --resume the run was a new upload under a new ID.
-	// #1834: only a value that asks for something counts: --skip-existing=false
-	// and --upload-id "" ask for nothing, as a new upload does.
+	// #1648: --upload-id is read only when the upload resumes, so without
+	// --resume the run was a new upload under a new ID. #1834: only a value
+	// that asks for something counts: --upload-id "" asks for nothing, as a
+	// new upload does.
 	if resuming, _ := cmd.Flags().GetBool("resume"); !resuming {
-		if err := flagsApplyOnly(cmd, "with --resume", askingFlags(cmd, "upload-id", "skip-existing")...); err != nil {
+		if err := flagsApplyOnly(cmd, "with --resume", askingFlags(cmd, "upload-id")...); err != nil {
 			return err
 		}
 	}

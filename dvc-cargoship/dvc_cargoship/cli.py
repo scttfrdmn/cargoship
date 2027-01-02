@@ -29,26 +29,18 @@ def upload_url(destination: str, upload_id: str) -> str:
 
 
 def parse_json(stdout: str) -> Any:
-    """Parse a ``--json`` command's stdout, skipping log lines printed before it.
+    """Parse a ``--json`` command's stdout, which is one JSON document.
 
-    Before v0.47.0 the CLI logged to stdout, so its first run in a fresh home
-    printed a log line ahead of the JSON (#894). The document is taken from the
-    first line that starts one.
+    Anything else is refused. A CLI before v0.47.0 logged to stdout ahead of
+    the JSON (#894); its output is refused too, not searched (#3171).
     """
     try:
         return json.loads(stdout)
-    except json.JSONDecodeError:
-        pass
-    decoder = json.JSONDecoder()
-    lines = stdout.splitlines(keepends=True)
-    for i, line in enumerate(lines):
-        if line.lstrip().startswith(("{", "[")):
-            try:
-                value, _ = decoder.raw_decode("".join(lines[i:]).lstrip())
-                return value
-            except json.JSONDecodeError:
-                continue
-    raise CargoShipCLIError(f"no JSON in cargoship output:\n{stdout}")
+    except json.JSONDecodeError as exc:
+        raise CargoShipCLIError(
+            f"cargoship's output is not JSON ({exc.msg}, line {exc.lineno}): a --json command prints only "
+            f"JSON on stdout in CargoShip v0.47.0 or later, so upgrade cargoship:\n{stdout}"
+        ) from exc
 
 
 def relative_key(manifest: Dict[str, Any], recorded_path: str) -> str:
